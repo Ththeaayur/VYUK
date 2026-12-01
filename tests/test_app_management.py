@@ -14,6 +14,7 @@ machine — is a field leg, owed, not this batch.
 """
 
 import unittest
+from unittest import mock
 
 from core.desktop import app_management as am
 from core.skills_plus_apps_files import list_installed_apps, uninstall_app
@@ -355,6 +356,21 @@ class TestUpdate(unittest.TestCase):
         self.assertIn("confirm=true", r["reason"])
         self.assertEqual(fake.calls, [])
 
+    def test_update_all_unreadable_pending_list_refuses_before_mutation(self):
+        class _UnreadableUpgrade(_FakeWinget):
+            def run(self, args, timeout_s, cancel_token=None):
+                self.calls.append(list(args))
+                sub = args[1] if len(args) > 1 else ""
+                if sub == "upgrade":
+                    return 0, GARBAGE, ""
+                return super().run(args, timeout_s, cancel_token)
+
+        fake = _UnreadableUpgrade()
+        r = am.AppManagement(backend=fake).update_all(confirm=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("couldn't be read", r["reason"])
+        self.assertFalse(any("--all" in call for call in fake.calls))
+
 
 class TestRemove(unittest.TestCase):
     def test_remove_denied_package_refuses_before_any_call(self):
@@ -424,24 +440,27 @@ class TestListAndEngine(unittest.TestCase):
         self.assertEqual(r["apps"][1]["id"], "7zip.7zip")
 
     def test_engine_unavailable_without_winget(self):
-        # The real engine on this Linux lab machine: no winget.exe.
-        self.assertFalse(am.engine_available())
-        status = am.engine_status()
-        self.assertFalse(status["available"])
-        self.assertIn("engine_unavailable", status["reason"])
-        mgr = am.AppManagement()
-        self.assertFalse(mgr.engine_available())
-        for result in (
-            mgr.search("VLC"),
-            mgr.resolve("VLC"),
-            mgr.list_installed(),
-            mgr.install("VideoLAN.VLC", confirm=True),
-            mgr.update("VideoLAN.VLC", confirm=True),
-            mgr.update_all(confirm=True),
-            mgr.remove("VideoLAN.VLC", confirm=True),
-        ):
-            self.assertFalse(result["ok"])
-            self.assertIn("engine_unavailable", result["reason"])
+        # Simulate an engine-less machine explicitly: the result must
+        # not depend on whether this test happens to run on Windows.
+        with mock.patch.object(am, "_is_windows", return_value=False), \
+                mock.patch.object(am.shutil, "which", return_value=None):
+            self.assertFalse(am.engine_available())
+            status = am.engine_status()
+            self.assertFalse(status["available"])
+            self.assertIn("engine_unavailable", status["reason"])
+            mgr = am.AppManagement()
+            self.assertFalse(mgr.engine_available())
+            for result in (
+                mgr.search("VLC"),
+                mgr.resolve("VLC"),
+                mgr.list_installed(),
+                mgr.install("VideoLAN.VLC", confirm=True),
+                mgr.update("VideoLAN.VLC", confirm=True),
+                mgr.update_all(confirm=True),
+                mgr.remove("VideoLAN.VLC", confirm=True),
+            ):
+                self.assertFalse(result["ok"])
+                self.assertIn("engine_unavailable", result["reason"])
 
 
 class TestRewiredTools(unittest.TestCase):
@@ -489,8 +508,10 @@ class TestRewiredTools(unittest.TestCase):
 
     def test_install_engine_unavailable_on_linux(self):
         am.reset_app_backend()
-        out = winget_install("VideoLAN.VLC", confirm=True)
-        self.assertIn("Windows package manager", out)
+        with mock.patch.object(am, "_is_windows", return_value=False), \
+                mock.patch.object(am.shutil, "which", return_value=None):
+            out = winget_install("VideoLAN.VLC", confirm=True)
+            self.assertIn("Package Manager", out)
 
     def test_list_app_updates_reports_pending(self):
         out = list_app_updates()
@@ -596,8 +617,10 @@ class TestRewiredTools(unittest.TestCase):
 
     def test_list_installed_apps_engine_unavailable_on_linux(self):
         am.reset_app_backend()
-        out = list_installed_apps()
-        self.assertIn("Windows package manager", out)
+        with mock.patch.object(am, "_is_windows", return_value=False), \
+                mock.patch.object(am.shutil, "which", return_value=None):
+            out = list_installed_apps()
+            self.assertIn("Package Manager", out)
 
 
 if __name__ == "__main__":

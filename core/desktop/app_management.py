@@ -891,6 +891,17 @@ class AppManagement:
                 "updated": [], "still_pending": [],
             }
         before, _before_none = self._pending_updates(be)
+        if before is None:
+            return {
+                "ok": False, "package_id": None, "name": None,
+                "version": "", "source": "", "state": "failed",
+                "reason": (
+                    "winget's update list couldn't be read, so which apps "
+                    "have updates cannot be confirmed — nothing was updated."
+                ),
+                "detail": "pending-update list unreadable",
+                "updated": [], "still_pending": [],
+            }
         if before is not None and not before:
             return {
                 "ok": True, "package_id": None, "name": None,
