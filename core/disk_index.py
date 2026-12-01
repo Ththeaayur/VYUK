@@ -66,7 +66,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import time
+from functools import wraps
 from pathlib import Path
 
 from .config import DATA_DIR
@@ -74,6 +76,15 @@ from .skills_plus_apps_files import _FIND_EXPLICIT_MAX_DEPTH, _FIND_SKIP_DIRS
 
 _INDEX_FILENAME = "disk_index.sqlite3"
 _ROOTS_FILENAME = "disk_index_roots.json"
+INDEX_OPERATION_LOCK = threading.RLock()
+
+
+def _serialize_index_operation(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with INDEX_OPERATION_LOCK:
+            return function(*args, **kwargs)
+    return wrapped
 
 # Same defaults as search_file_contents (skills_system2_processes.py).
 _INDEX_EXTS = {".txt", ".md", ".py", ".log", ".json", ".csv", ".ini"}
@@ -143,20 +154,52 @@ def _save_roots(roots: list[str]) -> None:
     )
 
 
+def _delete_indexed_paths(predicate: str, params: tuple) -> int:
+    """Delete matching files and their external-content FTS rows."""
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return 0
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        with conn:
+            count = int(conn.execute(
+                f"SELECT COUNT(*) FROM files WHERE {predicate}",
+                params).fetchone()[0])
+            if count:
+                conn.execute(
+                    "DELETE FROM files_fts WHERE rowid IN "
+                    "(SELECT id FROM files WHERE " + predicate + ")",
+                    params)
+                conn.execute(
+                    f"DELETE FROM files WHERE {predicate}", params)
+        return count
+    finally:
+        conn.close()
+
+
+def remove_file(path: str) -> int:
+    """Remove one path from the persistent keyword index."""
+    with INDEX_OPERATION_LOCK:
+        return _delete_indexed_paths(
+            "path = ?", (os.path.normpath(str(path)),))
+
+
 def remove_root(root: str) -> bool:
-    """Drop one folder from the remembered index roots (the
-    Darwin D1 forget-a-root path: a forgotten folder is never
-    re-indexed by a later refresh). Roots contained under it go
-    too — their documents are forgotten with it. True when
-    anything was removed."""
-    root = str(root)
-    roots = _load_roots()
-    kept = [r for r in roots
-            if r != root and not r.startswith(root + os.sep)]
-    if len(kept) == len(roots):
-        return False
-    _save_roots(kept)
-    return True
+    """Forget a folder from the roots and both persistent indexes."""
+    with INDEX_OPERATION_LOCK:
+        root = os.path.normpath(str(root))
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        _delete_indexed_paths(
+            "path = ? OR substr(path, 1, ?) = ?",
+            (root, len(prefix), prefix))
+        roots = _load_roots()
+        kept = [r for r in roots
+                if r != root and not r.startswith(prefix)]
+        if len(kept) == len(roots):
+            return False
+        _save_roots(kept)
+        return True
 
 
 def _readable_text(path: Path) -> str | None:
@@ -219,6 +262,7 @@ def _format_when(ts: float) -> str:
         return "unknown"
 
 
+@_serialize_index_operation
 def index_files(folders: str = "", rebuild: bool = False) -> str:
     """Index the given folders (comma-separated) into the local FTS5 index.
 

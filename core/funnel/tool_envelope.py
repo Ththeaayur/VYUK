@@ -187,12 +187,17 @@ def from_live_call(name: str, args: Any) -> ToolInvocation:
 
 
 def execute_envelope(invocation: ToolInvocation,
-                     execute_fn: Callable[[str, dict], Any]) -> ToolOutcome:
+                     execute_fn: Callable[..., Any], *,
+                     cancel_token: Any = None) -> ToolOutcome:
     """Dispatch one envelope through the real funnel and map the
     result to a uniform outcome. The funnel dict is preserved
     verbatim (see ToolOutcome.to_funnel), so envelope wiring
     cannot change what a brain path does with the result — it
     only adds the canonical shape, the stable action id, and
     the uniform status/kind/message view."""
-    result = execute_fn(invocation.tool, invocation.args)
+    if cancel_token is None:
+        result = execute_fn(invocation.tool, invocation.args)
+    else:
+        result = execute_fn(
+            invocation.tool, invocation.args, cancel_token=cancel_token)
     return _map_funnel(invocation, result)

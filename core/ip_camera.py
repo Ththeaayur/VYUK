@@ -37,9 +37,10 @@ What this is, and what it is not — one verdict per go2rtc capability:
   bitstream — playable in VLC/ffplay, not an .mp4 — and the tool says
   so. The FFmpeg binary-provenance audit is owed and gates any
   ffmpeg-based mux; this half does not route around it.
-- WebRTC restream: NOT BUILT. It needs aiortc + PyAV, which are
-  declared in requirements.txt (aiortc>=1.16.0, parent-approved
-  2026-11-09) but importable in NEITHER Linux interpreter, and a
+- WebRTC restream: NOT BUILT. It needs aiortc + PyAV; aiortc is
+  conditionally declared in requirements.txt
+  (aiortc>=1.16.0, Python >=3.11, parent-approved 2026-11-09)
+  but importable in NEITHER Linux interpreter, and a
   from-scratch WebRTC stack (DTLS-SRTP + ICE + SDP) is not a one-batch
   stdlib job. The ruling owed is whether to install the declared
   aiortc stack on the buyer's machine and verify the restream there.

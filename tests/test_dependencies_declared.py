@@ -245,6 +245,16 @@ def _reasoned(tree_root: Path, dist: str) -> bool:
 
 
 class DependencyDeclarationTests(unittest.TestCase):
+    def test_aiortc_requirement_respects_supported_python_floor(self):
+        lines = (TREE_ROOT / "requirements.txt").read_text(
+            encoding="utf-8").splitlines()
+        aiortc = [line.strip() for line in lines
+                  if re.match(r"aiortc(?:[<=>!~;\s]|$)",
+                              line.strip(), re.IGNORECASE)]
+        self.assertEqual(
+            aiortc,
+            ["aiortc>=1.16.0; python_version >= '3.11'"])
+
     def test_every_import_declared_or_documented(self):
         result = scan_tree(TREE_ROOT)
         self.assertEqual(

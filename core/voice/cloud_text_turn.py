@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from typing import Any
 
 from ..groq_action_journal import GroqActionJournal  # Phase 3 V1b: moved to core/voice/
 from ..memory.memory import memory_store  # Phase 3 V1b: moved to core/voice/
@@ -93,7 +94,8 @@ class GroqSessionTurnMixin:
         except Exception as exc:  # noqa: BLE001 — never break a turn
             _log_line(f"Groq action journal turn-failure mark failed: {exc}")
 
-    def _run_tool_call(self, call: dict[str, Any]) -> dict[str, Any]:
+    def _run_tool_call(self, call: dict[str, Any],
+                       cancel_token: Any = None) -> dict[str, Any]:
         """Executes one OpenAI tool_call through the REAL registry
         and returns its role:"tool" message. Malformed argument JSON
         is an honest error RESULT back to the model — nothing runs,
@@ -198,11 +200,30 @@ class GroqSessionTurnMixin:
         from ..funnel import tool_envelope as _envelope  # Phase 3 V1b: moved to core/voice/; Phase 3 F2a: tool_envelope moved to core/funnel/
 
         invocation = _envelope.from_openai_call(call)
-        outcome = _envelope.execute_envelope(invocation, tools.execute)
+        outcome = _envelope.execute_envelope(
+            invocation, tools.execute, cancel_token=cancel_token)
         result = outcome.to_funnel()
+        content = _result_text(result)
+        if (cancel_token is not None
+                and cancel_token.cancelled_by == "stop"):
+            call_status = result.get("status", "unknown") \
+                if isinstance(result, dict) else "unknown"
+            if event is not None:
+                try:
+                    journal.record_outcome(
+                        event["invocation_id"], status=call_status,
+                        outcome_summary=content)
+                except Exception as exc:  # noqa: BLE001 — never break a turn
+                    _log_line(
+                        f"Groq action journal outcome failed: {exc}")
+            self._last_tool_success = (call_status == "success")
+            return {
+                "role": "tool",
+                "tool_call_id": call.get("id", ""),
+                "content": content,
+            }
         if self.on_tool_call:
             self.on_tool_call(name, args, result)
-        content = _result_text(result)
         # B12 (v5.45): plan auto-complete announcements ride the
         # tool result and the transcript. A routed use_toolbox
         # 'call' is observed under the INNER tool's name (the
@@ -563,8 +584,17 @@ class GroqSessionTurnMixin:
                         final_text = _tool_progress_report(accomplished)
                         progress_break = True
                         break
-                    tool_msg = await run_blocking(
-                        self._run_tool_call, call)
+                    from ..funnel.tool_cancel import (  # Phase 3 F3: stdlib-only cooperative cancellation token
+                        CancellationToken)
+
+                    cancel_token = CancellationToken()
+                    try:
+                        tool_msg = await run_blocking(
+                            self._run_tool_call, call,
+                            cancel_token=cancel_token)
+                    except asyncio.CancelledError:
+                        cancel_token.cancel("stop")
+                        raise
                     # 6th-B06: _run_tool_call stashes this call's
                     # success verdict on the session.
                     if getattr(self, "_last_tool_success", False):

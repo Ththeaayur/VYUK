@@ -234,6 +234,46 @@ class TestRepairRecovers(unittest.TestCase):
         _build_valid_db(src)
         return src.read_bytes()
 
+    def _legacy_db_bytes_without_fact_source(self) -> bytes:
+        src = self.tmp / "legacy.db"
+        conn = sqlite3.connect(str(src))
+        try:
+            conn.executescript("""
+                CREATE TABLE facts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(category, key)
+                );
+                INSERT INTO facts (category, key, value)
+                VALUES ('general', 'legacy_fact', 'preserve me');
+                CREATE TABLE episodes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    date TEXT NOT NULL,
+                    ts TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    text TEXT NOT NULL
+                );
+                INSERT INTO episodes (date, ts, kind, text)
+                VALUES ('2026-11-20', '2026-11-20T09:00:00',
+                        'note', 'legacy episode');
+                CREATE TABLE conversation_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO conversation_logs (role, content, timestamp)
+                VALUES ('user', 'legacy log', '2026-11-20T09:00:00');
+            """)
+            conn.commit()
+        finally:
+            conn.close()
+        return src.read_bytes()
+
     def test_repair_supports_reserved_characters_in_path(self):
         root = self.tmp / "special # % 日本"
         root.mkdir()
@@ -256,6 +296,19 @@ class TestRepairRecovers(unittest.TestCase):
         self.assertIn(
             ("home_city", "Mumbai"),
             {(fact["key"], fact["value"]) for fact in read["facts"]})
+
+    def test_repair_recovers_facts_from_legacy_table_without_source(self):
+        store = self._store_with_staged_quarantine(
+            self._legacy_db_bytes_without_fact_source())
+        result = store.repair_from_quarantine()
+
+        self.assertTrue(result["readable"])
+        self.assertEqual(result["facts_recovered"], 1)
+        self.assertEqual(result["episodes_recovered"], 1)
+        self.assertEqual(result["logs_recovered"], 1)
+        fact = store.get_fact("general", "legacy_fact")
+        self.assertEqual((fact or {}).get("value"), "preserve me")
+        self.assertEqual((fact or {}).get("source"), "unknown")
 
     def test_repair_recovers_facts_from_readable_quarantine(self):
         store = self._store_with_staged_quarantine(

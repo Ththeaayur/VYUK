@@ -94,10 +94,11 @@ dxcam>=0.3.0; sys_platform == 'win32'
 # wheels). av is REQUIRED for audio: aiortc imports it at
 # module level (mediastreams.py:8, rtcrtpreceiver.py:12) —
 # there is no light path. The parent rules on the weight.
-# Requires-Python >=3.11; the tree is 3.12. $0, commercial
-# use permitted. Lazy-imported; degrades honestly to
-# engine_unavailable when aiortc is missing.
-aiortc>=1.16.0
+# Requires-Python >=3.11; keep the advertised Python 3.10+
+# project floor installable by applying that upstream marker.
+# $0, commercial use permitted. Lazy-imported; degrades honestly
+# to engine_unavailable when aiortc is missing.
+aiortc>=1.16.0; python_version >= '3.11'
 # GAPS-1 (2026-11-12) — stock Playwright RESTORED as the browser
 # automation engine behind core/desktop/browser_automation.py
 # (the dict-returning driver wrapper: launch/navigate/click/fill/

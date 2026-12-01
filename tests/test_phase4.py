@@ -87,15 +87,20 @@ class BlockingBus:
         self.calls = []
         self.tool_started = threading.Event()
         self.tool_release = threading.Event()
+        self.tool_cancelled = threading.Event()
 
     def get_declarations(self):
         return [_decl(n) for n in ("tool_a", "tool_b", "slow_tool")]
 
-    def execute(self, name, args):
+    def execute(self, name, args, cancel_token=None):
         self.calls.append((name, dict(args)))
         if name == "slow_tool":
             self.tool_started.set()
-            self.tool_release.wait(10)
+            while not self.tool_release.wait(0.01):
+                if cancel_token is not None and cancel_token.cancelled:
+                    self.tool_cancelled.set()
+                    return {"status": "cancelled", "kind": "cancelled",
+                            "message": "slow_tool cancelled"}
             return {"status": "success", "result": "did-slow_tool"}
         if name == "tool_b":
             return {"status": "refused", "kind": "validation",
@@ -551,6 +556,39 @@ class GroqCancelHarness(unittest.TestCase):
 
 
 class TestGroqCancel(GroqCancelHarness):
+    def test_cancel_mid_tool_signals_cooperative_handler(self):
+        """A cancelled Groq turn signals a token-aware tool and
+        does not publish the worker's late result."""
+        session = self._session()
+        callbacks = []
+        session.on_tool_call = lambda *args: callbacks.append(args)
+        calls = []
+        session._chat_completion = lambda messages: (
+            calls.append("completion"),
+            _groq_tool_response([("call_1", "slow_tool", {})])
+            if len(calls) == 1 else
+            _groq_text_response("never reached"))[1]
+
+        async def main():
+            turn = asyncio.create_task(session._brain_turn("do it"))
+            await asyncio.to_thread(self.bus.tool_started.wait, 5)
+            turn.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await turn
+            try:
+                self.assertTrue(await asyncio.to_thread(
+                    self.bus.tool_cancelled.wait, 1))
+                await asyncio.sleep(0.05)
+                self.assertEqual(callbacks, [])
+                self.assertEqual(len(calls), 1)
+                events = session._action_journal.events()
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["status"], "cancelled")
+            finally:
+                self.bus.tool_release.set()
+
+        asyncio.run(main())
+
     def test_cancel_mid_tool_execution_discards_late_result(self):
         """Case 1 (Groq): cancel while the tool runs in the
         executor — CancelledError surfaces, no second model

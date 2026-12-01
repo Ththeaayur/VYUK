@@ -51,7 +51,7 @@ class FakeBus:
     def get_declarations(self):
         return [_decl(n) for n in self.names]
 
-    def execute(self, name, args):
+    def execute(self, name, args, cancel_token=None):
         self.calls.append((name, dict(args)))
         if name == "tool_b":
             return {"status": "refused", "kind": "validation",

@@ -305,7 +305,7 @@ class FakeBus:
         self.calls: list[tuple[str, dict]] = []
         self.failures = set(failures)
 
-    def execute(self, name, args):
+    def execute(self, name, args, cancel_token=None):
         self.calls.append((name, dict(args)))
         if name in self.failures:
             return {"status": "failure", "message": "boom"}

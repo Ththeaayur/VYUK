@@ -12,10 +12,11 @@ responsive.
 Cancellation policy (pinned by tests): cancelling the
 awaiting coroutine propagates CancelledError — a
 BaseException, so no except-Exception handler on the turn
-path can swallow it — while the worker thread runs to
-completion and its result is DISCARDED, never applied after
-the turn moved on. There is no thread kill in Python; the
-contract is honest about that.
+path can swallow it — and its result is DISCARDED, never
+applied after the turn moved on. The worker thread cannot be
+killed, but callers may pass a cooperative cancellation token
+so token-aware work can stop at safe points; token-unaware
+work may still run to completion.
 
 Concurrency bound: the Groq tool loop dispatches one tool
 at a time, so at most one run_blocking call is in flight
@@ -38,8 +39,10 @@ async def run_blocking(func: Callable[..., T], *args: Any,
                        **kwargs: Any) -> T:
     """Run a sync callable on the running loop's default
     executor and await its result. Cancellation of the waiter
-    propagates CancelledError; the worker thread still finishes
-    but its result is discarded (never applied late)."""
+    propagates CancelledError; the worker thread cannot be
+    killed and its result is discarded (never applied late).
+    A caller may use a cooperative token to stop token-aware
+    work early."""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None, lambda: func(*args, **kwargs))

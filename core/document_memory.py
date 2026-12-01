@@ -32,7 +32,9 @@ import hashlib
 import os
 from pathlib import Path
 
-from .disk_index import _load_roots, _readable_text, index_files
+from .disk_index import (
+    INDEX_OPERATION_LOCK, _load_roots, _readable_text, index_files,
+    remove_file, remove_root)
 from .memory.knowledge import KnowledgeStore
 
 # Plain text: mirrors disk_index._INDEX_EXTS — the FTS index and
@@ -333,16 +335,19 @@ def get_document_passages(source, db_path=None):
 def forget_documents(source, db_path=None):
     """The document forget path (confirm-gated at the funnel).
     A file forgets that file; a folder forgets every document
-    under it AND drops it from the remembered index roots, so a
-    later refresh cannot re-index it. "Forget everything
-    learned" stays facts-only — this is the document half."""
+    under it from both local indexes, and a folder is dropped
+    from remembered roots so a later refresh cannot re-index it.
+    "Forget everything learned" stays facts-only — this is the
+    document half."""
     source = str(Path(str(source or "")).expanduser())
     if not source:
         return {"ok": False, "reason": "no file or folder given"}
     path = Path(source)
-    store = _store(db_path=db_path)
     if path.is_file():
-        removed = store.delete_documents_by_source(source)
+        with INDEX_OPERATION_LOCK:
+            store = _store(db_path=db_path)
+            removed = store.delete_documents_by_source(source)
+            remove_file(source)
         return {"ok": True, "kind": "file", "source": source,
                 "files_removed": 1 if removed["documents"] else 0,
                 "passages_removed": removed["documents"],
@@ -351,11 +356,10 @@ def forget_documents(source, db_path=None):
                     "verified_remaining", -1),
                 "root_removed": False}
     if path.is_dir():
-        removed = store.delete_documents_under_root(source)
-        # Drop the root from the remembered index roots too.
-        from .disk_index import remove_root
-
-        root_removed = remove_root(source)
+        with INDEX_OPERATION_LOCK:
+            store = _store(db_path=db_path)
+            removed = store.delete_documents_under_root(source)
+            root_removed = remove_root(source)
         return {"ok": True, "kind": "folder", "source": source,
                 "files_removed": removed["files"],
                 "passages_removed": removed["passages"],

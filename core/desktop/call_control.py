@@ -69,16 +69,16 @@ Rejected alternatives (recorded):
   isn't. (The signalling transport must be encrypted or
   loopback, or the call is refused before anything is sent.)
 
-DEPENDENCY (PROPOSED — parent rules)
-------------------------------------
+DEPENDENCY
+----------
 aiortc 1.16.0, BSD-3-Clause (wheel METADATA
 License-Expression: BSD-3-Clause + LICENSE file, Copyright
 (c) Jeremy Lainé, read from the 1.16.0 PyPI wheel
-2026-11-09). Declared as ``aiortc>=1.16.0`` in
-requirements.txt + ``aiortc==1.16.0`` in requirements.lock +
-a THIRD_PARTY_LICENSES.md row, all PROPOSED — parent rules
-(same shape as SymPy in U10, PyWinCtl in B-D1, watchdog in
-B-D2, direct libraries in B-D3b, DXcam in B-D5).
+2026-11-09). Declared as
+``aiortc>=1.16.0; python_version >= '3.11'`` in
+requirements.txt. requirements.lock still records aiortc as
+unresolved; its exact pin is owed from the Windows build
+machine. The licence is recorded in THIRD_PARTY_LICENSES.md.
 Transitives (all read from their PyPI wheels' METADATA,
 2026-11-09 — no GPL anywhere): aioice 0.13.0 BSD-3-Clause,
 av 19.0.2 BSD-3-Clause, cryptography 50.0.2 Apache-2.0 OR
@@ -96,8 +96,9 @@ for audio: aiortc imports it at module level
 rtcrtpreceiver.py:12 ``import av``) — ``import aiortc``
 fails without it, so there is no light path. The parent
 rules on the weight; this module states it plainly.
-Requires-Python >=3.11; the tree is 3.12. $0, commercial
-use permitted. Lazy-imported; degrades honestly to
+Requires-Python >=3.11; the project supports Python 3.10+, so
+the dependency is marked to install only on supported runtimes.
+$0, commercial use permitted. Lazy-imported; degrades honestly to
 engine_unavailable when aiortc is missing.
 
 The engine is aiortc itself (real WebRTC peer connections),

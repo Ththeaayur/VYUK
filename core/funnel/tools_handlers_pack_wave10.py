@@ -395,7 +395,7 @@ class Wave10PacksMixin:
         )
         self.register(
             name="forget_documents",
-            description="Forget a document or a whole folder of documents: removes its passages from VYUK's document memory. Forgetting a folder also drops it from the remembered index folders, so a later refresh cannot re-index it. Say 'forget that document' or 'forget my Documents folder'. Confirm-gated.",
+            description="Forget a document or a whole folder of documents: removes its passages from VYUK's document memory and keyword index. Forgetting a folder also drops it from remembered index folders, so a later refresh cannot re-index it. Say 'forget that document' or 'forget my Documents folder'. Confirm-gated.",
             parameters={
                 "type": "object",
                 "properties": {

@@ -289,6 +289,10 @@ def _sanitize_value(value):
     if isinstance(value, dict):
         naming_keys = {k for k, item in value.items()
                        if isinstance(item, str)
+                       and (str(k).lower() == "key"
+                            or not any(
+                                word in str(k).lower()
+                                for word in _SENSITIVE_KEY_WORDS))
                        and _value_names_credential(item)}
         out = {}
         for key, item in value.items():
@@ -327,7 +331,11 @@ _CREDENTIAL_VALUE_WORDS = frozenset({
 def _value_names_credential(text: str) -> bool:
     """True when one string value names a credential (whole-token
     match on the credential words above)."""
-    tokens = re.split(r"[^a-z0-9]+", str(text or "").lower())
+    normalized = str(text or "").lower()
+    tokens = re.split(r"[^a-z0-9]+", normalized)
+    if (any(char.isdigit() for char in normalized)
+            or any(len(token) > 20 for token in tokens)):
+        return False
     return any(t in _CREDENTIAL_VALUE_WORDS for t in tokens)
 
 

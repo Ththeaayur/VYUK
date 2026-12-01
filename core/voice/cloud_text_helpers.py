@@ -469,6 +469,8 @@ def _request_json(method: str, url: str, key: str,
             raw = e.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             raw = ""
+        finally:
+            e.close()
     try:
         parsed = json.loads(raw) if raw.strip() else None
     except ValueError:

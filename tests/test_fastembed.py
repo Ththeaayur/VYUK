@@ -394,6 +394,27 @@ class _StoreCase(unittest.TestCase):
             result = self.store.search("dog", embedder=emb)
             self.assertNotIn("vector", result["lanes"])
 
+    def test_search_caps_negative_and_oversized_limits(self):
+        for index in range(60):
+            self.store.add_document(
+                f"bounded-{index}", "Bounded search",
+                "bounded retrieval passage")
+
+        negative = self.store.search(
+            "bounded", limit=-1, embedder=self.emb)
+        oversized = self.store.search(
+            "bounded", limit=500, embedder=self.emb)
+
+        self.assertEqual(len(negative["results"]), 1)
+        self.assertEqual(len(oversized["results"]), 50)
+
+    def test_search_rejects_non_integer_limit(self):
+        for invalid in ("10", True, 1.5):
+            with self.subTest(limit=invalid):
+                with self.assertRaisesRegex(
+                        ValueError, "limit must be an integer"):
+                    self.store.search("dog", limit=invalid)
+
     def test_search_empty_query(self):
         result = self.store.search("   ")
         self.assertEqual(result["results"], [])

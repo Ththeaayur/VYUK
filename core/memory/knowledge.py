@@ -623,7 +623,12 @@ class KnowledgeStore:
         sqlite-vec label — appended when the extension loaded,
         with no vector ranking behind the results — is gone;
         sqlite-vec is no longer a lane at all. The embeddings
-        table + pure-Python cosine IS the vector index.)"""
+        table + pure-Python cosine IS the vector index.) Result
+        limits are bounded to 1..50 so SQLite never interprets a
+        negative LIMIT as an unbounded result set."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("limit must be an integer")
+        limit = max(1, min(50, limit))
         if not query or not str(query).strip():
             return {"results": [], "lanes": [], "available": True}
         conn = self._connect()

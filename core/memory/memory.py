@@ -370,6 +370,16 @@ class MemoryStore:
                          "SELECT role, content, timestamp "
                          "FROM conversation_logs")):
                     try:
+                        if name == "facts":
+                            fact_columns = {
+                                row["name"] for row in
+                                conn.execute(
+                                    "PRAGMA table_info(facts)").fetchall()}
+                            source = ("source" if "source" in fact_columns
+                                      else "'unknown'")
+                            sql = (
+                                "SELECT category, key, value, "
+                                f"{source} AS source FROM facts")
                         tables[name] = [dict(r) for r in
                                         conn.execute(sql)]
                     except sqlite3.Error:
