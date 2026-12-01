@@ -149,6 +149,18 @@ class LiteLiveSession:
         self._notify_status("LISTENING")
         if local_assets.whisper_ready():
             self._start_mic()
+        else:
+            try:
+                from .asr import faster_whisper_available as _fw_available
+                if not _fw_available():
+                    self._emit_assistant(
+                        "Voice input is paused because speech recognition "
+                        "(faster-whisper) isn't installed in this Python "
+                        "environment — you can type here, or add a Gemini "
+                        "API key in Settings for cloud voice."
+                    )
+            except Exception:  # noqa: BLE001 — startup note is best-effort
+                pass
         self._watcher_task = asyncio.create_task(self._watch_loop())
         try:
             await self._stop_event.wait()

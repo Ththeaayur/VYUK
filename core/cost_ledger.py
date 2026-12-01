@@ -81,11 +81,13 @@ no new tool declaration: this is internal instrumentation.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import math
 import os
 from . import config_spec
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -365,7 +367,17 @@ class CostLedger:
         # None = fail closed (no approval ever assumed).
         self.confirm_callback = confirm_callback
         self._warned_days: set[str] = set()
+        self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
+        self._active_conn: sqlite3.Connection | None = None
+        self._schema_ready = False
+        self._is_memory = str(self.db_path) == ":memory:"
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     @classmethod
     def from_env(cls, db_path: str | Path | None = None,
@@ -399,18 +411,66 @@ class CostLedger:
 
     # -- storage -------------------------------------------------
 
-    def _connect(self) -> sqlite3.Connection:
-        if self._conn is None:
+    def _open_connection(self) -> sqlite3.Connection:
+        if not self._is_memory:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(self.db_path))
-            self._conn.executescript(_SCHEMA)
-            self._conn.commit()
-        return self._conn
+            need_schema = (not self._schema_ready
+                           or not self.db_path.exists()
+                           or self.db_path.stat().st_size == 0)
+        else:
+            need_schema = True
+        conn = sqlite3.connect(
+            str(self.db_path), check_same_thread=False, timeout=5.0)
+        try:
+            if need_schema:
+                conn.executescript(_SCHEMA)
+                conn.commit()
+                self._schema_ready = True
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    def _connect(self) -> sqlite3.Connection:
+        with self._lock:
+            if self._conn is None:
+                self._conn = self._open_connection()
+            return self._conn
+
+    @contextmanager
+    def _session_conn(self):
+        """Thread-safe connection scope.
+
+        Reuses any enclosing or persistent connection (e.g. `:memory:` or an
+        explicit `_connect()`), otherwise opens a short-lived connection for
+        the operation and closes it on exit so Windows file handles never leak.
+        """
+        with self._lock:
+            if self._active_conn is not None:
+                yield self._active_conn
+                return
+            if self._is_memory or self._conn is not None:
+                conn = self._connect()
+                self._active_conn = conn
+                try:
+                    yield conn
+                finally:
+                    self._active_conn = None
+                return
+            conn = self._open_connection()
+            self._active_conn = conn
+            try:
+                yield conn
+            finally:
+                self._active_conn = None
+                conn.close()
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+            self._active_conn = None
 
     # -- recording ----------------------------------------------
 
@@ -446,17 +506,17 @@ class CostLedger:
         local = time.localtime(stamp)
         day = time.strftime("%Y-%m-%d", local)
         month = time.strftime("%Y-%m", local)
-        conn = self._connect()
-        cur = conn.execute(
-            "INSERT INTO turns (ts, day, month, brain, model,"
-            " prompt_tokens, completion_tokens, measurement,"
-            " rate_in_per_m, rate_out_per_m, rate_source, cost_usd)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (stamp, day, month, brain, model, prompt_tokens,
-             completion_tokens, measurement, rate_in_per_m,
-             rate_out_per_m, rate_source, cost_usd))
-        conn.commit()
-        return int(cur.lastrowid)
+        with self._session_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO turns (ts, day, month, brain, model,"
+                " prompt_tokens, completion_tokens, measurement,"
+                " rate_in_per_m, rate_out_per_m, rate_source, cost_usd)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (stamp, day, month, brain, model, prompt_tokens,
+                 completion_tokens, measurement, rate_in_per_m,
+                 rate_out_per_m, rate_source, cost_usd))
+            conn.commit()
+            return int(cur.lastrowid)
 
     def record_from_usage(self, brain: str, model: str, usage: Any,
                           prompt_text: str = "",
@@ -513,11 +573,11 @@ class CostLedger:
         """Cloud spend (live + cloud_text) for one local day."""
         if day is None:
             day = time.strftime("%Y-%m-%d", time.localtime())
-        conn = self._connect()
-        row = conn.execute(
-            "SELECT COALESCE(SUM(cost_usd), 0) FROM turns"
-            " WHERE day = ? AND brain IN ('live', 'cloud_text')",
-            (day,)).fetchone()
+        with self._session_conn() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM turns"
+                " WHERE day = ? AND brain IN ('live', 'cloud_text')",
+                (day,)).fetchone()
         return float(row[0])
 
     def spend_by_brain(self, day: str | None = None) -> list[dict[str, Any]]:
@@ -535,17 +595,17 @@ class CostLedger:
         Never raises on a missing table (empty list)."""
         if day is None:
             day = time.strftime("%Y-%m-%d", time.localtime())
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                "SELECT brain, model, COUNT(*),"
-                " COALESCE(SUM(cost_usd), 0) FROM turns"
-                " WHERE day = ? AND brain IN ('live', 'cloud_text')"
-                " GROUP BY brain, model"
-                " ORDER BY COALESCE(SUM(cost_usd), 0) DESC",
-                (day,)).fetchall()
-        except Exception:  # noqa: BLE001 — a missing table reads as empty
-            return []
+        with self._session_conn() as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT brain, model, COUNT(*),"
+                    " COALESCE(SUM(cost_usd), 0) FROM turns"
+                    " WHERE day = ? AND brain IN ('live', 'cloud_text')"
+                    " GROUP BY brain, model"
+                    " ORDER BY COALESCE(SUM(cost_usd), 0) DESC",
+                    (day,)).fetchall()
+            except Exception:  # noqa: BLE001 — a missing table reads as empty
+                return []
         return [{"brain": b, "model": m, "turns": int(n),
                  "cost_usd": float(c)}
                 for b, m, n, c in rows]
@@ -554,11 +614,11 @@ class CostLedger:
         """Cloud spend for one local month (YYYY-MM)."""
         if month is None:
             month = time.strftime("%Y-%m", time.localtime())
-        conn = self._connect()
-        row = conn.execute(
-            "SELECT COALESCE(SUM(cost_usd), 0) FROM turns"
-            " WHERE month = ? AND brain IN ('live', 'cloud_text')",
-            (month,)).fetchone()
+        with self._session_conn() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM turns"
+                " WHERE month = ? AND brain IN ('live', 'cloud_text')",
+                (month,)).fetchone()
         return float(row[0])
 
     def recent_turns(self, limit=20) -> list[dict[str, Any]]:
@@ -572,16 +632,16 @@ class CostLedger:
             count = 20
         if count <= 0:
             return []
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                "SELECT id, ts, day, month, brain, model,"
-                " prompt_tokens, completion_tokens, measurement,"
-                " rate_in_per_m, rate_out_per_m, rate_source,"
-                " cost_usd FROM turns ORDER BY id DESC LIMIT ?",
-                (count,)).fetchall()
-        except sqlite3.OperationalError:
-            return []
+        with self._session_conn() as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT id, ts, day, month, brain, model,"
+                    " prompt_tokens, completion_tokens, measurement,"
+                    " rate_in_per_m, rate_out_per_m, rate_source,"
+                    " cost_usd FROM turns ORDER BY id DESC LIMIT ?",
+                    (count,)).fetchall()
+            except sqlite3.OperationalError:
+                return []
         return [{
             "id": r[0], "ts": r[1], "day": r[2], "month": r[3],
             "brain": r[4], "model": r[5],
@@ -594,15 +654,17 @@ class CostLedger:
     def summary(self) -> dict[str, Any]:
         """Spend + row counts, for display only (never leaves
         the machine through this module — it only returns it)."""
-        conn = self._connect()
-        rows = conn.execute(
-            "SELECT brain, measurement, COUNT(*),"
-            " COALESCE(SUM(cost_usd), 0) FROM turns"
-            " GROUP BY brain, measurement").fetchall()
+        with self._session_conn() as conn:
+            rows = conn.execute(
+                "SELECT brain, measurement, COUNT(*),"
+                " COALESCE(SUM(cost_usd), 0) FROM turns"
+                " GROUP BY brain, measurement").fetchall()
+            spend_today = self.spend_day()
+            spend_month = self.spend_month()
         return {
             "db_path": str(self.db_path),
-            "spend_today_usd": self.spend_day(),
-            "spend_month_usd": self.spend_month(),
+            "spend_today_usd": spend_today,
+            "spend_month_usd": spend_month,
             "daily_cap_usd": self.daily_cap_usd,
             "monthly_cap_usd": self.monthly_cap_usd,
             "by_brain": [
@@ -648,31 +710,32 @@ class CostLedger:
         caps configured this always allows — the default install
         is unchanged.
         """
-        if brain == "local":
-            return {
-                "allowed": True, "action": "allow", "degraded": False,
-                "requires_confirm": False, "warning": None,
-                "spend_today_usd": self.spend_day(),
-                "spend_month_usd": self.spend_month(),
-                "estimated_cost_usd": 0.0, "binding_cap_usd": None,
-            }
-        est_cost, _snapshot = self.estimate_cost(
-            model, prompt_tokens, completion_tokens)
-        if self.per_turn_cap_usd is not None \
-                and est_cost > self.per_turn_cap_usd:
-            return {
-                "allowed": False, "action": "blocked",
-                "degraded": True, "requires_confirm": False,
-                "warning": ("Estimated turn cost $%.4f exceeds the"
-                            " per-turn cap $%.4f." % (
-                                est_cost, self.per_turn_cap_usd)),
-                "spend_today_usd": self.spend_day(),
-                "spend_month_usd": self.spend_month(),
-                "estimated_cost_usd": est_cost,
-                "binding_cap_usd": self.per_turn_cap_usd,
-            }
-        today = self.spend_day()
-        month = self.spend_month()
+        with self._session_conn():
+            if brain == "local":
+                return {
+                    "allowed": True, "action": "allow", "degraded": False,
+                    "requires_confirm": False, "warning": None,
+                    "spend_today_usd": self.spend_day(),
+                    "spend_month_usd": self.spend_month(),
+                    "estimated_cost_usd": 0.0, "binding_cap_usd": None,
+                }
+            est_cost, _snapshot = self.estimate_cost(
+                model, prompt_tokens, completion_tokens)
+            if self.per_turn_cap_usd is not None \
+                    and est_cost > self.per_turn_cap_usd:
+                return {
+                    "allowed": False, "action": "blocked",
+                    "degraded": True, "requires_confirm": False,
+                    "warning": ("Estimated turn cost $%.4f exceeds the"
+                                " per-turn cap $%.4f." % (
+                                    est_cost, self.per_turn_cap_usd)),
+                    "spend_today_usd": self.spend_day(),
+                    "spend_month_usd": self.spend_month(),
+                    "estimated_cost_usd": est_cost,
+                    "binding_cap_usd": self.per_turn_cap_usd,
+                }
+            today = self.spend_day()
+            month = self.spend_month()
         # The tighter of the two caps (by fraction of cap the
         # projected spend reaches) binds; daily wins ties (it
         # is the nearer wall).

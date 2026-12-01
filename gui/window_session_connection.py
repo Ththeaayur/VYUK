@@ -312,6 +312,10 @@ class SessionConnectionMixin:
         # take effect on the next Connect instead of waiting for
         # an app restart.
         try:
+            _set_active = getattr(
+                audio_manager, "set_mic_consumer_active", None)
+            if callable(_set_active):
+                _set_active(True)
             audio_manager.start()
         except Exception:  # noqa: BLE001 — never break connecting
             pass

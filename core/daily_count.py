@@ -54,14 +54,17 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
 TIMEZONE_NAME = "Asia/Kolkata"
-TIMEZONE = ZoneInfo(TIMEZONE_NAME)
+try:
+    TIMEZONE: datetime.tzinfo = ZoneInfo(TIMEZONE_NAME)
+except ZoneInfoNotFoundError:
+    TIMEZONE = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 DEFAULT_NUDGE_TIME = "07:00"
 NUDGE_VALIDITY_HOURS = 2
 MARKER_EVENT = "voice_task"

@@ -150,6 +150,9 @@ async def run_mic_loop(
       (GAPS-25 V-2), so the detector is asked about a turn with
       the turn's real inputs.
     """
+    _set_active = getattr(audio_manager, "set_mic_consumer_active", None)
+    if callable(_set_active):
+        _set_active(True)
     voiced: list[bytes] = []
     speech_s = 0.0
     silence_s = 0.0

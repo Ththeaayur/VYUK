@@ -141,7 +141,7 @@ import sys
 import time
 from pathlib import Path
 
-from .browser_cdp import (_cdp_handshake, _cdp_port,
+from .browser_cdp import (_cdp_handshake, _cdp_handshake_toggle, _cdp_port,
                          _cdp_port_answers,
                          _real_chrome_attach_allowed, _DEFAULT_CDP_PORT,
                          _chrome_running, _default_chrome_profile_dir,
@@ -224,6 +224,34 @@ def _probe_cdp(port: int):
     listening. A dict whose ``version`` carries no Chrome
     ``Browser`` string means something else answers (L5)."""
     return _cdp_handshake(port)
+
+
+def _probe_toggle_port(port: int) -> bool:
+    """True when Chrome's chrome://inspect toggle server answers on ``port``."""
+    try:
+        return isinstance(_cdp_handshake_toggle(port), dict)
+    except Exception:  # noqa: BLE001 — probe failure reads closed
+        return False
+
+
+def _discover_chrome_toggle_port(configured_port: int) -> int | None:
+    """Probe Chrome's DevToolsActivePort (standard CDP or toggle-mode /json/list)."""
+    discovered = _read_devtools_active_port(_default_chrome_profile_dir())
+    if discovered is None:
+        return None
+    if discovered != configured_port:
+        try:
+            hs2 = _probe_cdp(discovered)
+        except Exception:  # noqa: BLE001 — probe failure reads closed
+            hs2 = None
+        if isinstance(hs2, dict):
+            version2 = hs2.get("version") or {}
+            browser2 = str(version2.get("Browser", "")).lower()
+            if "chrome" in browser2:
+                return discovered
+    if _probe_toggle_port(discovered):
+        return discovered
+    return None
 
 
 def _find_chrome_exe():
@@ -586,21 +614,12 @@ def browser_connect_path() -> dict:
             return dict(_unknown)
         # GAPS-3: the toggle's own port, as enable_browser_control
         # reads it — it counts only when the probe answers Chrome.
-        discovered = _read_devtools_active_port(
-            _default_chrome_profile_dir())
-        if discovered is not None and discovered != port:
-            try:
-                hs2 = _probe_cdp(discovered)
-            except Exception:  # noqa: BLE001 — probe failure reads closed
-                hs2 = None
-            if isinstance(hs2, dict):
-                version2 = hs2.get("version") or {}
-                browser2 = str(version2.get("Browser", "")).lower()
-                if "chrome" in browser2:
-                    return {"path": "direct",
-                            "line": ("On this PC, VYUK will drive your "
-                                     "Chrome as it is — the one that's "
-                                     "already open.")}
+        discovered = _discover_chrome_toggle_port(port)
+        if discovered is not None:
+            return {"path": "direct",
+                    "line": ("On this PC, VYUK will drive your "
+                             "Chrome as it is — the one that's "
+                             "already open.")}
         running = _chrome_running()
         if running is True:
             return {"path": "toggle_or_restart",
@@ -663,19 +682,9 @@ def enable_browser_control() -> dict:
     # the port to DevToolsActivePort in the default profile dir.
     # The file outlives the server, so the named port is only a
     # hint: it counts only when the probe answers with Chrome.
-    discovered = _read_devtools_active_port(
-        _default_chrome_profile_dir())
-    if discovered is not None and discovered != port:
-        try:
-            hs2 = _probe_cdp(discovered)
-        except Exception:  # noqa: BLE001 — probe failure reads closed
-            hs2 = None
-        if isinstance(hs2, dict):
-            version2 = hs2.get("version") or {}
-            browser2 = str(version2.get("Browser", "")).lower()
-            if "chrome" in browser2:
-                return _attach_and_verify(port=discovered,
-                                          note=_TOGGLE_NOTE)
+    discovered = _discover_chrome_toggle_port(port)
+    if discovered is not None:
+        return _attach_and_verify(port=discovered, note=_TOGGLE_NOTE)
     running = _chrome_running()
     if running is True:
         return {"state": "needs_restart",

@@ -6,13 +6,61 @@
 # the same native stages as every other call, with the MCP
 # legs in the execute-stage mixins.)
 import datetime
+import functools
 import inspect
+import pathlib
 from collections.abc import Callable  # def-time: _dispatch_args annotation
 from typing import Any
 
 from .tools_registry_validators import (  # INTENTIONAL (batch 1):
     _validate_args_against_schema,  # validate_args resolves it here
 )
+
+_DEFAULT_ACTIVITY_LOG_PATH = (
+    pathlib.Path(__file__).resolve().parent.parent.parent / "data" / "activity.log"
+)
+_LOG_DIR_ENSURED = False
+
+
+@functools.lru_cache(maxsize=1024)
+def _cached_signature_info(
+    handler: Callable,
+) -> tuple[frozenset[str], bool, bool] | None:
+    """Return (allowed_kwarg_names, has_var_keyword, accepts_cancel_token) or None."""
+    try:
+        params = inspect.signature(handler).parameters
+    except (TypeError, ValueError):
+        return None
+    has_var_kw = any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    allowed = frozenset(
+        key for key, p in params.items()
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                      inspect.Parameter.KEYWORD_ONLY)
+    )
+    return allowed, has_var_kw, ("cancel_token" in params)
+
+
+def _signature_info(
+    handler: Callable,
+) -> tuple[frozenset[str], bool, bool] | None:
+    try:
+        return _cached_signature_info(handler)
+    except TypeError:
+        try:
+            params = inspect.signature(handler).parameters
+        except (TypeError, ValueError):
+            return None
+        has_var_kw = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        allowed = frozenset(
+            key for key, p in params.items()
+            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                          inspect.Parameter.KEYWORD_ONLY)
+        )
+        return allowed, has_var_kw, ("cancel_token" in params)
 
 
 class ToolRegistryHelpersMixin:
@@ -28,13 +76,19 @@ class ToolRegistryHelpersMixin:
             private_mode_on = None
         if private_mode_on is not None and private_mode_on():
             return
+        global _LOG_DIR_ENSURED
         try:
-            import pathlib
-
-            log_path = pathlib.Path(__file__).resolve().parent.parent.parent / "data" / "activity.log"  # Phase 3 F3: file now in core/funnel/ — one more level up to the package root
-            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path = _DEFAULT_ACTIVITY_LOG_PATH
+            if not _LOG_DIR_ENSURED:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                _LOG_DIR_ENSURED = True
             timestamp = datetime.datetime.now().isoformat(timespec="seconds")
-            with open(log_path, "a", encoding="utf-8") as f:
+            try:
+                f_cm = open(log_path, "a", encoding="utf-8")
+            except FileNotFoundError:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                f_cm = open(log_path, "a", encoding="utf-8")
+            with f_cm as f:
                 f.write(f"{timestamp} | {name} | {status}\n")
                 # RET-1: a funnel success inside a voice turn also
                 # writes the voice-task marker line beside the
@@ -176,18 +230,12 @@ class ToolRegistryHelpersMixin:
         list here is what makes that possible — callers must
         not ignore it.
         """
-        try:
-            params = inspect.signature(handler).parameters
-        except (TypeError, ValueError):
+        info = _signature_info(handler)
+        if info is None:
             return args, []
-        if any(p.kind is inspect.Parameter.VAR_KEYWORD
-               for p in params.values()):
+        allowed, has_var_kw, _accepts_cancel = info
+        if has_var_kw:
             return args, []
-        allowed = {
-            key for key, p in params.items()
-            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                          inspect.Parameter.KEYWORD_ONLY)
-        }
         dropped = [k for k in args if k not in allowed]
         if not dropped:
             return args, []

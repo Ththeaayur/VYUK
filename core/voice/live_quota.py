@@ -63,6 +63,8 @@ def live_quota_check(*, ledger: Any = None,
     Fail-closed: a ledger that cannot be read returns allowed
     False with a warning naming the failure — the session must
     not start without a cap check. Never raises."""
+    own_ledger = ledger is None
+    led = None
     try:
         led = ledger if ledger is not None else _ledger_factory()()
         verdict = led.preflight("live",
@@ -96,6 +98,12 @@ def live_quota_check(*, ledger: Any = None,
             "estimated_cost_usd": None,
             "binding_cap_usd": None,
         }
+    finally:
+        if own_ledger and led is not None:
+            try:
+                led.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def live_quota_after_turn(*, ledger: Any = None,

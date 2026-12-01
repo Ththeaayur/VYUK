@@ -8,6 +8,7 @@ from __future__ import annotations  # INTENTIONAL (skills split B17): old module
 import json
 import os
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -119,10 +120,16 @@ class ReceiptStore:
         # marked attempt when a same-signature call resolved).
         self._attempts: dict[str, dict] = {}
         self._unknown: dict[tuple[str, str], int] = {}
+        self._lock = threading.RLock()
+        self._dir_ensured = False
 
     # -- load ---------------------------------------------------------
 
     def _ensure_loaded(self) -> None:
+        with self._lock:
+            self._ensure_loaded_locked()
+
+    def _ensure_loaded_locked(self) -> None:
         if self._loaded:
             return
         self._loaded = True
@@ -331,8 +338,15 @@ class ReceiptStore:
             raise ValueError(
                 "refusing to append to unreadable tool receipts: "
                 f"{self._load_error}")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a", encoding="utf-8") as handle:
+        if not self._dir_ensured:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._dir_ensured = True
+        try:
+            handle_cm = open(self.path, "a", encoding="utf-8")
+        except FileNotFoundError:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle_cm = open(self.path, "a", encoding="utf-8")
+        with handle_cm as handle:
             handle.write(json.dumps(record, sort_keys=True, default=str))
             handle.write("\n")
             handle.flush()
@@ -412,12 +426,13 @@ class ReceiptStore:
             "dispatched": False,
             "outcome_summary": "",
         }
-        self._append(
-            attempt, fsync=str(tool) in CRITICAL_RECEIPT_TIER)
-        self._attempts[attempt["receipt_id"]] = dict(attempt)
-        for sig in signatures:
-            _key = (str(tool), sig)
-            self._unknown[_key] = self._unknown.get(_key, 0) + 1
+        with self._lock:
+            self._append(
+                attempt, fsync=str(tool) in CRITICAL_RECEIPT_TIER)
+            self._attempts[attempt["receipt_id"]] = dict(attempt)
+            for sig in signatures:
+                _key = (str(tool), sig)
+                self._unknown[_key] = self._unknown.get(_key, 0) + 1
         return dict(attempt)
 
     def mark_dispatched(self, receipt_id: str) -> bool:
@@ -434,28 +449,29 @@ class ReceiptStore:
         an already-resolved or already-marked attempt returns True
         with no new line.
         """
-        try:
-            self._ensure_loaded()
-        except Exception:
-            return False
-        if self._load_error:
-            return False
-        attempt = self._attempts.get(str(receipt_id))
-        if attempt is None:
-            return False
-        if attempt.get("status") not in ("attempted", "unknown"):
+        with self._lock:
+            try:
+                self._ensure_loaded()
+            except Exception:
+                return False
+            if self._load_error:
+                return False
+            attempt = self._attempts.get(str(receipt_id))
+            if attempt is None:
+                return False
+            if attempt.get("status") not in ("attempted", "unknown"):
+                return True
+            if attempt.get("dispatched", True):
+                return True
+            try:
+                self._append(
+                    {"type": "dispatched", "receipt_id": str(receipt_id)},
+                    fsync=str(attempt.get("tool", ""))
+                    in CRITICAL_RECEIPT_TIER)
+            except Exception:
+                return False
+            attempt["dispatched"] = True
             return True
-        if attempt.get("dispatched", True):
-            return True
-        try:
-            self._append(
-                {"type": "dispatched", "receipt_id": str(receipt_id)},
-                fsync=str(attempt.get("tool", ""))
-                in CRITICAL_RECEIPT_TIER)
-        except Exception:
-            return False
-        attempt["dispatched"] = True
-        return True
 
     def record_outcome(self, receipt_id: str, *, status: str,
                        summary: str = "", dispatched: bool = True,
@@ -467,16 +483,6 @@ class ReceiptStore:
         guard keeps blocking re-execution; False means the
         call was cancelled before dispatch, so it never ran
         and the guard releases it."""
-        self._ensure_loaded()
-        if self._load_error:
-            raise ValueError(
-                "refusing to append to unreadable tool receipts: "
-                f"{self._load_error}")
-        attempt = self._attempts.get(str(receipt_id))
-        if attempt is None:
-            raise ValueError(
-                f"tool receipts: no attempt for receipt "
-                f"{receipt_id!r}")
         if status not in ("succeeded", "failed", "refused", "unknown",
                           "cancelled"):
             raise ValueError(f"tool receipts: bad outcome status {status!r}")
@@ -486,29 +492,40 @@ class ReceiptStore:
         # a credential repeats the secret verbatim. Scrub it the
         # same way the preview is scrubbed, before it is written.
         summary = _sanitize(summary)
-        record = {
-            "type": "outcome",
-            "receipt_id": str(receipt_id),
-            "status": status,
-            "summary": summary[:_MAX_SUMMARY_CHARS],
-            "dispatched": bool(dispatched),
-            "created_at": time.time(),
-        }
-        self._append(
-            record,
-            fsync=str(attempt.get("tool", "")) in CRITICAL_RECEIPT_TIER)
-        attempt["status"] = status
-        attempt["outcome_summary"] = record["summary"]
-        attempt["dispatched"] = bool(dispatched)
-        if status != "unknown" and not (
-                status == "cancelled" and dispatched):
-            for sig in _attempt_signatures(attempt):
-                _key = (str(attempt.get("tool", "")), sig)
-                if self._unknown.get(_key, 0) > 1:
-                    self._unknown[_key] -= 1
-                elif _key in self._unknown:
-                    del self._unknown[_key]
-        return dict(attempt)
+        with self._lock:
+            self._ensure_loaded()
+            if self._load_error:
+                raise ValueError(
+                    "refusing to append to unreadable tool receipts: "
+                    f"{self._load_error}")
+            attempt = self._attempts.get(str(receipt_id))
+            if attempt is None:
+                raise ValueError(
+                    f"tool receipts: no attempt for receipt "
+                    f"{receipt_id!r}")
+            record = {
+                "type": "outcome",
+                "receipt_id": str(receipt_id),
+                "status": status,
+                "summary": summary[:_MAX_SUMMARY_CHARS],
+                "dispatched": bool(dispatched),
+                "created_at": time.time(),
+            }
+            self._append(
+                record,
+                fsync=str(attempt.get("tool", "")) in CRITICAL_RECEIPT_TIER)
+            attempt["status"] = status
+            attempt["outcome_summary"] = record["summary"]
+            attempt["dispatched"] = bool(dispatched)
+            if status != "unknown" and not (
+                    status == "cancelled" and dispatched):
+                for sig in _attempt_signatures(attempt):
+                    _key = (str(attempt.get("tool", "")), sig)
+                    if self._unknown.get(_key, 0) > 1:
+                        self._unknown[_key] -= 1
+                    elif _key in self._unknown:
+                        del self._unknown[_key]
+            return dict(attempt)
 
     def resolve_unknown(self, *, tool: str, args_signature: str,
                         summary: str) -> bool:
@@ -521,24 +538,25 @@ class ReceiptStore:
         verified-happened effect must KEEP guarding (re-running
         it would duplicate it), so this method is never called
         for it. Loud on store failure (callers decide)."""
-        self._ensure_loaded()
-        if self._load_error:
-            raise ValueError(self._load_error)
-        target = None
-        for attempt in reversed(list(self._attempts.values())):
-            if (attempt.get("tool") == str(tool)
-                    and str(args_signature) in _attempt_signatures(attempt)
-                    and (attempt.get("status") in ("attempted", "unknown")
-                         or (attempt.get("status") == "cancelled"
-                             and attempt.get("dispatched", True)))):
-                target = attempt
-                break
-        if target is None:
-            return False
-        self.record_outcome(
-            str(target.get("receipt_id", "")), status="failed",
-            summary=summary, dispatched=True)
-        return True
+        with self._lock:
+            self._ensure_loaded()
+            if self._load_error:
+                raise ValueError(self._load_error)
+            target = None
+            for attempt in reversed(list(self._attempts.values())):
+                if (attempt.get("tool") == str(tool)
+                        and str(args_signature) in _attempt_signatures(attempt)
+                        and (attempt.get("status") in ("attempted", "unknown")
+                             or (attempt.get("status") == "cancelled"
+                                 and attempt.get("dispatched", True)))):
+                    target = attempt
+                    break
+            if target is None:
+                return False
+            self.record_outcome(
+                str(target.get("receipt_id", "")), status="failed",
+                summary=summary, dispatched=True)
+            return True
 
     # -- reads ----------------------------------------------------------
 
@@ -557,26 +575,28 @@ class ReceiptStore:
         exact match OR a normalised re-spelling (REL-02) counts,
         so pre-Batch-3 receipts guard exact matches and newer
         receipts guard re-spellings too."""
-        self._ensure_loaded()
-        if self._load_error:
-            raise ValueError(self._load_error)
         query_sigs = set(effect_signatures(tool, args))
-        if not any((str(tool), sig) in self._unknown
-                   for sig in query_sigs):
+        with self._lock:
+            self._ensure_loaded()
+            if self._load_error:
+                raise ValueError(self._load_error)
+            if not any((str(tool), sig) in self._unknown
+                       for sig in query_sigs):
+                return None
+            for attempt in reversed(list(self._attempts.values())):
+                if (attempt.get("tool") == str(tool)
+                        and query_sigs.intersection(
+                            _attempt_signatures(attempt))
+                        and ((attempt.get("status")
+                              in ("attempted", "unknown")
+                              and attempt.get("dispatched", True))
+                             or (attempt.get("status") == "cancelled"
+                                 and attempt.get("dispatched", True)))):
+                    return dict(attempt)
             return None
-        for attempt in reversed(list(self._attempts.values())):
-            if (attempt.get("tool") == str(tool)
-                    and query_sigs.intersection(
-                        _attempt_signatures(attempt))
-                    and ((attempt.get("status")
-                          in ("attempted", "unknown")
-                          and attempt.get("dispatched", True))
-                         or (attempt.get("status") == "cancelled"
-                             and attempt.get("dispatched", True)))):
-                return dict(attempt)
-        return None
 
     def attempts(self) -> list[dict]:
         """A copy of all attempts (diagnosis / tests)."""
-        self._ensure_loaded()
-        return [dict(a) for a in self._attempts.values()]
+        with self._lock:
+            self._ensure_loaded()
+            return [dict(a) for a in self._attempts.values()]

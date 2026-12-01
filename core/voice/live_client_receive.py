@@ -731,6 +731,9 @@ class GeminiLiveSessionReceiveMixin:
         # starved value into a fresh run (the GUI keys the deaf
         # hint on mic_status(), which reads this mirror).
         _mirror_starved_seconds(audio_manager, 0.0)
+        _set_active = getattr(audio_manager, "set_mic_consumer_active", None)
+        if callable(_set_active):
+            _set_active(True)
         while self._running and self._session \
                 and getattr(self, "is_connected", True):
             try:
@@ -784,21 +787,23 @@ class GeminiLiveSessionReceiveMixin:
                     _stale = (_last_voice is None
                               or (_now - _last_voice)
                               >= _MIC_STARVED_AFTER_S)
+                    _is_muted = bool(getattr(audio_manager, "is_muted", False))
                     if (_empty_s >= _MIC_STARVED_AFTER_S
                             and _stale):
                         self._mic_starved_seconds = _empty_s
                         _mirror_starved_seconds(
                             audio_manager, _empty_s)
-                        _logged_at = getattr(
-                            self, "_mic_starved_logged_at", None)
-                        if (_logged_at is None
-                                or (_now - _logged_at)
-                                >= _MIC_STARVED_LOG_EVERY_S):
-                            self._mic_starved_logged_at = _now
-                            _log_line(
-                                "[Send Audio] no mic audio for "
-                                f"{int(_empty_s)}s")
-                    await asyncio.sleep(0.01)
+                        if not _is_muted:
+                            _logged_at = getattr(
+                                self, "_mic_starved_logged_at", None)
+                            if (_logged_at is None
+                                    or (_now - _logged_at)
+                                    >= _MIC_STARVED_LOG_EVERY_S):
+                                self._mic_starved_logged_at = _now
+                                _log_line(
+                                    "[Send Audio] no mic audio for "
+                                    f"{int(_empty_s)}s")
+                    await asyncio.sleep(0.05 if _is_muted else 0.01)
                     continue
 
                 if not chunk:

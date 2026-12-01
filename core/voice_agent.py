@@ -1324,10 +1324,28 @@ class VoiceAgentStore:
 
     @_locked
     def close(self):
-        try:
-            self.conn.close()
-        except Exception:
-            pass
+        conn = getattr(self, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            self.conn = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    def __del__(self):
+        conn = getattr(self, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            self.conn = None
 
     # -- agents ---------------------------------------------------------
     @_locked

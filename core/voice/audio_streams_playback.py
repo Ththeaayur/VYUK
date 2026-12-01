@@ -98,16 +98,18 @@ class AudioStreamsPlaybackMixin:
                 # Pad with silence if short
                 outdata[:len(chunk)] = chunk.reshape(-1, 1)
                 outdata[len(chunk):].fill(0)
+                out_float = outdata.astype(np.float32) * (1.0 / 32768.0)
+                chunk_float = out_float[:len(chunk), 0]
+                chunk_rms = float(np.sqrt(np.dot(chunk_float, chunk_float) / chunk_float.size)) if chunk_float.size else 0.0
+                self.speaker_level = min(1.0, chunk_rms * 4.0)
+                flat_out = out_float.ravel()
+                pb_rms = float(np.sqrt(np.dot(flat_out, flat_out) / flat_out.size)) if flat_out.size else 0.0
             else:
                 outdata[:] = chunk[:frames].reshape(-1, 1)
-            
-            raw_float = chunk.astype(np.float32) / 32768.0
-            self.speaker_level = min(1.0, float(np.sqrt(np.mean(raw_float ** 2))) * 4.0)
-            # Playback spectrum (v5.42): analyse the samples
-            # actually written to outdata (after pad/truncate),
-            # with the mic path's binning/scaling/threshold.
-            out_float = outdata.astype(np.float32) / 32768.0
-            pb_rms = float(np.sqrt(np.mean(out_float ** 2)))
+                out_float = outdata.astype(np.float32) * (1.0 / 32768.0)
+                flat_out = out_float.ravel()
+                pb_rms = float(np.sqrt(np.dot(flat_out, flat_out) / flat_out.size)) if flat_out.size else 0.0
+                self.speaker_level = min(1.0, pb_rms * 4.0)
             if pb_rms > 0.001:
                 self.playback_bands = self._spectrum_bands_from_mono(out_float[:, 0])
             else:

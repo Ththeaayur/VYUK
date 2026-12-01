@@ -300,6 +300,24 @@ class StatusStrip(QWidget):
         self._timer.setInterval(_SAMPLE_MS)
         self._timer.timeout.connect(self._tick)
 
+        self._bus = bus if bus is not None else get_state_bus()
+        self._tokens = []
+        try:
+            self._tokens.append(
+                self._bus.subscribe(AppState, self._on_app_state))
+        except Exception:  # noqa: BLE001 — no bus, no session word
+            self._bus = None
+        # D-01 (Phase 6): closeEvent never fires for a child widget
+        # when its parent window is deleted — the subscription would
+        # outlive the strip and _drain would call _on_app_state on a
+        # deleted QLabel. Unsubscribe on destroyed too: the closure
+        # captures only the bus and the token list, never the strip.
+        if self._bus is not None:
+            _bus = self._bus
+            _tokens = self._tokens
+            self.destroyed.connect(
+                lambda: [_bus.unsubscribe(t) for t in list(_tokens)])
+
     def set_theme(self, resolved: dict) -> None:
         """Recolour the status word from a resolved theme.
 
@@ -321,24 +339,6 @@ class StatusStrip(QWidget):
                 f" padding: 0; }}")
         except Exception:  # noqa: BLE001 — theme never breaks the strip
             pass
-
-        self._bus = bus if bus is not None else get_state_bus()
-        self._tokens = []
-        try:
-            self._tokens.append(
-                self._bus.subscribe(AppState, self._on_app_state))
-        except Exception:  # noqa: BLE001 — no bus, no session word
-            self._bus = None
-        # D-01 (Phase 6): closeEvent never fires for a child widget
-        # when its parent window is deleted — the subscription would
-        # outlive the strip and _drain would call _on_app_state on a
-        # deleted QLabel. Unsubscribe on destroyed too: the closure
-        # captures only the bus and the token list, never the strip.
-        if self._bus is not None:
-            _bus = self._bus
-            _tokens = self._tokens
-            self.destroyed.connect(
-                lambda: [_bus.unsubscribe(t) for t in list(_tokens)])
 
     # ------------------------------------------------------------ sampling
     def _tick(self) -> None:

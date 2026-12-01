@@ -94,7 +94,10 @@ def register_browser_host(python_path=None, launcher_path=None,
     except ImportError:
         return False, "winreg unavailable on this platform"
     python_path = python_path or default_python_path()
-    install_root = Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False):
+        install_root = Path(sys.executable).resolve().parent
+    else:
+        install_root = Path(__file__).resolve().parent.parent.parent
     launcher = Path(launcher_path) if launcher_path else (
         install_root / "browser_extension" / "host_launcher.exe")
     manifest_dir = Path(manifest_dir) if manifest_dir else (

@@ -100,6 +100,18 @@ class SessionStatusMixin:
         # lives here, ahead of all presentation.
         if "DISCONNECTED" in upper:
             self._disable_watch_mode("session end")
+            try:
+                if hasattr(self, "_flush_activity_days"):
+                    self._flush_activity_days()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from voice_assistant.core.gui_facade import audio_manager as _am
+                _set_active = getattr(_am, "set_mic_consumer_active", None)
+                if callable(_set_active):
+                    _set_active(False)
+            except Exception:  # noqa: BLE001 — never break status
+                pass
             # v5.48 (programme item 21): session end is a capture
             # session boundary — per-kind capture approvals from
             # the dead session never carry into the next one.

@@ -465,35 +465,37 @@ def write_apkg(deck, path, media_files=None, timestamp=None):
     os.close(fd)
     try:
         conn = sqlite3.connect(dbfilename)
-        cur = conn.cursor()
-        cur.executescript(_APKG_SCHEMA)
-        cur.execute(
-            "INSERT INTO col VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (None, 1411124400, 1425279151694, 1425279151690, 11, 0, 0, 0,
-             _CONF_JSON, "{}", _DEFAULT_DECK_JSON, _DCONF_JSON, "{}"))
-        # Deck row.
-        decks = json.loads(_DEFAULT_DECK_JSON)
-        decks[str(deck.deck_id)] = deck.to_json()
-        cur.execute("UPDATE col SET decks = ?", (json.dumps(decks),))
-        # Models row.
-        models = {}
-        for note in deck.notes:
-            models[note.model.model_id] = note.model.to_json(timestamp, deck.deck_id)
-        cur.execute("UPDATE col SET models = ?", (json.dumps(models),))
-        # Notes + cards.
-        id_gen = itertools.count(int(timestamp * 1000))
-        for note in deck.notes:
-            note_id = next(id_gen)
-            cur.execute("INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
-                note_id, note.guid, note.model.model_id, int(timestamp), -1,
-                " " + " ".join(note.tags) + " " if note.tags else " ",
-                "\x1f".join(note.fields), note.sort_field, 0, 0, ""))
-            for ord_ in note.card_ords():
-                cur.execute("INSERT INTO cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-                    next(id_gen), note_id, deck.deck_id, ord_, int(timestamp),
-                    -1, 0, 0, note.due, 0, 0, 0, 0, 0, 0, 0, 0, ""))
-        conn.commit()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            cur.executescript(_APKG_SCHEMA)
+            cur.execute(
+                "INSERT INTO col VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (None, 1411124400, 1425279151694, 1425279151690, 11, 0, 0, 0,
+                 _CONF_JSON, "{}", _DEFAULT_DECK_JSON, _DCONF_JSON, "{}"))
+            # Deck row.
+            decks = json.loads(_DEFAULT_DECK_JSON)
+            decks[str(deck.deck_id)] = deck.to_json()
+            cur.execute("UPDATE col SET decks = ?", (json.dumps(decks),))
+            # Models row.
+            models = {}
+            for note in deck.notes:
+                models[note.model.model_id] = note.model.to_json(timestamp, deck.deck_id)
+            cur.execute("UPDATE col SET models = ?", (json.dumps(models),))
+            # Notes + cards.
+            id_gen = itertools.count(int(timestamp * 1000))
+            for note in deck.notes:
+                note_id = next(id_gen)
+                cur.execute("INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
+                    note_id, note.guid, note.model.model_id, int(timestamp), -1,
+                    " " + " ".join(note.tags) + " " if note.tags else " ",
+                    "\x1f".join(note.fields), note.sort_field, 0, 0, ""))
+                for ord_ in note.card_ords():
+                    cur.execute("INSERT INTO cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                        next(id_gen), note_id, deck.deck_id, ord_, int(timestamp),
+                        -1, 0, 0, note.due, 0, 0, 0, 0, 0, 0, 0, 0, ""))
+            conn.commit()
+        finally:
+            conn.close()
         with zipfile.ZipFile(path, "w") as outzip:
             outzip.write(dbfilename, "collection.anki2")
             media_json = {i: os.path.basename(p) for i, p in enumerate(media_files)}

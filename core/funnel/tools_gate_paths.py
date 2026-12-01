@@ -1107,27 +1107,8 @@ def first_call_folder(name: str,
         return None
     except Exception:  # noqa: BLE001 — no folder, no button
         return None
-    """The H8 `kind` for an exception that escaped a tool handler
-    into execute()'s funnel (v5.43). Conservative on purpose — only
-    shapes this codebase makes unambiguous are classified:
 
-      * TimeoutError (incl. asyncio's) and subprocess.TimeoutExpired
-        (NOT a TimeoutError subclass, so named explicitly)
-        -> "timeout": the work ran out of time.
-      * ImportError / ModuleNotFoundError and FileNotFoundError
-        -> "unavailable": a dependency, program or bundled asset the
-        tool needs is missing. Handlers here report a missing USER
-        file as a result string (read_file: "File not found: …"),
-        never by raising, so a FileNotFoundError that reaches the
-        funnel means the tool's own machinery is absent.
-      * Anything else -> "handler_error": the handler itself failed.
-    """
-    if isinstance(exc, TimeoutError) \
-            or isinstance(exc, subprocess.TimeoutExpired):
-        return "timeout"
-    if isinstance(exc, (ImportError, FileNotFoundError)):
-        return "unavailable"
-    return "handler_error"
+
 def _handler_error_kind(exc: BaseException) -> str:
     """The H8 `kind` for an exception that escaped a tool handler
     into execute()'s funnel (v5.43). Conservative on purpose — only

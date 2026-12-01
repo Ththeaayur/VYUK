@@ -220,6 +220,7 @@ class AudioManager(AudioDevicesMicMixin, AudioStreamsPlaybackMixin):
         self.is_recording = False
         self.is_playing = False
         self.is_muted = False
+        self._mic_consumer_active = True
         # (push_to_talk_active removed in the v6.3.x mic
         # remake: it was set True at construction and read
         # nowhere in core/ or gui/ — the live mute state is

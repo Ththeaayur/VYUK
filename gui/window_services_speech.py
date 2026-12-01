@@ -110,14 +110,25 @@ class ServicesSpeechMixin:
             pass
         return {}
 
-    def _save_activity_days(self):
+    def _save_activity_days(self, *, force: bool = True):
         try:
+            now = time.monotonic()
+            last = getattr(self, "_activity_days_saved_at", 0.0)
+            if not force and (now - last) < 30.0:
+                self._activity_days_dirty = True
+                return
             import json as _json
             path = self._activity_days_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(_json.dumps(self._activity_days), encoding="utf-8")
+            self._activity_days_saved_at = now
+            self._activity_days_dirty = False
         except Exception:  # noqa: BLE001
             pass
+
+    def _flush_activity_days(self):
+        if getattr(self, "_activity_days_dirty", False):
+            self._save_activity_days(force=True)
 
     def _sync_speech_transport(self):
         """v5.17 (Mouth M8–M11): the transport row lives only while
@@ -125,7 +136,8 @@ class ServicesSpeechMixin:
         (karaoke), restored when speech ends if nothing replaced it."""
         playing = bool(audio_manager.is_playing)
         if hasattr(self, "transport_row"):
-            self.transport_row.setVisible(playing)
+            if self.transport_row.isVisible() != playing:
+                self.transport_row.setVisible(playing)
         # Sci-fi Home: the pace box rides the same condition as
         # the transport row — it shows only while she is speaking.
         if hasattr(self, "pace_box"):
@@ -148,15 +160,15 @@ class ServicesSpeechMixin:
                 self.caption_label.setText(text)
         left = int(getattr(audio_manager, "sentences_left", 0) or 0)
         if hasattr(self, "lbl_speech_queue"):
-            if left > 1:
-                self.lbl_speech_queue.setText(f"{left} sentences in this reply")
-            elif left == 1:
-                self.lbl_speech_queue.setText("Last sentence")
-            else:
-                self.lbl_speech_queue.setText("")
+            want_q = (f"{left} sentences in this reply" if left > 1
+                      else "Last sentence" if left == 1 else "")
+            if self.lbl_speech_queue.text() != want_q:
+                self.lbl_speech_queue.setText(want_q)
         if hasattr(self, "btn_speech_pause"):
             paused = bool(getattr(audio_manager, "playback_paused", False))
-            self.btn_speech_pause.setText("▶ Resume her" if paused else "⏸ Pause her")
+            want_pause = "▶ Resume her" if paused else "⏸ Pause her"
+            if self.btn_speech_pause.text() != want_pause:
+                self.btn_speech_pause.setText(want_pause)
 
     def _on_speech_pause_toggled(self):
         try:
@@ -364,7 +376,7 @@ class ServicesSpeechMixin:
                         if len(self._activity_days) > 14:
                             for _old in sorted(self._activity_days)[:-14]:
                                 del self._activity_days[_old]
-                        self._save_activity_days()
+                        self._save_activity_days(force=False)
                         if hasattr(self, "sparkline"):
                             self.sparkline.set_days(self._activity_days)
                 except Exception:  # noqa: BLE001
@@ -445,29 +457,33 @@ class ServicesSpeechMixin:
             pass
 
         accent = self.visualizer.accent_color()
-        self.waveform.set_accent(accent)
-        self.waveform.update_data(energy, bands)
-        # Phase 2 (chatbox #19): dock width is only spent on the
-        # waveform while audio is actually flowing. UI rethink
-        # Build 1: and only while it fits — _dock_waveform_allowed
-        # (see _apply_dock_narrow_rule) is False when the waveform
-        # would crush the input, so the ribbon never takes the
-        # input's width again.
-        self.waveform.setVisible(
+        want_wave_vis = (
             isinstance(energy, (int, float)) and energy > 0.01
             and getattr(self, "_dock_waveform_allowed", True))
+        if self.waveform.isVisible() != want_wave_vis:
+            self.waveform.setVisible(want_wave_vis)
+        if want_wave_vis:
+            accent_rgba = accent.rgba()
+            if getattr(self, "_last_wave_accent_rgba", None) != accent_rgba:
+                self._last_wave_accent_rgba = accent_rgba
+                self.waveform.set_accent(accent)
+            self.waveform.update_data(energy, bands)
 
         # Phase 3: audio-reactive glow on the hero mic button.
-        # Zero energy keeps only a subtle halo; loud voice blooms.
+        # Only mutate QGraphicsDropShadowEffect when energy/accent actually changed
+        # to avoid triggering 40 Hz offscreen blur repaints while idle.
         try:
             shadow = getattr(self, "_mic_shadow", None)
             if shadow is not None:
                 e = max(0.0, min(1.0, float(energy or 0.0)))
-                shadow.setBlurRadius(18 + e * 38)
-                shadow.setColor(QColor(
-                    accent.red(), accent.green(), accent.blue(),
-                    60 + int(e * 180)))
-                shadow.setOffset(0, 6)
+                shadow_key = (round(e, 3), accent.rgba())
+                if getattr(self, "_last_mic_shadow_key", None) != shadow_key:
+                    self._last_mic_shadow_key = shadow_key
+                    shadow.setBlurRadius(18 + e * 38)
+                    shadow.setColor(QColor(
+                        accent.red(), accent.green(), accent.blue(),
+                        60 + int(e * 180)))
+                    shadow.setOffset(0, 6)
         except Exception:  # noqa: BLE001
             pass
 
@@ -476,14 +492,17 @@ class ServicesSpeechMixin:
         _eq = getattr(self, "speaking_eq", None)
         if _eq is not None:
             speaking = "SPEAKING" in self._status_raw
-            _eq.setVisible(speaking)
+            if _eq.isVisible() != speaking:
+                _eq.setVisible(speaking)
             if speaking:
                 _eq.set_data(energy, bands)
 
         # Animated dots while connecting
         if self._status_raw.startswith("CONNECTING"):
             dots = "." * (1 + (self._tick // 8) % 3)
-            self.state_label.setText(f"Connecting{dots}")
+            want_dots = f"Connecting{dots}"
+            if self.state_label.text() != want_dots:
+                self.state_label.setText(want_dots)
 
         # Sci-fi Home: the room's light follows the real state —
         # the shell glow is the wash now (see _sync_room_light).

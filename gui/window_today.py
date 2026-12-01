@@ -61,7 +61,7 @@ from __future__ import annotations
 import datetime
 import re
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 __all__ = [
     "today_date",
@@ -74,7 +74,10 @@ __all__ = [
 ]
 
 TIMEZONE_NAME = "Asia/Kolkata"
-TIMEZONE = ZoneInfo(TIMEZONE_NAME)
+try:
+    TIMEZONE: datetime.tzinfo = ZoneInfo(TIMEZONE_NAME)
+except ZoneInfoNotFoundError:
+    TIMEZONE = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
 # The sources the surface reads, in the order the coverage
 # statement names them. The prover checks this list against

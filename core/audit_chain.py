@@ -80,14 +80,19 @@ DEFAULT_MAX_AGE_DAYS = 90
 ARCHIVE_DIRNAME = "records_archive"
 STORE_FILENAME = "records.jsonl"
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _dir_override: Path | None = None
 _max_bytes_override: int | None = None
 _max_age_days_override: float | None = None
+# Tail cache under _lock: (path_str, size, mtime_ns, next_seq, prev_hash)
+_tail_cache: tuple[str, int, int, int, str] | None = None
+
+
+_DEFAULT_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
 def _default_dir() -> Path:
-    return Path(__file__).resolve().parent.parent / "data"
+    return _DEFAULT_DIR
 
 
 def store_dir() -> Path:
@@ -108,7 +113,7 @@ def configure(data_dir=None, max_bytes=None, max_age_days=None) -> None:
 
     Any argument left as None keeps its current setting.
     """
-    global _dir_override, _max_bytes_override, _max_age_days_override
+    global _dir_override, _max_bytes_override, _max_age_days_override, _tail_cache
     with _lock:
         if data_dir is not None:
             _dir_override = Path(data_dir)
@@ -116,15 +121,17 @@ def configure(data_dir=None, max_bytes=None, max_age_days=None) -> None:
             _max_bytes_override = int(max_bytes)
         if max_age_days is not None:
             _max_age_days_override = float(max_age_days)
+        _tail_cache = None
 
 
 def reset_configuration() -> None:
     """Restore the default store dir and rotation bounds."""
-    global _dir_override, _max_bytes_override, _max_age_days_override
+    global _dir_override, _max_bytes_override, _max_age_days_override, _tail_cache
     with _lock:
         _dir_override = None
         _max_bytes_override = None
         _max_age_days_override = None
+        _tail_cache = None
 
 
 def _max_bytes() -> int:
@@ -269,78 +276,78 @@ def append(kind: str, data: dict) -> str:
     appends as before."""
     if not isinstance(data, dict):
         return ""
-    # Corruption check BEFORE rotation: rotating a corrupt file
-    # would archive the garbage behind a fresh checkpoint and
-    # launder the loss the same way a fork would. Refuse ONLY a
-    # destroyed chain (zero parseable entries — the fork case,
-    # round-3 C3-F1 rework): a partial tear still has valid
-    # entries to chain from, so the append continues below from
-    # the last valid entry while verify keeps naming the break.
-    try:
-        _nonblank, _bad = _corrupt_lines(store_path())
-        if _bad and _nonblank == len(_bad):
-            return _refuse_corrupt(store_path(), _nonblank, _bad)
-    except Exception:  # noqa: BLE001 — a failed corruption scan
-        pass  # must never break the call; the in-lock check below
-        # is the backstop and runs on the same data.
-    # v5.56 (Wave 2, PF-15): rotation is AUTOMATIC — when the live
-    # store already crosses a bound, it rotates BEFORE this entry
-    # is written, so no manual cleanup is ever needed AND the
-    # append→read round-trip always holds (the entry just
-    # appended is always live-readable). Check-after-append was
-    # rejected: it archives the entry that crossed the bound, so
-    # a read immediately after an append can return empty. The
-    # cost is bounded: the live file exceeds its bound by at
-    # most one entry until the next append rotates it. _rotate
-    # re-checks under its own lock, so a redundant rotate here
-    # is a no-op, and this never raises to the caller.
-    try:
-        if rotation_needed():
-            _rotate(force=False)
-    except Exception:  # noqa: BLE001 — rotation never breaks a call
-        pass
+    global _tail_cache
     try:
         path = store_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
         with _lock:
-            _detailed = _read_lines_detailed(path)
-            _bad = [n for n, e in _detailed if e is None]
-            if _bad and len(_detailed) == len(_bad):
-                # Backstop for a file corrupted between the
-                # pre-rotation scan and this write — destroyed
-                # chain only (round-3 C3-F1 rework); a partial
-                # tear continues from the last valid entry below.
-                return _refuse_corrupt(path, len(_detailed), _bad)
-            entries = [e for _, e in _detailed if e is not None]
-            seq = (entries[-1]["seq"] + 1) if entries else 0
-            prev = entries[-1]["hash"] if entries else GENESIS_PREV_HASH
+            path_str = str(path)
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                st = None
+
+            cache_hit = (
+                st is not None
+                and _tail_cache is not None
+                and _tail_cache[0] == path_str
+                and _tail_cache[1] == st.st_size
+                and _tail_cache[2] == st.st_mtime_ns
+            )
+            if cache_hit:
+                _, _, _, seq, prev = _tail_cache
+                _needs_terminator = False
+                if _stat_needs_rotation(st):
+                    try:
+                        _rotate(force=False)
+                    except Exception:  # noqa: BLE001 — rotation never breaks a call
+                        pass
+                    cache_hit = False
+            if not cache_hit:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _detailed = _read_lines_detailed(path)
+                _bad = [n for n, e in _detailed if e is None]
+                if _bad and len(_detailed) == len(_bad):
+                    _tail_cache = None
+                    return _refuse_corrupt(path, len(_detailed), _bad)
+                try:
+                    if rotation_needed():
+                        _rotate(force=False)
+                        _detailed = _read_lines_detailed(path)
+                        _bad = [n for n, e in _detailed if e is None]
+                        if _bad and len(_detailed) == len(_bad):
+                            _tail_cache = None
+                            return _refuse_corrupt(path, len(_detailed), _bad)
+                except Exception:  # noqa: BLE001 — rotation never breaks a call
+                    pass
+                entries = [e for _, e in _detailed if e is not None]
+                seq = (entries[-1]["seq"] + 1) if entries else 0
+                prev = entries[-1]["hash"] if entries else GENESIS_PREV_HASH
+                _needs_terminator = False
+                if path.exists() and path.stat().st_size > 0:
+                    with open(path, "rb") as _rf:
+                        _rf.seek(-1, 2)
+                        _needs_terminator = _rf.read(1) != b"\n"
+
             event_id = uuid.uuid4().hex
             ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
             h = _entry_hash(seq, event_id, ts, kind, data, prev)
             record = {"seq": seq, "id": event_id, "ts": ts, "kind": kind,
                       "data": data, "prev_hash": prev, "hash": h}
-            # A crash mid-append can leave a torn LAST line with no
-            # trailing newline. Writing the new record straight
-            # after it would merge the two lines into one
-            # unparseable line and swallow the new entry — the
-            # chain would not actually continue. Terminate the
-            # torn line first: the torn bytes themselves stay
-            # untouched and still unparseable, so verify keeps
-            # naming the break, and the new record lands on its
-            # own line, chained from the last valid entry.
-            _needs_terminator = False
-            if path.exists() and path.stat().st_size > 0:
-                with open(path, "rb") as _rf:
-                    _rf.seek(-1, 2)
-                    _needs_terminator = _rf.read(1) != b"\n"
             with open(path, "a", encoding="utf-8") as f:
                 if _needs_terminator:
                     f.write("\n")
                 f.write(_canonical(record) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
+            try:
+                st_after = path.stat()
+                _tail_cache = (path_str, st_after.st_size,
+                               st_after.st_mtime_ns, seq + 1, h)
+            except OSError:
+                _tail_cache = None
         return event_id
     except Exception:  # noqa: BLE001 — record-keeping never breaks a call
+        _tail_cache = None
         return ""
 
 
@@ -546,15 +553,21 @@ def verify_chain() -> bool:
     return verify_chain_detail()["ok"]
 
 
+def _stat_needs_rotation(st: os.stat_result) -> bool:
+    if st.st_size >= _max_bytes():
+        return True
+    age_days = (time.time() - st.st_mtime) / 86400.0
+    return age_days >= _max_age_days()
+
+
 def rotation_needed() -> bool:
     """True when the live store crosses its size or age bound."""
     path = store_path()
-    if not path.exists():
+    try:
+        st = path.stat()
+    except FileNotFoundError:
         return False
-    if path.stat().st_size >= _max_bytes():
-        return True
-    age_days = (time.time() - path.stat().st_mtime) / 86400.0
-    return age_days >= _max_age_days()
+    return _stat_needs_rotation(st)
 
 
 def rotate() -> str:
@@ -577,10 +590,12 @@ def rotate_now() -> str:
 
 
 def _rotate(force: bool) -> str:
+    global _tail_cache
     path = store_path()
     if not path.exists():
         return ""
     with _lock:
+        _tail_cache = None
         _detailed = _read_lines_detailed(path)
         if any(e is None for _, e in _detailed):
             # Round-3 C3-F1: never rotate a corrupt file — moving

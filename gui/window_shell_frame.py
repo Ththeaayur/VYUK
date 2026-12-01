@@ -492,6 +492,10 @@ class ShellFrameMixin(ShellBootMixin):
             self.restoreGeometry(geo)
 
         try:
+            _set_active = getattr(
+                audio_manager, "set_mic_consumer_active", None)
+            if callable(_set_active):
+                _set_active(False)
             audio_manager.start()
         except Exception as e:  # noqa: BLE001
             print(f"[Audio Hardware Error]: {e}")

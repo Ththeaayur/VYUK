@@ -664,7 +664,21 @@ def _impl_attach_cdp(port=None) -> str:
         # single worker thread indefinitely (audit B1).
         browser = pw.chromium.connect_over_cdp(cdp_url, timeout=10_000)
     except Exception as e:  # noqa: BLE001
-        return _attach_failure(port, cdp_url, e)
+        ws_url = None
+        try:
+            from .browser_cdp import _cdp_handshake_toggle
+            toggle_hs = _cdp_handshake_toggle(port)
+            if isinstance(toggle_hs, dict):
+                ws_url = toggle_hs.get("webSocketDebuggerUrl")
+        except Exception:  # noqa: BLE001
+            ws_url = None
+        if ws_url:
+            try:
+                browser = pw.chromium.connect_over_cdp(ws_url, timeout=10_000)
+            except Exception as e2:  # noqa: BLE001
+                return _attach_failure(port, cdp_url, e2)
+        else:
+            return _attach_failure(port, cdp_url, e)
     _adopt_browser(browser, mode="cdp")
     page = _active_page()
     return (

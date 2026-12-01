@@ -23,6 +23,8 @@ from .audio_helpers import (
     _MIC_WATCHDOG_TICK_S,
     _announce,
     effective_input,
+    is_unusable_audio_device,
+    is_unusable_device_name,
     resolve_output_device,
     system_default_input_index,
     system_default_output_index,
@@ -32,11 +34,17 @@ from .audio_helpers import (
 class AudioDevicesMicMixin:
     @staticmethod
     def get_devices() -> dict[str, list[dict[str, Any]]]:
-        """Returns lists of available input and output audio devices."""
+        """Returns lists of available, usable input and output audio devices."""
         devices = sd.query_devices()
+        try:
+            hostapis = list(sd.query_hostapis())
+        except Exception:  # noqa: BLE001 — stubbed sounddevice in tests may omit query_hostapis
+            hostapis = None
         inputs = []
         outputs = []
         for i, dev in enumerate(devices):
+            if is_unusable_audio_device(dev, hostapis):
+                continue
             if dev.get("max_input_channels", 0) > 0:
                 inputs.append({"index": i, "name": dev["name"], "channels": dev["max_input_channels"]})
             if dev.get("max_output_channels", 0) > 0:
@@ -364,7 +372,7 @@ class AudioDevicesMicMixin:
             # name is coerced to None (the 'Input ()' ghost: a
             # nameless enumeration entry must read as the
             # system default, never as a named device).
-            if not device_name:
+            if is_unusable_device_name(device_name):
                 device_name = None
             stream, open_error = self._open_input_stream(
                 device_index, device_name)
@@ -1071,6 +1079,30 @@ class AudioDevicesMicMixin:
             self._output_error = None
             self._output_error_at = None
 
+    def clear_mic_queue(self) -> int:
+        """Drain any stale buffered chunks from `mic_queue`. Returns count drained."""
+        drained = 0
+        while True:
+            try:
+                self.mic_queue.get_nowait()
+                drained += 1
+            except queue.Empty:
+                break
+        return drained
+
+    def set_mic_consumer_active(self, active: bool) -> None:
+        """Mark whether a live/local session is draining `mic_queue`.
+
+        Drains stale chunks on transitions and resets `mic_drop_count` when a
+        session consumer activates, preventing idle pre-connect audio from
+        overflowing `mic_queue` or registering phantom speech drops.
+        """
+        active_flag = bool(active)
+        self._mic_consumer_active = active_flag
+        self.clear_mic_queue()
+        if active_flag:
+            self.mic_drop_count = 0
+
     @staticmethod
     def _spectrum_bands_from_mono(raw_float_mono: np.ndarray) -> list[float]:
         """16-band FFT analysis of one mono float block (v5.42).
@@ -1079,12 +1111,14 @@ class AudioDevicesMicMixin:
         paths (bins of len(rfft)//16, energy * 8.0 clamped to 1.0),
         so the two spectra are visually comparable."""
         fft_vals = np.abs(np.fft.rfft(raw_float_mono))
-        band_size = max(1, len(fft_vals) // 16)
+        n = len(fft_vals)
+        if n >= 16:
+            band_size = n // 16
+            means = fft_vals[:16 * band_size].reshape(16, band_size).mean(axis=1)
+            return np.minimum(1.0, means * 8.0).tolist()
         bands = []
         for b in range(16):
-            start = b * band_size
-            end = min(len(fft_vals), (b + 1) * band_size)
-            energy = float(np.mean(fft_vals[start:end])) if end > start else 0.0
+            energy = float(fft_vals[b]) if b < n else 0.0
             bands.append(min(1.0, energy * 8.0))
         return bands
 
@@ -1118,16 +1152,21 @@ class AudioDevicesMicMixin:
         # Input gain (v5.17) FIRST: everything below — the level
         # meter, the FFT, the ring buffer, the transmission queue —
         # works on the gained signal, so turning her ears up helps
-        # every downstream listener alike. float32 represents every
-        # int16 exactly, so gain 1.0 is a bit-exact pass-through.
-        gained = np.clip(
-            indata.astype(np.float32) * float(self.mic_gain),
-            -32768.0, 32767.0,
-        ).astype(np.int16)
+        # every downstream listener alike. Skip float32 roundtrip/clip
+        # at unity gain (1.0) to avoid redundant allocations on the RT thread.
+        gain = float(self.mic_gain)
+        if gain == 1.0:
+            gained = np.asarray(indata, dtype=np.int16)
+        else:
+            gained = np.clip(
+                indata.astype(np.float32) * gain,
+                -32768.0, 32767.0,
+            ).astype(np.int16)
 
         # Compute volume level & FFT spectrum for HUD
-        raw_float = gained.astype(np.float32) / 32768.0
-        rms = float(np.sqrt(np.mean(raw_float ** 2)))
+        raw_float = gained.astype(np.float32) * (1.0 / 32768.0)
+        flat = raw_float.ravel()
+        rms = float(np.sqrt(np.dot(flat, flat) / flat.size)) if flat.size else 0.0
         self.mic_level = min(1.0, rms * 5.0)
 
         # Mic health (v5.37): keep the rolling ~3 s of post-gain
@@ -1149,7 +1188,7 @@ class AudioDevicesMicMixin:
         # a frame. np.any over 1024 int16s costs ~µs.
         self._frames_received = int(getattr(
             self, "_frames_received", 0)) + 1
-        if np.any(gained != 0):
+        if np.any(gained):
             self._last_nonzero_at = _now
 
         # FFT Analysis into 16 logarithmically spaced frequency bins
@@ -1161,8 +1200,8 @@ class AudioDevicesMicMixin:
         # Keep rolling audio in ring buffer for wake-word detection
         self._mic_ring_buffer.append(gained.copy())
 
-        # Put audio to transmission queue if not muted
-        if not self.is_muted:
+        # Put audio to transmission queue if not muted and a consumer is active
+        if not self.is_muted and getattr(self, "_mic_consumer_active", True):
             pcm_bytes = gained.tobytes()
             try:
                 self.mic_queue.put_nowait(pcm_bytes)

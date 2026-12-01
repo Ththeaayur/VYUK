@@ -69,6 +69,43 @@ def _device_fingerprint(devices) -> tuple:
 
 
 
+def is_unusable_device_name(name) -> bool:
+    """True for blank or PortAudio ghost names like 'Input ()' or 'Headphones ()'."""
+    if not name:
+        return True
+    text = str(name).strip()
+    return not text or text.endswith("()")
+
+
+def is_unusable_audio_device(dev, hostapis=None) -> bool:
+    """True for nameless PortAudio ghost entries or Windows WDM-KS kernel pins."""
+    if not isinstance(dev, dict):
+        return True
+    if is_unusable_device_name(dev.get("name")):
+        return True
+    if hostapis:
+        ha_idx = dev.get("hostapi")
+        if isinstance(ha_idx, int) and not isinstance(ha_idx, bool) and 0 <= ha_idx < len(hostapis):
+            ha_name = str((hostapis[ha_idx] or {}).get("name", "")).upper()
+            if "WDM-KS" in ha_name:
+                return True
+    return False
+
+
+def _is_capable_device(devs, i, channel_key: str) -> bool:
+    """True when index i names a usable device with >0 channels for channel_key."""
+    try:
+        return (
+            isinstance(i, int) and not isinstance(i, bool)
+            and 0 <= i < len(devs)
+            and isinstance(devs[i], dict)
+            and int(devs[i].get(channel_key, 0) or 0) > 0
+            and not is_unusable_device_name(devs[i].get("name"))
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def resolve_input_device(devices, saved_index, saved_name,
                          default_index=None):
     """Resolve which input device to open (v5.37) — pure, no
@@ -97,15 +134,7 @@ def resolve_input_device(devices, saved_index, saved_name,
         devs = []
 
     def _capable(i) -> bool:
-        try:
-            return (
-                isinstance(i, int) and not isinstance(i, bool)
-                and 0 <= i < len(devs)
-                and isinstance(devs[i], dict)
-                and int(devs[i].get("max_input_channels", 0) or 0) > 0
-            )
-        except Exception:  # noqa: BLE001
-            return False
+        return _is_capable_device(devs, i, "max_input_channels")
 
     def _name_at(i):
         try:
@@ -220,15 +249,7 @@ def system_default_input_index(devices, sd_module=None):
         devs = []
 
     def _capable(i) -> bool:
-        try:
-            return (
-                isinstance(i, int) and not isinstance(i, bool)
-                and 0 <= i < len(devs)
-                and isinstance(devs[i], dict)
-                and int(devs[i].get("max_input_channels", 0) or 0) > 0
-            )
-        except Exception:  # noqa: BLE001
-            return False
+        return _is_capable_device(devs, i, "max_input_channels")
 
     try:
         pair = sd_mod.default.device
@@ -282,15 +303,7 @@ def resolve_output_device(devices, saved_index, saved_name,
         devs = []
 
     def _capable(i) -> bool:
-        try:
-            return (
-                isinstance(i, int) and not isinstance(i, bool)
-                and 0 <= i < len(devs)
-                and isinstance(devs[i], dict)
-                and int(devs[i].get("max_output_channels", 0) or 0) > 0
-            )
-        except Exception:  # noqa: BLE001
-            return False
+        return _is_capable_device(devs, i, "max_output_channels")
 
     def _name_at(i):
         try:
@@ -356,15 +369,7 @@ def system_default_output_index(devices, sd_module=None):
         devs = []
 
     def _capable(i) -> bool:
-        try:
-            return (
-                isinstance(i, int) and not isinstance(i, bool)
-                and 0 <= i < len(devs)
-                and isinstance(devs[i], dict)
-                and int(devs[i].get("max_output_channels", 0) or 0) > 0
-            )
-        except Exception:  # noqa: BLE001
-            return False
+        return _is_capable_device(devs, i, "max_output_channels")
 
     try:
         pair = sd_mod.default.device

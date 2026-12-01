@@ -4080,12 +4080,16 @@ class PagesViewsMixin:
             return
         matched_calls = []
         if phone_values:
+            store = None
             try:
                 from voice_assistant.core.gui_facade import voice_agent
                 store = voice_agent.VoiceAgentStore()
                 rows = store.list_calls(limit=50)
             except Exception:  # noqa: BLE001 — no calls then
                 rows = []
+            finally:
+                if store is not None:
+                    store.close()
             for row in rows or []:
                 number = str(row.get("number") or "")
                 if number and number in phone_values:
@@ -4265,6 +4269,7 @@ class PagesViewsMixin:
             self._views_calls_more.hide()
             self._views_calls_drawer.hide()
             return
+        store = None
         try:
             from voice_assistant.core.gui_facade import voice_agent
             store = voice_agent.VoiceAgentStore()
@@ -4278,6 +4283,9 @@ class PagesViewsMixin:
             self._views_calls_scroll.hide()
             self._views_calls_more.hide()
             return
+        finally:
+            if store is not None:
+                store.close()
         self._views_calls = rows if isinstance(rows, list) else []
         self._views_calls_loaded = True
         outcomes = sorted({str(r.get("outcome") or "") for r in rows
@@ -4430,12 +4438,16 @@ class PagesViewsMixin:
                 drawer, self._views_calls_main))
             layout.addStretch(1)
             return
+        store = None
         try:
             from voice_assistant.core.gui_facade import voice_agent
             store = voice_agent.VoiceAgentStore()
             row = store.get_call(call_id)
         except Exception:  # noqa: BLE001 — read failed, say so
             row = None
+        finally:
+            if store is not None:
+                store.close()
         if not row:
             note = QLabel("That call could not be found.")
             note.setWordWrap(True)

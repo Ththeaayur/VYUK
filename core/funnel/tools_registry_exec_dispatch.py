@@ -27,6 +27,7 @@ from .tools_handlers import (
     note_tool_timeout,
     timeout_cooldown_active,
 )
+from .tools_registry_helpers import _signature_info
 
 
 class ToolRegistryExecDispatchMixin:
@@ -346,9 +347,8 @@ class ToolRegistryExecDispatchMixin:
                     ctx.cancel_token
                     if ctx.cancel_token is not None
                     else _cancel_mod.CancellationToken())
-                _handler_params = inspect.signature(
-                    handler).parameters
-                if ("cancel_token" in _handler_params
+                _sig_info = _signature_info(handler)
+                if (_sig_info is not None and _sig_info[2]
                         and "cancel_token" not in _call_args):
                     _call_args = {**_call_args,
                                   "cancel_token": _call_token}

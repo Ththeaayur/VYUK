@@ -425,6 +425,11 @@ class MemoryWatchersMixin:
         self._intentional_disconnect = True
         self._cancel_reconnect()
         self._stop_voice_preview()
+        try:
+            if hasattr(self, "_flush_activity_days"):
+                self._flush_activity_days()
+        except Exception:  # noqa: BLE001
+            pass
         qsettings_set("geometry", self.saveGeometry(), settings=self.settings)
         if self.tray is not None:
             self.tray.hide()

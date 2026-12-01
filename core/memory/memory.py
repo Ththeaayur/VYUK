@@ -406,79 +406,62 @@ class MemoryStore:
                 conn.close()
 
     def _init_db(self):
-        # Facts table for persistent user attributes and preferences
-        self._execute("""
-            CREATE TABLE IF NOT EXISTS facts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                category TEXT NOT NULL DEFAULT 'general',
-                key TEXT NOT NULL,
-                value TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(category, key)
-            )
-        """)
-        # GAPS-27 (M-V6): WHY each fact is remembered. The column
-        # is added to pre-existing tables by migration below;
-        # legacy rows get 'unknown' — the honest answer for a row
-        # whose provenance was never recorded. Vocabulary:
-        # "user" (the user said it), "correction" (the user
-        # corrected something), "learned" (inferred from use),
-        # "unknown" (legacy / unrecorded).
-        try:
-            cols = self._execute("PRAGMA table_info(facts)",
-                                 fetch=True) or []
-            if not any((c or {}).get("name") == "source" for c in cols):
-                self._execute(
-                    "ALTER TABLE facts ADD COLUMN source TEXT "
-                    "NOT NULL DEFAULT 'unknown'")
-        except Exception:  # noqa: BLE001 — a store that cannot
-            pass  # migrate still reads/writes facts; source just
-            # stays unavailable there (read_memory treats it as
-            # "unknown")
-        # UI Phase 1 (D-M4): the user pin — a NEW additive store
-        # flag, not a rule. A pinned fact is pinned because the
-        # user said so; it rides the same migration as `source`
-        # above (PRAGMA + ALTER TABLE, default 0 = unpinned).
-        # A pin does NOT exempt the fact from the cap (count_facts
-        # is unchanged) and does NOT change the fact's content.
-        try:
-            cols = self._execute("PRAGMA table_info(facts)",
-                                 fetch=True) or []
-            if not any((c or {}).get("name") == "user_pinned"
-                       for c in cols):
-                self._execute(
-                    "ALTER TABLE facts ADD COLUMN user_pinned INTEGER "
-                    "NOT NULL DEFAULT 0")
-        except Exception:  # noqa: BLE001 — a store that cannot
-            pass  # migrate still reads/writes facts; user_pinned
-            # just stays unavailable there (read as 0)
-        # Conversation logs
-        self._execute("""
-            CREATE TABLE IF NOT EXISTS conversation_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        # Episodic journal (v5.2, core/episodes.py): one dated row
-        # per remembered event — session summaries, notable actions,
-        # explicit "remember this day" notes. Facts say who the user
-        # IS; episodes say what HAPPENED. Schema lives here with the
-        # other tables; episodes.py is logic only.
-        self._execute("""
-            CREATE TABLE IF NOT EXISTS episodes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                date TEXT NOT NULL,
-                ts TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                text TEXT NOT NULL
-            )
-        """)
-        self._execute("""
-            CREATE INDEX IF NOT EXISTS idx_episodes_date ON episodes(date)
-        """)
+        with self._lock:
+            conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            try:
+                cur = conn.cursor()
+                # Facts table for persistent user attributes and preferences
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS facts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        category TEXT NOT NULL DEFAULT 'general',
+                        key TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE(category, key)
+                    )
+                """)
+                # GAPS-27 (M-V6) + UI Phase 1 (D-M4): migrate source + user_pinned
+                # in a single PRAGMA table_info pass.
+                try:
+                    cols = {r["name"] for r in cur.execute("PRAGMA table_info(facts)").fetchall()}
+                    if "source" not in cols:
+                        cur.execute(
+                            "ALTER TABLE facts ADD COLUMN source TEXT "
+                            "NOT NULL DEFAULT 'unknown'")
+                    if "user_pinned" not in cols:
+                        cur.execute(
+                            "ALTER TABLE facts ADD COLUMN user_pinned INTEGER "
+                            "NOT NULL DEFAULT 0")
+                except Exception:  # noqa: BLE001 — a store that cannot
+                    pass  # migrate still reads/writes facts
+                # Conversation logs
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS conversation_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                # Episodic journal (v5.2, core/episodes.py)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS episodes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        date TEXT NOT NULL,
+                        ts TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        text TEXT NOT NULL
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_episodes_date ON episodes(date)
+                """)
+                conn.commit()
+            finally:
+                conn.close()
 
     def _read_facts(self, query: str, params: tuple = (),
                     fetch_one: bool = False):
