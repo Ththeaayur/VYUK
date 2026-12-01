@@ -83,8 +83,9 @@ was kept, just elsewhere.
 The GUI calls learn_from_text() on user transcripts, announces what
 was stored ("Noted — …"), and shows every learned fact on the Memory
 page with Forget controls (get_learned_facts / forget_learned_fact /
-forget_all_learned). This module never imports Qt and never raises:
-store failures degrade to "nothing learned".
+forget_all_learned). This module never imports Qt. Store failures
+degrade to "nothing learned"; when the union count cannot be verified,
+no new fact is written and the GUI is notified.
 """
 
 import re
@@ -92,6 +93,7 @@ import re
 from .memory import (  # Phase 3 M2h: memory.py moved to core/memory/memory.py
     MAX_USER_FACTS,
     USER_FACT_CATEGORIES,
+    MemoryCountUnavailableError,
     as_user_note,
     instruction_shaped,
     looks_like_credential,
@@ -127,6 +129,7 @@ _DROPPED_AT_CAP_MAX = 20
 # never binds in production.
 _REFUSED_SECRETS: list[dict] = []
 _REFUSED_SECRETS_MAX = 20
+_COUNT_FAILURES = 0
 
 
 def _record_refused_secret(key, source) -> None:
@@ -151,6 +154,20 @@ def take_refused_secrets() -> list[dict]:
     refused = list(_REFUSED_SECRETS)
     del _REFUSED_SECRETS[:]
     return refused
+
+
+def take_count_failures() -> int:
+    """Drain learning attempts blocked by an unverifiable
+    memory-cap count."""
+    global _COUNT_FAILURES
+    count = _COUNT_FAILURES
+    _COUNT_FAILURES = 0
+    return count
+
+
+def _record_count_failure() -> None:
+    global _COUNT_FAILURES
+    _COUNT_FAILURES += 1
 
 
 def _record_dropped_at_cap(key, value, cand) -> None:
@@ -662,9 +679,9 @@ def learn_from_text(text, source: str = "learned") -> list[dict]:
         # count_facts() count.
         capped_total = memory_store.count_remembered_facts(
             USER_FACT_CATEGORIES)
-    except Exception:  # noqa: BLE001 — a broken count falls back to
-        # the old learned-only count; learning never raises.
-        capped_total = len(existing)
+    except MemoryCountUnavailableError:
+        _record_count_failure()
+        return []
 
     stored: list[dict] = []
     for cand in candidates:

@@ -183,6 +183,20 @@ class TransientTests(_Base):
         self.assertTrue(cs.is_transient_error(
             Exception("403 rateLimitExceeded")))
 
+    def test_windows_connection_drops_are_transient(self):
+        errors = (
+            ConnectionResetError(
+                10054,
+                "An existing connection was forcibly closed by the "
+                "remote host"),
+            ConnectionAbortedError(
+                10053,
+                "An established connection was aborted by the "
+                "software in your host machine"),
+        )
+        for error in errors:
+            self.assertTrue(cs.is_transient_error(error), str(error))
+
     def test_http_status_decides_when_present(self):
         class _Resp:
             status = 503
@@ -199,6 +213,14 @@ class TransientTests(_Base):
             resp = _Resp403()
 
         self.assertFalse(cs.is_transient_error(_Err403("boom")))
+
+        class _Resp408:
+            status = 408
+
+        class _Err408(Exception):
+            resp = _Resp408()
+
+        self.assertTrue(cs.is_transient_error(_Err408("Request Timeout")))
 
 
 class RetryTests(_Base):

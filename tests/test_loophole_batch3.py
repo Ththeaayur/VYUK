@@ -47,6 +47,7 @@ dirs; the learn legs go through the real learn path on a temp
 MemoryStore. The suite leaves data/ as it found it.
 """
 
+import filecmp
 import io
 import json
 import os
@@ -67,21 +68,96 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# Snapshot the live data/ dir HERE — at module import, BEFORE any
-# core.* import below. Importing core.memory (via the funnel or
-# directly) creates the global MemoryStore, whose __init__ migrates
-# the live assistant.db (ALTER TABLE facts ADD COLUMN source) —
-# a schema change that leaves the row counts identical but the
-# file bytes different, so a snapshot taken in setUpModule (after
-# the imports) would capture the migrated file and the suite could
-# never restore data/ to the state it found. The snapshot is a
-# module global (a strong reference, never garbage-collected) and
-# tearDownModule restores from it.
+# Snapshot mutable data files HERE — before importing core.memory,
+# whose global MemoryStore migrates assistant.db. Model and voice
+# assets are excluded: this suite never writes them, and copying or
+# deleting those potentially large, open files is unnecessary.
 import shutil as _shutil
 
+_LIVE_DATA = ROOT / "data"
+_DATA_DIR_EXISTED = _LIVE_DATA.is_dir()
+_UNSNAPSHOTTED_DATA_DIRS = frozenset(
+    name for name in ("models", "voices")
+    if (_LIVE_DATA / name).is_dir()
+)
+
+
+def _ignore_data_assets(directory, names):
+    if pathlib.Path(directory).resolve() == _LIVE_DATA.resolve():
+        return [name for name in names
+                if name in _UNSNAPSHOTTED_DATA_DIRS]
+    return []
+
+
+def _data_tree_paths(root):
+    files = set()
+    directories = set()
+    if not root.is_dir():
+        return files, directories
+    for current, dirnames, filenames in os.walk(
+            root, topdown=True, followlinks=False):
+        current_path = pathlib.Path(current)
+        relative_dir = current_path.relative_to(root)
+        if not relative_dir.parts:
+            dirnames[:] = [
+                name for name in dirnames
+                if name not in _UNSNAPSHOTTED_DATA_DIRS
+            ]
+        dirnames[:] = [
+            name for name in dirnames
+            if not (current_path / name).is_symlink()
+        ]
+        directories.update(relative_dir / name for name in dirnames)
+        files.update(
+            (current_path / name).relative_to(root)
+            for name in filenames
+            if not (current_path / name).is_symlink()
+        )
+    return files, directories
+
+
+def _restore_data_snapshot():
+    snapshot_root = pathlib.Path(_DATA_SNAPSHOT.name)
+    snapshot_files, snapshot_dirs = _data_tree_paths(snapshot_root)
+    live_files, live_dirs = _data_tree_paths(_LIVE_DATA)
+
+    for relative in sorted(
+            live_files - snapshot_files,
+            key=lambda path: len(path.parts),
+            reverse=True):
+        (_LIVE_DATA / relative).unlink()
+    for relative in sorted(
+            live_dirs - snapshot_dirs,
+            key=lambda path: len(path.parts),
+            reverse=True):
+        (_LIVE_DATA / relative).rmdir()
+
+    for relative in sorted(snapshot_dirs, key=lambda path: len(path.parts)):
+        (_LIVE_DATA / relative).mkdir(parents=True, exist_ok=True)
+    for relative in sorted(snapshot_files, key=str):
+        source = snapshot_root / relative
+        target = _LIVE_DATA / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink():
+            raise RuntimeError(
+                f"Refusing to restore through data symlink: {target}")
+        if not target.is_file() or not filecmp.cmp(
+                source, target, shallow=False):
+            _shutil.copy2(source, target)
+
+    if not _DATA_DIR_EXISTED and _LIVE_DATA.exists():
+        _LIVE_DATA.rmdir()
+
+
 _DATA_SNAPSHOT = tempfile.TemporaryDirectory(prefix="b3_test_data_")
-if (ROOT / "data").is_dir():
-    _shutil.copytree(ROOT / "data", _DATA_SNAPSHOT.name, dirs_exist_ok=True)
+if _DATA_DIR_EXISTED:
+    _shutil.copytree(
+        _LIVE_DATA,
+        _DATA_SNAPSHOT.name,
+        dirs_exist_ok=True,
+        ignore=_ignore_data_assets,
+        symlinks=True,
+    )
 
 import core.backup as backup_mod
 import core.confirm_gate as confirm_gate
@@ -140,10 +216,9 @@ def _clear_handler():
 def setUpModule():
     """Snapshot the voice_assistant.* modules; under Qt, build
     the alias and the QApplication (mirrors test_loophole_batch2)
-    and import the Settings mixin. The live data/ snapshot is
-    taken at module import (see _DATA_SNAPSHOT above) — before
-    any core import could migrate assistant.db — so setUpModule
-    does not snapshot data/."""
+    and import the Settings mixin. Mutable data files were
+    snapshotted at module import, before core imports can migrate
+    assistant.db."""
     global _APP, _VA_SNAPSHOT, SettingsAdvCardsMixin
     _VA_SNAPSHOT = {k: v for k, v in sys.modules.items()
                     if k == "voice_assistant"
@@ -168,23 +243,18 @@ def setUpModule():
 
 
 def tearDownModule():
-    """Restore the voice_assistant.* modules and the live data/
-    dir (from the import-time snapshot), so the suite leaves the
-    tree as it found it."""
-    import shutil
-    _live_data = ROOT / "data"
-    if _live_data.is_dir():
-        shutil.rmtree(_live_data)
-    _live_data.mkdir(parents=True)
-    shutil.copytree(_DATA_SNAPSHOT.name, _live_data, dirs_exist_ok=True)
-    _DATA_SNAPSHOT.cleanup()
-    for key in [k for k in sys.modules
-                if k == "voice_assistant"
-                or k.startswith("voice_assistant.")]:
-        if key not in _VA_SNAPSHOT:
-            del sys.modules[key]
-    for key, mod in _VA_SNAPSHOT.items():
-        sys.modules[key] = mod
+    """Restore mutable data without removing the live data tree."""
+    try:
+        _restore_data_snapshot()
+    finally:
+        _DATA_SNAPSHOT.cleanup()
+        for key in [k for k in sys.modules
+                    if k == "voice_assistant"
+                    or k.startswith("voice_assistant.")]:
+            if key not in _VA_SNAPSHOT:
+                del sys.modules[key]
+        for key, mod in _VA_SNAPSHOT.items():
+            sys.modules[key] = mod
 
 
 # ------------------------------------------------------------ the scrub

@@ -40,7 +40,7 @@ MAX_LIST_ITEMS = 250  # the new per-call cap for the mail/calendar listings
 _STATE_FILE_NAME = "connector_sync_state.json"
 _STATE_VERSION = 1
 
-_TRANSIENT_STATUSES = (429, 500, 502, 503, 504)
+_TRANSIENT_STATUSES = (408, 429, 500, 502, 503, 504)
 _NON_TRANSIENT_MARKERS = (
     "401", "403", "404", "insufficient", "invalid_grant",
     "invalid credentials", "not found", "bad request",
@@ -83,6 +83,8 @@ def is_transient_error(exc: Exception) -> bool:
             status = None
     if status is not None:
         return status in _TRANSIENT_STATUSES
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
     text = str(exc).lower()
     if "ratelimitexceeded" in text or "user rate limit" in text:
         return True

@@ -209,9 +209,9 @@ def sync_file(path, stat=None, text=None, db_path=None):
     status = "updated" if state is not None else "new"
     title = Path(source).name
     store.delete_documents_by_source(source)
-    for index, passage in enumerate(chunks):
-        store.add_document(doc_id_for(source, index), title, passage,
-                           source=source, licence=LOCAL_LICENCE)
+    store.add_documents(
+        (doc_id_for(source, index), title, passage, source, LOCAL_LICENCE)
+        for index, passage in enumerate(chunks))
     verified = len(store.get_document_passages(source))
     store.set_file_state(source, stat.st_mtime, stat.st_size, verified)
     return {"ok": True, "status": status, "source": source,

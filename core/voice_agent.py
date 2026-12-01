@@ -1320,6 +1320,9 @@ class VoiceAgentStore:
             "CREATE TABLE IF NOT EXISTS events ("
             "id INTEGER PRIMARY KEY, seq INTEGER, ts REAL, kind TEXT, "
             "payload_json TEXT, prev_hash TEXT, hash TEXT)")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_voice_agent_events_seq "
+            "ON events(seq)")
         self.conn.commit()
 
     @_locked
@@ -1523,18 +1526,27 @@ class VoiceAgentStore:
     def verify_chain(self):
         """Full-chain verification: every hash must recompute from
         its predecessor. Returns (True, "") or (False, reason)."""
-        rows = self.conn.execute(
+        cursor = self.conn.execute(
             "SELECT seq, ts, kind, payload_json, prev_hash, hash "
-            "FROM events ORDER BY seq").fetchall()
-        entries = [{"seq": seq, "ts": ts, "kind": kind,
-                    "payload_json": payload_json,
-                    "prev_hash": prev_hash, "hash": digest}
-                   for seq, ts, kind, payload_json, prev_hash,
-                   digest in rows]
-        result = store_base.verify_entries(
-            entries, "pipe_repr", store_base.LEGACY_GENESIS)
+            "FROM events ORDER BY seq")
+        last_row = None
+
+        def entries():
+            nonlocal last_row
+            for row in cursor:
+                last_row = row
+                seq, ts, kind, payload_json, prev_hash, digest = row
+                yield {"seq": seq, "ts": ts, "kind": kind,
+                       "payload_json": payload_json,
+                       "prev_hash": prev_hash, "hash": digest}
+
+        try:
+            result = store_base.verify_entries(
+                entries(), "pipe_repr", store_base.LEGACY_GENESIS)
+        finally:
+            cursor.close()
         if not result["ok"]:
-            bad = rows[result["first_break"]["index"]]
+            bad = last_row
             if result["first_break"]["reason"].startswith("link break"):
                 return False, "event %d: prev_hash does not match" % bad[0]
             return False, "event %d: hash does not recompute" % bad[0]

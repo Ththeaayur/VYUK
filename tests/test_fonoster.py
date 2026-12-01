@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".pkgroot"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -449,6 +450,26 @@ class TestStore(unittest.TestCase):
         ok, reason = self.store.verify_chain()
         self.assertFalse(ok)
         self.assertIn("hash", reason)
+
+    def test_verify_chain_streams_rows(self):
+        self.store.append_event("test", {"x": 0})
+        verify = va.store_base.verify_entries
+        with mock.patch.object(va.store_base, "verify_entries",
+                               wraps=verify) as verify_mock:
+            ok, _ = self.store.verify_chain()
+        self.assertTrue(ok)
+        self.assertNotIsInstance(verify_mock.call_args.args[0], list)
+
+    def test_event_sequence_queries_use_index(self):
+        for query in (
+                "SELECT seq, hash FROM events ORDER BY seq DESC LIMIT 1",
+                "SELECT seq, ts, kind, payload_json, prev_hash, hash "
+                "FROM events ORDER BY seq"):
+            plan = self.store.conn.execute(
+                "EXPLAIN QUERY PLAN " + query).fetchall()
+            self.assertIn(
+                "idx_voice_agent_events_seq",
+                " ".join(row[3] for row in plan))
 
     def test_counts(self):
         self.store.add_agent("A", "", None, "", "")

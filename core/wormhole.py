@@ -588,84 +588,92 @@ def wormhole_receive(phrase: str = "", sender: str = "",
     if not dest_dir.is_dir():
         return f"No such folder: {dest_dir}."
     query = urllib.parse.urlencode({"h": _phrase_hash(phrase)})
+    conn = None
     try:
-        conn = http.client.HTTPConnection(host, port, timeout=30)
-        conn.request("GET", f"{_CLAIM_PATH}?{query}")
-        response = conn.getresponse()
-    except (OSError, http.client.HTTPException):
-        return ("Could not reach the sender — check the address, and "
-                "that both machines are on the same network.")
-    if response.status != 200:
-        return ("Wrong code phrase, or the offer expired — the sender "
-                "would need to offer the file again.")
-    try:
-        salt = base64.b64decode(response.getheader("X-Wormhole-Salt", ""))
-        filename = response.getheader("X-Wormhole-Filename", "") or "received"
-        size = int(response.getheader("X-Wormhole-Size", "0") or "0")
-    except (ValueError, base64.binascii.Error):
-        return "The sender's reply was garbled — nothing was saved."
-    if size > _MAX_FILE_BYTES:
-        return (f"The sender offered {size} bytes — over the "
-                f"{_MAX_FILE_BYTES}-byte cap. Nothing was saved.")
-    if len(salt) != _SALT_BYTES:
-        return "The sender's reply was garbled — nothing was saved."
-    key = _derive_key(phrase, salt)
-    total = int(response.getheader("Content-Length", "0") or "0")
-    if total != _NONCE_BYTES + size + _TAG_BYTES:
-        return "The sender's reply was garbled — nothing was saved."
-    target = dest_file if dest_file is not None else dest_dir / filename
-    target = _non_clobbering(target)
-    nonce = response.read(_NONCE_BYTES)
-    if len(nonce) != _NONCE_BYTES:
-        return "The transfer cut off before it began — nothing was saved."
-    cipher = _StreamCipher(key, nonce)
-    tagger = hmac.new(key, b"wormhole-tag", hashlib.sha256)
-    remaining = size
-    tmp_path = target.with_name(target.name + ".wormhole-part")
-    try:
-        with open(tmp_path, "wb") as handle:
-            while remaining > 0:
-                chunk = response.read(min(_CHUNK_BYTES, remaining))
-                if not chunk:
-                    raise ValueError("cut off")
-                tagger.update(chunk)
-                handle.write(cipher.xor(chunk))
-                remaining -= len(chunk)
-        received_tag = response.read(_TAG_BYTES)
-        if len(received_tag) != _TAG_BYTES:
-            raise ValueError("cut off")
-        if not hmac.compare_digest(received_tag, tagger.digest()):
-            raise ValueError("tag mismatch")
-    except (ValueError, OSError):
         try:
-            tmp_path.unlink(missing_ok=True)
+            conn = http.client.HTTPConnection(host, port, timeout=30)
+            conn.request("GET", f"{_CLAIM_PATH}?{query}")
+            response = conn.getresponse()
+        except (OSError, http.client.HTTPException):
+            return ("Could not reach the sender — check the address, and "
+                    "that both machines are on the same network.")
+        if response.status != 200:
+            return ("Wrong code phrase, or the offer expired — the sender "
+                    "would need to offer the file again.")
+        try:
+            salt = base64.b64decode(
+                response.getheader("X-Wormhole-Salt", ""))
+            filename = (response.getheader("X-Wormhole-Filename", "")
+                        or "received")
+            size = int(response.getheader("X-Wormhole-Size", "0") or "0")
+        except (ValueError, base64.binascii.Error):
+            return "The sender's reply was garbled — nothing was saved."
+        if size > _MAX_FILE_BYTES:
+            return (f"The sender offered {size} bytes — over the "
+                    f"{_MAX_FILE_BYTES}-byte cap. Nothing was saved.")
+        if len(salt) != _SALT_BYTES:
+            return "The sender's reply was garbled — nothing was saved."
+        key = _derive_key(phrase, salt)
+        try:
+            total = int(response.getheader("Content-Length", "0") or "0")
+        except (TypeError, ValueError):
+            return "The sender's reply was garbled — nothing was saved."
+        if total != _NONCE_BYTES + size + _TAG_BYTES:
+            return "The sender's reply was garbled — nothing was saved."
+        target = dest_file if dest_file is not None else dest_dir / filename
+        target = _non_clobbering(target)
+        nonce = response.read(_NONCE_BYTES)
+        if len(nonce) != _NONCE_BYTES:
+            return "The transfer cut off before it began — nothing was saved."
+        cipher = _StreamCipher(key, nonce)
+        tagger = hmac.new(key, b"wormhole-tag", hashlib.sha256)
+        remaining = size
+        tmp_path = target.with_name(target.name + ".wormhole-part")
+        try:
+            with open(tmp_path, "wb") as handle:
+                while remaining > 0:
+                    chunk = response.read(min(_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        raise ValueError("cut off")
+                    tagger.update(chunk)
+                    handle.write(cipher.xor(chunk))
+                    remaining -= len(chunk)
+            received_tag = response.read(_TAG_BYTES)
+            if len(received_tag) != _TAG_BYTES:
+                raise ValueError("cut off")
+            if not hmac.compare_digest(received_tag, tagger.digest()):
+                raise ValueError("tag mismatch")
+        except (ValueError, OSError):
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return ("The transfer failed verification — the bytes did not "
+                    "match the sender's seal, so nothing was kept. Ask the "
+                    "sender to offer the file again.")
+        try:
+            os.replace(tmp_path, target)
         except OSError:
-            pass
-        return ("The transfer failed verification — the bytes did not "
-                "match the sender's seal, so nothing was kept. Ask the "
-                "sender to offer the file again.")
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return "The file arrived but could not be saved — nothing was kept."
+        _record_transfer({
+            "direction": "receive",
+            "filename": target.name,
+            "outcome": "received",
+            "detail": f"{size} bytes from {host}, verified.",
+            "at": time.strftime("%H:%M:%S"),
+        })
+        return (f"Received '{target.name}' ({size} bytes, verified) into "
+                f"{target.parent}.")
     finally:
-        try:
-            conn.close()
-        except Exception:  # noqa: BLE001 - a dead connection must not block
-            pass
-    try:
-        os.replace(tmp_path, target)
-    except OSError:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return "The file arrived but could not be saved — nothing was kept."
-    _record_transfer({
-        "direction": "receive",
-        "filename": target.name,
-        "outcome": "received",
-        "detail": f"{size} bytes from {host}, verified.",
-        "at": time.strftime("%H:%M:%S"),
-    })
-    return (f"Received '{target.name}' ({size} bytes, verified) into "
-            f"{target.parent}.")
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - a dead connection must not block
+                pass
 
 
 def wormhole_status() -> str:

@@ -161,6 +161,60 @@ class TestCorruptConstruction(unittest.TestCase):
         self.assertIn("could not be moved aside",
                       store.corruption_notice())
 
+    def test_partial_quarantine_failure_restores_moved_files(self):
+        path = self._corrupt_path()
+        wal = Path(str(path) + "-wal")
+        wal.write_bytes(b"preserve wal")
+        original_rename = Path.rename
+
+        def fail_on_wal(source, target):
+            if source == wal:
+                raise OSError("sidecar move refused")
+            return original_rename(source, target)
+
+        with mock.patch.object(
+                MemoryStore, "_init_db",
+                side_effect=sqlite3.DatabaseError(
+                    "file is not a database")):
+            with mock.patch.object(Path, "rename", new=fail_on_wal):
+                store = MemoryStore(path)
+
+        self.assertTrue(store._store_unusable)
+        self.assertIsNone(store.quarantine_path)
+        self.assertEqual(path.read_bytes(), GARBAGE)
+        self.assertEqual(wal.read_bytes(), b"preserve wal")
+
+    def test_quarantine_rollback_failure_reports_preserved_path(self):
+        path = self._corrupt_path()
+        wal = Path(str(path) + "-wal")
+        wal.write_bytes(b"preserve wal")
+        original_rename = Path.rename
+        candidate = []
+
+        def fail_move_and_rollback(source, target):
+            if source == wal:
+                raise OSError("sidecar move refused")
+            if source == path:
+                candidate.append(target)
+                return original_rename(source, target)
+            if candidate and source == candidate[0]:
+                raise OSError("rollback refused")
+            return original_rename(source, target)
+
+        with mock.patch.object(
+                MemoryStore, "_init_db",
+                side_effect=sqlite3.DatabaseError(
+                    "file is not a database")):
+            with mock.patch.object(
+                    Path, "rename", new=fail_move_and_rollback):
+                store = MemoryStore(path)
+
+        self.assertTrue(store._store_unusable)
+        self.assertIsNone(store.quarantine_path)
+        self.assertEqual(candidate[0].read_bytes(), GARBAGE)
+        self.assertIn(str(candidate[0]), store.corruption_notice())
+        self.assertIn("rolled back", store.corruption_notice())
+
 
 class TestRepairRecovers(unittest.TestCase):
     def setUp(self):
@@ -179,6 +233,29 @@ class TestRepairRecovers(unittest.TestCase):
         src = self.tmp / "source.db"
         _build_valid_db(src)
         return src.read_bytes()
+
+    def test_repair_supports_reserved_characters_in_path(self):
+        root = self.tmp / "special # % 日本"
+        root.mkdir()
+        source = root / "source.db"
+        _build_valid_db(source)
+        damaged = root / "damaged.db"
+        _write_garbage(damaged)
+        store = MemoryStore(damaged)
+        Path(store.quarantine_path).write_bytes(source.read_bytes())
+
+        result = store.repair_from_quarantine()
+
+        self.assertTrue(result["readable"])
+        self.assertEqual(result["facts_recovered"], 2)
+        self.assertEqual(
+            (store.get_fact("general", "home_city") or {}).get("value"),
+            "Mumbai")
+        from core.memory.read_memory import read_memory
+        read = read_memory(source)
+        self.assertIn(
+            ("home_city", "Mumbai"),
+            {(fact["key"], fact["value"]) for fact in read["facts"]})
 
     def test_repair_recovers_facts_from_readable_quarantine(self):
         store = self._store_with_staged_quarantine(
@@ -199,6 +276,24 @@ class TestRepairRecovers(unittest.TestCase):
         second = store.repair_from_quarantine()
         self.assertEqual(first, second)
         self.assertEqual(len(store.get_all_facts()), 2)
+
+    def test_repair_opens_one_connection_per_database(self):
+        store = self._store_with_staged_quarantine(
+            self._valid_db_bytes())
+        original_connect = sqlite3.connect
+        opened = []
+
+        def count_connections(*args, **kwargs):
+            opened.append(args[0] if args else kwargs.get("database"))
+            return original_connect(*args, **kwargs)
+
+        with mock.patch(
+                "core.memory.memory.sqlite3.connect",
+                side_effect=count_connections):
+            result = store.repair_from_quarantine()
+
+        self.assertTrue(result["readable"])
+        self.assertEqual(len(opened), 2)
 
     def test_repair_partial_damage_recovers_facts(self):
         # Episodes table dropped: that table's read fails, but the

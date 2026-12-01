@@ -315,5 +315,34 @@ class TestLiveRecordSiteStillMarked(_DegradedReset):
                                 for line in lines))
 
 
+class TestCostLedgerIndexes(unittest.TestCase):
+    def test_spend_filters_use_day_and_month_indexes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = cost_mod.CostLedger(
+                db_path=Path(tmp) / "cost_ledger.sqlite3")
+            try:
+                conn = ledger._connect()
+
+                day_plan = conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT COALESCE(SUM(cost_usd), 0) "
+                    "FROM turns WHERE day = ? "
+                    "AND brain IN ('live', 'cloud_text')",
+                    ("2026-11-22",)).fetchall()
+                month_plan = conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT COALESCE(SUM(cost_usd), 0) "
+                    "FROM turns WHERE month = ? "
+                    "AND brain IN ('live', 'cloud_text')",
+                    ("2026-11",)).fetchall()
+
+                self.assertIn(
+                    "idx_turns_day_brain",
+                    " ".join(row[3] for row in day_plan))
+                self.assertIn(
+                    "idx_turns_month_brain",
+                    " ".join(row[3] for row in month_plan))
+            finally:
+                ledger.close()
+
+
 if __name__ == "__main__":
     unittest.main()

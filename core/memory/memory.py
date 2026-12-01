@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import DB_PATH  # Phase 3 M2h: config stays flat in core/
+from ..sqlite_utils import sqlite_file_uri
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +159,10 @@ class MemoryStoreUnavailableError(RuntimeError):
     instead of the raw sqlite error, naming the file."""
 
 
+class MemoryCountUnavailableError(RuntimeError):
+    """The DB+file memory union could not be counted completely."""
+
+
 class MemoryStore:
     def __init__(self, db_path=DB_PATH):
         self.db_path = str(db_path)
@@ -167,6 +172,8 @@ class MemoryStore:
         self.corrupt_db_detected = False
         self.corruption_error = None
         self.quarantine_path = None
+        self._quarantine_recovery_paths = []
+        self._quarantine_move_error = None
         self._store_unusable = False
         self._repair_result = None
         try:
@@ -206,19 +213,54 @@ class MemoryStore:
         base = Path(self.db_path)
         candidate = base.with_name(
             f"{base.name}.corrupt-{stamp}")
+        suffixes = ("-wal", "-shm", "-journal")
         n = 0
-        while candidate.exists():
+        while any(
+                path.exists()
+                for path in (
+                    candidate,
+                    *(Path(str(candidate) + suffix)
+                      for suffix in suffixes))):
             n += 1
             candidate = base.with_name(
                 f"{base.name}.corrupt-{stamp}-{n}")
+        moves = [(base, candidate)]
+        for suffix in suffixes:
+            sidecar = Path(str(base) + suffix)
+            if sidecar.exists():
+                moves.append((
+                    sidecar, Path(str(candidate) + suffix)))
+        moved = []
         try:
-            base.rename(candidate)
-            for suffix in ("-wal", "-shm", "-journal"):
-                sidecar = Path(str(self.db_path) + suffix)
-                if sidecar.exists():
-                    sidecar.rename(
-                        Path(str(candidate) + suffix))
-        except OSError:
+            for source, target in moves:
+                source.rename(target)
+                moved.append((source, target))
+        except OSError as move_error:
+            rollback_errors = []
+            for source, target in reversed(moved):
+                try:
+                    target.rename(source)
+                except OSError as rollback_error:
+                    rollback_errors.append(
+                        (source, target, rollback_error))
+            if rollback_errors:
+                recovery_paths = []
+                for source, target, _error in rollback_errors:
+                    if source.exists():
+                        recovery_paths.append(str(source))
+                    if target.exists():
+                        recovery_paths.append(str(target))
+                    if not source.exists() and not target.exists():
+                        recovery_paths.extend(
+                            (str(source), str(target)))
+                if candidate.exists():
+                    recovery_paths.append(str(candidate))
+                self._quarantine_recovery_paths = list(
+                    dict.fromkeys(recovery_paths))
+                self._quarantine_move_error = (
+                    f"{move_error}; rollback failed: "
+                    + "; ".join(str(error)
+                                for _, _, error in rollback_errors))
             return False
         self.quarantine_path = str(candidate)
         return True
@@ -230,6 +272,19 @@ class MemoryStore:
         if not self.corrupt_db_detected:
             return ""
         if self._store_unusable:
+            if self._quarantine_recovery_paths:
+                locations = "; ".join(
+                    self._quarantine_recovery_paths)
+                return (
+                    "Your memory file "
+                    f"({self.db_path}) was damaged, and its "
+                    "quarantine could not be completed or rolled "
+                    "back. Database files may be split across "
+                    f"{locations}. Do not remove these files; "
+                    "memory is unavailable until they are "
+                    "recovered. The database error was "
+                    f"{self.corruption_error}; the move error was "
+                    f"{self._quarantine_move_error}.")
             return (
                 "Your memory file "
                 f"({self.db_path}) was damaged and could not be "
@@ -280,14 +335,17 @@ class MemoryStore:
         Never raises for an unreadable quarantine — that is a
         result (readable False), not an exception. A repeated call
         in this process returns the first result."""
-        if self._repair_result is not None:
-            return dict(self._repair_result)
+        with self._lock:
+            if self._repair_result is not None:
+                return dict(self._repair_result)
         if not self.quarantine_path:
             result = {"nothing_to_repair": True, "readable": None,
                       "facts_recovered": 0, "episodes_recovered": 0,
                       "logs_recovered": 0}
-            self._repair_result = result
-            return dict(result)
+            with self._lock:
+                if self._repair_result is None:
+                    self._repair_result = result
+                return dict(self._repair_result)
         result = {"nothing_to_repair": False, "readable": False,
                   "facts_recovered": 0, "episodes_recovered": 0,
                   "logs_recovered": 0}
@@ -298,7 +356,8 @@ class MemoryStore:
         tables = {}
         try:
             conn = sqlite3.connect(
-                f"file:{self.quarantine_path}?mode=ro", uri=True)
+                sqlite_file_uri(self.quarantine_path, "mode=ro"),
+                uri=True)
             conn.row_factory = sqlite3.Row
             try:
                 for name, sql in (
@@ -318,51 +377,63 @@ class MemoryStore:
             finally:
                 conn.close()
         except sqlite3.Error:
-            self._repair_result = result
-            return dict(result)
+            with self._lock:
+                if self._repair_result is None:
+                    self._repair_result = result
+                return dict(self._repair_result)
         if all(v is None for v in tables.values()):
+            with self._lock:
+                if self._repair_result is None:
+                    self._repair_result = result
+                return dict(self._repair_result)
+        result["readable"] = True
+        with self._lock:
+            if self._repair_result is not None:
+                return dict(self._repair_result)
+            conn = sqlite3.connect(
+                str(self.db_path), check_same_thread=False)
+            try:
+                with conn:
+                    for row in tables.get("facts") or []:
+                        landed = conn.execute(
+                            "INSERT OR IGNORE INTO facts "
+                            "(category, key, value, source) "
+                            "VALUES (?, ?, ?, ?)",
+                            (row.get("category") or "general",
+                             row.get("key") or "",
+                             row.get("value") or "",
+                             row.get("source") or "unknown"))
+                        result["facts_recovered"] += (
+                            1 if landed.rowcount else 0)
+                    for row in tables.get("episodes") or []:
+                        inserted = conn.execute(
+                            "INSERT INTO episodes (date, ts, kind, text) "
+                            "SELECT ?, ?, ?, ? WHERE NOT EXISTS "
+                            "(SELECT 1 FROM episodes WHERE date = ? "
+                            "AND ts = ? AND kind = ? AND text = ?)",
+                            (row.get("date"), row.get("ts"),
+                             row.get("kind"), row.get("text"),
+                             row.get("date"), row.get("ts"),
+                             row.get("kind"), row.get("text")))
+                        result["episodes_recovered"] += (
+                            1 if inserted.rowcount else 0)
+                    for row in tables.get("logs") or []:
+                        inserted = conn.execute(
+                            "INSERT INTO conversation_logs "
+                            "(role, content, timestamp) "
+                            "SELECT ?, ?, ? WHERE NOT EXISTS "
+                            "(SELECT 1 FROM conversation_logs "
+                            "WHERE role = ? AND content = ? "
+                            "AND timestamp = ?)",
+                            (row.get("role"), row.get("content"),
+                             row.get("timestamp"), row.get("role"),
+                             row.get("content"), row.get("timestamp")))
+                        result["logs_recovered"] += (
+                            1 if inserted.rowcount else 0)
+            finally:
+                conn.close()
             self._repair_result = result
             return dict(result)
-        result["readable"] = True
-        for row in tables.get("facts") or []:
-            landed = self._execute(
-                "INSERT OR IGNORE INTO facts "
-                "(category, key, value, source) VALUES (?, ?, ?, ?)",
-                (row.get("category") or "general",
-                 row.get("key") or "",
-                 row.get("value") or "",
-                 row.get("source") or "unknown"))
-            result["facts_recovered"] += 1 if landed else 0
-        for row in tables.get("episodes") or []:
-            exists = self._execute(
-                "SELECT COUNT(*) AS n FROM episodes WHERE date = ? "
-                "AND ts = ? AND kind = ? AND text = ?",
-                (row.get("date"), row.get("ts"),
-                 row.get("kind"), row.get("text")),
-                fetch_one=True)
-            if not (exists or {}).get("n"):
-                self._execute(
-                    "INSERT INTO episodes (date, ts, kind, text) "
-                    "VALUES (?, ?, ?, ?)",
-                    (row.get("date"), row.get("ts"),
-                     row.get("kind"), row.get("text")))
-                result["episodes_recovered"] += 1
-        for row in tables.get("logs") or []:
-            exists = self._execute(
-                "SELECT COUNT(*) AS n FROM conversation_logs "
-                "WHERE role = ? AND content = ? AND timestamp = ?",
-                (row.get("role"), row.get("content"),
-                 row.get("timestamp")),
-                fetch_one=True)
-            if not (exists or {}).get("n"):
-                self._execute(
-                    "INSERT INTO conversation_logs "
-                    "(role, content, timestamp) VALUES (?, ?, ?)",
-                    (row.get("role"), row.get("content"),
-                     row.get("timestamp")))
-                result["logs_recovered"] += 1
-        self._repair_result = result
-        return dict(result)
 
     def declare_quarantine_lost(self) -> bool:
         """The user chose 'Start fresh': record the choice next to
@@ -583,25 +654,33 @@ class MemoryStore:
         fact — the same merge dual_read applies at prompt time.
         Categories filter by lower-cased category; None counts
         every remembered fact. The file store is counted through
-        the memory_files list (same root the prompt reads)."""
+        the memory_files list (same root the prompt reads). If
+        either store cannot be read completely, raises
+        MemoryCountUnavailableError rather than allowing a partial
+        count to bypass the cap."""
         try:
             from . import memory_files as _mf
 
-            # list_facts returns (records, skipped_count).
-            file_records, _skipped = _mf.list_facts(base=None)
-            file_keys: set[tuple[str, str]] = set()
-            for rec in file_records:
-                cat = str(rec.get("category", "")).strip().lower()
-                key = str(rec.get("key", "")).strip()
-                if not cat or not key:
-                    continue
-                if categories is not None and \
-                        cat not in {str(c).strip().lower()
-                                    for c in categories}:
-                    continue
-                file_keys.add((cat, key))
-        except Exception:  # noqa: BLE001 — a broken file store
-            file_keys = set()  # counts as empty, DB side still counts
+            file_records, skipped = _mf.list_facts(base=None)
+        except (ImportError, OSError) as exc:
+            raise MemoryCountUnavailableError(
+                "The file-backed memory store could not be counted."
+            ) from exc
+        if skipped:
+            raise MemoryCountUnavailableError(
+                f"{skipped} file-backed memory record(s) could not be read.")
+
+        file_keys: set[tuple[str, str]] = set()
+        for rec in file_records:
+            cat = str(rec.get("category", "")).strip().lower()
+            key = str(rec.get("key", "")).strip()
+            if not cat or not key:
+                continue
+            if categories is not None and \
+                    cat not in {str(c).strip().lower()
+                                for c in categories}:
+                continue
+            file_keys.add((cat, key))
         try:
             if categories is None:
                 rows = self._read_facts(
@@ -616,8 +695,10 @@ class MemoryStore:
             db_keys = {(str(r.get("category", "")).strip().lower(),
                         str(r.get("key", "")).strip())
                        for r in rows}
-        except Exception:  # noqa: BLE001 — a broken DB counts
-            db_keys = set()  # as empty, file side still counts
+        except (MemoryStoreUnavailableError, sqlite3.Error) as exc:
+            raise MemoryCountUnavailableError(
+                "The database-backed memory store could not be counted."
+            ) from exc
         return len(db_keys | file_keys)
 
     def search_facts(self, query: str) -> list[dict[str, Any]]:

@@ -10,6 +10,7 @@ Calendar/Gmail behaviour, so the existing call sites are unchanged."""
 import datetime
 import json
 import os
+from functools import partial
 from pathlib import Path
 from .google_services_helpers import _short  # INTENTIONAL (B25): shared shortener
 from .google_services_helpers import CALENDAR_EVENTS_SCOPE, GMAIL_SEND_SCOPE, _LIBS_MISSING  # INTENTIONAL (B25): SCOPES is built from the scope constants; connect() returns _LIBS_MISSING
@@ -22,6 +23,8 @@ SCOPES = [
     GMAIL_SEND_SCOPE,
     CALENDAR_EVENTS_SCOPE,
 ]
+
+GOOGLE_AUTH_REFRESH_TIMEOUT_S = 30
 
 
 # L-32 (loophole batch 8): _CONNECTED_OK is imported above
@@ -317,7 +320,8 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
         if creds is not None and creds.expired and creds.refresh_token:
             from google.auth.transport.requests import Request
 
-            creds.refresh(Request())
+            creds.refresh(partial(
+                Request(), timeout=GOOGLE_AUTH_REFRESH_TIMEOUT_S))
             _save_credentials(creds, token_name)
     except ImportError as e:  # noqa: BLE001 — google.auth missing mid-refresh
         return None, "libs_missing", _short(e)

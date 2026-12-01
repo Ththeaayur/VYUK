@@ -19,10 +19,14 @@ the tree's data/.
 from __future__ import annotations
 
 import os
+import sqlite3
 import struct
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
+from core import document_memory as dm
 from core.memory import knowledge as kn
 
 # Synonym groups the fake embedder understands: words in one group
@@ -70,6 +74,16 @@ class _FailingEmbedder:
         raise RuntimeError("boom")
 
 
+class _BatchEmbedder:
+    def embed(self, texts):
+        return [
+            [1.0] + [0.0] * (kn.EMBEDDING_DIMS - 1)
+            if "target" in text.lower()
+            else [0.0, 1.0] + [0.0] * (kn.EMBEDDING_DIMS - 2)
+            for text in texts
+        ]
+
+
 DOCS = (
     ("doc-dog", "Dog in the garden",
      "The dog chased the ball across the garden"),
@@ -93,6 +107,91 @@ class _StoreCase(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def test_document_sync_batches_passage_writes(self):
+        source = os.path.join(self._tmp.name, "large.txt")
+        text = "x" * (dm.CHUNK_CHARS * 3)
+        with open(source, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+        original_connect = kn.sqlite3.connect
+        opened = []
+
+        def count_connections(*args, **kwargs):
+            opened.append(args[0] if args else kwargs.get("database"))
+            return original_connect(*args, **kwargs)
+
+        with mock.patch.object(dm, "_store", return_value=self.store):
+            with mock.patch.object(
+                    kn.sqlite3, "connect",
+                    side_effect=count_connections):
+                result = dm.sync_file(source, text=text)
+
+        self.assertEqual(result["passages"], 3)
+        # Five store operations plus one FTS5 capability probe,
+        # independent of the number of passages.
+        self.assertEqual(len(opened), 6)
+
+    def test_semantic_scan_does_not_block_concurrent_write(self):
+        vector = kn._pack_vector(
+            [1.0] + [0.0] * (kn.EMBEDDING_DIMS - 1))
+        conn = sqlite3.connect(self.store.db_path)
+        try:
+            conn.executemany(
+                "INSERT INTO documents (doc_id, title, passage) "
+                "VALUES (?, ?, ?)",
+                ((f"scan-{index}", "title", "passage")
+                 for index in range(kn._SEMANTIC_BATCH_SIZE + 1)))
+            doc_ids = [row[0] for row in conn.execute(
+                "SELECT id FROM documents ORDER BY id DESC LIMIT ?",
+                (kn._SEMANTIC_BATCH_SIZE + 1,))]
+            conn.executemany(
+                "INSERT INTO embeddings "
+                "(doc_rowid, model, dims, vector) VALUES (?, ?, ?, ?)",
+                ((doc_id, kn.EMBEDDING_MODEL_NAME,
+                  kn.EMBEDDING_DIMS, vector) for doc_id in doc_ids))
+            conn.commit()
+        finally:
+            conn.close()
+
+        scoring = threading.Event()
+        release_scoring = threading.Event()
+        original_connect = sqlite3.connect
+        original_cosine = kn._cosine
+        search_errors = []
+
+        def short_timeout_connect(*args, **kwargs):
+            kwargs.setdefault("timeout", 0.1)
+            return original_connect(*args, **kwargs)
+
+        def hold_scoring(query, stored):
+            scoring.set()
+            release_scoring.wait(timeout=3)
+            return original_cosine(query, stored)
+
+        def run_search():
+            try:
+                self.store.semantic_search(
+                    "query", limit=1, embedder=_FakeEmbedder())
+            except Exception as exc:  # noqa: BLE001 - surface thread errors
+                search_errors.append(exc)
+
+        with mock.patch.object(kn, "_cosine", side_effect=hold_scoring):
+            with mock.patch.object(
+                    kn.sqlite3, "connect",
+                    side_effect=short_timeout_connect):
+                worker = threading.Thread(target=run_search)
+                worker.start()
+                try:
+                    self.assertTrue(scoring.wait(timeout=3))
+                    self.store.add_document(
+                        "concurrent-write", "title", "new passage")
+                finally:
+                    release_scoring.set()
+                    worker.join(timeout=3)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(search_errors, [])
 
     # -- embed_missing -------------------------------------------------
 
@@ -163,6 +262,66 @@ class _StoreCase(unittest.TestCase):
         scores = [r["score"] for r in result["results"]]
         self.assertEqual(scores, sorted(scores, reverse=True))
         self.assertTrue(all(-1.0 <= s <= 1.0 for s in scores))
+
+    def test_semantic_search_ranks_across_fetch_batches(self):
+        embedder = _BatchEmbedder()
+        for i in range(260):
+            passage = "target document" if i >= 258 else "unrelated document"
+            self.store.add_document(
+                f"batch-{i}", f"Batch {i}", passage)
+        self.store.embed_missing(embedder=embedder, limit=200)
+        self.store.embed_missing(embedder=embedder, limit=200)
+
+        result = self.store.semantic_search(
+            "target", limit=2, embedder=embedder)
+
+        self.assertEqual(
+            {row["doc_id"] for row in result["results"]},
+            {"batch-258", "batch-259"})
+        self.assertEqual(result["vectors"], 264)
+
+    def test_file_root_scope_escapes_like_wildcards(self):
+        for root_name, sibling_name in (
+                ("docs_root", "docsXroot"),
+                ("docs%root", "docsYroot")):
+            root = os.path.join(self._tmp.name, root_name)
+            sibling = os.path.join(self._tmp.name, sibling_name)
+            inside = os.path.join(root, "inside.txt")
+            outside = os.path.join(sibling, "outside.txt")
+            self.store.add_document(
+                f"inside-{root_name}", "inside", "inside", source=inside)
+            self.store.add_document(
+                f"outside-{root_name}", "outside", "outside",
+                source=outside)
+            self.store.set_file_state(inside, 1, 1, 1)
+            self.store.set_file_state(outside, 1, 1, 1)
+
+            states = self.store.list_file_states(root)
+            self.assertEqual([row["source"] for row in states], [inside])
+            deleted = self.store.delete_documents_under_root(root)
+            self.assertEqual(deleted["files"], 1)
+            self.assertEqual(deleted["passages"], 1)
+            self.assertEqual(
+                len(self.store.get_document_passages(outside)), 1)
+            self.assertIsNotNone(self.store.get_file_state(outside))
+
+    def test_lookup_indexes_cover_source_and_embedding_model(self):
+        conn = self.store._connect()
+        try:
+            source_plan = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT id FROM documents "
+                "WHERE source = ?", ("source",)).fetchall()
+            embedding_plan = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT doc_rowid, vector "
+                "FROM embeddings WHERE model = ? ORDER BY doc_rowid",
+                (kn.EMBEDDING_MODEL_NAME,)).fetchall()
+        finally:
+            conn.close()
+        source_details = " ".join(row["detail"] for row in source_plan)
+        embedding_details = " ".join(
+            row["detail"] for row in embedding_plan)
+        self.assertIn("idx_documents_source", source_details)
+        self.assertIn("idx_embeddings_model_doc", embedding_details)
 
     def test_semantic_search_no_vectors_is_honest(self):
         result = self.store.semantic_search("dog", embedder=self.emb)
@@ -337,6 +496,7 @@ class _RegistryCase(unittest.TestCase):
         # Handlers use the default store path — point it at a temp
         # dir so the test never creates the tree's data/ file.
         from core.funnel.tools_registry import tools
+        from core.config import config
         import json as _json
         tmp = tempfile.TemporaryDirectory()
         old = os.environ.get("VYUK_KNOWLEDGE_DIR")
@@ -344,17 +504,19 @@ class _RegistryCase(unittest.TestCase):
         try:
             # GAPS-23 (F-V7): through the funnel — none of the
             # three is confirm-gated, so no handler is needed.
-            status = _json.loads(tools.execute(
-                "knowledge_embedding_status", {})["result"])
-            self.assertEqual(status["model"], "minilm-l6-v2")
-            self.assertIn("embedder", status)
-            sem = _json.loads(tools.execute(
-                "semantic_search_knowledge",
-                {"query": "dog", "limit": 5})["result"])
-            self.assertFalse(sem["available"])
-            emb = _json.loads(tools.execute(
-                "embed_knowledge", {"limit": 5})["result"])
-            self.assertFalse(emb["available"])
+            with mock.patch.object(config,
+                                   "session_provenance_lock", False):
+                status = _json.loads(tools.execute(
+                    "knowledge_embedding_status", {})["result"])
+                self.assertEqual(status["model"], "minilm-l6-v2")
+                self.assertIn("embedder", status)
+                sem = _json.loads(tools.execute(
+                    "semantic_search_knowledge",
+                    {"query": "dog", "limit": 5})["result"])
+                self.assertFalse(sem["available"])
+                emb = _json.loads(tools.execute(
+                    "embed_knowledge", {"limit": 5})["result"])
+                self.assertFalse(emb["available"])
         finally:
             if old is None:
                 os.environ.pop("VYUK_KNOWLEDGE_DIR", None)

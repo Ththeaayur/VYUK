@@ -38,6 +38,7 @@ import os
 import sqlite3
 
 from . import store_base
+from .sqlite_utils import sqlite_file_uri
 
 VETOED_CAPABILITIES = (
     "face_avatar",
@@ -114,7 +115,8 @@ def crash_consistent_check(db_path: str) -> dict:
     if not os.path.isfile(db_path):
         return {"ok": False, "reason": "store file not found"}
     try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        con = sqlite3.connect(
+            sqlite_file_uri(db_path, "mode=ro"), uri=True)
         try:
             row = con.execute("PRAGMA integrity_check").fetchone()
             version = sqlite3.sqlite_version

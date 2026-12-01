@@ -100,6 +100,8 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
+from .sqlite_utils import sqlite_file_uri
+
 BUNDLE_FORMAT = "vyuk-portability-1"
 SETTINGS_NAME = "settings.json"
 MILESTONES_NAME = "milestones.jsonl"
@@ -356,8 +358,8 @@ def _collect_assistant_db(data_dir: str
         fd, tmp = tempfile.mkstemp(prefix="vyuk-assistant-db-",
                                    suffix=".sqlite3")
         os.close(fd)
-        src = sqlite3.connect(f"file:{path}?mode=ro", uri=True,
-                              timeout=5.0)
+        src = sqlite3.connect(
+            sqlite_file_uri(path, "mode=ro"), uri=True, timeout=5.0)
         try:
             dst = sqlite3.connect(tmp, timeout=5.0)
             try:

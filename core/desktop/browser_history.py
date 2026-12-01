@@ -71,6 +71,7 @@ import sqlite3
 import tempfile
 
 from .. import config_spec
+from ..sqlite_utils import sqlite_file_uri
 
 __all__ = [
     "browser_history",
@@ -204,7 +205,9 @@ def _with_copied_db(src_path, fn):
     with tempfile.TemporaryDirectory(prefix="vyuk-history-") as tmpdir:
         copied = shutil.copy2(src_path, tmpdir)
         conn = sqlite3.connect(
-            f"file:{copied}?mode=ro&immutable=1&nolock=1", uri=True
+            sqlite_file_uri(
+                copied, "mode=ro&immutable=1&nolock=1"),
+            uri=True
         )
         try:
             return fn(conn)

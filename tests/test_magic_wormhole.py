@@ -265,6 +265,87 @@ class EndToEndTests(WormholeTestBase):
                                   str(self._inbox()))
         self.assertIn("Could not reach", out)
 
+    def test_connection_closed_when_sender_rejects_claim(self):
+        class _Response:
+            status = 404
+
+        class _Connection:
+            closed = False
+
+            def request(self, *_args, **_kwargs):
+                pass
+
+            def getresponse(self):
+                return _Response()
+
+            def close(self):
+                self.closed = True
+
+        conn = _Connection()
+        with mock.patch.object(wh.http.client, "HTTPConnection",
+                               return_value=conn):
+            out = wh.wormhole_receive(
+                "7-apple-river", "127.0.0.1:1234", str(self._inbox()))
+
+        self.assertIn("Wrong code phrase", out)
+        self.assertTrue(conn.closed)
+
+    def test_connection_closed_when_request_fails(self):
+        class _Connection:
+            closed = False
+
+            def request(self, *_args, **_kwargs):
+                raise OSError("connection reset")
+
+            def close(self):
+                self.closed = True
+
+        conn = _Connection()
+        with mock.patch.object(wh.http.client, "HTTPConnection",
+                               return_value=conn):
+            out = wh.wormhole_receive(
+                "7-apple-river", "127.0.0.1:1234", str(self._inbox()))
+
+        self.assertIn("Could not reach", out)
+        self.assertTrue(conn.closed)
+
+    def test_bad_content_length_is_reported_as_garbled(self):
+        class _Response:
+            status = 200
+            headers = {
+                "X-Wormhole-Salt": base64.b64encode(b"\x00" * 16).decode(),
+                "X-Wormhole-Filename": "received.txt",
+                "X-Wormhole-Size": "0",
+                "Content-Length": "not-a-number",
+            }
+
+            def getheader(self, name, default=""):
+                return self.headers.get(name, default)
+
+            def read(self, _size):
+                raise AssertionError("invalid length must refuse before reading")
+
+        class _Connection:
+            closed = False
+
+            def request(self, *_args, **_kwargs):
+                pass
+
+            def getresponse(self):
+                return _Response()
+
+            def close(self):
+                self.closed = True
+
+        conn = _Connection()
+        with mock.patch.object(wh.http.client, "HTTPConnection",
+                               return_value=conn):
+            out = wh.wormhole_receive(
+                "7-apple-river", "127.0.0.1:1234", str(self._inbox()))
+
+        self.assertIn("garbled", out)
+        self.assertTrue(conn.closed)
+
     def test_bad_sender_address(self):
         self.assertIn("host and port",
                       wh.wormhole_receive("7-apple-river", "no-port-here",

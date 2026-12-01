@@ -53,6 +53,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from ..config import DATA_DIR
 from .. import config_spec
+from ..sqlite_utils import sqlite_file_uri
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -239,9 +240,21 @@ def list_facts(base=None, kinds=None):
     root = memories_dir(base)
     records = []
     skipped = 0
-    if not os.path.isdir(root):
+    try:
+        os.stat(root)
+    except FileNotFoundError:
         return records, skipped
-    for dirpath, dirnames, filenames in os.walk(root):
+    except OSError:
+        return records, 1
+    if not os.path.isdir(root):
+        return records, 1
+
+    def note_walk_error(_error):
+        nonlocal skipped
+        skipped += 1
+
+    for dirpath, dirnames, filenames in os.walk(
+            root, onerror=note_walk_error):
         if EXPIRED_DIRNAME in dirnames:
             dirnames.remove(EXPIRED_DIRNAME)
         for name in sorted(filenames):
@@ -342,7 +355,8 @@ def migrate_from_db(db_path, base=None):
       it to the store root."""
     root = memories_dir(base)
     os.makedirs(root, exist_ok=True)
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(
+        sqlite_file_uri(db_path, "mode=ro"), uri=True)
     try:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(

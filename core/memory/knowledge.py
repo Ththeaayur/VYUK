@@ -45,9 +45,11 @@ This module imports stdlib only. It never imports a brain, a
 tool, or an executor, and it performs no network egress.
 """
 
+import heapq
 import os
 import sqlite3
 import time
+import heapq
 
 from ..config import DATA_DIR
 from .. import config_spec
@@ -138,6 +140,7 @@ EMBEDDING_DIMS = 384
 # 0.15 is ~3 sigma: genuine evidence of relatedness, with a wide
 # margin on both sides of the measured gap.
 SEMANTIC_MIN_COSINE = 0.15
+_SEMANTIC_BATCH_SIZE = 256
 
 
 def _pack_vector(vector: list) -> bytes:
@@ -169,6 +172,16 @@ def _cosine(a: list, b: list) -> float:
     na = math.sqrt(sum(x * x for x in a)) or 1.0
     nb = math.sqrt(sum(y * y for y in b)) or 1.0
     return dot / (na * nb)
+
+
+def _path_like_prefix(root) -> tuple[str, str]:
+    """Return a normalized path and escaped LIKE prefix."""
+    root = os.path.normpath(str(root))
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    pattern = (prefix.replace("\\", "\\\\")
+               .replace("%", "\\%")
+               .replace("_", "\\_") + "%")
+    return root, pattern
 
 
 def _resolve_embedder(embedder=None):
@@ -205,6 +218,7 @@ class KnowledgeStore:
             os.makedirs(directory, exist_ok=True)
         conn = self._connect()
         try:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS documents (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -216,6 +230,9 @@ class KnowledgeStore:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_documents_source "
+                "ON documents(source)")
             if fts5_available():
                 conn.execute("""
                     CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts
@@ -231,6 +248,9 @@ class KnowledgeStore:
                     PRIMARY KEY (doc_rowid, model)
                 )
             """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_embeddings_model_doc "
+                "ON embeddings(model, doc_rowid)")
             # RS19-B4 ruling: triage ratings ride KN-4, never a
             # new DB. Ratings stay on-device by construction.
             conn.execute("""
@@ -257,6 +277,9 @@ class KnowledgeStore:
                     indexed_at REAL NOT NULL
                 )
             """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_file_index_source_nocase "
+                "ON file_index(source COLLATE NOCASE)")
             conn.commit()
         finally:
             conn.close()
@@ -265,20 +288,31 @@ class KnowledgeStore:
 
     def add_document(self, doc_id, title, passage, source="",
                      licence=""):
+        return self.add_documents(
+            [(doc_id, title, passage, source, licence)])[0]
+
+    def add_documents(self, documents):
+        """Insert a batch of passages in one transaction/connection."""
+        documents = list(documents)
+        if not documents:
+            return []
         conn = self._connect()
         try:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT INTO documents (doc_id, title, passage, "
-                "source, licence) VALUES (?, ?, ?, ?, ?)",
-                (doc_id, title, passage, source, licence))
-            rowid = cursor.lastrowid
-            if fts5_available():
-                cursor.execute(
-                    "INSERT INTO documents_fts (rowid, passage) "
-                    "VALUES (?, ?)", (rowid, passage))
-            conn.commit()
-            return rowid
+            rowids = []
+            use_fts = fts5_available()
+            with conn:
+                for doc_id, title, passage, source, licence in documents:
+                    cursor = conn.execute(
+                        "INSERT INTO documents (doc_id, title, passage, "
+                        "source, licence) VALUES (?, ?, ?, ?, ?)",
+                        (doc_id, title, passage, source, licence))
+                    rowid = cursor.lastrowid
+                    if use_fts:
+                        conn.execute(
+                            "INSERT INTO documents_fts (rowid, passage) "
+                            "VALUES (?, ?)", (rowid, passage))
+                    rowids.append(rowid)
+            return rowids
         finally:
             conn.close()
 
@@ -344,18 +378,17 @@ class KnowledgeStore:
         """Remove every stored passage whose source sits under a
         folder (plus their bridge states). Used by the forget-a-
         root path. Returns the files and passages removed."""
-        root = str(root)
-        prefix = root if root.endswith(os.sep) else root + os.sep
+        root, pattern = _path_like_prefix(root)
         conn = self._connect()
         try:
             sources = [r["source"] for r in conn.execute(
                 "SELECT DISTINCT source FROM documents "
-                "WHERE source = ? OR source LIKE ?",
-                (root, prefix + "%")).fetchall()]
+                "WHERE source = ? OR source LIKE ? ESCAPE '\\'",
+                (root, pattern)).fetchall()]
             state_sources = [r["source"] for r in conn.execute(
                 "SELECT source FROM file_index "
-                "WHERE source = ? OR source LIKE ?",
-                (root, prefix + "%")).fetchall()]
+                "WHERE source = ? OR source LIKE ? ESCAPE '\\'",
+                (root, pattern)).fetchall()]
         finally:
             conn.close()
         files = 0
@@ -420,15 +453,13 @@ class KnowledgeStore:
                     "indexed_at FROM file_index "
                     "ORDER BY source").fetchall()
             else:
-                root = str(root)
-                prefix = (root if root.endswith(os.sep)
-                          else root + os.sep)
+                root, pattern = _path_like_prefix(root)
                 rows = conn.execute(
                     "SELECT source, mtime, size, passages, "
                     "indexed_at FROM file_index "
-                    "WHERE source = ? OR source LIKE ? "
+                    "WHERE source = ? OR source LIKE ? ESCAPE '\\' "
                     "ORDER BY source",
-                    (root, prefix + "%")).fetchall()
+                    (root, pattern)).fetchall()
             return [dict(row) for row in rows]
         finally:
             conn.close()
@@ -761,7 +792,9 @@ class KnowledgeStore:
         stored vectors, return the nearest documents. No FTS5, no
         LIKE — a query FTS5 misses can still land here. With no
         model or no vectors the record says so (available False),
-        never a fabricated ranking."""
+        never a fabricated ranking. Vector rows are scanned in
+        bounded batches while only the best ``limit`` results are
+        retained, so result memory stays bounded as the store grows."""
         if not query or not str(query).strip():
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
@@ -781,15 +814,12 @@ class KnowledgeStore:
                     "vectors": 0}
         conn = self._connect()
         try:
-            rows = conn.execute(
-                "SELECT e.doc_rowid, e.vector, d.doc_id, d.title, "
-                "d.passage, d.source, d.licence FROM embeddings e "
-                "JOIN documents d ON d.id = e.doc_rowid "
-                "WHERE e.model = ?",
-                (EMBEDDING_MODEL_NAME,)).fetchall()
+            vector_count = conn.execute(
+                "SELECT COUNT(*) FROM embeddings WHERE model = ?",
+                (EMBEDDING_MODEL_NAME,)).fetchone()[0]
         finally:
             conn.close()
-        if not rows:
+        if not vector_count:
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
                     "reason": "no vectors stored yet — run "
@@ -805,26 +835,51 @@ class KnowledgeStore:
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
                     "reason": "embedder returned no usable vector",
-                    "vectors": len(rows)}
-        scored = []
+                    "vectors": int(vector_count)}
+        conn = self._connect()
+        best = []
         valid = 0
-        for row in rows:
-            vector = _unpack_vector(row["vector"], EMBEDDING_DIMS)
-            if vector is None:
-                continue
-            valid += 1
-            score = _cosine(query_vec, vector)
-            # Only a cosine above SEMANTIC_MIN_COSINE counts as a
-            # semantic hit (see the constant's note: 0.05 is ~1
-            # sigma from zero in 384-dim space, so unrelated text
-            # routinely lands there). A below-threshold score is
-            # not "nearest" — returning it would present unrelated
-            # documents as matches.
-            if score > SEMANTIC_MIN_COSINE:
-                scored.append((score, dict(row)))
-        scored.sort(key=lambda item: -item[0])
+        scanned = 0
+        try:
+            cursor = conn.execute(
+                "SELECT e.doc_rowid, e.vector, d.doc_id, d.title, "
+                "d.passage, d.source, d.licence FROM embeddings e "
+                "JOIN documents d ON d.id = e.doc_rowid "
+                "WHERE e.model = ? ORDER BY e.doc_rowid",
+                (EMBEDDING_MODEL_NAME,))
+            while True:
+                batch = cursor.fetchmany(_SEMANTIC_BATCH_SIZE)
+                if not batch:
+                    break
+                scanned += len(batch)
+                for row in batch:
+                    vector = _unpack_vector(
+                        row["vector"], EMBEDDING_DIMS)
+                    if vector is None:
+                        continue
+                    valid += 1
+                    score = _cosine(query_vec, vector)
+                    # Preserve the threshold's fail-closed behavior
+                    # for non-finite scores as well.
+                    if not score > SEMANTIC_MIN_COSINE:
+                        continue
+                    candidate = (score, -int(row["doc_rowid"]),
+                                 dict(row))
+                    if len(best) < limit:
+                        heapq.heappush(best, candidate)
+                    elif candidate[:2] > best[0][:2]:
+                        heapq.heapreplace(best, candidate)
+        finally:
+            conn.close()
+        if not scanned:
+            return {"results": [], "model": EMBEDDING_MODEL_NAME,
+                    "dims": EMBEDDING_DIMS, "available": False,
+                    "reason": "no vectors stored yet — run "
+                              "embed_knowledge first",
+                    "vectors": 0}
         results = []
-        for score, row in scored[:limit]:
+        for score, _row_order, row in sorted(
+                best, key=lambda item: (-item[0], -item[1])):
             results.append({
                 "id": row["doc_rowid"], "doc_id": row["doc_id"],
                 "title": row["title"], "passage": row["passage"],

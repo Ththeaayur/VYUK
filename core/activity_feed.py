@@ -39,6 +39,7 @@ import sqlite3
 
 from .config import DATA_DIR
 from . import store_base
+from .sqlite_utils import sqlite_file_uri
 
 __all__ = ["read_unified"]
 
@@ -455,7 +456,8 @@ def _read_store(store: str, spec, data_dir, limit: int) -> list[dict]:
              f"ORDER BY {ts_col} DESC LIMIT ?")
     entries: list[dict] = []
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(
+            sqlite_file_uri(path, "mode=ro"), uri=True)
         try:
             rows = conn.execute(query, (limit,)).fetchall()
         finally:

@@ -242,6 +242,8 @@ CREATE TABLE IF NOT EXISTS turns (
     rate_source TEXT NOT NULL,
     cost_usd REAL
 );
+CREATE INDEX IF NOT EXISTS idx_turns_day_brain ON turns(day, brain);
+CREATE INDEX IF NOT EXISTS idx_turns_month_brain ON turns(month, brain);
 CREATE TRIGGER IF NOT EXISTS turns_no_update
 BEFORE UPDATE ON turns BEGIN
     SELECT RAISE(ABORT, 'cost ledger is append-only');

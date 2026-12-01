@@ -93,8 +93,23 @@ class SessionLearningMixin:
             self._announce_learned(facts)
             self._announce_dropped_at_cap(module)
             self._announce_refused_secrets(module)
+            self._announce_memory_count_failure(module)
         except Exception:  # noqa: BLE001
             pass
+
+    def _announce_memory_count_failure(self, module):
+        """Tell the user when learning was blocked because the
+        memory cap could not be checked."""
+        try:
+            take = getattr(module, "take_count_failures", None)
+            failures = take() if callable(take) else 0
+        except Exception:  # noqa: BLE001
+            failures = 0
+        if failures:
+            self._add_system(
+                "I couldn't verify the memory limit, so I didn't save "
+                "anything from that message. Check the memory store and "
+                "try again.")
 
     def _announce_refused_secrets(self, module):
         """One line when a teaching was refused as a secret:

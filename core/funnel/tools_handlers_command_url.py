@@ -18,6 +18,7 @@ import webbrowser
 from .. import injection
 from ..memory.memory import (
     MAX_USER_FACTS,
+    MemoryCountUnavailableError,
     USER_FACT_CATEGORIES,
     as_user_note,
     instruction_shaped,
@@ -598,12 +599,11 @@ class ToolHandlersCommandUrlMixin:
                 try:
                     kept = memory_store.count_remembered_facts(
                         USER_FACT_CATEGORIES)
-                except Exception:  # noqa: BLE001 — a broken count
-                    # must not block a write the store can still
-                    # verify: the save below either lands (read-back
-                    # verified) or raises, so nothing is ever
-                    # claimed falsely.
-                    kept = 0
+                except MemoryCountUnavailableError as exc:
+                    raise RuntimeError(
+                        "I couldn't verify the memory limit, so I didn't "
+                        "save this fact. Check the memory store and try "
+                        "again.") from exc
                 if kept >= MAX_USER_FACTS:
                     raise RuntimeError(
                         f"Memory is full ({MAX_USER_FACTS} facts) — I "

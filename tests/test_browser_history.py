@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from core.desktop import browser_history as bh
@@ -265,10 +266,11 @@ class BrowserHistoryReadTests(unittest.TestCase):
         with mock.patch.object(bh.sqlite3, "connect", _spy):
             bh.browser_history(profile, days=30)
         self.assertTrue(seen, "expected at least one sqlite connect")
-        tmpdir = tempfile.gettempdir()
+        tmpdir_uri = Path(tempfile.gettempdir()).resolve().as_uri() + "/"
+        profile_uri = Path(profile).resolve().as_uri()
         for path in seen:
-            self.assertIn(tmpdir, path)
-            self.assertNotIn(profile, path)
+            self.assertTrue(path.startswith(tmpdir_uri))
+            self.assertNotIn(profile_uri, path)
             self.assertIn("mode=ro", path)
 
     def test_copy_discipline_bookmarks_json_copied_first(self):

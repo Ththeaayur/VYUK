@@ -25,6 +25,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..config import DB_PATH
+from ..sqlite_utils import sqlite_file_uri
 from .memory import SOURCE_LABELS, looks_like_credential
 
 __all__ = ["read_memory"]
@@ -35,7 +36,8 @@ def _read_facts(db_path, limit: int) -> tuple[list[dict], int]:
     facts: list[dict] = []
     hidden = 0
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(
+            sqlite_file_uri(db_path, "mode=ro"), uri=True)
         conn.row_factory = sqlite3.Row
         try:
             try:
@@ -81,7 +83,8 @@ def _read_facts(db_path, limit: int) -> tuple[list[dict], int]:
 
 def _read_episodes(db_path, limit: int) -> list[dict]:
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(
+            sqlite_file_uri(db_path, "mode=ro"), uri=True)
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(

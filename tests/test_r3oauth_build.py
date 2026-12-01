@@ -57,6 +57,7 @@ import tempfile
 import time
 import types as _types_mod
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -539,6 +540,43 @@ class OAuthTokenStoreTests(_TokenMixin):
         del data["refresh_token"]
         self._write_token(json.dumps(data))
         self.assertFalse(_flat_oauth().is_signed_in())
+
+    def test_expired_token_refresh_has_bounded_timeout(self):
+        import google.auth.transport.requests
+        import google.oauth2.credentials
+
+        self._write_token(_fake_token_json())
+        calls = []
+
+        class _ExpiredCredentials:
+            expired = True
+            refresh_token = "fake-refresh-token"
+
+            @classmethod
+            def from_authorized_user_info(cls, _info, _scopes):
+                return cls()
+
+            def refresh(self, request):
+                request("https://oauth2.googleapis.com/token", method="POST")
+
+            def to_json(self):
+                return _fake_token_json()
+
+        class _Request:
+            def __call__(self, _url, method="GET", timeout=120, **_kwargs):
+                calls.append((method, timeout))
+
+        with mock.patch.object(
+                google.oauth2.credentials, "Credentials", _ExpiredCredentials), \
+                mock.patch.object(
+                    google.auth.transport.requests, "Request", _Request):
+            creds, state, detail = _flat_gst()._load_credentials_detailed(
+                _flat_oauth().GEMINI_TOKEN_FILENAME,
+                _flat_oauth().GEMINI_SCOPES)
+
+        self.assertIsNotNone(creds, detail)
+        self.assertEqual(state, "ok")
+        self.assertEqual(calls, [("POST", 30)])
 
     def test_signed_in_email_from_id_token(self):
         self._write_token(_fake_token_json(email="phoenixaayu05@gmail.com"))
