@@ -31,6 +31,8 @@ _START_MODELS = [
 
 class _FakeOllamaHandler(BaseHTTPRequestHandler):
     models = [dict(m) for m in _START_MODELS]
+    version_payload = {"version": "0.5.1"}
+    pull_payload = {"status": "success"}
 
     def log_message(self, *args):
         pass
@@ -53,7 +55,7 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/version":
-            self._send(200, {"version": "0.5.1"})
+            self._send(200, type(self).version_payload)
         elif self.path == "/api/tags":
             self._send(200, {"models": list(type(self).models)})
         else:
@@ -72,7 +74,7 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
                 type(self).models.append(
                     {"name": name, "size": 1000000000,
                      "modified_at": "2026-11-10T10:00:00Z"})
-            self._send(200, {"status": "success"})
+            self._send(200, type(self).pull_payload)
         else:
             self._send(404, {"error": "not found"})
 
@@ -108,6 +110,8 @@ class _FakeOllamaCase(unittest.TestCase):
 
     def setUp(self):
         _FakeOllamaHandler.models = [dict(m) for m in _START_MODELS]
+        _FakeOllamaHandler.version_payload = {"version": "0.5.1"}
+        _FakeOllamaHandler.pull_payload = {"status": "success"}
         config.ollama_host = f"http://127.0.0.1:{type(self).port}"
         config.ollama_model = "qwen2.5:7b"
 
@@ -171,8 +175,20 @@ class TestStatus(_FakeOllamaCase):
         self.assertIn("Local brain offline", answer)
         self.assertNotIn("qwen2.5:7b", answer)
 
+    def test_non_object_json_is_reported(self):
+        _FakeOllamaHandler.version_payload = []
+        answer = om.ollama_status()
+        self.assertIn("not with JSON I can read", answer)
+        self.assertIn("JSON that is not an object", answer)
+
 
 class TestPull(_FakeOllamaCase):
+    def test_non_object_pull_response_is_reported(self):
+        _FakeOllamaHandler.pull_payload = []
+        answer = om.ollama_pull("new-model:1b")
+        self.assertIn("answered the pull", answer)
+        self.assertIn("JSON that is not an object", answer)
+
     def test_pull_claims_via_relist(self):
         answer = om.ollama_pull("llama3.2:3b")
         self.assertIn("Pulled 'llama3.2:3b'", answer)

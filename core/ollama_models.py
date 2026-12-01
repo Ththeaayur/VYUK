@@ -156,6 +156,18 @@ def _validate_model_name(model: object) -> str | None:
     return None
 
 
+def _decode_json_object(body: bytes, path: str) -> dict:
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise ValueError(
+            f"Ollama answered {path} with something that is not JSON: {e}"
+        ) from e
+    if not isinstance(payload, dict):
+        raise ValueError(f"Ollama answered {path} with JSON that is not an object")
+    return payload
+
+
 def _get_json(path: str, timeout: int) -> dict:
     """GET one JSON object from the local Ollama server.
 
@@ -168,13 +180,11 @@ def _get_json(path: str, timeout: int) -> dict:
     req = urllib.request.Request(f"{_host()}{path}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return _decode_json_object(resp.read(), path)
     except urllib.error.HTTPError as e:
         raise _OllamaError(_http_error_message(e)) from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise _OllamaOffline(str(e)) from e
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise ValueError(f"Ollama answered {path} with something that is not JSON: {e}") from e
 
 
 def _post_json(path: str, payload: dict, timeout: int) -> dict:
@@ -187,13 +197,11 @@ def _post_json(path: str, payload: dict, timeout: int) -> dict:
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return _decode_json_object(resp.read(), path)
     except urllib.error.HTTPError as e:
         raise _OllamaError(_http_error_message(e)) from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise _OllamaOffline(str(e)) from e
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise ValueError(f"Ollama answered {path} with something that is not JSON: {e}") from e
 
 
 def _delete_json(path: str, payload: dict, timeout: int) -> int:

@@ -6,10 +6,18 @@ feeding crash counting, owed-read ledger (nothing cleared),
 and the GUI status renderer (pure text, no Qt).
 """
 
+import os
 import tempfile
+import threading
+import time
 import unittest
 
 from core.resilience import resilience_wiring as wiring  # INTENTIONAL (Phase 3 R1): moved to core/resilience/
+from core.resilience.resilience_outbox import (
+    CLAIM_LEASE_SECONDS,
+    Outbox,
+    deliver_due,
+)
 from gui import resilience_status as status_gui
 
 
@@ -120,6 +128,86 @@ class OwedReadTests(unittest.TestCase):
         self.assertFalse(entry["counts_as_field_proof"])
         text = status_gui.render_kill_drill(entry)
         self.assertIn("does NOT count as field proof", text)
+
+
+class OutboxConcurrencyTests(unittest.TestCase):
+    def test_concurrent_delivery_claims_an_entry_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "outbox.sqlite3")
+            first = Outbox(path)
+            second = Outbox(path)
+            first.enqueue({"kind": "note"})
+
+            entered = threading.Event()
+            release = threading.Event()
+            seen = []
+            results = [None, None]
+            failures = []
+
+            def funnel(entry):
+                seen.append(entry["id"])
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("test did not release the first delivery")
+                return True
+
+            def deliver(index, outbox):
+                try:
+                    results[index] = deliver_due(outbox, funnel, lambda: False)
+                except Exception as exc:
+                    failures.append(exc)
+
+            first_thread = threading.Thread(target=deliver, args=(0, first))
+            second_thread = threading.Thread(target=deliver, args=(1, second))
+            first_thread.start()
+            self.assertTrue(entered.wait(2))
+            second_thread.start()
+            try:
+                second_thread.join(0.5)
+                self.assertFalse(second_thread.is_alive())
+            finally:
+                release.set()
+                first_thread.join(5)
+                second_thread.join(5)
+
+            self.assertFalse(first_thread.is_alive())
+            self.assertFalse(second_thread.is_alive())
+            self.assertEqual(failures, [])
+            self.assertEqual(seen, [1])
+            self.assertEqual(results[0]["acked"], 1)
+            self.assertEqual(results[1]["dispatched"], 0)
+
+    def test_expired_lease_is_reclaimed_and_stale_ack_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "outbox.sqlite3")
+            first = Outbox(path)
+            second = Outbox(path)
+            entry_id = first.enqueue({"kind": "note"})
+            stamp = time.time() + 1
+
+            first_claim = first.claim_due(now=stamp)[0]
+            self.assertEqual(first_claim["status"], "claimed")
+            self.assertEqual(second.claim_due(now=stamp), [])
+
+            second_claim = second.claim_due(
+                now=stamp + CLAIM_LEASE_SECONDS + 1)[0]
+            self.assertEqual(second_claim["id"], entry_id)
+            self.assertNotEqual(
+                first_claim["_claim_token"], second_claim["_claim_token"])
+            self.assertFalse(first.ack(entry_id, first_claim["_claim_token"]))
+            self.assertTrue(second.ack(entry_id, second_claim["_claim_token"]))
+            self.assertEqual(first.get(entry_id)["status"], "acked")
+
+    def test_failed_delivery_nacks_and_dead_letters_at_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outbox = Outbox(os.path.join(directory, "outbox.sqlite3"))
+            entry_id = outbox.enqueue({"kind": "note"}, max_attempts=1)
+
+            result = deliver_due(outbox, lambda _entry: False, lambda: False)
+
+            self.assertEqual(result["nacked"], 1)
+            self.assertEqual(outbox.get(entry_id)["status"], "dead")
+            self.assertEqual(outbox.get(entry_id)["attempts"], 1)
 
 
 if __name__ == "__main__":

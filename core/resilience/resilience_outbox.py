@@ -18,6 +18,9 @@ Semantics (documented, tested):
   still stored and listable), never dropped.
 - breaker-open means QUEUE, don't drop: :func:`deliver_due` dispatches
   nothing while the breaker is open and leaves every entry pending.
+- claims are committed before dispatch, so concurrent delivery passes
+  cannot dispatch the same live claim. A crashed worker's claim expires
+  after a bounded lease; delivery is at-least-once across that boundary.
 - Fence 1 (INV-7): delivery goes to an injected funnel callable and the
   failsafe predicate is checked before EVERY dispatch. A tripped failsafe
   means zero dispatches, including mid-replay (delivery stops at once).
@@ -31,15 +34,19 @@ import json
 import os
 import sqlite3
 import time
+import uuid
 
 from .. import store_base
 
 OUTBOX_FILENAME = "rl_outbox.sqlite3"
 
 STATUS_PENDING = "pending"
+STATUS_CLAIMED = "claimed"
 STATUS_ACKED = "acked"
 STATUS_DEAD = "dead"
 STATUS_EXPIRED = "expired"
+CLAIM_LEASE_SECONDS = 300.0
+MAX_DELIVERIES_PER_PASS = 100
 
 
 def _apply_pragmas(con: sqlite3.Connection) -> None:
@@ -70,6 +77,7 @@ class Outbox:
         con = sqlite3.connect(self.db_path)
         try:
             _apply_pragmas(con)
+            con.execute("BEGIN IMMEDIATE")
             con.execute(
                 "CREATE TABLE IF NOT EXISTS outbox ("
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -79,7 +87,19 @@ class Outbox:
                 "max_attempts INTEGER NOT NULL DEFAULT 5, "
                 "available_at REAL NOT NULL, "
                 "created_at REAL NOT NULL, "
-                "expire_after_s REAL NOT NULL DEFAULT 86400.0)")
+                "expire_after_s REAL NOT NULL DEFAULT 86400.0, "
+                "claim_token TEXT, "
+                "claim_until REAL)")
+            columns = {
+                row[1] for row in con.execute("PRAGMA table_info(outbox)")
+            }
+            if "claim_token" not in columns:
+                con.execute("ALTER TABLE outbox ADD COLUMN claim_token TEXT")
+            if "claim_until" not in columns:
+                con.execute("ALTER TABLE outbox ADD COLUMN claim_until REAL")
+            con.execute(
+                "CREATE INDEX IF NOT EXISTS outbox_due_idx "
+                "ON outbox (status, available_at, id)")
             con.commit()
         finally:
             con.close()
@@ -127,53 +147,121 @@ class Outbox:
                 "expire_after_s": row[7]}
 
     def claim_due(self, limit: int = 100, now: float | None = None) -> list:
-        """Due pending entries, oldest first. Never returns dead/expired."""
+        """Atomically lease due entries, oldest first.
+
+        A claimed entry is unavailable to other delivery passes until it is
+        acked/nacked or its lease expires. Expired claims return to pending;
+        the private token fences stale workers from acking a later claim.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("claim limit must be a positive integer")
         stamp = time.time() if now is None else now
+        claim_token = uuid.uuid4().hex
         con = self._connect()
         try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "UPDATE outbox SET status = CASE "
+                "WHEN created_at + expire_after_s <= ? THEN 'expired' "
+                "ELSE 'pending' END, claim_token = NULL, claim_until = NULL "
+                "WHERE status = 'claimed' AND "
+                "(claim_until IS NULL OR claim_until <= ?)",
+                (stamp, stamp))
             rows = con.execute(
                 "SELECT id, payload, status, attempts, max_attempts, "
                 "available_at, created_at, expire_after_s FROM outbox "
                 "WHERE status = 'pending' AND available_at <= ? "
                 "AND attempts < max_attempts ORDER BY id LIMIT ?",
                 (stamp, limit)).fetchall()
+            ids = [row[0] for row in rows]
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                cur = con.execute(
+                    "UPDATE outbox SET status = 'claimed', claim_token = ?, "
+                    "claim_until = ? WHERE status = 'pending' "
+                    f"AND id IN ({placeholders})",
+                    (claim_token, stamp + CLAIM_LEASE_SECONDS, *ids))
+                if cur.rowcount != len(ids):
+                    raise RuntimeError("outbox claim changed inside its write transaction")
+                rows = con.execute(
+                    "SELECT id, payload, status, attempts, max_attempts, "
+                    "available_at, created_at, expire_after_s FROM outbox "
+                    "WHERE claim_token = ? ORDER BY id",
+                    (claim_token,)).fetchall()
+            entries = [
+                {"id": row[0], "payload": json.loads(row[1]),
+                 "status": row[2], "attempts": row[3],
+                 "max_attempts": row[4], "available_at": row[5],
+                 "created_at": row[6], "expire_after_s": row[7],
+                 "_claim_token": claim_token}
+                for row in rows
+            ]
+            con.commit()
         finally:
             con.close()
-        return [{"id": r[0], "payload": json.loads(r[1]), "status": r[2],
-                 "attempts": r[3], "max_attempts": r[4],
-                 "available_at": r[5], "created_at": r[6],
-                 "expire_after_s": r[7]} for r in rows]
+        return entries
 
-    def ack(self, entry_id: int) -> bool:
+    def ack(self, entry_id: int, claim_token: str | None = None) -> bool:
         con = self._connect()
         try:
-            cur = con.execute(
-                "UPDATE outbox SET status = 'acked' WHERE id = ? "
-                "AND status = 'pending'", (entry_id,))
+            if claim_token is None:
+                cur = con.execute(
+                    "UPDATE outbox SET status = 'acked', claim_token = NULL, "
+                    "claim_until = NULL WHERE id = ? AND status = 'pending'",
+                    (entry_id,))
+            else:
+                cur = con.execute(
+                    "UPDATE outbox SET status = 'acked', claim_token = NULL, "
+                    "claim_until = NULL WHERE id = ? AND status = 'claimed' "
+                    "AND claim_token = ?", (entry_id, claim_token))
             con.commit()
             return cur.rowcount == 1
         finally:
             con.close()
 
-    def nack(self, entry_id: int, delay_s: float = 60.0) -> str:
-        """Requeue with attempts+1; at max attempts the entry goes dead
-        (dead-lettered, still stored). Returns the new status."""
-        entry = self.get(entry_id)
-        if entry is None or entry["status"] != "pending":
-            raise ValueError("only a pending entry can be nacked")
-        attempts = entry["attempts"] + 1
-        if attempts >= entry["max_attempts"]:
-            status = STATUS_DEAD
-            available_at = entry["available_at"]
-        else:
-            status = STATUS_PENDING
-            available_at = time.time() + delay_s
+    def nack(self, entry_id: int, delay_s: float = 60.0,
+             claim_token: str | None = None) -> str:
+        """Requeue an owned entry with attempts+1; at max attempts it goes
+        dead (dead-lettered, still stored). Returns the new status."""
         con = self._connect()
         try:
-            con.execute(
-                "UPDATE outbox SET status = ?, attempts = ?, "
-                "available_at = ? WHERE id = ?",
-                (status, attempts, available_at, entry_id))
+            con.execute("BEGIN IMMEDIATE")
+            if claim_token is None:
+                row = con.execute(
+                    "SELECT attempts, max_attempts, available_at FROM outbox "
+                    "WHERE id = ? AND status = 'pending'", (entry_id,)
+                ).fetchone()
+                old_status = STATUS_PENDING
+            else:
+                row = con.execute(
+                    "SELECT attempts, max_attempts, available_at FROM outbox "
+                    "WHERE id = ? AND status = 'claimed' AND claim_token = ?",
+                    (entry_id, claim_token)).fetchone()
+                old_status = STATUS_CLAIMED
+            if row is None:
+                raise ValueError("only an entry owned by this delivery can be nacked")
+            attempts = row[0] + 1
+            if attempts >= row[1]:
+                status = STATUS_DEAD
+                available_at = row[2]
+            else:
+                status = STATUS_PENDING
+                available_at = time.time() + delay_s
+            if claim_token is None:
+                cur = con.execute(
+                    "UPDATE outbox SET status = ?, attempts = ?, "
+                    "available_at = ?, claim_token = NULL, claim_until = NULL "
+                    "WHERE id = ? AND status = ?",
+                    (status, attempts, available_at, entry_id, old_status))
+            else:
+                cur = con.execute(
+                    "UPDATE outbox SET status = ?, attempts = ?, "
+                    "available_at = ?, claim_token = NULL, claim_until = NULL "
+                    "WHERE id = ? AND status = ? AND claim_token = ?",
+                    (status, attempts, available_at, entry_id, old_status,
+                     claim_token))
+            if cur.rowcount != 1:
+                raise RuntimeError("outbox entry changed inside its write transaction")
             con.commit()
         finally:
             con.close()
@@ -227,26 +315,39 @@ def deliver_due(outbox: Outbox, funnel, is_failsafe_tripped,
     """
     if _breaker_open(breaker):
         return {"dispatched": 0, "acked": 0, "nacked": 0,
-                "reason": "breaker-open-queued"}
+                "claim_lost": 0, "reason": "breaker-open-queued"}
     if is_failsafe_tripped():
         return {"dispatched": 0, "acked": 0, "nacked": 0,
-                "reason": "failsafe-tripped"}
-    dispatched = acked = nacked = 0
-    for entry in outbox.claim_due():
+                "claim_lost": 0, "reason": "failsafe-tripped"}
+    dispatched = acked = nacked = claim_lost = 0
+    while dispatched < MAX_DELIVERIES_PER_PASS:
         if is_failsafe_tripped():
             return {"dispatched": dispatched, "acked": acked,
-                    "nacked": nacked,
+                    "nacked": nacked, "claim_lost": claim_lost,
                     "reason": "failsafe-tripped-mid-replay"}
+        claimed = outbox.claim_due(limit=1)
+        if not claimed:
+            break
+        entry = claimed[0]
+        claim_token = entry.pop("_claim_token")
+        entry["status"] = STATUS_PENDING
         dispatched += 1
         try:
             ok = bool(funnel(entry))
         except Exception:  # noqa: BLE001 — funnel failure is a nack
             ok = False
         if ok:
-            outbox.ack(entry["id"])
-            acked += 1
+            if outbox.ack(entry["id"], claim_token):
+                acked += 1
+            else:
+                claim_lost += 1
         else:
-            outbox.nack(entry["id"])
-            nacked += 1
+            try:
+                outbox.nack(entry["id"], claim_token=claim_token)
+            except ValueError:
+                claim_lost += 1
+            else:
+                nacked += 1
     return {"dispatched": dispatched, "acked": acked, "nacked": nacked,
-            "reason": "complete"}
+            "claim_lost": claim_lost,
+            "reason": "claim-lost" if claim_lost else "complete"}

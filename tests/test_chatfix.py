@@ -289,6 +289,10 @@ class TestChatfix(unittest.TestCase):
         except RuntimeError:
             pass
         self.thread.join(timeout=5)
+        if self.thread.is_alive():
+            raise AssertionError("test event-loop thread did not stop")
+        if not self.loop.is_closed():
+            self.loop.close()
 
     def _make_window(self, input_text="  hello  ", live=None,
                      signals=None):

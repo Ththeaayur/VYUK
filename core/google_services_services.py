@@ -16,6 +16,16 @@ _AUTH_EXPIRED = (
     "→ Your world and press Connect Google to sign in again."
 )
 
+GOOGLE_API_TIMEOUT_SECONDS = 30.0
+
+
+def _authorized_http(creds):
+    from google_auth_httplib2 import AuthorizedHttp
+    import httplib2
+
+    return AuthorizedHttp(
+        creds, http=httplib2.Http(timeout=GOOGLE_API_TIMEOUT_SECONDS))
+
 
 def _resolve_service(api: str, version: str):
     """(service, state, detail) — the one place the world tools'
@@ -36,7 +46,7 @@ def _resolve_service(api: str, version: str):
     except ImportError as e:  # noqa: BLE001
         return None, "libs_missing", _short(e)
     try:
-        service = build(api, version, credentials=creds,
+        service = build(api, version, http=_authorized_http(creds),
                         cache_discovery=False)
     except ImportError as e:  # noqa: BLE001
         return None, "libs_missing", _short(e)

@@ -20,6 +20,10 @@ In active development. Public beta coming soon. Windows-only.
 
 **Requirements:** Windows 10/11, Python 3.10+.
 
+Run these commands from the repository root. The source launcher supports
+the repository's `VYUK` folder name; no rename to `voice_assistant` is
+needed.
+
 ```bash
 pip install -r requirements.txt
 python main.py

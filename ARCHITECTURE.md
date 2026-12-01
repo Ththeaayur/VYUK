@@ -16,8 +16,9 @@ clicks, runs commands, manages windows and files, and sees the screen,
 through a registry of tools (`core/funnel/tools_registry.py` + `core/desktop/control.py`) that
 Gemini calls as functions. Voice is the interface; laptop control is the job.
 
-Run it (from inside this folder — the folder itself **must** be named
-`voice_assistant`):
+Run it from the repository root. The source launcher registers the
+checkout root as `voice_assistant`, so the folder may keep its `VYUK`
+name:
 
 ```bash
 pip install -r requirements.txt
@@ -340,11 +341,11 @@ behind Settings, not in front of the first conversation.
 
 These are real, paid for in debugging time. Do not "clean them up."
 
-1. **The package folder must be named `voice_assistant`.** Every module
-   imports `voice_assistant.*` (GUI files) or relative `core` imports, and
-   `main.py` puts the folder's *parent* on `sys.path`. A folder named
-   `voice-ai-assistant` (hyphens) is not importable — the app dies with
-   `ModuleNotFoundError` before any window appears.
+1. **The import package name remains `voice_assistant`.** The source
+   launcher registers the checkout root under that name before importing
+   the app, regardless of the checkout folder name. The PyInstaller staging
+   tree still uses the canonical folder name; see
+   `installer/WINDOWS_BUILD_CHECKLIST.md`.
 2. **The chat stylesheet rule is exactly one line:**
    `QWidget#chatContent { background: transparent; }` in `gui/style.py`,
    and the chat content widget in `_build_assistant_page()` gets an

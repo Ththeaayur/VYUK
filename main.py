@@ -8,13 +8,32 @@ THIRD_PARTY_LICENSES.md).
 
 import os
 import sys
+import types
 from pathlib import Path
 
-# Ensure root package directory is in sys.path
-# Ensure parent directory is in sys.path so voice_assistant package is resolvable
+# Keep the historical parent-path entry, and register the checkout
+# root under its stable import name even when the folder is named VYUK.
 parent_dir = Path(__file__).resolve().parent.parent
 if str(parent_dir) not in sys.path:
     sys.path.insert(0, str(parent_dir))
+
+
+def _register_source_package(package_root: Path) -> None:
+    """Expose a source checkout as ``voice_assistant`` before app imports.
+
+    A frozen build has no top-level ``core`` directory and uses the
+    package collected by PyInstaller instead.
+    """
+    package_root = package_root.resolve()
+    if not (package_root / "core").is_dir():
+        return
+    if "voice_assistant" not in sys.modules:
+        package = types.ModuleType("voice_assistant")
+        package.__path__ = [str(package_root)]
+        sys.modules["voice_assistant"] = package
+
+
+_register_source_package(Path(__file__).resolve().parent)
 
 
 def _set_process_dpi_awareness() -> None:

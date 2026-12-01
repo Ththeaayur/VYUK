@@ -38,6 +38,10 @@ class _SessionBroken(Exception):
     from a connect failure and from a tool's isError result)."""
 
 
+class _BusStopping(RuntimeError):
+    """A shutdown timed out while the bus worker was still alive."""
+
+
 class _ServerState:
     """Per-server runtime state. Plain attributes: the bus
     thread writes them, sync callers read them; the GIL makes
@@ -71,6 +75,7 @@ class MCPBus:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
         self._servers, self._config_errors = load_config()
         self._states: dict[str, _ServerState] = {
             name: _ServerState(cfg)
@@ -113,41 +118,51 @@ class MCPBus:
     def start(self) -> bool:
         """Start the bus thread (idempotent). Returns False with
         _unavailable set when the libraries are absent — the
-        caller turns that into a plain-words message."""
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
+        caller turns that into a plain-words message. Raises
+        _BusStopping rather than claiming success if a timed-out
+        shutdown still has a live worker."""
+        with self._lifecycle_lock:
+            with self._lock:
+                if self._thread is not None and self._thread.is_alive():
+                    if self._shutdown.is_set():
+                        raise _BusStopping(
+                            "The MCP toolbox is still shutting down; "
+                            "try again shortly.")
+                    return True
+                if self._unavailable is not None:
+                    return False
+                try:
+                    import anyio  # noqa: F401 — import check only
+                    import fastmcp  # noqa: F401
+                    import mcp  # noqa: F401
+                except Exception as e:  # noqa: BLE001
+                    self._unavailable = (
+                        "The MCP toolbox libraries are not installed, so "
+                        "MCP servers can't run on this install "
+                        f"({type(e).__name__}).")
+                    return False
+                self._shutdown.clear()
+                self._reset_runtime_state()
+                self._thread = threading.Thread(
+                    target=self._thread_main, daemon=True, name="mcp-bus")
+                self._thread.start()
                 return True
-            if self._unavailable is not None:
-                return False
-            try:
-                import anyio  # noqa: F401 — import check only
-                import fastmcp  # noqa: F401
-                import mcp  # noqa: F401
-            except Exception as e:  # noqa: BLE001
-                self._unavailable = (
-                    "The MCP toolbox libraries are not installed, so "
-                    "MCP servers can't run on this install "
-                    f"({type(e).__name__}).")
-                return False
-            self._shutdown.clear()
-            self._reset_runtime_state()
-            self._thread = threading.Thread(
-                target=self._thread_main, daemon=True, name="mcp-bus")
-            self._thread.start()
-            return True
 
     def shutdown(self) -> None:
         """Stop the bus thread (tests + process teardown)."""
-        self._shutdown.set()
-        for st in self._states.values():
-            try:
-                st.queue.put_nowait({"kind": "__shutdown__"})
-            except Exception:  # noqa: BLE001 — best effort
-                pass
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=5.0)
-        self._thread = None
+        with self._lifecycle_lock:
+            with self._lock:
+                self._shutdown.set()
+                thread = self._thread
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=5.0)
+            with self._lock:
+                if thread is not None and thread.is_alive():
+                    logging.getLogger(__name__).warning(
+                        "MCP bus worker did not stop within 5 seconds; "
+                        "restart is blocked until it exits.")
+                elif self._thread is thread:
+                    self._thread = None
 
     def _thread_main(self) -> None:
         import anyio
@@ -179,11 +194,14 @@ class MCPBus:
                                     "started: task group refused it",
                                     st.name)
                 await anyio.sleep(0.5)
-            for st in self._states.values():
-                try:
-                    st.queue.put_nowait({"kind": "__shutdown__"})
-                except Exception:  # noqa: BLE001 — best effort
-                    pass
+            with self._lock:
+                states = tuple(self._states.values())
+            for st in states:
+                if st.task_running:
+                    try:
+                        st.queue.put_nowait({"kind": "__shutdown__"})
+                    except Exception:  # noqa: BLE001 — best effort
+                        pass
 
     # -- server tasks --------------------------------------------------
 
@@ -486,13 +504,17 @@ class MCPBus:
         if st.status == "disabled":
             return False, (f"The MCP server '{name}' is disabled in "
                             "mcp_servers.json.")
-        if st.status == "ready":
-            return True, ""
         if st.status == "dead":
             return False, st.error or "The server is unavailable."
-        if not self.start():
+        try:
+            started = self.start()
+        except _BusStopping as e:
+            return False, str(e)
+        if not started:
             return False, self._unavailable or (
                 "The MCP toolbox libraries are not installed.")
+        if st.status == "ready":
+            return True, ""
         with self._lock:
             self._wanted.add(name)
         st.event.wait(timeout)
@@ -508,8 +530,10 @@ class MCPBus:
         """Best-effort connect of every enabled server (toolbox
         discovery path). Failures are cached dead state, not
         raised — find proceeds with whatever connected."""
-        for name, st in self._states.items():
-            if st.cfg.get("enabled", True) and st.status in ("idle", "connecting"):
+        with self._lock:
+            states = tuple(self._states.items())
+        for name, st in states:
+            if st.cfg.get("enabled", True):
                 self.ensure_server(name, timeout=timeout)
 
     def refresh(self, name: str) -> tuple[bool, str]:
