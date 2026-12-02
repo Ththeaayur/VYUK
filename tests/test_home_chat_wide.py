@@ -291,5 +291,103 @@ class TestWideChatWindow(WindowBase):
             self.window.chat_panel.maximumWidth(), 400)
 
 
+class TestWideChatFrameDelegationSource(unittest.TestCase):
+    """The frame's old 300-floor methods must delegate to the HUD
+    pin once the HUD has built — an explicit call to them must
+    never un-pin the wide chat (owner's Windows screenshot:
+    wide-chat tier HAD run, chat ~300)."""
+
+    def test_frame_methods_delegate_to_hud(self):
+        src = (ROOT / "gui" / "window_shell_frame.py").read_text(
+            encoding="utf-8")
+        tree = ast.parse(src)
+        for name in ("_apply_breakpoint_tier", "_fix_chat_width"):
+            func = _func(tree, name)
+            segment = ast.get_source_segment(src, func)
+            self.assertIn("_hud_pin_owner", segment,
+                          f"frame {name} must delegate to the HUD pin")
+        self.assertIn("def _hud_pin_owner", src)
+
+
+@unittest.skipUnless(_QT, "Qt unavailable")
+class TestWideChatSettleWindow(WindowBase):
+    """The failing path, reproduced: boot at the default size and
+    resize/maximize the way a real user does, with NO test-side
+    _fix_chat_width call — only the resize/show deferred paths
+    may run. The old TestWideChatWindow._show_home called
+    _fix_chat_width() by hand after every resize, which masked
+    any bug in the deferred path itself."""
+
+    def _pump(self, n=10, ms=50):
+        import time as _time
+        for _ in range(n):
+            self.app.processEvents()
+            _time.sleep(ms / 1000.0)
+            self.app.processEvents()
+
+    def _resize_only(self, width, height):
+        try:
+            self.window._skip_boot_sequence()
+        except Exception:  # noqa: BLE001 — boot may already be skipped
+            pass
+        self.window.resize(width, height)
+        self.window.show()
+        self._pump()
+
+    def test_maximize_from_default_without_manual_fix(self):
+        # Boot lands at the default size; then the user maximizes
+        # / resizes. No manual _fix_chat_width anywhere in this
+        # test — the pin must land through resizeEvent + showEvent
+        # + the settle check alone.
+        for width, height, chat in (
+                (1920, 1000, 620), (1536, 864, 400), (1896, 960, 620),
+                (1280, 800, 400)):
+            self._resize_only(width, height)
+            panel = self.window.chat_panel
+            self.assertEqual(panel.width(), chat,
+                             f"chat not pinned at {width}")
+            self.assertEqual(panel.minimumWidth(), chat)
+            self.assertEqual(panel.maximumWidth(), chat)
+
+    def test_narrow_excursion_repins(self):
+        self._resize_only(1920, 1000)
+        self.assertEqual(self.window.chat_panel.width(), 620)
+        self._resize_only(640, 500)
+        # 640 tier: chat is a minimum, not fixed.
+        self.assertGreater(self.window.chat_panel.maximumWidth(), 400)
+        self._resize_only(1920, 1000)
+        panel = self.window.chat_panel
+        self.assertEqual(panel.width(), 620)
+        self.assertEqual(panel.minimumWidth(), 620)
+        self.assertEqual(panel.maximumWidth(), 620)
+
+    def test_frame_methods_cannot_unpin(self):
+        from voice_assistant.gui.window_shell_frame import (
+            ShellFrameMixin)
+        self._resize_only(1920, 1000)
+        self.assertEqual(self.window.chat_panel.width(), 620)
+        # An explicit call to the frame's old methods must
+        # delegate to the HUD pin, not restore the 300 floor.
+        ShellFrameMixin._apply_breakpoint_tier(self.window)
+        ShellFrameMixin._fix_chat_width(self.window)
+        self._pump()
+        panel = self.window.chat_panel
+        self.assertEqual(panel.width(), 620,
+                         "frame _fix_chat_width un-pinned the chat")
+        self.assertEqual(panel.minimumWidth(), 620)
+        self.assertEqual(panel.maximumWidth(), 620)
+
+    def test_home_chat_diag(self):
+        self._resize_only(1920, 1000)
+        diag = self.window._home_chat_diag()
+        self.assertEqual(diag["window"], 1920)
+        self.assertEqual(diag["tier_chat"], 620)
+        self.assertEqual(diag["chat"], 620)
+        self.assertEqual(diag["chat_min_max"], (620, 620))
+        self.assertEqual(diag["fix_owner"], "HomeHudMixin")
+        self.assertEqual(diag["tier_owner"], "HomeHudMixin")
+        self.assertTrue(diag["split_is_chat_splitter"])
+
+
 if __name__ == "__main__":
     unittest.main()

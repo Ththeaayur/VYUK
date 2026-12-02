@@ -1454,6 +1454,14 @@ class HomeHudMixin:
                 fn()
             except Exception as e:  # noqa: BLE001 - one surface never kills Home
                 print(f"[HomeHud] refresh {fn.__name__} failed: {e!r}")
+        # Windows fix (2026-12-02): Home is shown again after a
+        # page switch — re-verify the chat pin once the layout
+        # has settled, so a pass that ran while Home was hidden
+        # cannot leave the chat at its old width.
+        try:
+            QTimer.singleShot(0, self._verify_chat_width)
+        except Exception:  # noqa: BLE001 — settle is a nicety
+            pass
 
     def _refresh_home_state_line(self):
         """The state line under the wordmark (leg 70): the exact
@@ -3626,6 +3634,32 @@ class HomeHudMixin:
                 target = hud_chat_for(self.width())
                 floor = hud_chat_for(self.width())
                 target = max(target, min(floor, avail - stage_min))
+                # Windows fix (2026-12-02): never let the stage's
+                # minimum demand more than the splitter has left
+                # after the chat target. The §5 minimums sum to
+                # 1692 at 1920 but the splitter is only 1700 wide
+                # (1644 at a 1896 window) — the 16 px overflow is
+                # absorbed by the stage on Linux, but if the chat
+                # is ever unpinned the stage takes the chat's
+                # share instead (owner's screenshot: stage ~1395,
+                # chat ~300, a ~327 px void in the stage). Cap the
+                # stage minimum to what is left after the target —
+                # but ONLY when the split width is consistent with
+                # the current window width (within 25 px of
+                # window minus sidebar). split.width() is stale
+                # during a resize burst, and clamping on a stale
+                # width once crushed the stage minimum to 648 at
+                # 1280 (the real split is 1110, the stale read
+                # was 1060). A stale read skips the clamp; the
+                # settle check re-pins once the layout lands.
+                if avail >= 1000:
+                    _expected_split = (
+                        self.width() - hud_sidebar_for(self.width()))
+                    if abs(split.width() - _expected_split) <= 25:
+                        _stage = getattr(self, "_home_stage", None)
+                        _cap = avail - target
+                        if _stage is not None and 0 < _cap < stage_min:
+                            _stage.setMinimumWidth(_cap)
                 split.setSizes([avail - target, target])
                 _dock_w = target
         finally:
@@ -3634,6 +3668,27 @@ class HomeHudMixin:
             if hasattr(self, "_apply_dock_narrow_rule"):
                 self._apply_dock_narrow_rule(_dock_w)
         except Exception:  # noqa: BLE001
+            pass
+        # Settle check (Windows fix): a stale split width or a
+        # later layout pass can leave the chat off-target even
+        # after setSizes — verify once the layout has settled,
+        # and once more after the boot / screen-change passes.
+        try:
+            QTimer.singleShot(0, self._verify_chat_width)
+            QTimer.singleShot(150, self._verify_chat_width)
+        except Exception:  # noqa: BLE001 — settle is a nicety
+            pass
+        # Diagnostic (Windows fix): print the live layout once
+        # per tier (and at first show) so the owner can paste
+        # the [home-chat] line from a terminal run and prove
+        # which code is actually running on their PC.
+        try:
+            _diag_target = hud_chat_for(self.width())
+            if first or getattr(
+                    self, "_home_chat_diag_tier", None) != _diag_target:
+                self._home_chat_diag_tier = _diag_target
+                self._home_chat_diag()
+        except Exception:  # noqa: BLE001 — diagnostic is a nicety
             pass
         try:
             if hasattr(self, "_reelide_briefing_summary"):
@@ -3650,6 +3705,95 @@ class HomeHudMixin:
                 QTimer.singleShot(0, self._reelide_banner)
         except Exception:  # noqa: BLE001
             pass
+
+    def _verify_chat_width(self):
+        """Settle check (wide-chat Windows fix, 2026-12-02): if
+        the live chat width is not the §5 target — a stale split
+        width, a competing layout pass, or a narrow-tier
+        excursion left it behind — re-pin it. No-op when it
+        already matches, so a steady window costs nothing.
+        Bounded to two re-pins per (window width, target) so a
+        window that genuinely cannot fit the target (minimums
+        over budget) does not spin the event loop."""
+        if getattr(self, "_fixing_chat_width", False):
+            return
+        try:
+            width = self.width()
+            if width <= 770:
+                return  # vertical tier: chat is a minimum, not fixed
+            target = hud_chat_for(width)
+            panel = getattr(self, "chat_panel", None)
+            if panel is None or panel.width() == target:
+                self._chat_verify_key = None
+                return
+            key = (width, target)
+            if getattr(self, "_chat_verify_key", None) == key:
+                attempts = getattr(self, "_chat_verify_attempts", 0) + 1
+            else:
+                self._chat_verify_key = key
+                attempts = 1
+            self._chat_verify_attempts = attempts
+            if attempts > 2:
+                return
+            self._fix_chat_width()
+        except Exception:  # noqa: BLE001 — settle is a nicety
+            pass
+
+    def _home_chat_diag(self):
+        """One-line Home layout diagnostic (wide-chat Windows
+        fix, 2026-12-02). Returns a dict of the live layout and
+        prints it as a single [home-chat] line, so the owner can
+        run `python main.py` from the repo folder in a terminal
+        and paste the line: it proves the window width, the tier,
+        the live chat width, and — decisively — which class's
+        _fix_chat_width / _apply_breakpoint_tier is actually
+        running on their PC. If the chat is ~300 on Windows but
+        this line says fix_owner=HomeHudMixin and chat=620, the
+        running code is not this branch."""
+        info = {}
+        try:
+            width = self.width()
+            split = getattr(self, "_home_split", None)
+            if split is None:
+                split = getattr(self, "_chat_splitter", None)
+            panel = getattr(self, "chat_panel", None)
+            stage = getattr(self, "_home_stage", None)
+
+            def _owner(name):
+                for cls in type(self).__mro__:
+                    if name in cls.__dict__:
+                        return cls.__name__
+                return None
+
+            mic = getattr(self, "btn_mic", None)
+            info = {
+                "window": width,
+                "dpr": self.devicePixelRatio(),
+                "tier_chat": hud_chat_for(width),
+                "tier_stage_min": hud_stage_min_for(width),
+                "chat": panel.width() if panel is not None else None,
+                "chat_min_max": (
+                    (panel.minimumWidth(), panel.maximumWidth())
+                    if panel is not None else None),
+                "stage_min": (
+                    stage.minimumWidth() if stage is not None else None),
+                "stage": stage.width() if stage is not None else None,
+                "split": (
+                    list(split.sizes()) if split is not None else None),
+                "fix_owner": _owner("_fix_chat_width"),
+                "tier_owner": _owner("_apply_breakpoint_tier"),
+                "split_is_chat_splitter": (
+                    getattr(self, "_home_split", None) is getattr(
+                        self, "_chat_splitter", None)),
+                "mic_right": (
+                    mic.mapTo(self, mic.rect().bottomRight()).x()
+                    if mic is not None else None),
+            }
+            print("[home-chat] " + " ".join(
+                "%s=%s" % (k, v) for k, v in info.items()))
+        except Exception as exc:  # noqa: BLE001 — diagnostic only
+            print(f"[home-chat] diagnostic failed: {exc!r}")
+        return info
 
     def _apply_dock_narrow_rule(self, panel_w=None):
         """The v6.3 dock rule, then the Phase 1 narrow-chat
