@@ -12,6 +12,7 @@ import json
 import re
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -314,17 +315,70 @@ class StoreTests(unittest.TestCase):
                          or p.suffix == ".tmp"]
             self.assertEqual(leftovers, [])
 
-    def test_corrupted_store_falls_back_to_defaults(self):
+    def test_corrupted_store_is_preserved_before_replacement(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "daily_count.json"
-            path.write_text("{not json", encoding="utf-8")
-            store = dc.DailyCountStore(path)
-            state = store.read()
-            self.assertFalse(state["opted_in"])
-            self.assertEqual(state["nudge_time"], "07:00")
-            dc.accept_offer(store, "08:00")
+            for damaged in ("{not json", "[]"):
+                with self.subTest(damaged=damaged):
+                    path.write_text(damaged, encoding="utf-8")
+                    store = dc.DailyCountStore(path)
+                    state = store.read()
+                    self.assertFalse(state["opted_in"])
+                    self.assertEqual(state["nudge_time"], "07:00")
+                    dc.accept_offer(store, "08:00")
+                    quarantined = list(
+                        Path(tmp).glob("daily_count.json.corrupt-*"))
+                    self.assertEqual(len(quarantined), 1)
+                    self.assertEqual(
+                        quarantined[0].read_text(encoding="utf-8"),
+                        damaged)
+                    quarantined[0].unlink()
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
                              ["nudge_time"], "08:00")
+
+    def test_separate_store_instances_serialize_nudge_claims(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "daily_count.json"
+            stores = [dc.DailyCountStore(path) for _ in range(2)]
+            write_lock = threading.Lock()
+            for store in stores:
+                read = store._read_locked
+                write = store._write_locked
+
+                def delayed_read(read=read):
+                    state = read()
+                    time.sleep(0.05)
+                    return state
+
+                def serialized_write(state, write=write):
+                    with write_lock:
+                        write(state)
+
+                store._read_locked = delayed_read
+                store._write_locked = serialized_write
+
+            start = threading.Barrier(2)
+            results = [None, None]
+            failures = []
+
+            def claim(index):
+                try:
+                    start.wait(timeout=2)
+                    results[index] = stores[index].claim_nudge_day(
+                        "2026-03-19", "claimed")
+                except Exception as exc:
+                    failures.append(exc)
+
+            threads = [threading.Thread(target=claim, args=(i,))
+                       for i in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertEqual(failures, [])
+            self.assertEqual(sum(results), 1)
 
 
 class BriefingTests(unittest.TestCase):

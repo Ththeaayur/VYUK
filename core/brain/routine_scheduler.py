@@ -29,6 +29,7 @@ Standard library only; imports cleanly on any OS.
 import datetime
 import json
 import os
+import tempfile
 import threading
 from pathlib import Path
 
@@ -36,28 +37,52 @@ from . import planner  # Phase 3 B2-remainder: planner now in core/brain/; B1b i
 
 _DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 B1b: one level deeper in core/brain/
 _STATE_PATH = _DATA_DIR / "routine_state.json"
+_STATE_LOCK = threading.RLock()
 
 TICK_SECONDS = 20
 
 
+class RoutineStateError(RuntimeError):
+    """Routine firing state cannot be trusted or persisted."""
+
+
 def _load_state() -> dict:
-    """{name: last_run_iso}. Missing/corrupt/wrong-type -> {}."""
+    """{name: last_run_iso}; a missing file is empty, corruption is an error."""
     try:
-        data = json.loads(_STATE_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:  # noqa: BLE001 — corrupt state must never kill scheduling
+        raw = _STATE_PATH.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
+    except (OSError, UnicodeError) as exc:
+        raise RoutineStateError(
+            f"could not read routine state {_STATE_PATH}: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RoutineStateError(
+            f"routine state {_STATE_PATH} is corrupt JSON") from exc
+    if not isinstance(data, dict):
+        raise RoutineStateError(
+            f"routine state {_STATE_PATH} is not a JSON object")
+    return data
 
 
 def _save_state(state: dict) -> None:
-    """Write the state dict atomically-ish (temp file + os.replace)."""
+    """Write state atomically; failures must prevent a routine from firing."""
+    _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=_STATE_PATH.name + ".", dir=str(_STATE_PATH.parent))
     try:
-        _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _STATE_PATH.with_name(_STATE_PATH.name + ".tmp")
-        tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, _STATE_PATH)
-    except Exception as e:  # noqa: BLE001
-        print(f"[RoutineScheduler] could not write state file: {e}")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, _STATE_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _parse_iso(value) -> datetime.datetime | None:
@@ -125,32 +150,42 @@ class RoutineScheduler:
         injected now_fn instead of waiting for the thread.
         """
         now = self._now_fn()
-        state = _load_state()
         fired: list[str] = []
-        for routine in planner.get_routines():
-            schedule = routine.get("schedule")
-            if not isinstance(schedule, dict):
-                continue
-            name = str(routine.get("name", "")).strip()
-            if not name:
-                continue
-            last_run = _parse_iso(state.get(name))
-            if schedule.get("kind") == "interval":
-                anchor = last_run if last_run is not None else self.started_at
-                due = planner.next_run(routine, now, anchor)
-            else:
-                due = planner.next_run(routine, now, last_run)
-            if due is None or due > now:
-                continue
-            # Record BEFORE firing: if on_fire crashes the process,
-            # this slot still counts as fired and won't repeat.
-            state[name] = now.isoformat(timespec="seconds")
-            _save_state(state)
-            fired.append(name)
-            try:
-                self._on_fire(routine)
-            except Exception as e:  # noqa: BLE001
-                print(f"[RoutineScheduler] on_fire for routine '{name}' failed: {e}")
+        try:
+            with _STATE_LOCK:
+                state = _load_state()
+                for routine in planner.get_routines():
+                    schedule = routine.get("schedule")
+                    if not isinstance(schedule, dict):
+                        continue
+                    name = str(routine.get("name", "")).strip()
+                    if not name:
+                        continue
+                    if name in state:
+                        last_run = _parse_iso(state[name])
+                        if last_run is None:
+                            raise RoutineStateError(
+                                f"routine state has an invalid timestamp for {name!r}")
+                    else:
+                        last_run = None
+                    if schedule.get("kind") == "interval":
+                        anchor = last_run if last_run is not None else self.started_at
+                        due = planner.next_run(routine, now, anchor)
+                    else:
+                        due = planner.next_run(routine, now, last_run)
+                    if due is None or due > now:
+                        continue
+                    # Record BEFORE firing: if on_fire crashes the process,
+                    # this slot still counts as fired and won't repeat.
+                    state[name] = now.isoformat(timespec="seconds")
+                    _save_state(state)
+                    fired.append(name)
+                    try:
+                        self._on_fire(routine)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[RoutineScheduler] on_fire for routine '{name}' failed: {e}")
+        except (OSError, RoutineStateError) as e:
+            print(f"[RoutineScheduler] routine state unavailable; no further routines fired: {e}")
         # Conversion pass (Wave 7, PF-22): the daily-alarm tick
         # rides this live scheduler tick. The first tick in a
         # process runs the missed start-up pass (missed alarms

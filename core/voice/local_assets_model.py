@@ -44,7 +44,7 @@ def bundled_assets_dir() -> Path | None:
     Resolution, first hit wins:
       1. $NOVA_ASSETS_DIR — explicit override (dev staging, tests).
       2. Frozen (PyInstaller) builds: <exe_dir>/assets — the layout
-         packaging/nova.iss installs ({app}\\VYUK.exe + {app}\\assets).
+         installer/vyuk.iss installs ({app}\\vyuk.exe + {app}\\assets).
       3. Dev staging: an assets/ folder inside the package root, or
          beside it (the project-root layout the packaging scripts
          stage into).

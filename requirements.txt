@@ -3,6 +3,9 @@
 # pyttsx3; GPL-3.0 via espeak-ng under kokoro-onnx). Header
 # corrected v5.50, programme item 44.
 google-genai>=2.0.0
+# DYNAMIC: zoneinfo loads the IANA database from tzdata via
+# importlib.resources on Windows; Unix-like systems use their system database.
+tzdata>=2025.2; sys_platform == 'win32'
 sounddevice>=0.5.0
 # v5.54 (Wave 0, EA-7): SoundCard (BSD 3-Clause — licence read
 # from its PyPI wheel, 2026-10-24) is the mic doctor's
@@ -252,6 +255,7 @@ httpx2>=2.16.0
 google-api-python-client>=2.100
 google-auth-oauthlib>=1.2
 google-auth-httplib2>=0.2
+httplib2>=0.22.0
 
 # Advanced — LOCAL BRAIN, OLLAMA BACKEND (LOCAL_BACKEND=ollama): an external
 # Ollama server does the thinking instead of the built-in engine. Install the

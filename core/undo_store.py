@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 import time
 
 CANNOT_UNDO = (
@@ -34,6 +36,12 @@ CANNOT_UNDO = (
     "message or post published externally",
     "system change that already restarted the machine",
 )
+
+_STORE_LOCK = threading.RLock()
+
+
+class UndoStoreError(RuntimeError):
+    """Undo history is unreadable or cannot be safely persisted."""
 
 
 def cannot_undo_list() -> list:
@@ -55,18 +63,47 @@ class UndoStore:
         directory = os.path.dirname(os.path.abspath(store_path))
         if directory:
             os.makedirs(directory, exist_ok=True)
+        self._lock = _STORE_LOCK
 
     def _load(self) -> list:
         try:
             with open(self.store_path, encoding="utf-8") as handle:
-                data = json.load(handle)
-            return data if isinstance(data, list) else []
-        except (OSError, ValueError):
+                raw = handle.read()
+        except FileNotFoundError:
             return []
+        except OSError as exc:
+            raise UndoStoreError(
+                f"could not read undo history {self.store_path!r}: {exc}"
+            ) from exc
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise UndoStoreError(
+                f"undo history {self.store_path!r} is corrupt; "
+                "refusing to replace it"
+            ) from exc
+        if not isinstance(data, list):
+            raise UndoStoreError(
+                f"undo history {self.store_path!r} is not a JSON list; "
+                "refusing to replace it")
+        return data
 
     def _save(self, records: list) -> None:
-        with open(self.store_path, "w", encoding="utf-8") as handle:
-            json.dump(records, handle)
+        directory = os.path.dirname(os.path.abspath(self.store_path))
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=os.path.basename(self.store_path) + ".", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(records, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self.store_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def record(self, change_id: str, *, change_class: str,
                before, after, undoable: bool = True) -> dict:
@@ -78,14 +115,15 @@ class UndoStore:
             reason = f"class '{change_class}' cannot be taken back"
         else:
             reason = ""
-        records = self._load()
-        entry = {"id": change_id, "class": change_class,
-                 "before": before, "after": after,
-                 "undoable": bool(undoable), "reason": reason,
-                 "history": [], "at": time.time()}
-        records.append(entry)
-        self._save(records)
-        return entry
+        with self._lock:
+            records = self._load()
+            entry = {"id": change_id, "class": change_class,
+                     "before": before, "after": after,
+                     "undoable": bool(undoable), "reason": reason,
+                     "history": [], "at": time.time()}
+            records.append(entry)
+            self._save(records)
+            return entry
 
     def undo(self, change_id: str, restorer, *,
              failsafe_tripped=None) -> dict:
@@ -97,41 +135,43 @@ class UndoStore:
         refuse/fail plainly — none of them is reported as undone."""
         if failsafe_tripped is not None and failsafe_tripped():
             return {"undone": False, "reason": "failsafe-tripped"}
-        records = self._load()
-        for entry in records:
-            if entry["id"] != change_id:
-                continue
-            if not entry["undoable"]:
-                return {"undone": False,
-                        "reason": entry.get("reason") or "not undoable"}
-            try:
-                ok = bool(restorer(entry["before"]))
-            except Exception as exc:  # noqa: BLE001 — restorer failure is a failure
-                ok = False
+        with self._lock:
+            records = self._load()
+            for entry in records:
+                if entry["id"] != change_id:
+                    continue
+                if not entry["undoable"]:
+                    return {"undone": False,
+                            "reason": entry.get("reason") or "not undoable"}
+                try:
+                    ok = bool(restorer(entry["before"]))
+                except Exception as exc:  # noqa: BLE001 — restorer failure is a failure
+                    entry["history"].append(
+                        {"action": "undo-failed", "error": str(exc)})
+                    self._save(records)
+                    return {"undone": False,
+                            "reason": f"restorer failed: {exc}"}
                 entry["history"].append(
-                    {"action": "undo-failed", "error": str(exc)})
+                    {"action": "undone" if ok else "undo-failed"})
                 self._save(records)
-                return {"undone": False, "reason": f"restorer failed: {exc}"}
-            entry["history"].append(
-                {"action": "undone" if ok else "undo-failed"})
-            self._save(records)
-            return {"undone": ok,
-                    "reason": "" if ok else "restorer did not verify restoration"}
-        return {"undone": False, "reason": "no such change record"}
+                return {"undone": ok,
+                        "reason": "" if ok else "restorer did not verify restoration"}
+            return {"undone": False, "reason": "no such change record"}
 
     def summary(self) -> list:
         """Every record, in plain words, for the GUI to show."""
-        out = []
-        for entry in self._load():
-            undone = any(h.get("action") == "undone"
-                         for h in entry["history"])
-            out.append({
-                "id": entry["id"], "class": entry["class"],
-                "can_be_taken_back": entry["undoable"],
-                "taken_back": undone,
-                "reason": entry.get("reason", ""),
-            })
-        return out
+        with self._lock:
+            out = []
+            for entry in self._load():
+                undone = any(h.get("action") == "undone"
+                             for h in entry["history"])
+                out.append({
+                    "id": entry["id"], "class": entry["class"],
+                    "can_be_taken_back": entry["undoable"],
+                    "taken_back": undone,
+                    "reason": entry.get("reason", ""),
+                })
+            return out
 
 
 class TwoKeyGate:

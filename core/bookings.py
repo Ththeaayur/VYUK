@@ -144,7 +144,8 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT NOT NULL,
     at_utc TEXT NOT NULL,
     prev_hash TEXT NOT NULL,
-    hash TEXT NOT NULL
+    hash TEXT NOT NULL,
+    hash_version INTEGER NOT NULL DEFAULT 2
 );
 CREATE TRIGGER IF NOT EXISTS bookings_no_double_insert
 BEFORE INSERT ON bookings BEGIN
@@ -315,10 +316,65 @@ class _BookingsDB:
     def _connect(self) -> sqlite3.Connection:
         if self._conn is None:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = store_base.connect(str(self.db_path))
-            self._conn.executescript(_SCHEMA)
-            self._conn.commit()
+            conn = store_base.connect(
+                str(self.db_path), pragmas=("PRAGMA foreign_keys=ON",))
+            try:
+                conn.executescript(_SCHEMA)
+                conn.execute("BEGIN IMMEDIATE")
+                self._migrate_event_hashes(conn)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                conn.close()
+                raise
+            self._conn = conn
         return self._conn
+
+    @staticmethod
+    def _migrate_event_hashes(conn: sqlite3.Connection) -> None:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(events)")
+        }
+        if "hash_version" not in columns:
+            conn.execute(
+                "ALTER TABLE events ADD COLUMN hash_version "
+                "INTEGER NOT NULL DEFAULT 1")
+        rows = conn.execute(
+            "SELECT seq, booking_id, kind, detail, at_utc, prev_hash, "
+            "hash, hash_version FROM events ORDER BY seq").fetchall()
+        if not rows:
+            return
+        versions = {row[7] for row in rows}
+        if versions == {2}:
+            return
+        if versions != {1}:
+            raise RuntimeError("booking event ledger has mixed or unknown hash versions")
+
+        legacy_entries = [
+            {"kind": kind, "detail": detail, "at": at,
+             "prev_hash": prev_hash, "hash": digest}
+            for (_seq, _booking_id, kind, detail, at,
+                 prev_hash, digest, _version) in rows
+        ]
+        result = store_base.verify_entries(
+            legacy_entries, "pipe_fstring", store_base.LEGACY_GENESIS)
+        if not result["ok"]:
+            broken = rows[result["first_break"]["index"]][0]
+            raise RuntimeError(
+                f"legacy booking event chain is broken at event #{broken}; "
+                "refusing to rewrite it")
+
+        previous = store_base.LEGACY_GENESIS
+        for seq, booking_id, kind, detail, at, _old_prev, _old_hash, _version in rows:
+            fields = {
+                "seq": seq, "booking_id": booking_id, "kind": kind,
+                "detail": detail, "at": at,
+            }
+            digest = store_base.chain_digest("booking_v2", previous, fields)
+            conn.execute(
+                "UPDATE events SET prev_hash = ?, hash = ?, hash_version = 2 "
+                "WHERE seq = ?", (previous, digest, seq))
+            previous = digest
 
     def close(self) -> None:
         if self._conn is not None:
@@ -329,17 +385,23 @@ class _BookingsDB:
 
     def _append_event(self, conn, booking_id: str, kind: str,
                       detail: str) -> None:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         at = _utc_str(_now_utc())
         row = conn.execute(
             "SELECT hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
-        prev = row[0] if row else "GENESIS"
-        digest = store_base.chain_digest(
-            "pipe_fstring", prev,
-            {"kind": kind, "detail": detail, "at": at})
-        conn.execute(
+        prev = row[0] if row else store_base.LEGACY_GENESIS
+        cur = conn.execute(
             "INSERT INTO events (booking_id, kind, detail, at_utc,"
-            " prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
-            (booking_id, kind, detail, at, prev, digest))
+            " prev_hash, hash, hash_version) VALUES (?, ?, ?, ?, ?, ?, 2)",
+            (booking_id, kind, detail, at, prev, ""))
+        seq = int(cur.lastrowid)
+        digest = store_base.chain_digest(
+            "booking_v2", prev,
+            {"seq": seq, "booking_id": booking_id, "kind": kind,
+             "detail": detail, "at": at})
+        conn.execute("UPDATE events SET hash = ? WHERE seq = ?",
+                     (digest, seq))
 
     def sweep_expired_holds(self, conn) -> int:
         cur = conn.execute(
@@ -972,13 +1034,17 @@ def bookings(action: str = "", resource: str = "", start: str = "",
             # The chain is verified over the FULL ledger, never over
             # a filtered subset (a filter would break the links).
             all_rows = conn.execute(
-                "SELECT seq, kind, detail, at_utc, prev_hash, hash"
+                "SELECT seq, booking_id, kind, detail, at_utc, prev_hash, "
+                "hash, hash_version"
                 " FROM events ORDER BY seq").fetchall()
-            entries = [{"kind": kind, "detail": detail, "at": at,
-                        "prev_hash": ph, "hash": h}
-                       for seq, kind, detail, at, ph, h in all_rows]
+            entries = [{"seq": seq, "booking_id": booking_id,
+                        "kind": kind, "detail": detail, "at": at,
+                        "prev_hash": ph, "hash": h,
+                        "hash_version": hash_version}
+                       for (seq, booking_id, kind, detail, at, ph, h,
+                            hash_version) in all_rows]
             result = store_base.verify_entries(
-                entries, "pipe_fstring", store_base.LEGACY_GENESIS)
+                entries, "booking_v2", store_base.LEGACY_GENESIS)
             broken = (all_rows[result["first_break"]["index"]][0]
                       if not result["ok"] else None)
             sql = ("SELECT seq, booking_id, kind, detail, at_utc"

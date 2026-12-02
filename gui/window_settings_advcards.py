@@ -639,9 +639,11 @@ class SettingsAdvCardsMixin:
         card = self._settings_card(
             _g_connect, "Home hub",
             "Connect a Home Assistant instance on your network. "
-            "Local network only — a hub on the public internet is "
-            "refused. The token is stored protected, never in "
-            "plaintext, and never shown again.")
+            "Public-internet hubs are refused; HTTPS with a trusted "
+            "certificate is required. "
+            "Enter an address such as "
+            "https://192.168.1.10:8123. The token is stored protected, "
+            "never in plaintext, and never shown again.")
         self._ha_config_mod = _hac
         host_row = QHBoxLayout()
         host_label = QLabel("Hub address")
@@ -649,7 +651,7 @@ class SettingsAdvCardsMixin:
         host_row.addWidget(host_label)
         self._ha_host_edit = QLineEdit()
         self._ha_host_edit.setPlaceholderText(
-            "192.168.1.10 or homeassistant.local")
+            "https://192.168.1.10:8123")
         self._ha_host_edit.setAccessibleName(
             "Home Assistant hub address")
         host_row.addWidget(self._ha_host_edit, stretch=1)

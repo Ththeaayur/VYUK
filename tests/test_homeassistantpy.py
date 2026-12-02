@@ -20,15 +20,19 @@ import base64
 import hashlib
 import json
 import socket
+import ssl
 import struct
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 from core import homeassistant as ha
 from core import reach
 from core.permission_grants import PERMISSION_TOOL_MAP
+from tests.tls_test_utils import create_test_tls_contexts
 
 TOKEN = "test-long-lived-token"
 STATES = [
@@ -165,8 +169,9 @@ class _FakeWSServer(threading.Thread):
     """Minimal WebSocket server: handshake, auth_ok, subscribe result,
     then one event. Records what the client sent."""
 
-    def __init__(self, token_ok=True):
+    def __init__(self, server_context, token_ok=True):
         super().__init__(daemon=True)
+        self.server_context = server_context
         self.token_ok = token_ok
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -181,6 +186,11 @@ class _FakeWSServer(threading.Thread):
         try:
             conn, _ = self.sock.accept()
         except OSError:
+            return
+        try:
+            conn = self.server_context.wrap_socket(conn, server_side=True)
+        except ssl.SSLError:
+            conn.close()
             return
         with conn:
             conn.settimeout(10.0)
@@ -247,7 +257,15 @@ class _FakeWSServer(threading.Thread):
 class _FakeRestMixin:
     def setUp(self):
         _FakeHAHandler.requests = []
+        self._tls_tmp = tempfile.TemporaryDirectory()
+        server_context, client_context = create_test_tls_contexts(
+            Path(self._tls_tmp.name))
+        self._client_context_patcher = patch(
+            "ssl.create_default_context", return_value=client_context)
+        self._client_context_patcher.start()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeHAHandler)
+        self.server.socket = server_context.wrap_socket(
+            self.server.socket, server_side=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.port = self.server.server_address[1]
@@ -255,6 +273,8 @@ class _FakeRestMixin:
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
+        self._client_context_patcher.stop()
+        self._tls_tmp.cleanup()
 
     def client(self, scope=None):
         cfg = ha.HomeAssistantConfig(host="127.0.0.1", token=TOKEN, port=self.port)
@@ -284,6 +304,28 @@ class TestConfig(unittest.TestCase):
     def test_bad_scheme_refused(self):
         with self.assertRaises(ha.HomeAssistantError):
             ha.HomeAssistantConfig(host="127.0.0.1", token=TOKEN, scheme="ftp")
+
+    def test_http_endpoint_refused_before_network(self):
+        for endpoint in ("http://127.0.0.1", "http://192.168.1.10:8123"):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaises(ha.HomeAssistantError) as cm:
+                    ha.HomeAssistantConfig(host=endpoint, token=TOKEN)
+                self.assertEqual(cm.exception.kind, "config")
+                self.assertIn("HTTPS", str(cm.exception))
+
+    def test_https_endpoint_parses_host_and_port(self):
+        cfg = ha.HomeAssistantConfig(
+            host="https://127.0.0.1:8123", token=TOKEN)
+        self.assertEqual(cfg.host, "127.0.0.1")
+        self.assertEqual(cfg.effective_port, 8123)
+        self.assertEqual(cfg.base_url, "https://127.0.0.1:8123")
+
+    def test_endpoint_userinfo_and_paths_refused(self):
+        for endpoint in ("https://user:pass@127.0.0.1",
+                         "https://127.0.0.1/api"):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaises(ha.HomeAssistantError):
+                    ha.HomeAssistantConfig(host=endpoint, token=TOKEN)
 
     def test_token_never_in_repr(self):
         cfg = ha.HomeAssistantConfig(host="127.0.0.1", token=TOKEN)
@@ -419,8 +461,21 @@ class TestGate(_FakeRestMixin, unittest.TestCase):
 
 
 class TestWebSocket(unittest.TestCase):
+    def setUp(self):
+        self._tls_tmp = tempfile.TemporaryDirectory()
+        self._server_context, client_context = create_test_tls_contexts(
+            Path(self._tls_tmp.name))
+        self._client_context_patcher = patch(
+            "ssl.create_default_context", return_value=client_context)
+        self._client_context_patcher.start()
+
+    def tearDown(self):
+        self._client_context_patcher.stop()
+        self._tls_tmp.cleanup()
+
     def _ws(self, token_ok=True):
-        server = _FakeWSServer(token_ok=token_ok)
+        server = _FakeWSServer(
+            self._server_context, token_ok=token_ok)
         server.start()
         server.ready.wait(timeout=5.0)
         return server

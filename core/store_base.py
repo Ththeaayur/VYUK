@@ -150,6 +150,18 @@ def _adapter_pipe_fstring(prev_hash, fields):
         f"{fields['at']}".encode("utf-8")).hexdigest()
 
 
+def _adapter_booking_v2(prev_hash, fields):
+    payload = {
+        "seq": fields["seq"],
+        "booking_id": fields["booking_id"],
+        "kind": fields["kind"],
+        "detail": fields["detail"],
+        "at": fields["at"],
+        "prev_hash": prev_hash,
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
 # name -> adapter function. The name is the store's encoding
 # family; a store names its adapter once, at its call sites.
 ADAPTERS = {
@@ -160,6 +172,7 @@ ADAPTERS = {
     "prev_payload_dict": _adapter_prev_payload_dict,
     "pipe_repr": _adapter_pipe_repr,
     "pipe_fstring": _adapter_pipe_fstring,
+    "booking_v2": _adapter_booking_v2,
 }
 
 # Which stores use which adapter (kept here so a reader can see
@@ -194,8 +207,9 @@ STORE_ADAPTERS = {
     # pipe_repr — genesis "GENESIS", "%s|%d|%r|%s|%s" % (...)
     "voice_agent": "pipe_repr",
     "event_ticketing": "pipe_repr",
-    # pipe_fstring — genesis "GENESIS", f"{prev}|{kind}|{detail}|{at}"
-    "bookings": "pipe_fstring",
+    # bookings v2 — genesis "GENESIS", canonical JSON includes
+    # sequence, booking attribution, event fields, and previous hash.
+    "bookings": "booking_v2",
 }
 
 # The genesis each adapter family uses (the adapter itself does
@@ -210,6 +224,7 @@ ADAPTER_GENESIS = {
     "prev_payload_dict": LEGACY_GENESIS,
     "pipe_repr": LEGACY_GENESIS,
     "pipe_fstring": LEGACY_GENESIS,
+    "booking_v2": LEGACY_GENESIS,
 }
 
 

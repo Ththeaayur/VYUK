@@ -411,6 +411,18 @@ class InstallerDataCase(unittest.TestCase):
         self.assertIn("install_manifest.json", iss)
         self.assertIn("install_manifest.json.sig", iss)
 
+    def test_installer_copies_bundle_root_assets_beside_executable(self):
+        spec = (self.tree / "installer" / "vyuk.spec").read_text(
+            encoding="utf-8")
+        self.assertIn('(os.path.join(TREE_DIR, "assets"), "assets")', spec)
+        iss = (self.tree / "installer" / "vyuk.iss").read_text(
+            encoding="utf-8")
+        self.assertIn(
+            'Source: "..\\dist\\vyuk\\assets\\*"; '
+            'DestDir: "{app}\\assets"; Flags: ignoreversion '
+            'recursesubdirs createallsubdirs',
+            iss)
+
     def test_version_agreement(self):
         self.assertEqual(updater.VERSION, "6.3.0")
         iss = (self.tree / "installer" / "vyuk.iss").read_text(

@@ -7,6 +7,7 @@ and the GUI status renderer (pure text, no Qt).
 """
 
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -198,6 +199,35 @@ class OutboxConcurrencyTests(unittest.TestCase):
             self.assertTrue(second.ack(entry_id, second_claim["_claim_token"]))
             self.assertEqual(first.get(entry_id)["status"], "acked")
 
+    def test_existing_outbox_schema_is_migrated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "outbox.sqlite3")
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute(
+                    "CREATE TABLE outbox ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', "
+                    "attempts INTEGER NOT NULL DEFAULT 0, "
+                    "max_attempts INTEGER NOT NULL DEFAULT 5, "
+                    "available_at REAL NOT NULL, created_at REAL NOT NULL, "
+                    "expire_after_s REAL NOT NULL DEFAULT 86400.0)")
+                now = time.time()
+                connection.execute(
+                    "INSERT INTO outbox (payload, status, attempts, "
+                    "max_attempts, available_at, created_at, expire_after_s) "
+                    "VALUES (?, 'pending', 0, 5, ?, ?, 86400)",
+                    ('{"kind":"note"}', now, now))
+                connection.commit()
+            finally:
+                connection.close()
+
+            upgraded = Outbox(path)
+            claimed = upgraded.claim_due()[0]
+
+            self.assertEqual(claimed["payload"], {"kind": "note"})
+            self.assertEqual(claimed["status"], "claimed")
+
     def test_failed_delivery_nacks_and_dead_letters_at_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             outbox = Outbox(os.path.join(directory, "outbox.sqlite3"))
@@ -208,6 +238,22 @@ class OutboxConcurrencyTests(unittest.TestCase):
             self.assertEqual(result["nacked"], 1)
             self.assertEqual(outbox.get(entry_id)["status"], "dead")
             self.assertEqual(outbox.get(entry_id)["attempts"], 1)
+
+    def test_expiry_sweeps_only_after_an_active_claim_lease_ends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outbox = Outbox(os.path.join(directory, "outbox.sqlite3"))
+            entry_id = outbox.enqueue(
+                {"kind": "note"}, expire_after_s=1)
+            created_at = outbox.get(entry_id)["created_at"]
+            claim_time = created_at + 0.1
+            outbox.claim_due(now=claim_time)
+
+            self.assertEqual(
+                outbox.sweep_expired(now=created_at + 2), 0)
+            self.assertEqual(
+                outbox.sweep_expired(
+                    now=claim_time + CLAIM_LEASE_SECONDS + 1), 1)
+            self.assertEqual(outbox.get(entry_id)["status"], "expired")
 
 
 if __name__ == "__main__":

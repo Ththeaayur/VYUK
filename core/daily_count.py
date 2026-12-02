@@ -50,11 +50,15 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import os
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -95,6 +99,10 @@ _DEFAULT_STATE = {
     "last_template": None,
 }
 
+# The store is frequently reconstructed by independent callers in one
+# process, so the read-modify-write lock must outlive any one instance.
+_STORE_LOCK = threading.RLock()
+
 # ---------------------------------------------------------------------------
 # Store (atomic temp-file + os.replace, same shape as the scheduler store)
 # ---------------------------------------------------------------------------
@@ -124,7 +132,7 @@ class DailyCountStore:
     def __init__(self, store_path=None):
         self._path = Path(store_path) if store_path is not None \
             else default_store_path()
-        self._lock = threading.Lock()
+        self._lock = _STORE_LOCK
 
     @property
     def path(self) -> Path:
@@ -139,9 +147,17 @@ class DailyCountStore:
         try:
             with open(self._path, encoding="utf-8") as f:
                 raw = json.load(f)
-        except (FileNotFoundError, ValueError, OSError):
+        except FileNotFoundError:
+            return dict(_DEFAULT_STATE)
+        except (ValueError, OSError) as exc:
+            log.warning("daily-count store %s cannot be read (%s); "
+                        "using defaults without replacing the file",
+                        self._path, exc)
             return dict(_DEFAULT_STATE)
         if not isinstance(raw, dict):
+            log.warning("daily-count store %s is not a JSON object; "
+                        "using defaults without replacing the file",
+                        self._path)
             return dict(_DEFAULT_STATE)
         state = dict(_DEFAULT_STATE)
         for key in _DEFAULT_STATE:
@@ -149,8 +165,35 @@ class DailyCountStore:
                 state[key] = raw[key]
         return state
 
+    def _quarantine_corrupt_locked(self) -> None:
+        try:
+            with open(self._path, encoding="utf-8") as f:
+                raw = json.load(f)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            problem = "unreadable (%s)" % exc
+        else:
+            if isinstance(raw, dict):
+                return
+            problem = "not a JSON object"
+
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = self._path.with_name(
+            "%s.corrupt-%s-%s" %
+            (self._path.name, stamp, uuid.uuid4().hex))
+        try:
+            os.replace(self._path, target)
+        except OSError as exc:
+            raise OSError(
+                "refusing to replace corrupt daily-count store %s: %s"
+                % (self._path, exc)) from exc
+        log.warning("corrupt daily-count store %s set aside as %s (%s)",
+                    self._path, target, problem)
+
     def _write_locked(self, state: dict) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._quarantine_corrupt_locked()
         fd, tmp_name = tempfile.mkstemp(
             prefix=self._path.name + ".", dir=str(self._path.parent))
         try:

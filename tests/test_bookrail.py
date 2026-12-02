@@ -22,9 +22,17 @@ import pathlib
 import re
 import sqlite3
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
-from core.bookings import _parse_schedule, _schedule_windows, bookings
+from core import store_base
+from core.bookings import (
+    _BookingsDB,
+    _parse_schedule,
+    _schedule_windows,
+    bookings,
+)
 from core.catalogue_snapshot import GROUP_MEMBERS
 from core.funnel.tools_gate import (
     _CONFIRM_GATE_TOOLS,
@@ -315,6 +323,142 @@ class BookingsTestCase(unittest.TestCase):
         broken = bookings(action="events", resource="Studio A",
                           _db_path=self.db)
         self.assertIn("Chain BROKEN at event #2", broken, broken)
+
+    def test_event_booking_id_is_hash_covered(self):
+        self._resource()
+        self._book()
+        conn = sqlite3.connect(self.db)
+        try:
+            seq = conn.execute(
+                "SELECT MAX(seq) FROM events").fetchone()[0]
+            conn.execute(
+                "UPDATE events SET booking_id = 'retargeted' WHERE seq = ?",
+                (seq,))
+            conn.commit()
+        finally:
+            conn.close()
+        report = bookings(action="events", _db_path=self.db)
+        self.assertIn(f"Chain BROKEN at event #{seq}", report, report)
+
+    def test_booking_foreign_keys_are_enforced(self):
+        db = _BookingsDB(self.db)
+        conn = db._connect()
+        try:
+            self.assertEqual(conn.execute(
+                "PRAGMA foreign_keys").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO bookings (id, resource, start_utc, end_utc, "
+                    "customer, price, status, idempotency_key, rules_json, "
+                    "created_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("orphan", "missing-resource", "2026-01-01 10:00:00",
+                     "2026-01-01 11:00:00", "Ada", None, "confirmed",
+                     "orphan-key", "{}", "2026-01-01 00:00:00"))
+        finally:
+            db.close()
+
+    def test_legacy_event_chain_is_upgraded_and_verified(self):
+        legacy_path = str(pathlib.Path(self.tmp.name) / "legacy.sqlite3")
+        conn = sqlite3.connect(legacy_path)
+        try:
+            conn.execute(
+                "CREATE TABLE events ("
+                "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "booking_id TEXT NOT NULL, kind TEXT NOT NULL, "
+                "detail TEXT NOT NULL, at_utc TEXT NOT NULL, "
+                "prev_hash TEXT NOT NULL, hash TEXT NOT NULL)")
+            prev_hash = store_base.LEGACY_GENESIS
+            kind, detail, at = "resource", "resource created", "2026-01-01T00:00:00"
+            digest = store_base.chain_digest(
+                "pipe_fstring", prev_hash,
+                {"kind": kind, "detail": detail, "at": at})
+            conn.execute(
+                "INSERT INTO events (booking_id, kind, detail, at_utc, "
+                "prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
+                ("resource:Studio A", kind, detail, at, prev_hash, digest))
+            conn.commit()
+        finally:
+            conn.close()
+
+        db = _BookingsDB(legacy_path)
+        upgraded = db._connect()
+        try:
+            row = upgraded.execute(
+                "SELECT hash_version FROM events").fetchone()
+            self.assertEqual(row[0], 2)
+        finally:
+            db.close()
+        report = bookings(action="events", _db_path=legacy_path)
+        self.assertIn("Chain intact.", report, report)
+
+    def test_concurrent_event_appends_keep_a_linear_chain(self):
+        self._resource()
+        connections = [
+            store_base.connect(
+                self.db, check_same_thread=False,
+                pragmas=("PRAGMA foreign_keys=ON",))
+            for _ in range(2)
+        ]
+        first_digest = threading.Event()
+        second_digest = threading.Event()
+        second_started = threading.Event()
+        release_first = threading.Event()
+        lock = threading.Lock()
+        digest_calls = 0
+        failures = []
+
+        original_digest = store_base.chain_digest
+
+        def delayed_digest(adapter, prev_hash, fields):
+            nonlocal digest_calls
+            if adapter == "booking_v2":
+                with lock:
+                    digest_calls += 1
+                    call = digest_calls
+                if call == 1:
+                    first_digest.set()
+                    if not release_first.wait(5):
+                        raise TimeoutError("test did not release first append")
+                elif call == 2:
+                    second_digest.set()
+            return original_digest(adapter, prev_hash, fields)
+
+        def append_event(conn, booking_id, started=None):
+            try:
+                if started is not None:
+                    started.set()
+                with conn:
+                    _BookingsDB(self.db)._append_event(
+                        conn, booking_id, "test", "concurrent append")
+            except Exception as exc:
+                failures.append(exc)
+
+        first = threading.Thread(
+            target=append_event, args=(connections[0], "event-1"))
+        second = threading.Thread(
+            target=append_event,
+            args=(connections[1], "event-2", second_started))
+        try:
+            with patch.object(store_base, "chain_digest",
+                              side_effect=delayed_digest):
+                first.start()
+                self.assertTrue(first_digest.wait(2))
+                second.start()
+                self.assertTrue(second_started.wait(2))
+                second_entered_before_release = second_digest.wait(0.5)
+                release_first.set()
+                first.join(5)
+                second.join(5)
+            self.assertFalse(second_entered_before_release)
+            self.assertFalse(first.is_alive())
+            self.assertFalse(second.is_alive())
+            self.assertEqual(failures, [])
+        finally:
+            release_first.set()
+            for conn in connections:
+                conn.close()
+        report = bookings(action="events", _db_path=self.db)
+        self.assertIn("Chain intact.", report, report)
 
     def test_trigger_aborts_direct_sql(self):
         """The guarantee lives in the DB: a direct overlapping

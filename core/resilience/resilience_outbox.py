@@ -277,9 +277,11 @@ class Outbox:
         con = self._connect()
         try:
             cur = con.execute(
-                "UPDATE outbox SET status = 'expired' WHERE status = "
-                "'pending' AND created_at + expire_after_s <= ?",
-                (stamp,))
+                "UPDATE outbox SET status = 'expired', claim_token = NULL, "
+                "claim_until = NULL WHERE created_at + expire_after_s <= ? "
+                "AND (status = 'pending' OR (status = 'claimed' AND "
+                "(claim_until IS NULL OR claim_until <= ?)))",
+                (stamp, stamp))
             con.commit()
             return int(cur.rowcount)
         finally:

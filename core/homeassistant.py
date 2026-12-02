@@ -10,8 +10,8 @@ proven"), so it was read first and the design was re-derived here.
 DORMANCY + D10 (owner ruling 2026-11-04: home devices visible but
 honest, "nothing connected yet", until first device):
 - No module-level client, no auto-discovery, no network call on import
-  or on boot. A client exists only when explicitly constructed with a
-  host + long-lived access token.
+  or on boot. A client exists only when explicitly constructed with
+  an HTTPS endpoint + long-lived access token.
 - No funnel tools: PERMISSION_TOOL_MAP["home_devices"] is empty by
   D10 honest-empty. This module is a Python-level API + a doctor
   check; it never becomes a voice-callable device tool.
@@ -25,10 +25,11 @@ honest, "nothing connected yet", until first device):
   set (turn_on / turn_off / toggle). set_state, delete_state and
   fire_event are NOT exposed — outside the allowed action set.
 - The token is never logged and never appears in repr. There is no
-  persistent configuration in this batch: the owner supplies URL +
-  token explicitly, and a future settings surface (not this batch)
-  is where a stored configuration would live. Until then
-  home_assistant_status() honestly reports "not configured".
+  token storage in this module. The Settings surface stores it via
+  core/home_assistant_config.py and the protected secrets store.
+- The REST and WebSocket clients always use HTTPS with normal
+  certificate verification: the long-lived bearer token is never
+  sent over cleartext HTTP.
 
 Provenance: the upstream client's REST shape (Bearer auth over
 http.client, bounded reads, JSON constant rejection) and its agent
@@ -57,8 +58,8 @@ from . import reach
 MAX_BODY_BYTES = 10 * 1024 * 1024
 # A single WebSocket frame larger than this is refused.
 MAX_FRAME_BYTES = 1024 * 1024
-# HA's default HTTP port.
-DEFAULT_PORT = 8123
+# HTTPS is mandatory because the client always sends the bearer token.
+DEFAULT_PORT = 443
 
 
 class HomeAssistantError(Exception):
@@ -101,21 +102,51 @@ class HomeAssistantConfig:
     link-local; unresolvable or public hosts refuse fail-closed).
     ``token`` is a long-lived access token, supplied explicitly by
     the owner — never read from the environment, never logged, never
-    stored by this module. ``scheme`` is "http" unless the hub is
-    reached over TLS ("https", port 443 by default).
+    stored by this module. The endpoint must use HTTPS with normal
+    certificate and hostname verification.
     """
 
     host: str
     token: str
     port: int | None = None
-    scheme: str = "http"
+    scheme: str = "https"
     timeout: float = 10.0
-    verify_ssl: bool = True
 
     def __post_init__(self) -> None:
-        if self.scheme not in ("http", "https"):
-            raise HomeAssistantError("config", f"scheme must be http/https, got {self.scheme!r}")
-        if self.port is not None and not (1 <= self.port <= 65535):
+        if self.scheme != "https":
+            raise HomeAssistantError(
+                "config", "Home Assistant credentials require HTTPS")
+        endpoint = str(self.host or "").strip()
+        if "://" in endpoint:
+            try:
+                parsed = urllib.parse.urlsplit(endpoint)
+                endpoint_port = parsed.port
+            except ValueError as exc:
+                raise HomeAssistantError(
+                    "config", f"invalid HTTPS endpoint: {exc}") from exc
+            if parsed.scheme.lower() != "https":
+                raise HomeAssistantError(
+                    "config", "Home Assistant credentials require HTTPS")
+            if parsed.username is not None or parsed.password is not None:
+                raise HomeAssistantError(
+                    "config", "credentials must not be embedded in the endpoint")
+            if (not parsed.hostname or parsed.path not in ("", "/")
+                    or parsed.query or parsed.fragment):
+                raise HomeAssistantError(
+                    "config", "use an HTTPS host and optional port, without a path")
+            if (self.port is not None and endpoint_port is not None
+                    and self.port != endpoint_port):
+                raise HomeAssistantError(
+                    "config", "endpoint port conflicts with the configured port")
+            self.host = parsed.hostname
+            if self.port is None:
+                self.port = endpoint_port
+        else:
+            self.host = endpoint
+        if self.port is not None and (
+                isinstance(self.port, bool)
+                or not isinstance(self.port, int)
+                or not (1 <= self.port <= 65535)):
             raise HomeAssistantError("config", f"port out of range: {self.port!r}")
         if not isinstance(self.token, str) or not self.token:
             raise HomeAssistantError("config", "a long-lived access token is required (empty token refused)")
@@ -134,7 +165,12 @@ class HomeAssistantConfig:
 
     @property
     def base_url(self) -> str:
-        return f"{self.scheme}://{self.host}:{self.effective_port}"
+        return f"https://{self.authority}"
+
+    @property
+    def authority(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{host}:{self.effective_port}"
 
     def __repr__(self) -> str:  # never leak the token
         return (f"HomeAssistantConfig(host={self.host!r}, port={self.effective_port}, "
@@ -167,13 +203,9 @@ class HomeAssistantClient:
         if cfg.scheme == "https":
             import ssl
             ctx = ssl.create_default_context()
-            if not cfg.verify_ssl:
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
             return http.client.HTTPSConnection(cfg.host, cfg.effective_port,
                                                timeout=cfg.timeout, context=ctx)
-        return http.client.HTTPConnection(cfg.host, cfg.effective_port,
-                                          timeout=cfg.timeout)
+        raise HomeAssistantError("config", "Home Assistant credentials require HTTPS")
 
     def _request(self, method: str, path: str, data: object = None) -> object:
         cfg = self._config
@@ -337,6 +369,9 @@ class HomeAssistantWebSocket:
         """Open the WebSocket and authenticate. Raises
         HomeAssistantError on handshake failure or auth_invalid."""
         cfg = self._config
+        if cfg.scheme != "https":
+            raise HomeAssistantError(
+                "config", "Home Assistant credentials require HTTPS")
         deadline = timeout if timeout is not None else cfg.timeout
         try:
             raw = socket.create_connection((cfg.host, cfg.effective_port), timeout=deadline)
@@ -347,9 +382,6 @@ class HomeAssistantWebSocket:
         if cfg.scheme == "https":
             import ssl
             ctx = ssl.create_default_context()
-            if not cfg.verify_ssl:
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
             try:
                 raw = ctx.wrap_socket(raw, server_hostname=cfg.host)
             except ssl.SSLError as exc:
@@ -370,7 +402,7 @@ class HomeAssistantWebSocket:
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         request = (
             f"GET /api/websocket HTTP/1.1\r\n"
-            f"Host: {self._config.host}:{self._config.effective_port}\r\n"
+            f"Host: {self._config.authority}\r\n"
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"

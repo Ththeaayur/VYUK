@@ -1,0 +1,77 @@
+import contextlib
+import datetime
+import io
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest import mock
+
+from core import w6_wiring, w7_wiring, w10_wiring
+from core.brain import routine_scheduler
+
+
+class RoutineSchedulerStateTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._state_path = Path(self._tmp.name) / "routine_state.json"
+        self._now = datetime.datetime(2025, 1, 1, 9, 0)
+        self._routine = {
+            "name": "morning",
+            "schedule": {"kind": "daily", "time": "09:00"},
+        }
+        self._fired = []
+        self._scheduler = routine_scheduler.RoutineScheduler(
+            on_fire=self._fired.append,
+            now_fn=lambda: self._now,
+        )
+
+    def _patch_scheduler_inputs(self, stack):
+        stack.enter_context(mock.patch.object(
+            routine_scheduler, "_STATE_PATH", self._state_path))
+        stack.enter_context(mock.patch.object(
+            routine_scheduler.planner, "get_routines",
+            return_value=[self._routine]))
+        stack.enter_context(mock.patch.object(
+            routine_scheduler.planner, "next_run",
+            return_value=self._now))
+        stack.enter_context(mock.patch.object(w7_wiring, "daily_tick"))
+        stack.enter_context(mock.patch.object(w6_wiring, "w6_tick"))
+        stack.enter_context(mock.patch.object(
+            w10_wiring, "collect_portability_settings", return_value={}))
+        stack.enter_context(mock.patch.object(w10_wiring, "backup_tick"))
+
+    def test_corrupt_state_is_preserved_and_routines_do_not_fire(self):
+        corrupt = b'{"unfinished":'
+        self._state_path.write_bytes(corrupt)
+        output = io.StringIO()
+        with ExitStack() as stack:
+            self._patch_scheduler_inputs(stack)
+            with contextlib.redirect_stdout(output):
+                fired = self._scheduler.tick()
+
+        self.assertEqual(fired, [])
+        self.assertEqual(self._fired, [])
+        self.assertEqual(self._state_path.read_bytes(), corrupt)
+        self.assertIn("routine state", output.getvalue())
+
+    def test_state_write_failure_prevents_routine_firing(self):
+        output = io.StringIO()
+        with ExitStack() as stack:
+            self._patch_scheduler_inputs(stack)
+            stack.enter_context(mock.patch.object(
+                routine_scheduler.os, "replace",
+                side_effect=PermissionError("write denied")))
+            with contextlib.redirect_stdout(output):
+                fired = self._scheduler.tick()
+
+        self.assertEqual(fired, [])
+        self.assertEqual(self._fired, [])
+        self.assertIn("write denied", output.getvalue())
+        self.assertFalse(self._state_path.exists())
+        self.assertEqual(list(Path(self._tmp.name).iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

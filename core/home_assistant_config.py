@@ -6,7 +6,7 @@ through here. Nothing else in the tree stores HA configuration.
 
 Where each piece lives (the split the brief pins):
 - Host: config (.env `HOME_ASSISTANT_HOST`, via save_env_setting) —
-  an address, not a secret.
+  an HTTPS endpoint, not a secret.
 - Token: the secrets store, never config, never plaintext, never
   in .env, never in data/. The token envelope (whole-file
   protect_text, the google_services_token precedent) lives beside
@@ -52,7 +52,7 @@ _TOKEN_FILENAME = ".vyuk_home_assistant_token"
 # what to do next. Never a raw traceback.
 _ERROR_LINES = {
     "config": "Check the address and token in Settings — the hub "
-              "address or token isn't usable as given.",
+              "must use HTTPS with a trusted certificate.",
     "refused": "Not allowed for this device — it isn't on the "
                "allowlist in Settings, or isn't exposed to Assist.",
     "auth": "The hub rejected the token — check it in Settings.",
@@ -307,11 +307,11 @@ def ha_config_status() -> dict:
             "reason": "no Home Assistant token stored",
             "host": cfg["host"],
         }
-    lan = reach.is_lan_target(cfg["host"])
-    if not lan.ok:
+    token, _status = load_ha_token()
+    try:
+        config = _ha.HomeAssistantConfig(host=cfg["host"], token=token)
+    except _ha.HomeAssistantError:
         return {"configured": False,
                 "reason": _ERROR_LINES["config"],
                 "host": cfg["host"]}
-    token, _status = load_ha_token()
-    config = _ha.HomeAssistantConfig(host=cfg["host"], token=token)
     return _ha.home_assistant_status(config)

@@ -99,6 +99,7 @@ What is NOT built, stated plainly:
   the owner's words to a remote agent over cleartext.
 """
 
+import http.client
 import json
 import sqlite3
 import time
@@ -267,7 +268,7 @@ def _fetch_json(url, _opener=None):
         return None, ("could not reach %s (%s) — nothing was read."
                       % (urllib.parse.urlparse(url).hostname or url,
                          exc.reason or exc))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, http.client.HTTPException) as exc:
         return None, "could not fetch the card (%s) — nothing was read." % exc
     if len(raw) > _MAX_BODY_BYTES:
         return None, ("the agent answered with more than 1 MB — refused "
@@ -308,51 +309,63 @@ def _jsonrpc(url, method, params, _opener=None):
         try:
             parsed = json.loads(exc.read(_MAX_BODY_BYTES + 1).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            return None, ("the agent answered HTTP %d with an unreadable "
-                          "body — nothing was claimed." % exc.code)
+            return None, _jsonrpc_failure(
+                method, "the agent answered HTTP %d with an unreadable "
+                "body." % exc.code)
         if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
             return None, _jsonrpc_error_text(parsed["error"])
-        return None, ("the agent answered HTTP %d — nothing was claimed."
-                      % exc.code)
+        return None, _jsonrpc_failure(
+            method, "the agent answered HTTP %d." % exc.code)
     except urllib.error.URLError as exc:
-        return None, ("could not reach %s (%s) — nothing was sent, and "
-                      "this is not a success."
-                      % (urllib.parse.urlparse(url).hostname or url,
-                         exc.reason or exc))
-    except (ValueError, OSError) as exc:
-        return None, ("could not call the agent (%s) — nothing was sent."
-                      % exc)
+        return None, _jsonrpc_failure(
+            method, "could not reach %s (%s)" %
+            (urllib.parse.urlparse(url).hostname or url,
+             exc.reason or exc))
+    except (ValueError, OSError, http.client.HTTPException) as exc:
+        return None, _jsonrpc_failure(
+            method, "could not call the agent (%s)" % exc)
     if len(raw) > _MAX_BODY_BYTES:
-        return None, ("the agent answered with more than 1 MB — refused "
-                      "unread, nothing was claimed.")
+        return None, _jsonrpc_failure(
+            method, "the agent answered with more than 1 MB — refused "
+            "unread.")
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
-        return None, ("the agent answered something unreadable (%s) — "
-                      "nothing was claimed." % exc)
+        return None, _jsonrpc_failure(
+            method, "the agent answered something unreadable (%s)" % exc)
     if not isinstance(parsed, dict):
-        return None, ("the agent answered something unreadable (not a "
-                      "JSON object) — nothing was claimed.")
+        return None, _jsonrpc_failure(
+            method, "the agent answered something unreadable (not a "
+                    "JSON object).")
     if parsed.get("jsonrpc") != "2.0":
-        return None, ("the agent answered without \"jsonrpc\": \"2.0\" — "
-                      "not an A2A JSON-RPC answer, nothing was claimed.")
+        return None, _jsonrpc_failure(
+            method, "the agent answered without \"jsonrpc\": \"2.0\" — "
+                    "not an A2A JSON-RPC answer.")
     if parsed.get("id") != request_id:
-        return None, ("the agent answered with a different request id "
-                      "than the one sent — not our answer, nothing was "
-                      "claimed.")
+        return None, _jsonrpc_failure(
+            method, "the agent answered with a different request id "
+                    "than the one sent — not our answer.")
     has_result = "result" in parsed
     has_error = "error" in parsed
     if has_result == has_error:
-        return None, ("the agent answered with neither a result nor an "
-                      "error (or both) — not a valid JSON-RPC answer, "
-                      "nothing was claimed.")
+        return None, _jsonrpc_failure(
+            method, "the agent answered with neither a result nor an "
+                    "error (or both) — not a valid JSON-RPC answer.")
     if has_error:
         err = parsed["error"]
         if not isinstance(err, dict):
-            return None, ("the agent answered with a malformed error — "
-                          "nothing was claimed.")
+            return None, _jsonrpc_failure(
+                method, "the agent answered with a malformed error.")
         return None, _jsonrpc_error_text(err)
     return parsed["result"], None
+
+
+def _jsonrpc_failure(method, detail):
+    if method in ("SendMessage", "CancelTask"):
+        return ("%s — the agent may have processed the request; the "
+                "outcome is unknown. Check the agent's task list or "
+                "state before retrying." % detail)
+    return "%s — no valid result was received." % detail
 
 
 def _jsonrpc_error_text(err):

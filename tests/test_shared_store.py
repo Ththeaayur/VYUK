@@ -45,6 +45,8 @@ VECTORS = {
         "c5d6e254e45dc946a83c75c78e25a0be67c8cb92c78291b0eb43c8f50fe0a45a"),
     "pipe_fstring": (
         "b010a7b119c53d4c9f97edf1fb7180970154f41cdd28869174d7c8da549d2d5e"),
+    "booking_v2": (
+        "f30c93c8151a33b08378ab8ebe2c63300aa420e021f5947688843f4a8eb7944f"),
 }
 
 
@@ -64,11 +66,11 @@ class BaseConstantsTests(unittest.TestCase):
         self.assertEqual(sb.ADAPTER_GENESIS["pipe_fstring"],
                          sb.LEGACY_GENESIS)
 
-    def test_seven_adapters_registered(self):
+    def test_eight_adapters_registered(self):
         self.assertEqual(set(sb.ADAPTERS), {
             "canonical", "json_body_ts", "json_body_no_ts",
             "prev_payload_list", "prev_payload_dict", "pipe_repr",
-            "pipe_fstring"})
+            "pipe_fstring", "booking_v2"})
 
     def test_store_adapters_cover_21_plus_audit_chain(self):
         self.assertEqual(len(sb.STORE_ADAPTERS), 22)
@@ -135,6 +137,14 @@ class AdapterVectorTests(unittest.TestCase):
                             {"kind": "prove", "detail": "detail-1",
                              "at": "2026-11-13 06:00:00"}),
             VECTORS["pipe_fstring"])
+
+    def test_booking_v2_vector(self):
+        self.assertEqual(
+            sb.chain_digest(
+                "booking_v2", LEGACY,
+                {"seq": 1, "booking_id": "bk_1", "kind": "book",
+                 "detail": "hello|world", "at": "2026-11-13T06:00:00Z"}),
+            VECTORS["booking_v2"])
 
 
 class VerifyLoopTests(unittest.TestCase):
@@ -353,7 +363,7 @@ class MigratedStoresTests(unittest.TestCase):
         ok, reason = st.verify_chain()
         self.assertTrue(ok, reason)
 
-    def test_pipe_fstring_bookings(self):
+    def test_booking_v2_bookings(self):
         from core.bookings import _BookingsDB, bookings
         db = self.tmp / "bookings.sqlite3"
         st = _BookingsDB(db)
@@ -365,16 +375,31 @@ class MigratedStoresTests(unittest.TestCase):
         finally:
             conn.close()
         st.close()
-        rows = _rows(db, "SELECT seq, kind, detail, at_utc, prev_hash,"
-                          " hash FROM events ORDER BY seq")
+        rows = _rows(
+            db, "SELECT seq, booking_id, kind, detail, at_utc, prev_hash, "
+            "hash, hash_version FROM events ORDER BY seq")
         self.assertEqual(len(rows), 3)
-        for _s, kind, detail, at, prev_hash, digest in rows:
-            expect = hashlib.sha256(
-                f"{prev_hash}|{kind}|{detail}|{at}".encode("utf-8")
-            ).hexdigest()
+        for (seq, booking_id, kind, detail, at, prev_hash, digest,
+             hash_version) in rows:
+            expect = sb.chain_digest(
+                "booking_v2", prev_hash,
+                {"seq": seq, "booking_id": booking_id, "kind": kind,
+                 "detail": detail, "at": at})
             self.assertEqual(expect, digest)
+            self.assertEqual(hash_version, 2)
         out = bookings(action="events", _db_path=db)
         self.assertIn("Chain intact.", out)
+
+    def test_booking_v2_distinguishes_delimiter_fields(self):
+        first = sb.chain_digest(
+            "booking_v2", LEGACY,
+            {"seq": 1, "booking_id": "bk_1", "kind": "a|b",
+             "detail": "c", "at": "t"})
+        second = sb.chain_digest(
+            "booking_v2", LEGACY,
+            {"seq": 1, "booking_id": "bk_1", "kind": "a",
+             "detail": "b|c", "at": "t"})
+        self.assertNotEqual(first, second)
 
     def test_tampered_row_fails_the_store_verify(self):
         from core.time_tracker import _TimeStore

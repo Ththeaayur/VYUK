@@ -117,6 +117,21 @@ def _basic_auth(user: str, password: str) -> str:
     return f"Basic {token}"
 
 
+def _require_https_for_credentials(url: str, user: str = "",
+                                  password: str = "",
+                                  headers: dict | None = None) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("camera credentials must not be embedded in a URL")
+    has_auth_header = any(
+        str(key).lower() in ("authorization", "proxy-authorization")
+        and bool(value)
+        for key, value in (headers or {}).items())
+    if (user or password or has_auth_header) and parsed.scheme.lower() != "https":
+        raise ValueError(
+            "camera credentials require HTTPS; refusing cleartext transport")
+
+
 def _parse_www_authenticate(header: str):
     """(scheme, params) from a WWW-Authenticate header, or (None, {})."""
     if not header:
@@ -168,6 +183,7 @@ def _http_get(url: str, user: str = "", password: str = "",
     honestly, never as an empty result.
     """
     req_headers = dict(headers or {})
+    _require_https_for_credentials(url, user, password, req_headers)
     req = urllib.request.Request(url, headers=req_headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -196,6 +212,7 @@ def _http_post_soap(url: str, action: str, body: str, user: str = "",
     data = body.encode("utf-8")
     headers = {"Content-Type": "application/soap+xml; charset=utf-8",
                "SOAPAction": action}
+    _require_https_for_credentials(url, user, password, headers)
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method="POST")
     try:
@@ -785,6 +802,7 @@ def _fetch_mjpeg(url: str, user: str = "", password: str = "",
     Each part must be a JPEG (Pillow-verified); a part that is not a
     JPEG is skipped, never claimed as a frame.
     """
+    _require_https_for_credentials(url, user, password)
     req = urllib.request.Request(url, method="GET")
     if user:
         req.add_header("Authorization", _basic_auth(user, password))
@@ -908,6 +926,10 @@ def _rtsp_probe(url: str, user: str = "", password: str = "",
     {codec, width, height, frames, packets, bytes, fps, bitrate_kbps,
     recorded_path, recorded_bytes, error}. With record_path, the raw
     H.264 Annex B bitstream is written (SPS + PPS first)."""
+    try:
+        _require_https_for_credentials(url, user, password)
+    except ValueError as exc:
+        return {"error": str(exc)}
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme.lower() != "rtsp":
         return {"error": f"{url!r} is not an rtsp:// URL."}
@@ -1005,7 +1027,8 @@ def _usage() -> str:
             "saves the raw H.264 bitstream (.h264, not .mp4); 'list' "
             "shows registered cameras; 'remove' forgets one. Camera "
             "usernames and passwords are given per call and never "
-            "stored. WebRTC restream and HLS are not built: no "
+            "stored. Credentials require HTTPS; this client refuses "
+            "them on HTTP and RTSP. WebRTC restream and HLS are not built: no "
             "decoder and no player in this build.")
 
 
@@ -1014,9 +1037,9 @@ def ip_camera(action: str = "", camera: str = "", url: str = "",
               password: str = "", duration_seconds=None, path: str = "",
               limit=None, detail: str = "", _discover_target=None) -> str:
     """One tool, eight actions. See the module docstring. Credentials
-    are per-call only: they are never stored, never echoed, never
-    logged. `_discover_target` is test-only (a (host, port) pair for
-    the WS-Discovery probe)."""
+    are per-call only: they are never stored, echoed, or logged, and
+    are refused unless the transport is HTTPS. `_discover_target` is
+    test-only (a (host, port) pair for the WS-Discovery probe)."""
     action = (action or "").strip().lower()
     if action not in _ACTIONS:
         return _usage()

@@ -28,7 +28,10 @@ version.
 - Windows 10 or 11, 64-bit.
 - Python 3.12 (the tree's runtime; `python --version` must agree).
 - The tree's runtime dependencies: from the tree root,
-  `pip install -r requirements.txt`.
+  `pip install -r requirements.txt`. These are floating minimum
+  versions; `requirements.lock` is incomplete and is not consumed by
+  this build, so this procedure does not provide reproducible package
+  versions.
 - PyInstaller, build tool only — `pip install pyinstaller`.
   Do NOT add PyInstaller to requirements.txt: it is not a product
   dependency, it is the freezer.
@@ -67,11 +70,14 @@ From the tree root (`C:\vyuk-build\voice_assistant`):
 pyinstaller --noconfirm --clean installer\vyuk.spec
 ```
 
-Expected output: `dist\vyuk\vyuk.exe` plus `dist\vyuk\_internal\`
-(code, `gui\assets\`, `plugins\` with `plugins_hashes.json` +
-`.sig`). If the freeze fails on imports, the usual cause is the
-staging name in step 1 — the folder must literally be
-`voice_assistant`, not `voice-ai-assistant`.
+Expected output: `dist\vyuk\vyuk.exe`, `dist\vyuk\assets\` (the
+bundled local-model pack), and `dist\vyuk\_internal\` (code,
+`gui\assets\`, `plugins\` with `plugins_hashes.json` + `.sig`).
+The installer copies the bundle-root `assets\` beside `vyuk.exe`,
+where the frozen runtime searches for it. If the freeze fails on
+imports, the usual cause is the staging name in step 1 — the
+folder must literally be `voice_assistant`, not
+`voice-ai-assistant`.
 
 ## 3. DPI gate on the loose manifest (must PASS)
 

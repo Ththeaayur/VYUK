@@ -16,6 +16,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".pkgroot"))
@@ -404,6 +405,16 @@ class Go2rtcTest(unittest.TestCase):
         self.assertEqual(expect, fields["response"])
         self.assertIn('username="admin"', header)
 
+    def test_auth_header_refused_before_cleartext_request(self):
+        with patch.object(
+                ic.urllib.request, "urlopen",
+                side_effect=AssertionError("network must not be opened")) as opener:
+            with self.assertRaisesRegex(ValueError, "require HTTPS"):
+                ic._http_get(
+                    "http://127.0.0.1/camera",
+                    headers={"Authorization": "Bearer test-token"})
+        opener.assert_not_called()
+
     def test_nal_reassembly_fu_a_and_stap_a(self):
         # FU-A: one IDR slice split across two RTP payloads.
         idr = bytes([0x65]) + bytes(range(200))
@@ -431,27 +442,11 @@ class Go2rtcTest(unittest.TestCase):
         self.assertIn("frame(s)", out)
         self.assertNotIn("could not reach", out)
 
-    def test_rtsp_probe_digest_auth(self):
-        self.server = _FakeRTSPServer(("127.0.0.1", 0), _FakeRTSPHandler)
-        self.server.require_digest = True
-        threading.Thread(target=self.server.serve_forever,
-                         daemon=True).start()
-        try:
-            url = (f"rtsp://127.0.0.1:"
-                   f"{self.server.server_address[1]}/stream")
-            ic.ip_camera(action="add", camera="Digest cam", url=url,
-                         snapshot_url="")
-            out = ic.ip_camera(action="rtsp", camera="Digest cam",
-                               username="admin", password=CAM_PASSWORD,
-                               duration_seconds=2)
-            self.assertIn("640×360", out)
-            bad = ic.ip_camera(action="rtsp", camera="Digest cam",
-                               username="admin", password="wrong",
-                               duration_seconds=2)
-            self.assertIn("could not reach", bad)
-            self.assertNotIn("640×360", bad)
-        finally:
-            self.server.shutdown()
+    def test_rtsp_credentials_refused_without_tls(self):
+        out = ic.ip_camera(action="rtsp", camera=self.cam,
+                           username="admin", password=CAM_PASSWORD)
+        self.assertIn("credentials require HTTPS", out)
+        self.assertNotIn("640×360", out)
 
     def test_record_writes_annexb(self):
         dest = str(Path(self.tmp.name) / "rec.h264")
@@ -478,17 +473,22 @@ class Go2rtcTest(unittest.TestCase):
         with Image.open(dest) as img:
             self.assertEqual(img.size, (320, 240))
 
-    def test_snapshot_digest_auth(self):
+    def test_snapshot_credentials_refused_over_http(self):
         ic.ip_camera(action="add", camera="Digest snap",
                      url=self.rtsp_url, snapshot_url=self.digest_url)
+        dest = Path(self.tmp.name) / "d.jpg"
         out = ic.ip_camera(action="snapshot", camera="Digest snap",
                            username="admin", password=CAM_PASSWORD,
-                           path=str(Path(self.tmp.name) / "d.jpg"))
-        self.assertIn("Snapshot from", out)
-        bad = ic.ip_camera(action="snapshot", camera="Digest snap",
-                           username="admin", password="wrong",
-                           path=str(Path(self.tmp.name) / "d2.jpg"))
-        self.assertIn("Snapshot failed", bad)
+                           path=str(dest))
+        self.assertIn("credentials require HTTPS", out)
+        self.assertFalse(dest.exists())
+
+    def test_mjpeg_credentials_refused_over_http(self):
+        ic.ip_camera(action="add", camera="HTTP auth MJPEG",
+                     url=self.mjpeg_url, snapshot_url="")
+        out = ic.ip_camera(action="mjpeg", camera="HTTP auth MJPEG",
+                           username="admin", password=CAM_PASSWORD)
+        self.assertIn("credentials require HTTPS", out)
 
     def test_mjpeg_stream(self):
         ic.ip_camera(action="add", camera="MJPEG cam", url=self.mjpeg_url,

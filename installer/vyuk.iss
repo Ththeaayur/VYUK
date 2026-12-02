@@ -67,6 +67,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; note: the only inputs that do not pre-exist in the tree).
 Source: "..\dist\vyuk\vyuk.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\vyuk\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The bundled local-model pack is resolved at {app}\assets by the
+; frozen runtime; the spec stages this folder at the bundle root.
+Source: "..\dist\vyuk\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Install integrity manifest + signature (from the spec datas
 ; output — Gate B, WIR-07 — so the packaged app can verify
 ; itself against core/integrity.py).

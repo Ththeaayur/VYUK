@@ -15,17 +15,21 @@ import datetime
 import json
 import os
 import pathlib
+import ssl
 import sys
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from tests.tls_test_utils import create_test_tls_contexts
 
 # The `voice_assistant` package is synthesised, not on disk (the
 # test_ui_p1 shape): create the alias packages here so the pure
@@ -542,8 +546,13 @@ class TestHaClientFakeHub(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls._tls_tmp = tempfile.TemporaryDirectory()
+        cls._server_context, cls._client_context = create_test_tls_contexts(
+            pathlib.Path(cls._tls_tmp.name))
         cls._server = ThreadingHTTPServer(
             ("127.0.0.1", 0), _FakeHAHandler)
+        cls._server.socket = cls._server_context.wrap_socket(
+            cls._server.socket, server_side=True)
         cls.port = cls._server.server_address[1]
         cls._thread = threading.Thread(
             target=cls._server.serve_forever, daemon=True)
@@ -553,9 +562,17 @@ class TestHaClientFakeHub(unittest.TestCase):
     def tearDownClass(cls):
         cls._server.shutdown()
         cls._server.server_close()
+        cls._tls_tmp.cleanup()
 
     def setUp(self):
         _FakeHAHandler.requests.clear()
+        self._client_context_patcher = patch(
+            "ssl.create_default_context",
+            return_value=self._client_context)
+        self._client_context_patcher.start()
+
+    def tearDown(self):
+        self._client_context_patcher.stop()
 
     def _client(self, allowlist=None, exposed=None):
         from voice_assistant.core import homeassistant as ha

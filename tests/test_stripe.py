@@ -110,6 +110,26 @@ class _FailingOpener:
         raise self.exc
 
 
+class _DisconnectAfterRequest:
+    def __init__(self):
+        self.requests = []
+
+    def __call__(self, req, timeout=None):
+        self.requests.append(req)
+        raise urllib.error.URLError("connection reset after request")
+
+
+class _BrokenResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise OSError("connection reset while reading response")
+
+
 def _stripe_mapping():
     return {
         ("POST", "/v1/customers"): _CUSTOMER,
@@ -389,12 +409,40 @@ class BillingTest(unittest.TestCase):
         self.assertIn("Stripe refused", out)
         self.assertIn("No such customer", out)
 
+    def test_malformed_error_payload_is_reported_not_crashed(self):
+        fake = _FakeStripe({
+            ("GET", "/v1/customers/cus_nope"): {"error": ["not", "an object"]}
+        })
+        out = bl.billing("customer", mode="get",
+                         customer_id="cus_nope", api_key=FAKE_KEY,
+                         _opener=fake, _db_path=self.db)
+        self.assertIn("malformed error response", out)
+        self.assertNotIn("TEST customer", out)
+
     def test_network_failure_honest(self):
         opener = _FailingOpener(urllib.error.URLError("no route to host"))
         out = bl.billing("customer", mode="list", api_key=FAKE_KEY,
                          _opener=opener, _db_path=self.db)
         self.assertIn("could not reach api.stripe.com", out)
         self.assertIn("not a success", out)
+
+    def test_write_network_failure_reports_unknown_outcome(self):
+        opener = _DisconnectAfterRequest()
+        out = bl.billing("customer", mode="create", name="Test Buyer",
+                         api_key=FAKE_KEY, _opener=opener,
+                         _db_path=self.db)
+        self.assertEqual(len(opener.requests), 1)
+        self.assertIn("outcome is unknown", out)
+        self.assertIn("before retrying", out)
+        self.assertNotIn("nothing was created", out)
+
+    def test_write_response_read_failure_is_reported(self):
+        out = bl.billing(
+            "customer", mode="create", name="Test Buyer",
+            api_key=FAKE_KEY, _opener=lambda req, timeout=None:
+            _BrokenResponse(), _db_path=self.db)
+        self.assertIn("write outcome is unknown", out)
+        self.assertIn("connection failed", out)
 
     def test_unknown_action(self):
         out = bl.billing("explode", api_key=FAKE_KEY,

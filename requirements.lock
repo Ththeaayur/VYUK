@@ -1,13 +1,16 @@
-# requirements.lock — exact pins for VYUK's DIRECT dependencies.
+# requirements.lock — partial pin ledger; NOT a complete build lock.
 #
-# v5.50, programme item 44 (packaging truth): this file pins, with
-# exact == versions, every ACTIVE direct dependency declared in
-# requirements.txt, so a build resolves the same versions every
-# time instead of whatever ">= floor" floats to on build day.
-# requirements.txt stays the human-edited declaration (floors +
-# rationale); this lock is the build's reproducibility record.
-# Regenerate deliberately: re-resolve each floor against the
-# project venvs below and update the pin + its source note.
+# requirements.txt remains the install input in the Windows build
+# checklist. This file is not consumed by that build, and it does not
+# pin every active direct dependency or the full transitive graph.
+# Therefore builds using requirements.txt are NOT reproducible from
+# this file; its name and pins must not be treated as a complete lock.
+# Complete the platform-specific pins and wire the build to a real
+# resolved lock before claiming reproducible builds.
+#
+# Keep the captured pins below as an audit ledger. Regenerate
+# deliberately: resolve each floor against the project venvs below
+# and update the pin + its source note.
 #
 # SOURCES — every pin traces to a real installed version; no
 # version below was invented or copied from a changelog:
@@ -33,22 +36,23 @@
 # sources, including the build venv: 16.1.1.
 #
 # UNRESOLVED — declared in requirements.txt but NOT pinned here,
-# because no project venv has them installed and inventing a
-# version would be worse than admitting the gap:
+# because the required Windows/build environment versions have not
+# been captured and inventing versions would be worse than admitting
+# the gap:
 #   pywinauto   (win32-only hard dep, v5.48 item 25 — a Linux venv
 #               cannot hold it; pin from the Windows build machine)
 #   pycaw       (win32-only hard dep, v5.48 item 25 — same reason)
+#   comtypes    (win32-only hard dep, v5.54 — pin from Windows)
+#   dxcam       (win32-only, B-D5 — pin from Windows)
+#   aiortc      (B-D6 — pin from Windows)
 #   pytesseract (the Python wrapper is absent from every project
 #               venv; the Tesseract BINARY itself is staged by the
 #               installer, see packaging/build_installer.ps1)
-#   comtypes    (win32-only, v5.54 — rides transitively with
-#               pywinauto/pycaw; 1.4.17 is the current release)
-#   dxcam       (win32-only, B-D5 — sdist-only, no wheel; pin
-#               dxcam==0.3.0 from the Windows build machine)
-#   aiortc      (B-D6 — not installed in any project venv; pin
-#               aiortc==1.16.0 from the Windows build machine)
-# The six are named in the commented lines at the bottom so the
-# gap is visible in the file, not just in the phase notes.
+#   httplib2    (direct dependency, absent from the captured pins)
+#   tzdata      (win32-only direct dependency, absent from the
+#               captured pins)
+# The platform-specific entries are repeated in the commented lines
+# at the bottom; httplib2 and tzdata are recorded here only.
 #
 # Optional/commented declarations in requirements.txt (pypdf,
 # piper-tts) are NOT direct dependencies and are not pinned here.
@@ -127,6 +131,9 @@ playwright==1.64.0              # .venv-pw (Playwright) (GAPS-1, 2026-11-12: res
 #   pyOpenSSL 26.4.0 Apache-2.0; cryptography 50.0.2 already
 #   declared. Licence BSD-3-Clause (c) Jeremy Lainé, read from
 #   the 1.16.0 wheel 2026-11-09.
+# UNRESOLVED (see header): httplib2 — direct dependency, no captured pin.
+# UNRESOLVED (see header): tzdata — win32-only direct dependency,
+#   no captured pin.
 # SYSTEM TOOL (see header): winget — not a pip package, no pin.
 #   (B-D8 system-tool dependency — APPROVED by the parent, 2026-11-09; licence read from the LICENSE file itself).
 #   winget.exe ships with Windows 10/11 as App Installer; the

@@ -6,12 +6,14 @@ JSON-RPC answers, against a temp ledger DB. No real agent is ever
 contacted, no real state is ever touched, and no real credential
 is ever used — the 'secret' strings below are obviously fake.
 """
+import http.client
 import json
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".pkgroot"))
@@ -291,6 +293,40 @@ class AgentCallTest(unittest.TestCase):
         out = self._call("call", agent="Nobody", text="hello")
         self.assertTrue(out.startswith("refused:"), out)
         self.assertIn("Discover it first", out)
+
+    def test_send_network_failure_reports_unknown_outcome(self):
+        self._discover()
+        requests = []
+
+        def _disconnect_after_request(req, timeout=None):
+            requests.append(req)
+            raise urllib.error.URLError("connection reset after request")
+
+        out = self._call("call", agent="Recipe Agent", text="hello",
+                         _opener=_disconnect_after_request)
+        self.assertEqual(len(requests), 1)
+        self.assertIn("outcome is unknown", out)
+        self.assertIn("before retrying", out)
+        self.assertNotIn("nothing was sent", out)
+
+    def test_send_incomplete_response_reports_unknown_outcome(self):
+        self._discover()
+
+        class _BrokenResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, size=-1):
+                raise http.client.IncompleteRead(b"partial", 12)
+
+        out = self._call("call", agent="Recipe Agent", text="hello",
+                         _opener=lambda req, timeout=None:
+                         _BrokenResponse())
+        self.assertIn("outcome is unknown", out)
+        self.assertIn("before retrying", out)
 
     def test_call_empty_text_refuses(self):
         self._discover()

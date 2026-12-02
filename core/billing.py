@@ -97,6 +97,7 @@ What is NOT built, stated plainly:
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import sqlite3
 import time
@@ -243,13 +244,27 @@ def _assert_test_mode(obj):
 
 
 def _stripe_error_text(parsed):
-    err = (parsed or {}).get("error") or {}
-    message = (err.get("message") or "").strip()
-    code = (err.get("code") or err.get("type") or "").strip()
+    if not isinstance(parsed, dict) or not isinstance(
+            parsed.get("error"), dict):
+        return ("Stripe returned a malformed error response; no success "
+                "is claimed.")
+    err = parsed["error"]
+    message = err.get("message")
+    message = message.strip() if isinstance(message, str) else ""
+    code = err.get("code") or err.get("type") or ""
+    code = code.strip() if isinstance(code, str) else ""
     if message:
         return "Stripe refused: %s%s" % (
             message, (" [%s]" % code) if code else "")
     return "Stripe refused the call (no message in the answer)."
+
+
+def _call_failure(method, detail):
+    if method in ("POST", "DELETE"):
+        return ("%s — the write outcome is unknown; Stripe may have "
+                "completed it. Check Stripe test mode before retrying; "
+                "no success is claimed." % detail)
+    return "%s — no result was received; this is not a success." % detail
 
 
 def _call(method, path, api_key, params=None, _opener=None):
@@ -282,19 +297,24 @@ def _call(method, path, api_key, params=None, _opener=None):
         try:
             parsed = json.loads(exc.read().decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            return None, ("Stripe answered HTTP %s with an unreadable "
-                          "body — nothing was claimed." % exc.code)
+            return None, _call_failure(
+                method, "Stripe answered HTTP %s with an unreadable body."
+                % exc.code)
         return None, _stripe_error_text(parsed)
     except urllib.error.URLError as exc:
-        return None, ("could not reach api.stripe.com (%s) — nothing "
-                      "was created, charged or refunded, and this is "
-                      "not a success." % (exc.reason or exc,))
+        return None, _call_failure(
+            method, "could not reach api.stripe.com (%s)"
+            % (exc.reason or exc,))
+    except (OSError, http.client.HTTPException) as exc:
+        return None, _call_failure(
+            method, "the Stripe connection failed (%s)" % exc)
     except (ValueError, UnicodeDecodeError) as exc:
-        return None, ("Stripe answered something unreadable (%s) — "
-                      "nothing was claimed." % (exc,))
+        return None, _call_failure(
+            method, "Stripe answered something unreadable (%s)." % exc)
     if not isinstance(parsed, dict):
-        return None, ("Stripe answered something unreadable (not a "
-                      "JSON object) — nothing was claimed.")
+        return None, _call_failure(
+            method, "Stripe answered something unreadable (not a JSON "
+                    "object).")
     if "error" in parsed:
         return None, _stripe_error_text(parsed)
     bad = _assert_test_mode(parsed)

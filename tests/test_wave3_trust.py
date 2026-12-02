@@ -31,6 +31,21 @@ class UndoTests(unittest.TestCase):
         self.assertEqual(restored, ["old"])
         self.assertTrue(store.summary()[0]["taken_back"])
 
+    def test_corrupt_history_is_preserved_and_record_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "u.json")
+            corrupt = b'{"unfinished":'
+            with open(path, "wb") as handle:
+                handle.write(corrupt)
+            store = undo.UndoStore(path)
+
+            with self.assertRaises(undo.UndoStoreError):
+                store.record("c-corrupt", change_class="file edited",
+                             before="old", after="new")
+
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), corrupt)
+
     def test_cannot_undo_class_forced(self):
         store = undo.UndoStore(os.path.join(tempfile.mkdtemp(), "u.json"))
         entry = store.record("c2", change_class="message sent to another person",
