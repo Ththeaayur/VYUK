@@ -13,6 +13,18 @@ _apply_dock_narrow_rule overrides win; the override is deliberate
 and documented here (no test pins the no-duplicate-method
 invariant).
 
+Option A (2026-12-02, owner-chosen): pin the chat dock, let the
+centre expand. The chat panel is a FIXED §5 width (230 at 1280,
+345 at 1920) — the splitter handle is disabled and any drag snaps
+back in _fix_chat_width, so the composer can never be dragged
+off-screen again. The centre column is Expanding with the §5
+width as its MINIMUM, not a fixed width, so it absorbs whatever
+the stage has left after the fixed rail / right columns — that is
+what fills the empty space on wide windows instead of leaving a
+black void to the right of the Briefing column. Rail and right
+stay Fixed at their §5 widths; the §5 numbers themselves are
+unchanged (gui/breakpoints.py).
+
 Colours: every stylesheet in this module is built from the
 resolved theme (gui/style_theme._resolve_theme) at build time and
 rebuilt by _apply_home_theme on every theme change — no hardcoded
@@ -341,6 +353,15 @@ class HomeHudMixin:
             pass
         # -- 5. Composer pill + mic ring (wraps the existing dock) -----
         self._build_home_composer(th)
+        # -- 5b. Pin the chat splitter (Option A) -----------------------
+        # The chat is fixed at its §5 width: the handle is
+        # disabled so it cannot be dragged, and any programmatic
+        # move still snaps back via _on_home_splitter_moved.
+        # The composer pill is the last item of the chat layout
+        # (see _build_home_composer) and the chat scroll above it
+        # carries stretch=1, so the chips + composer stay pinned
+        # to the bottom of the panel at every height.
+        self._pin_chat_splitter()
         # -- 6. Boot moment (first build only) --------------------------
         self._home_boot()
         # -- 7. Profile, tiers, first refresh ---------------------------
@@ -484,11 +505,19 @@ class HomeHudMixin:
         clay.addWidget(rail)
         self._home_left_rail = rail
         self._home_left_layout = rlay
-        # Centre.
+        # Centre — Option A (2026-12-02): Expanding, NOT Fixed.
+        # The §5 width is its minimum (applied in
+        # _apply_breakpoint_tier); any stage width left after the
+        # fixed rail / right columns goes here, so the orb column
+        # fills the stage instead of leaving a void on wide
+        # windows. The layout stretch (1) is the same rule in
+        # layout terms — the column, not the chat, absorbs
+        # resizes.
         centre = QWidget()
         centre.setObjectName("homeCentre")
-        centre.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        clay.addWidget(centre)
+        centre.setSizePolicy(QSizePolicy.Expanding,
+                             QSizePolicy.Preferred)
+        clay.addWidget(centre, stretch=1)
         self._home_centre = centre
         # Right column.
         right = QWidget()
@@ -3343,7 +3372,15 @@ class HomeHudMixin:
                 rail.setFixedWidth(rail_w)
                 rail.show()
         if centre is not None:
-            centre.setFixedWidth(centre_w)
+            # Option A: minimum, not fixed — the centre expands
+            # into whatever the stage has left (see
+            # _build_home_columns). setMaximumWidth clears any
+            # fixed width a previous tier / build may have set,
+            # so a resize back from a narrow tier can grow again.
+            centre.setMinimumWidth(centre_w)
+            centre.setMaximumWidth(16777215)
+            centre.setSizePolicy(QSizePolicy.Expanding,
+                                 QSizePolicy.Preferred)
             centre.show()
         if right is not None:
             if not right_w:
@@ -3372,11 +3409,29 @@ class HomeHudMixin:
                 vis.set_orb_diameter(hud_orb_diameter_for(width))
             except Exception:  # noqa: BLE001
                 pass
-        # Chat floor: the §5 chat value (230 at 1280 — below the
-        # old 300 floor, so the floor must move with the tier).
+        # Chat pin (Option A): the §5 chat value is a FIXED width,
+        # not a floor (230 at 1280, 345 at 1920). setFixedWidth
+        # sets minimum == maximum == the §5 value, so
+        # minimumWidth() still reads 230 at 1280 (the
+        # test_chat_pass pin) and no drag / layout pass can
+        # stretch or squeeze the panel — the stage, via the
+        # splitter stretch factors, takes all resize change.
+        # Exception: the 640 tier, where the splitter is
+        # VERTICAL and the chat sits below the stage at full
+        # window width — a fixed 400 px width there would leave
+        # a void / clip on the right, so it stays a minimum
+        # only (the pre-Option-A behaviour).
         chat_panel = getattr(self, "chat_panel", None)
         if chat_panel is not None:
-            chat_panel.setMinimumWidth(hud_chat_for(width))
+            if narrow:
+                chat_panel.setMinimumWidth(hud_chat_for(width))
+                chat_panel.setMaximumWidth(16777215)
+                chat_panel.setSizePolicy(QSizePolicy.Preferred,
+                                         QSizePolicy.Preferred)
+            else:
+                chat_panel.setFixedWidth(hud_chat_for(width))
+                chat_panel.setSizePolicy(QSizePolicy.Fixed,
+                                         QSizePolicy.Preferred)
         # Orientation: vertical only at 640 (leg 16); the 900 tier
         # keeps the horizontal splitter (leg 71 pins its columns).
         split = getattr(self, "_home_split", None)
@@ -3465,11 +3520,68 @@ class HomeHudMixin:
             rule.show()
             rule.raise_()
 
+    def _pin_chat_splitter(self):
+        """Option A: lock the Home splitter so the chat stays at
+        its §5 width. Stage stretch 1 / chat stretch 0 (already
+        set by the base build) means resizes move the stage,
+        never the chat; the handle is disabled so a drag cannot
+        move it either; and _on_home_splitter_moved snaps back
+        any move that still lands (programmatic, or a drag that
+        beat the disabled handle). Idempotent — safe to call
+        from _build_home_hud and from _fix_chat_width."""
+        split = getattr(self, "_home_split", None)
+        if split is None:
+            split = getattr(self, "_chat_splitter", None)
+        if split is None:
+            return
+        try:
+            split.setChildrenCollapsible(False)
+            split.setStretchFactor(0, 1)
+            split.setStretchFactor(1, 0)
+        except Exception:  # noqa: BLE001 — pin is a nicety
+            pass
+        try:
+            handle = split.handle(1)
+            if handle is not None:
+                handle.setEnabled(False)
+        except Exception:  # noqa: BLE001 — handle may not exist yet
+            pass
+        if not getattr(self, "_home_splitter_pinned", False):
+            try:
+                split.splitterMoved.connect(
+                    self._on_home_splitter_moved)
+                self._home_splitter_pinned = True
+            except Exception:  # noqa: BLE001 — snap-back is a nicety
+                pass
+
+    def _on_home_splitter_moved(self, *_args):
+        """Snap the chat back to its §5 width after any splitter
+        move. Guarded by _fixing_chat_width: setSizes() itself
+        emits splitterMoved, so without the guard the snap-back
+        would recurse. Deferred by one event-loop turn so the
+        layout has settled before _fix_chat_width reads widths."""
+        if getattr(self, "_fixing_chat_width", False):
+            return
+        try:
+            QTimer.singleShot(0, self._fix_chat_width)
+        except Exception:  # noqa: BLE001 — snap-back is a nicety
+            pass
+
     def _fix_chat_width(self, first=False):
         """§5 chat: the stage takes its exact minimum, the chat
         takes the remainder (230 at 1280, ~353 at 1920). At 640
-        the splitter is vertical and the chat is the floor."""
+        the splitter is vertical and the chat is the floor.
+        Option A: the chat width is PINNED to hud_chat_for —
+        a user drag is never remembered (the base shell's
+        _chat_width_user_set / _chat_width_user are cleared
+        here), so a drag cannot survive the next resize."""
         self._apply_breakpoint_tier()
+        self._pin_chat_splitter()
+        # A drag must not survive: clear the base shell's
+        # remembered dragged width, otherwise the frame's
+        # _fix_chat_width (other pages) would restore it.
+        self._chat_width_user_set = False
+        self._chat_width_user = hud_chat_for(self.width())
         split = getattr(self, "_home_split", None)
         if split is None:
             split = getattr(self, "_chat_splitter", None)
@@ -3534,7 +3646,9 @@ class HomeHudMixin:
         placeholder whole (narrow-chat ruling 2026-11-24, Aayur:
         the 1280 render clipped the placeholder to "Li"). Mic 56,
         send 44 stay frozen; dictate joins when the chat reaches
-        300. Screen hides below 300 (was below 200)."""
+        300. Screen hides below 420 (Option A, 2026-12-02 — was
+        below 300: at the pinned 345 px chat the screen button
+        pushed the mic off the window edge)."""
         try:
             super()._apply_dock_narrow_rule(panel_w)
         except Exception:  # noqa: BLE001
@@ -3579,11 +3693,21 @@ class HomeHudMixin:
             except Exception:  # noqa: BLE001
                 pass
         if screen is not None:
-            # Narrow-chat ruling 2026-11-24: the screen button
-            # hides below 300 (not 200), so at the 230 px chat
-            # the dock is [input, send, mic] and the input gets
-            # ~94 px — enough to show its placeholder whole.
-            screen.setVisible(w >= 300)
+            # Option A (2026-12-02): the screen button hides
+            # below 420, not 300 — the base _DOCK_NARROW_WIDTH.
+            # At the pinned 345 px chat (1920 §5) showing it
+            # costs 42 px the dock does not have: input min 120
+            # + send 44 + dictate icon ~48 + mic 56 + screen 42
+            # + gaps/margins already exceeds 345, so the mic
+            # clipped off the window edge (screenshot 1). With
+            # screen hidden below 420 the dock is [input, send,
+            # dictate-icon, mic] at 345 and fits with room for
+            # the input to grow; screen returns at >=420, where
+            # the chat is wide enough (screenshot 2). Screen
+            # sharing stays reachable from the header overflow
+            # menu while hidden. At 230 px the dock is unchanged
+            # ([input, send, mic], dictate also hidden).
+            screen.setVisible(w >= 420)
         if dictate is not None:
             dictate.setVisible(w >= 300)
             if w < 420:
@@ -3635,7 +3759,7 @@ class HomeHudMixin:
                     if _b is not None and _shown:
                         _fixed += _dock_w_of(_b)
                         _visible += 1
-                if screen is not None and w >= 300:
+                if screen is not None and w >= 420:
                     _fixed += _dock_w_of(screen)
                     _visible += 1
                 _gap = 6 if w < 420 else 8
