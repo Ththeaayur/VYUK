@@ -180,7 +180,7 @@ begin
   if CurUninstallStep <> usUninstall then
     Exit;
   { Phase 3: remove the browser-host registration. The
-    [Registry] entries above carry uninsdeletekey, but the
+    Registry entries above carry uninsdeletekey, but the
     VYUK-side key (HKCU\Software\VYUK\BrowserHost, written by
     register_browser_host on every start) has no installer
     entry - delete it here, and delete the Chrome/Edge keys
