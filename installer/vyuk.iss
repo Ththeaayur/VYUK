@@ -187,11 +187,11 @@ begin
     outright in case an older installer wrote them without
     the flag. Registry deletes are best-effort: a missing key
     is not an error. }
-  RegDeleteKeyIncluding(HKEY_CURRENT_USER,
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
     'Software\Google\Chrome\NativeMessagingHosts\com.vyuk.browser_host');
-  RegDeleteKeyIncluding(HKEY_CURRENT_USER,
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
     'Software\Microsoft\Edge\NativeMessagingHosts\com.vyuk.browser_host');
-  RegDeleteKeyIncluding(HKEY_CURRENT_USER, 'Software\VYUK\BrowserHost');
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\VYUK\BrowserHost');
   { Read the choice only if the page actually exists; a missing
     page means no explicit delete choice was ever made. }
   if UninstallDataPage <> nil then
