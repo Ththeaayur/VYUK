@@ -74,10 +74,19 @@ Expected output: `dist\vyuk\vyuk.exe`, `dist\vyuk\assets\` (the
 bundled local-model pack), and `dist\vyuk\_internal\` (code,
 `gui\assets\`, `plugins\` with `plugins_hashes.json` + `.sig`).
 The installer copies the bundle-root `assets\` beside `vyuk.exe`,
-where the frozen runtime searches for it. If the freeze fails on
-imports, the usual cause is the staging name in step 1 — the
-folder must literally be `voice_assistant`, not
-`voice-ai-assistant`.
+where the frozen runtime searches for it.
+
+PyInstaller 6 layout note (builds #4/#5): every datas entry lands
+under `dist\vyuk\_internal\<dest>` — dests in the spec are written
+relative to `_internal`. Right after the freeze the workflow's
+"Relayout frozen bundle" step moves `_internal\assets` and
+`_internal\browser_extension` out to the dist root (and copies
+`install_manifest.json(.sig)` there for `vyuk.iss`), because the
+runtime and the installer expect them beside `vyuk.exe`. If you
+freeze by hand, do those moves yourself before running the
+installer compile. If the freeze fails on imports, the usual cause
+is the staging name in step 1 — the folder must literally be
+`voice_assistant`, not `voice-ai-assistant`.
 
 ## 3. DPI gate on the loose manifest (must PASS)
 

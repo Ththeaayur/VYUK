@@ -16,22 +16,46 @@ derives both from its own location, so it works from any cwd as
 long as the folder name is right; the checklist stages it so.
 
 Datas — placed where the FROZEN code actually looks, not where the
-source tree keeps them (verified against the source, 2026-10-25):
+source tree keeps them (verified against the source, 2026-10-25).
 
-* assets/ -> 'assets' (dist root): core/voice/local_assets.py's frozen
-  branch resolves bundled assets as <exe_dir>/assets, and the OCR
-  tessdata lives under assets/ocr/.
-* gui/assets/ -> '_internal/gui/assets': gui/style.py and
-  gui/sounds.py resolve gui assets from Path(__file__).parent /
+PyInstaller 6 onedir layout (verified with PyInstaller 6.22.3,
+the version the workflow installs): EVERY datas entry lands
+under dist/vyuk/_internal/<dest> — the dest is relative to
+_internal, not to the dist root. A dest of "_internal/..." would
+therefore double up to _internal/_internal/... (builds #4 and #5
+failed step 12 on exactly that: the OAuth codes landed at
+_internal/_internal/vyuk_oauth_codes.json). So dests here are
+written relative to _internal:
+
+* assets/ -> 'assets' (=> _internal/assets after the freeze):
+  core/voice/local_assets.py's frozen branch resolves bundled
+  assets as <exe_dir>/assets, and installer/vyuk.iss ships
+  dist/vyuk/assets — so the workflow moves _internal/assets out
+  to dist/vyuk/assets right after the freeze (see the
+  "Relayout frozen bundle" step). The OCR tessdata lives under
+  assets/ocr/.
+* gui/assets/ -> 'gui/assets' (=> _internal/gui/assets): gui/style.py
+  and gui/sounds.py resolve gui assets from Path(__file__).parent /
   'assets', and under a frozen onedir build gui modules live in
   _internal/gui/. (If a future PyInstaller changes the frozen
   module layout, the Windows smoke check — fonts actually load —
   catches it; see the checklist.)
-* plugins/ -> '_internal/plugins': core/plugin_loader.py resolves
-  PLUGINS_DIR from its own file's parent's parent, i.e. _internal
-  when frozen. Shipping the whole directory carries the two plugin
-  .py files AND plugins_hashes.json + .sig beside them, which the
-  loader's hash verification requires.
+* plugins/ -> 'plugins' (=> _internal/plugins):
+  core/plugin_loader.py resolves PLUGINS_DIR from its own file's
+  parent's parent, i.e. _internal when frozen. Shipping the whole
+  directory carries the two plugin .py files AND
+  plugins_hashes.json + .sig beside them, which the loader's hash
+  verification requires.
+* vyuk_oauth_codes.json -> '.' (=> _internal/vyuk_oauth_codes.json):
+  core/packaged_oauth.py reads it there, and the workflow's
+  verify step checks that path.
+* install_manifest.json(.sig) -> '.' (=> _internal/...):
+  core/health/integrity.py looks for it under _internal; the
+  workflow also copies it to the dist root for vyuk.iss.
+* browser_extension/ -> 'browser_extension'
+  (=> _internal/browser_extension after the freeze): the workflow
+  moves it out to dist/vyuk/browser_extension, which vyuk.iss
+  ships as {app}/browser_extension.
 
 Deliberately NOT bundled:
 
@@ -103,7 +127,7 @@ if _OAUTH_ID and _OAUTH_SECRET:
     with open(_OAUTH_GENERATED, "w", encoding="utf-8") as _f:
         json.dump({"client_id": _OAUTH_ID,
                    "client_secret": _OAUTH_SECRET}, _f)
-    _OAUTH_CODES_DATA = [(_OAUTH_GENERATED, "_internal")]
+    _OAUTH_CODES_DATA = [(_OAUTH_GENERATED, ".")]
 elif os.environ.get("VYUK_REQUIRE_OAUTH_CODES", "").strip() == "1":
     raise SystemExit(
         "VYUK_REQUIRE_OAUTH_CODES=1 but GEMINI_OAUTH_CLIENT_ID / "
@@ -120,9 +144,9 @@ a = Analysis(
     datas=[
         (os.path.join(TREE_DIR, "assets"), "assets"),
         (os.path.join(TREE_DIR, "gui", "assets"),
-         os.path.join("_internal", "gui", "assets")),
+         os.path.join("gui", "assets")),
         (os.path.join(TREE_DIR, "plugins"),
-         os.path.join("_internal", "plugins")),
+         os.path.join("plugins")),
         # Gate B (WIR-07): the install integrity manifest + its
         # detached signature ride with the frozen bundle so a
         # packaged app can verify itself (core/health/integrity.py).
