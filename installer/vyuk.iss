@@ -142,7 +142,7 @@ Filename: "{app}\vyuk.exe"; Parameters: "--register-browser-host"; Flags: runhid
 
 [Code]
 var
-  UninstallDataPage: TInputOptionPage;
+  UninstallDataPage: TInputOptionWizardPage;
   UninstallDeleteData: Boolean;
 
 procedure InitializeUninstall();
