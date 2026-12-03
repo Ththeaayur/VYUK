@@ -145,8 +145,11 @@ var
   UninstallDataPage: TInputOptionWizardPage;
   UninstallDeleteData: Boolean;
 
-procedure InitializeUninstall();
+function InitializeUninstall(): Boolean;
 begin
+  { InitializeUninstall is a Boolean event function: True lets
+    the uninstall proceed, False aborts it. This page only asks
+    a question, so it always proceeds. }
   { PF-24: ask, don't assume. Default is KEEP (index 0); data is
     deleted only if the user explicitly picks index 1 below.
     The page creation is guarded: if this Inno build's uninstall
@@ -173,6 +176,7 @@ begin
   except
     UninstallDataPage := nil;
   end;
+  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
