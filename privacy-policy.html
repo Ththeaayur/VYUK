@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VYUK Privacy Policy</title>
+<style>body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.6;color:#222}h1{font-size:1.8em}a{color:#0b5fff}code{background:#f2f2f2;padding:1px 4px;border-radius:3px}</style>
+</head><body>
+<h1>VYUK Privacy Policy</h1>
+<p>Free product, $0 — no subscription, no VYUK account, no paid tier.</p>
+<p>This policy describes what VYUK does with your data in the</p>
+<p>current build. It is hosted on GitHub Pages (free) for the Google</p>
+<p>OAuth verification process; the same wording lives in</p>
+<p><code>core/privacy_copy.py</code>, which is the single source for every</p>
+<p>user-facing privacy sentence in the app.</p>
+<h2>The short version</h2>
+<ul>
+<li><strong>There is no VYUK server.</strong> VYUK runs on your PC. There is</li>
+</ul>
+<p>  nothing for us to leak, breach, or hand over — your data is</p>
+<p>  not sent to Aayur, and there is no account to sign into.</p>
+<ul>
+<li><strong>Your memory stays on your device.</strong> Settings, memories,</li>
+</ul>
+<p>  notes, milestones, tokens, keys, receipts and the cost ledger</p>
+<p>  live in VYUK&#x27;s data folder on your PC and nowhere else.</p>
+<ul>
+<li><strong>What leaves your PC goes to Google, and only to Google</strong> —</li>
+</ul>
+<p>  and only when you use a cloud feature you chose: the Gemini</p>
+<p>  cloud brain, Gmail, and Google Calendar. Nothing else leaves</p>
+<p>  the machine.</p>
+<ul>
+<li>**Sending mail or adding a calendar event always needs your</li>
+</ul>
+<p>  approval first** — in a popup, or by voice in a session you</p>
+<p>  have proved. VYUK can never delete your mail or events.</p>
+<h2>What stays on your device</h2>
+<p>Settings, memories, notes, your day journal, documents you</p>
+<p>teach VYUK about, the knowledge graph, the tamper-proof audit</p>
+<p>ledger of tool calls, and the cost ledger. Your voice stays on</p>
+<p>this PC with the on-device (local) brain: speech is recognised</p>
+<p>on-device and no audio or words go to a cloud brain to think.</p>
+<p>OAuth tokens (Google sign-in, Gmail/Calendar) are stored on</p>
+<p>your device in a protected envelope (Windows DPAPI where</p>
+<p>available), never in plain text.</p>
+<h2>What leaves your device, and where it goes</h2>
+<ul>
+<li><strong>A cloud-brain turn</strong> sends your words to Google&#x27;s Gemini</li>
+</ul>
+<p>  API to be understood, together with the facts VYUK needs to</p>
+<p>  answer (from your on-device memory), a continuity digest, and</p>
+<p>  anything you asked VYUK to read in that turn — screen, file,</p>
+<p>  calendar, clipboard. Your name travels the same way when VYUK</p>
+<p>  needs it to greet you or brief you.</p>
+<ul>
+<li><strong>Gmail and Calendar live at Google.</strong> VYUK reads your</li>
+</ul>
+<p>  calendar from Google and sends mail through Google, only</p>
+<p>  after your approval. Mail reading is NOT part of the free</p>
+<p>  product: VYUK cannot read, search, or summarise your mail.</p>
+<ul>
+<li><strong>The local brain sends nothing to a cloud brain.</strong> (Mail and</li>
+</ul>
+<p>  calendar still live at Google and are read from there when</p>
+<p>  you ask about them; anything you ask VYUK to send still goes</p>
+<p>  where you send it.)</p>
+<h2>About Google&#x27;s use of your data — read this</h2>
+<p>**We do not promise that Google never uses your data to train</p>
+<p>or improve its products.** Google&#x27;s free-tier Gemini API terms</p>
+<p>have historically allowed service-improvement use of API data,</p>
+<p>unlike the paid tier. We have not verified Google&#x27;s current</p>
+<p>terms, and this policy will not claim &quot;no training&quot; until that</p>
+<p>verification is done. What is true today: on a free Google</p>
+<p>account, Google may use conversations to improve its products</p>
+<p>and its reviewers may read some of them; a Google account with</p>
+<p>billing turned on is not used that way. That is Google&#x27;s</p>
+<p>policy, not ours — and it is why the on-device brain exists:</p>
+<p>with the local brain, your words never go to Google at all.</p>
+<h2>Google sign-in and scopes</h2>
+<p>VYUK signs in with Google through Google&#x27;s own OAuth flow, in</p>
+<p>your browser. The free product asks for: your Google identity</p>
+<p>(<code>openid</code>, <code>email</code>, <code>profile</code>), Gemini (`generative-language.</p>
+<p>retriever<code>), calendar read/write (</code>calendar.events.readonly`,</p>
+<p><code>calendar.events</code> — subject to Google&#x27;s tier ruling; see</p>
+<p>COMMERCIAL_PHASE0.md), and sending mail (<code>gmail.send</code>).</p>
+<p>It does NOT ask to read your mail.</p>
+<h2>Revoking access</h2>
+<p>Sign out any time in Settings (or the first-run wizard): VYUK</p>
+<p>deletes the local token and asks Google to revoke it. You can</p>
+<p>also revoke VYUK&#x27;s access at any time at</p>
+<p>myaccount.google.com/permissions — that is the authoritative</p>
+<p>revocation, and it works even if this PC is lost.</p>
+<h2>Changes</h2>
+<p>This policy will change as VYUK changes — most importantly</p>
+<p>when the one-tap Google sign-in (Phase 1) and the browser</p>
+<p>extension (Phase 3) land. Changes will be noted here with a</p>
+<p>date. Nothing in this policy is a promise about a feature that</p>
+<p>does not exist yet.</p>
+</body></html>
