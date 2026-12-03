@@ -285,7 +285,7 @@ writes them into the frozen bundle as `_internal/vyuk_oauth_codes.json`
 code is missing — a release without them ships a dead
 "Continue with Google" button, which is how every build before
 Phase 0 shipped. The generated file
-(`installer/_generated_oauth_codes.json`) is gitignored; the codes
+(`installer/vyuk_oauth_codes.json`) is gitignored; the codes
 are never committed and never go in a developer's `.env`.
 
 ---

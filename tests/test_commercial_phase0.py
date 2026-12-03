@@ -267,14 +267,14 @@ class BuildGateTests(unittest.TestCase):
         self.assertIn("GEMINI_OAUTH_CLIENT_ID", spec)
         self.assertIn("GEMINI_OAUTH_CLIENT_SECRET", spec)
         self.assertIn("VYUK_REQUIRE_OAUTH_CODES", spec)
-        self.assertIn("_generated_oauth_codes.json", spec)
+        self.assertIn("vyuk_oauth_codes.json", spec)
         self.assertIn("_OAUTH_CODES_DATA", spec)
         tree = ast.parse(spec)
         self.assertIsNotNone(tree)  # still valid Python
 
     def test_generated_codes_file_is_gitignored(self):
         gitignore = _tree_text(".gitignore")
-        self.assertIn("installer/_generated_oauth_codes.json", gitignore)
+        self.assertIn("installer/vyuk_oauth_codes.json", gitignore)
 
 
 class CopyTests(unittest.TestCase):

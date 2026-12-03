@@ -79,11 +79,16 @@ BUILD_DIR = os.path.dirname(TREE_DIR)
 # GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET from the
 # BUILD machine's environment (its own secret store — never
 # committed, never in this repo) and writes them into
-# installer/_generated_oauth_codes.json, which rides into the
+# installer/vyuk_oauth_codes.json, which rides into the
 # frozen bundle as _internal/vyuk_oauth_codes.json where
-# core/packaged_oauth.py reads it at runtime. When the codes are
-# absent from the environment, no file is written and the frozen
-# app simply has no bundled codes (source runs are unaffected).
+# core/packaged_oauth.py reads it at runtime. The generated file
+# MUST be named vyuk_oauth_codes.json: PyInstaller datas copy a
+# file to <dest-dir>/<basename>, so a differently-named generated
+# file would land as _internal/<other-name>.json and the runtime
+# would never find it (build #4 failed step 12 on exactly this).
+# When the codes are absent from the environment, no file is
+# written and the frozen app simply has no bundled codes (source
+# runs are unaffected).
 # When VYUK_REQUIRE_OAUTH_CODES=1 (release builds — set it in
 # the checklist / CI), a missing code FAILS THE FREEZE loudly
 # instead of shipping a dead sign-in button. The generated file
@@ -92,7 +97,7 @@ BUILD_DIR = os.path.dirname(TREE_DIR)
 # desktop-app model), not a user secret.
 _OAUTH_ID = os.environ.get("GEMINI_OAUTH_CLIENT_ID", "").strip()
 _OAUTH_SECRET = os.environ.get("GEMINI_OAUTH_CLIENT_SECRET", "").strip()
-_OAUTH_GENERATED = os.path.join(SPEC_DIR, "_generated_oauth_codes.json")
+_OAUTH_GENERATED = os.path.join(SPEC_DIR, "vyuk_oauth_codes.json")
 _OAUTH_CODES_DATA = []
 if _OAUTH_ID and _OAUTH_SECRET:
     with open(_OAUTH_GENERATED, "w", encoding="utf-8") as _f:
