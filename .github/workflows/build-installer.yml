@@ -27,6 +27,8 @@ name: Build Windows installer
 
 on:
   workflow_dispatch:
+  push:
+    branches: [commercial-phase1]
 
 permissions:
   contents: read
