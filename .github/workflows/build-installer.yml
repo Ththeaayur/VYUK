@@ -117,6 +117,18 @@ jobs:
           VYUK_REQUIRE_OAUTH_CODES: "1"
         run: pyinstaller --noconfirm --clean installer\vyuk.spec
 
+      - name: Relayout frozen bundle (PyInstaller 6 puts datas under _internal)
+        shell: powershell
+        run: |
+          if (-not (Test-Path "dist\vyuk\_internal\assets")) { Write-Error "frozen bundle missing _internal\assets to relayout"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\browser_extension")) { Write-Error "frozen bundle missing _internal\browser_extension to relayout"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\install_manifest.json")) { Write-Error "frozen bundle missing _internal\install_manifest.json to relayout"; exit 1 }
+          Move-Item "dist\vyuk\_internal\assets" "dist\vyuk\assets"
+          Move-Item "dist\vyuk\_internal\browser_extension" "dist\vyuk\browser_extension"
+          Copy-Item "dist\vyuk\_internal\install_manifest.json" "dist\vyuk\install_manifest.json"
+          if (Test-Path "dist\vyuk\_internal\install_manifest.json.sig") { Copy-Item "dist\vyuk\_internal\install_manifest.json.sig" "dist\vyuk\install_manifest.json.sig" }
+          Write-Host "Relayout OK: assets + browser_extension + install manifest at dist root"
+
       - name: DPI gate on the loose manifest
         run: python installer\dpi_gate.py installer\vyuk.exe.manifest
 
