@@ -1,0 +1,116 @@
+# VYUK Windows release build — freeze + installer (commercial Phase 2).
+#
+# The freeze and Inno Setup only run on Windows, so this builds on a
+# GitHub-hosted Windows runner instead of a dev machine. Run it
+# manually from the Actions tab (workflow_dispatch) on the branch
+# you want to release — normally commercial-phase1.
+#
+# Required repository secrets (Settings > Secrets and variables >
+# Actions) — the OAuth codes for VYUK's own Desktop client. The
+# freeze FAILS loudly without them (VYUK_REQUIRE_OAUTH_CODES=1),
+# because a release without them ships a dead "Continue with
+# Google" button. Values never appear in logs.
+#   GEMINI_OAUTH_CLIENT_ID
+#   GEMINI_OAUTH_CLIENT_SECRET
+#
+# Outputs (Actions > this run > Artifacts):
+#   vyuk-installer-6.3.0 — VYUK-Setup-6.3.0.exe (Inno Setup)
+#   vyuk-frozen-6.3.0    — dist/vyuk (the frozen app, as installed)
+# The frozen bundle contains the bundled OAuth codes file
+# (_internal/vyuk_oauth_codes.json) — that is the documented
+# Google desktop-app model (a desktop client secret is
+# extractable from any desktop binary by design), same as the
+# installer ships. Do not publish the artifacts publicly beyond
+# the release itself.
+
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: voice_assistant
+    steps:
+      - name: Check out (folder must be named voice_assistant)
+        uses: actions/checkout@v4
+        with:
+          path: voice_assistant
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies + PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Install Inno Setup 6
+        run: choco install innosetup -y
+
+      - name: Find mt.exe (Windows SDK) and put it on PATH
+        shell: powershell
+        run: |
+          $mt = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter mt.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $mt) { Write-Error "mt.exe not found in Windows Kits — cannot embed the DPI manifest"; exit 1 }
+          Add-Content $env:GITHUB_PATH $mt.DirectoryName
+          Write-Host "mt.exe: $($mt.FullName)"
+
+      - name: Check OAuth codes are present (fails loudly if not)
+        env:
+          GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
+          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+          VYUK_REQUIRE_OAUTH_CODES: "1"
+        run: python installer\check_oauth_codes.py --require
+
+      - name: Freeze with PyInstaller
+        env:
+          GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
+          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+          VYUK_REQUIRE_OAUTH_CODES: "1"
+        run: pyinstaller --noconfirm --clean installer\vyuk.spec
+
+      - name: DPI gate on the loose manifest
+        run: python installer\dpi_gate.py installer\vyuk.exe.manifest
+
+      - name: Embed manifest, then gate the exe
+        run: |
+          mt.exe -manifest installer\vyuk.exe.manifest -outputresource:dist\vyuk\vyuk.exe;#1
+          python installer\dpi_gate.py --exe dist\vyuk\vyuk.exe
+
+      - name: Verify the frozen bundle (no secret values printed)
+        shell: powershell
+        run: |
+          if (-not (Test-Path "dist\vyuk\vyuk.exe")) { Write-Error "dist\vyuk\vyuk.exe missing after freeze"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\vyuk_oauth_codes.json")) { Write-Error "bundled OAuth codes file missing — sign-in would be dead"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\assets")) { Write-Error "dist\vyuk\assets missing"; exit 1 }
+          Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + assets present"
+
+      - name: Compile the installer with Inno Setup
+        shell: powershell
+        run: |
+          $iscc = Get-ChildItem "C:\Program Files (x86)\Inno Setup 6" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { Write-Error "ISCC.exe not found after installing Inno Setup"; exit 1 }
+          & $iscc.FullName installer\vyuk.iss
+          if (-not (Test-Path "installer\Output\VYUK-Setup-6.3.0.exe")) { Write-Error "installer exe missing after ISCC"; exit 1 }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyuk-installer-6.3.0
+          path: voice_assistant/installer/Output/VYUK-Setup-6.3.0.exe
+
+      - name: Upload frozen app
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyuk-frozen-6.3.0
+          path: voice_assistant/dist/vyuk
