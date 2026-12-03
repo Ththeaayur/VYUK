@@ -213,6 +213,17 @@
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && el.isContentEditable !== true) {
       return fail('that is not a field I can type into');
     }
+    // Scroll-into-view first (click-anywhere-vision): a
+    // below-fold field is scrolled to the centre before typing
+    // into it, so the field is never typed into blind. The
+    // scroll is a courtesy, never the act — a scroll that fails
+    // does not fail the type, the Python pre-scroll already
+    // gates that.
+    try {
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+    } catch (err) {
+      // Scrolling is a courtesy, never the act.
+    }
     var text = String(descriptor.text == null ? '' : descriptor.text);
     try {
       el.focus();
@@ -282,7 +293,12 @@
 
   function doScroll() {
     var direction = String(descriptor.target || 'down').trim().toLowerCase();
-    if (descriptor.name) {
+    // Element scroll (click-anywhere-vision): resolve the
+    // element whenever a locator is present — ref, selector,
+    // or name — not only when name is set. A ref/selector
+    // scroll used to fall through to a page scroll, which
+    // scrolled the page while the element stayed off-screen.
+    if (descriptor.ref || descriptor.selector || descriptor.name) {
       var resolved = resolveElement();
       if (resolved.error) {
         return fail(resolved.error);

@@ -284,15 +284,32 @@ class TestExtensionAct(_AppDataMixin):
 
     def test_click_on_live_extension_route_acts(self):
         self._live_extension()
+        # The click now scrolls into view first and verifies
+        # afterwards (click-anywhere-vision): the stub answers
+        # each command in kind, and the two page reads differ,
+        # so the verify loop sees the change and does not retry.
+        reads = iter(["page before", "page after"])
+
+        def _send(command):
+            if command.get("action") == "read":
+                return self._landed("read", next(reads))
+            if command.get("action") == "scroll":
+                return self._landed("scrolled", "Scrolled to it.")
+            return self._landed("clicked", "Clicked 'Next'.")
+
         with mock.patch.object(
                 _ca, "_extension_send",
-                return_value=self._landed("clicked", "Clicked 'Next'.")
-                ) as sent:
+                side_effect=_send) as sent:
             result = _ca.click_anywhere(
                 "click", target="Next", name="Next",
                 action_class="navigation", route="extension")
-        sent.assert_called_once()
-        descriptor = sent.call_args[0][0]
+        actions = [c[0][0].get("action")
+                   for c in sent.call_args_list]
+        self.assertEqual(actions, ["scroll", "read", "click", "read"])
+        clicks = [c[0][0] for c in sent.call_args_list
+                  if c[0][0].get("action") == "click"]
+        self.assertEqual(len(clicks), 1)
+        descriptor = clicks[0]
         self.assertEqual(descriptor["action"], "click")
         self.assertEqual(descriptor["name"], "Next")
         self.assertTrue(result["ok"])
@@ -377,10 +394,22 @@ class TestExtensionAct(_AppDataMixin):
 
     def test_extension_act_failure_fails_honestly(self):
         self._live_extension()
-        with mock.patch.object(
-                _ca, "_extension_send",
-                return_value={"ok": False,
-                              "error": "no element named that on this page"}):
+        # The scroll lands and the CLICK fails: the failure is
+        # the add-on's own words with the click's rule. (A
+        # scroll that fails instead is pinned separately, as
+        # extension-scroll-failed, in test_click_vision_
+        # reliability.py.)
+
+        def _send(command):
+            if command.get("action") == "scroll":
+                return self._landed("scrolled", "Scrolled to it.")
+            if command.get("action") == "read":
+                return self._landed("read", "page")
+            return {"ok": False,
+                    "error": "no element named that on this page"}
+
+        with mock.patch.object(_ca, "_extension_send",
+                               side_effect=_send):
             result = _ca.click_anywhere(
                 "click", target="Nope", name="Nope",
                 action_class="navigation", route="extension")
