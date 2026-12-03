@@ -437,7 +437,12 @@ class BrainCloudMixin:
         """The Settings sign-in button: when signed out it runs
         the OAuth flow (browser + consent) on a worker thread,
         then validates; when signed in it just re-validates. The
-        verdict lands on gemini_signin_completed."""
+        verdict lands on gemini_signin_completed.
+        Commercial Phase 1 (2026-12-03): the flow is the ONE
+        Google consent (core/google_signin.py) — the same
+        consent the wizard and the world card run. The sign-out
+        below stays Gemini-only on purpose: signing out of the
+        cloud brain must not disconnect Calendar."""
         if getattr(self, "_gemini_signin_running", False):
             return
         try:
@@ -460,10 +465,12 @@ class BrainCloudMixin:
         def run():
             try:
                 from voice_assistant.core.gui_facade import (
+                    google_signin as _signin)
+                from voice_assistant.core.gui_facade import (
                     gemini_oauth as _oauth)
 
                 if not already:
-                    message = _oauth.connect()
+                    message = _signin.connect_all()
                     if not _oauth.is_signed_in():
                         self.signals.gemini_signin_completed.emit(
                             "auth", message)

@@ -53,11 +53,47 @@ the app. upx=False: UPX is not a guaranteed build-box tool, and a
 missing UPX must not fail the freeze.
 """
 
+import json
 import os
 
 SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
 TREE_DIR = os.path.dirname(SPEC_DIR)
 BUILD_DIR = os.path.dirname(TREE_DIR)
+
+# Commercial Phase 0 (2026-12-02) — OAuth codes injection.
+# "Continue with Google" was dead in every build because nothing
+# ever injected VYUK's own OAuth client codes. The freeze reads
+# GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET from the
+# BUILD machine's environment (its own secret store — never
+# committed, never in this repo) and writes them into
+# installer/_generated_oauth_codes.json, which rides into the
+# frozen bundle as _internal/vyuk_oauth_codes.json where
+# core/packaged_oauth.py reads it at runtime. When the codes are
+# absent from the environment, no file is written and the frozen
+# app simply has no bundled codes (source runs are unaffected).
+# When VYUK_REQUIRE_OAUTH_CODES=1 (release builds — set it in
+# the checklist / CI), a missing code FAILS THE FREEZE loudly
+# instead of shipping a dead sign-in button. The generated file
+# is gitignored; it holds a desktop client secret, which is
+# extractable from any desktop binary by design (Google's
+# desktop-app model), not a user secret.
+_OAUTH_ID = os.environ.get("GEMINI_OAUTH_CLIENT_ID", "").strip()
+_OAUTH_SECRET = os.environ.get("GEMINI_OAUTH_CLIENT_SECRET", "").strip()
+_OAUTH_GENERATED = os.path.join(SPEC_DIR, "_generated_oauth_codes.json")
+_OAUTH_CODES_DATA = []
+if _OAUTH_ID and _OAUTH_SECRET:
+    with open(_OAUTH_GENERATED, "w", encoding="utf-8") as _f:
+        json.dump({"client_id": _OAUTH_ID,
+                   "client_secret": _OAUTH_SECRET}, _f)
+    _OAUTH_CODES_DATA = [(_OAUTH_GENERATED, "_internal")]
+elif os.environ.get("VYUK_REQUIRE_OAUTH_CODES", "").strip() == "1":
+    raise SystemExit(
+        "VYUK_REQUIRE_OAUTH_CODES=1 but GEMINI_OAUTH_CLIENT_ID / "
+        "GEMINI_OAUTH_CLIENT_SECRET are not both set on this build "
+        "machine — refusing the freeze, or the release ships a dead "
+        "'Continue with Google' button. Set them from the build "
+        "machine's secret store (never committed) and re-run; "
+        "installer/check_oauth_codes.py --require checks this first.")
 
 a = Analysis(
     [os.path.join(TREE_DIR, "main.py")],
@@ -86,7 +122,7 @@ a = Analysis(
         # core/catalogue_snapshot.py and logs loudly; the snapshot
         # is fallback-only, never the primary source. Spec-only:
         # no frozen build exists to verify against yet.
-    ],
+    ] + _OAUTH_CODES_DATA,
     # Packaging batch (WIR-01): every module the frozen app can
     # reach ONLY through a dynamic import (importlib.import_module
     # with a string, __import__ with a variable/f-string, or a
@@ -119,6 +155,7 @@ a = Analysis(
         "voice_assistant.core.config",
         "voice_assistant.core.desktop.control",  # Phase 3 D4a INTENTIONAL: control hub moved to core/desktop/
         "voice_assistant.core.google_services",
+        "voice_assistant.core.packaged_oauth",  # Commercial Phase 0: doctor.py dynamically imports it (import_module) — must be in the frozen build
         "voice_assistant.core.desktop.hotkeys",  # Phase 3 D3 INTENTIONAL: moved to core/desktop/
         "voice_assistant.core.health.integrity",  # Phase 3 H1: moved to core/health/
         "voice_assistant.core.memory.learning",

@@ -263,3 +263,27 @@ wrong.
   keep the app/installer version agreement the Gate B suite pins
   (test_version_agreement). The installer itself remains NOT YET BUILT;
   this syncs metadata only.
+
+---
+## Commercial Phase 0 addendum (2026-12-02) — OAuth codes injection
+
+This is an addendum, not a rewrite of the Wave 10 record above.
+
+Before step 2 (Freeze), on the build machine only:
+
+```bat
+set GEMINI_OAUTH_CLIENT_ID=<from the build machine's secret store>
+set GEMINI_OAUTH_CLIENT_SECRET=<from the build machine's secret store>
+set VYUK_REQUIRE_OAUTH_CODES=1
+python installer\check_oauth_codes.py --require
+```
+
+The freeze (`installer/vyuk.spec`) reads those two variables and
+writes them into the frozen bundle as `_internal/vyuk_oauth_codes.json`
+(`core/packaged_oauth.py` reads it at runtime). With
+`VYUK_REQUIRE_OAUTH_CODES=1` the freeze FAILS loudly when either
+code is missing — a release without them ships a dead
+"Continue with Google" button, which is how every build before
+Phase 0 shipped. The generated file
+(`installer/_generated_oauth_codes.json`) is gitignored; the codes
+are never committed and never go in a developer's `.env`.

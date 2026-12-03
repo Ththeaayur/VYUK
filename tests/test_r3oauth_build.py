@@ -1084,9 +1084,16 @@ class OAuthWizardTests(_StoreMixin):
     def test_signin_flow_mocked_browser_step(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
-        real_flow = gemini_oauth._run_flow
+        # Commercial Phase 1: the browser step moved — the
+        # wizard's sign-in runs the merged consent
+        # (core/google_signin.connect_all), whose browser step
+        # is google_services_token._run_flow, not
+        # gemini_oauth._run_flow. Mock the seam the code
+        # actually calls (gst is the aliased token module the
+        # merged consent reads).
+        real_flow = gst._run_flow
         real_validate = gemini_oauth.validate_token
-        gemini_oauth._run_flow = lambda cfg: _FakeCreds()
+        gst._run_flow = lambda cfg, scopes: _FakeCreds()
         gemini_oauth.validate_token = lambda model=None: (
             True, "ok", "Model 'gemini-3.8-live' is available.")
         try:
@@ -1097,7 +1104,7 @@ class OAuthWizardTests(_StoreMixin):
                 if not getattr(dlg, "_ob_signin_running", False):
                     break
         finally:
-            gemini_oauth._run_flow = real_flow
+            gst._run_flow = real_flow
             gemini_oauth.validate_token = real_validate
         self.assertFalse(getattr(dlg, "_ob_signin_running", False),
                          "the sign-in worker must finish")

@@ -8,6 +8,16 @@ GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 
 
+# Commercial Phase 1 (2026-12-03): the narrower calendar-read
+# scope. The $0 default scope set reads the calendar through
+# calendar.events.readonly (events only) instead of the broader
+# calendar.readonly — same reads VYUK actually makes, least
+# privilege for the verification submission.
+CALENDAR_EVENTS_READONLY_SCOPE = (
+    "https://www.googleapis.com/auth/calendar.events.readonly"
+)
+
+
 _LIBS_MISSING = (
     "Google sign-in isn't available in this build of VYUK — "
     "the Google sign-in part didn't make it into the package."
@@ -26,3 +36,20 @@ def _short(exc: Exception) -> str:
     GUI tooltip / log layer, short enough to speak around."""
     text = str(exc).strip() or type(exc).__name__
     return text[:120]
+
+
+def _auth_detail(exc: Exception) -> str:
+    """The full auth-failure text for a user-facing message.
+
+    Commercial Phase 0 (2026-12-02): _short() truncated auth
+    errors to 120 chars, so a Google refusal arrived as
+    "Couldn't connect to Google (invalid_client…)" with the
+    actual cause cut off — the user could not tell a wrong
+    client type from an unverified app from a revoked token.
+    Auth errors are the one place the full text is the fix, so
+    this returns it whole. The 2000-char cap is only a guard
+    against a giant traceback landing in a QLabel; a real
+    Google refusal is far shorter, and the cap is high enough
+    that no real refusal is ever cut."""
+    text = str(exc).strip() or type(exc).__name__
+    return text[:2000]

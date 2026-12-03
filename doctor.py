@@ -73,6 +73,7 @@ _CHECK_CATEGORIES = {
     "check_brain": "model/provider",
     "check_config": "model/provider",
     "check_gemini_key_tier": "model/provider",
+    "check_oauth_codes": "model/provider",
     "check_piper_voice": "model/provider",
     # runtime — the running app and its capabilities.
     "check_process_load": "runtime",
@@ -880,6 +881,55 @@ def check_gemini_key_tier():
            "if that matters to you, turn on billing for the "
            "key's project in Google AI Studio (that makes it "
            "paid-tier) — nothing to change inside VYUK")
+
+
+def check_oauth_codes():
+    """The Gemini OAuth codes (commercial Phase 0, 2026-12-02):
+    "Continue with Google" was dead in every build because
+    nothing ever injected VYUK's own client codes — the sign-in
+    returned _NO_CODES before a browser opened. The codes live
+    on the BUILD machine and ride into a frozen release as
+    _internal/vyuk_oauth_codes.json (core/packaged_oauth.py);
+    a source checkout reads them from env/.env instead. PASS =
+    codes present (bundled or env). A frozen build without them
+    is FAIL — it ships a dead sign-in button, and only a rebuild
+    with the codes fixes it. A source run without them is WARN —
+    normal for a dev box, and the fix names the build step."""
+    _register_package()
+    try:
+        packaged = importlib.import_module(
+            "voice_assistant.core.packaged_oauth")
+    except Exception as e:  # noqa: BLE001
+        report("FAIL", "Google sign-in codes",
+               "core/packaged_oauth.py could not be imported "
+               f"({type(e).__name__}: {e})",
+               "open core/packaged_oauth.py — it must import cleanly "
+               "with no google libraries installed (stdlib only)")
+        return
+    try:
+        status, detail = packaged.oauth_codes_status()
+    except Exception as e:  # noqa: BLE001 — a broken check is a verdict
+        report("FAIL", "Google sign-in codes",
+               f"the codes check itself could not run ({type(e).__name__}: {e})",
+               "open core/packaged_oauth.py — oauth_codes_status() "
+               "must answer without the google libraries installed")
+        return
+    if status in ("bundled", "env"):
+        report("PASS", "Google sign-in codes", detail)
+        return
+    if getattr(sys, "frozen", False):
+        report("FAIL", "Google sign-in codes", detail,
+               "rebuild on the build machine with "
+               "GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET set "
+               "from its secret store and VYUK_REQUIRE_OAUTH_CODES=1 — "
+               "installer/check_oauth_codes.py --require checks this "
+               "before the freeze")
+        return
+    report("WARN", "Google sign-in codes", detail,
+           "source run — 'Continue with Google' is unavailable in "
+           "this build; the release build injects the codes at "
+           "freeze time (see installer/WINDOWS_BUILD_CHECKLIST.md, "
+           "Phase 0 addendum)")
 
 
 def check_data():
@@ -2286,6 +2336,7 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_module_imports, check_tool_registry, check_pack_registrations,
            check_brain,
            check_memory_profile, check_config, check_gemini_key_tier,
+           check_oauth_codes,  # Phase 0: bundled Gemini sign-in codes
            check_cloud_doors,  # Fix 5: REST + Live doors, one probe
            check_data, check_presence,
            check_watchers, check_tool_payload, check_tool_router,

@@ -92,6 +92,12 @@ SECRET_ENV_KEYS = frozenset({
     "GEMINI_API_KEY",
     "GROQ_API_KEY",
     "GOOGLE_CLIENT_SECRET",
+    # Commercial Phase 0 (2026-12-02): GEMINI_OAUTH_CLIENT_SECRET
+    # is secret=True in core/config_spec.py but was missing here,
+    # so it would have been stored in .env as plaintext. A desktop
+    # OAuth client secret is extractable from any desktop binary
+    # by design — that does not make plaintext storage acceptable.
+    "GEMINI_OAUTH_CLIENT_SECRET",
 })
 
 # Secret keys still found in PLAINTEXT in .env at load time,

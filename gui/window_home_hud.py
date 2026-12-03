@@ -2287,6 +2287,30 @@ class HomeHudMixin:
         body = getattr(self, "_home_comms_body", None)
         if body is None:
             return
+        # Commercial Phase 0 (2026-12-02): when Google is not
+        # connected, "Nothing unread." was a fake status — it
+        # reads as "checked, zero". The $0 truth is that mail
+        # reading isn't part of VYUK at all, so the glance says
+        # so (core/privacy_copy.py MAIL_NOT_INCLUDED) instead of
+        # sitting empty or lying. A connected account still shows
+        # its real unread count, as before.
+        try:
+            from voice_assistant.core.gui_facade import (
+                google_services as _gs)
+
+            connected = bool(_gs.is_connected())
+        except Exception:  # noqa: BLE001 — unknown = not connected
+            connected = False
+        if not connected:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    privacy_copy as _pc)
+
+                body.setText(_pc.MAIL_NOT_INCLUDED)
+            except Exception:  # noqa: BLE001 — the fallback line
+                body.setText(
+                    "Mail reading isn't part of VYUK.")
+            return
         parts = []
         try:
             from voice_assistant.core.gui_facade import (

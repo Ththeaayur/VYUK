@@ -1,7 +1,7 @@
 """Part of the core/google_services.py split (B25): google_services_services. Move only — see core/google_services.py for the facade."""
 
 import json
-from .google_services_helpers import _LIBS_MISSING, _short  # INTENTIONAL (B25): shared names (_failure_message returns _LIBS_MISSING)
+from .google_services_helpers import _LIBS_MISSING, _auth_detail  # INTENTIONAL (B25): shared names (_failure_message returns _LIBS_MISSING); Phase 1: auth-path details are full text, not 120-char cuts
 from .google_services_token import _load_credentials, _load_credentials_detailed, _read_token_text, is_connected  # INTENTIONAL (B25): token family (_resolve_service calls is_connected + _load_credentials_detailed)
 
 
@@ -44,14 +44,14 @@ def _resolve_service(api: str, version: str):
     try:
         from googleapiclient.discovery import build
     except ImportError as e:  # noqa: BLE001
-        return None, "libs_missing", _short(e)
+        return None, "libs_missing", _auth_detail(e)
     try:
         service = build(api, version, http=_authorized_http(creds),
                         cache_discovery=False)
     except ImportError as e:  # noqa: BLE001
-        return None, "libs_missing", _short(e)
+        return None, "libs_missing", _auth_detail(e)
     except Exception as e:  # noqa: BLE001
-        return None, "api", _short(e)
+        return None, "api", _auth_detail(e)
     return service, "ok", ""
 
 

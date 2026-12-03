@@ -24,8 +24,10 @@ What this suite proves:
 * Home devices: the ask copy exists, the page is in the main
   flow, and Yes grants through the Settings-only path.
 * Gmail/Calendar: the page is in the main flow; Skip is clean
-  (no token, honest status); Connect with no client codes
-  returns _NO_CODES at once — no browser opens.
+  (no token, honest status); Connect is hidden when no client
+  codes are configured (commercial Phase 0 — a button that can
+  only return _NO_CODES is a dead button) and live again once
+  the user's own codes are saved (Advanced BYOK).
 * Guided first try: setting a reminder persists it through the
   scheduler and the Done page names what was just set.
 * Chrome toggle: the toggle block shows up front when the
@@ -655,16 +657,56 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
         self.assertFalse(_gst.is_connected())
 
     @_needs_qt
-    def test_google_connect_with_no_codes_is_honest(self):
+    def test_google_connect_hidden_with_no_codes(self):
+        # Commercial Phase 0: with no client codes configured,
+        # the Connect button is hidden — a button that can only
+        # return _NO_CODES is a dead button. Commercial Phase 1:
+        # the status line says one-tap sign-in with VYUK's own
+        # Google app comes with the release build.
         dlg = self._make_dialog()
         page = dlg._google_page
-        page._google_connect_btn.click()
-        for _ in range(10):
-            _pump_app(_QA.instance(), 0.3)
-            if "client" in page._google_status.text().lower():
-                break
-        self.assertIn("client", page._google_status.text().lower())
-        self.assertIn("Settings", page._google_status.text())
+        _pump_app(_QA.instance(), 0.3)
+        self.assertTrue(page._google_connect_btn.isHidden())
+        self.assertIn("isn't set up in this build yet",
+                      page._google_status.text())
+        self.assertIn("release build", page._google_status.text())
+
+    @_needs_qt
+    def test_google_connect_shown_with_codes(self):
+        # Commercial Phase 1: the button is gated on VYUK's own
+        # OAuth codes (the merged consent), not the old BYOK
+        # keys — with them configured, the button is live again.
+        # Both config identities are set: the flat core.config
+        # the test reads and the voice_assistant.core.config
+        # the facade's sign-in module reads — the two are
+        # different module objects in the wizard test alias
+        # (batch-7 shape), and only the alias one decides
+        # client_available().
+        import core.config as _flat_cfg
+        from voice_assistant.core import config as _va_cfg
+
+        dlg = self._make_dialog()
+        page = dlg._google_page
+        orig = {}
+        for mod in (_flat_cfg, _va_cfg):
+            orig[mod] = (str(getattr(
+                mod.config, "gemini_oauth_client_id", "") or ""),
+                         str(getattr(
+                             mod.config, "gemini_oauth_client_secret",
+                             "") or ""))
+            mod.config.gemini_oauth_client_id = "test-client-id"
+            mod.config.gemini_oauth_client_secret = \
+                "test-client-secret"
+        try:
+            dlg._refresh_google_page()
+            _pump_app(_QA.instance(), 0.2)
+            self.assertFalse(page._google_connect_btn.isHidden())
+            self.assertIn("Not connected",
+                          page._google_status.text())
+        finally:
+            for mod, (cid, csec) in orig.items():
+                mod.config.gemini_oauth_client_id = cid
+                mod.config.gemini_oauth_client_secret = csec
 
     @_needs_qt
     def test_chrome_toggle_upfront_on_toggle_path(self):

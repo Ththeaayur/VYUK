@@ -53,10 +53,14 @@ APPROVAL_ROUTE = "in the popup, or by voice in a session you have proved"
 # screen — the OAuth flow opens the browser and you approve at
 # Google — so the verdict promises nothing about the connection;
 # it names the approval route for what comes after it.
+# Commercial Phase 1 (2026-12-03): the $0 scope set has no
+# gmail.readonly, so this no longer promises mail reading —
+# it promises the calendar and sending mail.
 CONNECTED_OK = (
-    "Connected to Google — VYUK can now read your calendar and mail. "
-    "Sending mail or adding events needs your approval each time — "
-    + APPROVAL_ROUTE + "."
+    "Connected to Google — VYUK can now read your calendar and "
+    "send mail. Sending mail or adding events needs your approval "
+    "each time — " + APPROVAL_ROUTE + ". Mail reading isn't part "
+    "of the free product."
 )
 
 # L-31: the wizard feature card ("Private by design"). True for
@@ -85,13 +89,24 @@ PRIVACY_PROMISE = (
 # device" was false the moment the account is connected); the
 # approval route replaces "approve it in a popup" (a spoken yes
 # in a proved session approves too — batch 4).
+# Commercial Phase 0 (2026-12-02): mail reading is NOT part of
+# the free product — the $0 scope set drops gmail.readonly
+# (RESTRICTED, paid CASA), so the card says so plainly instead
+# of promising it. Commercial Phase 1 (2026-12-03): the one-tap
+# sign-in with VYUK's own Google app is here — Connect Google
+# below signs in once for the calendar and mail sending. With
+# your own project (Advanced below), mail reading works — the
+# Advanced section says that, so the main card is the $0 truth
+# and the exception is labelled.
 WORLD_CARD = (
     "Connect your Google account so VYUK knows your day — lectures, "
-    "deadlines and mail. She can read your calendar and mail, and "
-    "she can send an email or add an event only after you approve "
+    "deadlines and calendar. She reads your calendar, and she can "
+    "send an email or add an event only after you approve "
     "it — " + APPROVAL_ROUTE + ". She can never delete anything. "
-    "Sign-in happens in your browser; your calendar and mail live "
-    "at Google, and she reads them from there."
+    "Mail reading isn't part of the free product: she can't read "
+    "or search your mail. Connect Google below signs you in once "
+    "with VYUK's own Google app — no codes to paste. Sign-in "
+    "happens in your browser; your calendar lives at Google."
 )
 
 # L-31: the Memory page subtitle. "Stored only on this device"
@@ -121,11 +136,26 @@ NAME_PAGE_SUBTITLE = (
 
 # L-32: the wizard Google-services page. "Only ever on your
 # say-so" hid who can say so; the approval route says it.
+# Commercial Phase 0 (2026-12-02): mail reading is not part of
+# the free product (see WORLD_CARD), so the subtitle promises
+# the day, not the mail. Commercial Phase 1 (2026-12-03): one
+# consent, one button — the page connects Google once, for
+# the calendar and sending mail.
 GOOGLE_SERVICES_SUBTITLE = (
-    "Connect Gmail and Calendar and your first briefing knows your "
-    "day — today's schedule, what's coming up, what mail is "
-    "waiting. Read-only unless you ask her to send or book, and "
-    "only ever when you approve it — " + APPROVAL_ROUTE + "."
+    "Connect Google once and your first briefing knows your "
+    "day — today's schedule and what's coming up. Mail reading "
+    "isn't part of the free product: she reads your calendar and "
+    "sends mail only when you approve it — " + APPROVAL_ROUTE + "."
+)
+
+# Commercial Phase 0 (2026-12-02): the Home MESSAGES glance.
+# When Google is not connected it used to say "Nothing unread."
+# — which reads as "checked, zero", a fake status. The $0 truth
+# is that mail reading isn't part of VYUK at all; the glance
+# says so instead of sitting empty or lying.
+MAIL_NOT_INCLUDED = (
+    "Mail reading isn't part of VYUK — she reads your calendar, "
+    "and sends mail only when you approve it."
 )
 
 # Phrases no user-facing copy may carry any more — the exact

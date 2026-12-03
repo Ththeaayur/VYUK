@@ -38,3 +38,7 @@ Thumbs.db
 
 # signing key — never commit
 .vyuk_secret_key
+
+# generated OAuth codes for the frozen build (Phase 0) — the
+# build machine writes this from its own secret store; never commit
+installer/_generated_oauth_codes.json

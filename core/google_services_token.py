@@ -12,12 +12,32 @@ import json
 import os
 from functools import partial
 from pathlib import Path
-from .google_services_helpers import _short  # INTENTIONAL (B25): shared shortener
-from .google_services_helpers import CALENDAR_EVENTS_SCOPE, GMAIL_SEND_SCOPE, _LIBS_MISSING  # INTENTIONAL (B25): SCOPES is built from the scope constants; connect() returns _LIBS_MISSING
+from .google_services_helpers import _auth_detail  # Phase 0: full auth errors, not 120-char cuts
+from .google_services_helpers import CALENDAR_EVENTS_READONLY_SCOPE, CALENDAR_EVENTS_SCOPE, GMAIL_SEND_SCOPE, _LIBS_MISSING  # INTENTIONAL (B25): SCOPES is built from the scope constants; connect() returns _LIBS_MISSING
 from .privacy_copy import CONNECTED_OK as _CONNECTED_OK  # L-32 (batch 8): the verdict sentence lives in privacy_copy.py
 
 
+# Commercial Phase 1 (2026-12-03): the $0 default scope set.
+# gmail.readonly is RESTRICTED (paid annual CASA assessment) and
+# is OUT of the default — VYUK cannot read or search mail with
+# the one-tap sign-in. calendar.readonly is replaced by the
+# narrower calendar.events.readonly. What the default grants:
+# read/create/reschedule/cancel calendar events, send mail.
+# A token granted with this set has no mail-read scope; the
+# gmail read tools surface that honestly (see _granted_scopes /
+# _is_scope_error) instead of pretending to be connected.
 SCOPES = [
+    GMAIL_SEND_SCOPE,
+    CALENDAR_EVENTS_READONLY_SCOPE,
+    CALENDAR_EVENTS_SCOPE,
+]
+
+# The pre-Phase-1 scope set, kept ONLY for the Advanced BYOK
+# path (Settings → Your world → Advanced): a user who connects
+# with their OWN Google Cloud project can still grant mail
+# reading, at the cost of the Cloud Console chore. Never the
+# default, never on the first-run path.
+BYOK_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/calendar.readonly",
     GMAIL_SEND_SCOPE,
@@ -47,6 +67,22 @@ _NO_CODES = (
     "paste the client ID and secret from your Google Cloud project, "
     "then press Connect Google again."
 )
+
+
+def has_client_codes() -> bool:
+    """True when the user's own Google OAuth client codes are
+    configured (Settings → Your world → Advanced). Commercial
+    Phase 0 (2026-12-02): the onboarding page and the world
+    card use this to decide whether a Connect button can work
+    at all — a button that can only return _NO_CODES is a dead
+    button, and dead buttons are hidden until the one-tap
+    VYUK sign-in (Phase 1) lands."""
+    from .config import config
+
+    client_id = (getattr(config, "google_client_id", "") or "").strip()
+    client_secret = (
+        getattr(config, "google_client_secret", "") or "").strip()
+    return bool(client_id and client_secret)
 
 
 def _token_path(token_name="google_token.json") -> Path:
@@ -161,6 +197,26 @@ def _run_flow(client_config: dict, scopes=None):
     Spike finding 3: flow.authorization_url() is called exactly
     ONCE, inside run_local_server() — never call it separately
     first, or the redirect fails the state check (two states).
+
+    Commercial Phase 1 (2026-12-03): the loopback PKCE flow.
+    google-auth-oauthlib (>=1.2, pinned 1.5.0) auto-generates a
+    per-attempt code_verifier and sends the S256 code_challenge
+    in authorization_url(), then passes the verifier in
+    fetch_token() — no code of ours has to mint or carry the
+    verifier, and there is no client secret in the authorization
+    request. run_local_server() is called with:
+    - host="127.0.0.1", port=0 — redirect is
+      http://127.0.0.1:<ephemeral port>/ (loopback, per RFC 8252;
+      a Desktop client may use any loopback address).
+    - prompt="consent" — the user always sees the consent screen
+      and can pick the account, instead of a silent re-grant.
+    - include_granted_scopes="true" — a reconnect adds the new
+      scopes to the old grant instead of replacing it.
+    - access_type="offline" — authorization_url() sets it by
+      default; it is what makes Google issue a refresh token.
+      Without it the sign-in works once and then dies at the
+      first expiry, which is exactly the failure the old flow
+      assumed away.
     """
     from google_auth_oauthlib.flow import InstalledAppFlow
 
@@ -168,17 +224,26 @@ def _run_flow(client_config: dict, scopes=None):
     flow = InstalledAppFlow.from_client_config(
         client_config, list(scopes) if scopes is not None else SCOPES
     )
-    return flow.run_local_server(port=0)
+    return flow.run_local_server(
+        host="127.0.0.1", port=0, prompt="consent",
+        include_granted_scopes="true")
 
 
 def connect(client_config=None, scopes=None, token_name="google_token.json",
             connected_ok=None, no_codes=None) -> str:
-    """Connects VYUK to the user's Google account (read scopes plus
-    the two narrow write scopes — see the module docstring).
+    """Connects VYUK to the user's Google account with the $0
+    scope set (calendar read/write + send mail; no mail reading
+    — see SCOPES) — or, when the caller passes scopes, with
+    that set instead (the Advanced BYOK path passes
+    BYOK_SCOPES, which still includes gmail.readonly).
 
-    Uses the client id/secret the user saved in Settings; opens the
-    system browser for Google's consent page; stores the resulting
-    token at data/google_token.json.
+    Uses the client id/secret the user saved in Settings
+    (BYOK / Advanced path); opens the system browser for
+    Google's consent page; stores the resulting token at
+    data/google_token.json. The one-tap VYUK sign-in does NOT
+    come through here — it is core/google_signin.py, which
+    runs the same flow against VYUK's own client and saves
+    the token to both token files at once.
 
     Parameterized for reuse (core/gemini_oauth.py passes its own
     client_config, scopes and token_name for the Gemini sign-in);
@@ -205,11 +270,11 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
     except ImportError:
         return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
     except Exception as e:  # noqa: BLE001
-        return f"Couldn't connect to Google ({_short(e)})."
+        return f"Couldn't connect to Google ({_auth_detail(e)})."
     try:
         _save_credentials(creds, token_name)
     except Exception as e:  # noqa: BLE001
-        return f"Google said yes, but VYUK couldn't save the sign-in ({_short(e)})."
+        return f"Google said yes, but VYUK couldn't save the sign-in ({_auth_detail(e)})."
     return connected_ok if connected_ok is not None else _CONNECTED_OK
 
 
@@ -257,7 +322,7 @@ def _log_credential_failure(exc: Exception) -> None:
     if _credential_failure_logged:
         return
     _credential_failure_logged = True
-    print(f"[Google] stored sign-in couldn't be loaded ({_short(exc)}) "
+    print(f"[Google] stored sign-in couldn't be loaded ({_auth_detail(exc)}) "
           "— the world tools will ask the user to reconnect.")
 
 
@@ -292,20 +357,54 @@ def _credentials_from_token_text(credentials_cls, text: str, scopes=None,
             pass
 
 
+def _is_unrecoverable_refresh_error(exc: Exception) -> bool:
+    """True when a refresh failure can never heal by retrying.
+
+    Commercial Phase 1 (2026-12-03): ``invalid_grant`` means the
+    refresh token is dead — revoked by the user at
+    myaccount.google.com, or expired because the OAuth app is
+    still in Testing (Google kills Testing refresh tokens after
+    7 days). Retrying it, and keeping the file, only produces
+    the same failure forever while Settings shows "Connected".
+    Network errors, timeouts and 5xx responses are NOT
+    unrecoverable — the token may be fine and the next attempt
+    may succeed, so the file stays.
+    """
+    text = str(exc).lower()
+    return "invalid_grant" in text
+
+
+def _delete_token_file(token_name="google_token.json") -> None:
+    """Deletes a token file (best-effort) — the local half of
+    "this sign-in is dead". The caller phrases the message."""
+    try:
+        _token_path(token_name).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 — delete is best-effort
+        pass
+
+
 def _load_credentials_detailed(token_name="google_token.json", scopes=None):
     """(credentials, state, detail) — WHY loading did or didn't work.
 
     States: "ok"; "not_connected" (no token file); "libs_missing"
     (the google packages aren't installed); "auth" (a token file
     exists but the sign-in was rejected — expired beyond refresh,
-    revoked, or unreadable — so it needs renewing)."""
+    revoked, or unreadable — so it needs renewing).
+
+    Commercial Phase 1 (2026-12-03): an unrecoverable refresh
+    failure (``invalid_grant`` — revoked, or a Testing-mode
+    token past its 7 days) DELETES the token file and says so
+    in the detail. The old behaviour kept the dead file, so
+    is_connected() kept reporting "Connected" and every load
+    failed the same way forever. Recoverable failures (network,
+    timeout) leave the file alone."""
     path = _token_path(token_name)
     if not path.exists():
         return None, "not_connected", ""
     try:
         from google.oauth2.credentials import Credentials
     except ImportError as e:  # noqa: BLE001 — ModuleNotFoundError included
-        return None, "libs_missing", _short(e)
+        return None, "libs_missing", _auth_detail(e)
     # v5.47 (programme item 14): the file on disk is a protected
     # envelope, so the credentials are built from the UNPROTECTED
     # JSON text (_read_token_text), never by handing the file to
@@ -324,10 +423,16 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
                 Request(), timeout=GOOGLE_AUTH_REFRESH_TIMEOUT_S))
             _save_credentials(creds, token_name)
     except ImportError as e:  # noqa: BLE001 — google.auth missing mid-refresh
-        return None, "libs_missing", _short(e)
+        return None, "libs_missing", _auth_detail(e)
     except Exception as e:  # noqa: BLE001 — rejected / revoked / corrupt
         _log_credential_failure(e)
-        return None, "auth", _short(e)
+        if _is_unrecoverable_refresh_error(e):
+            _delete_token_file(token_name)
+            return None, "auth", (
+                "The stored Google sign-in was revoked or expired "
+                "beyond recovery, so it has been removed — sign in "
+                f"again. ({_auth_detail(e)})")
+        return None, "auth", _auth_detail(e)
     if creds is None:
         _log_credential_failure(ValueError("stored sign-in read as empty"))
         return None, "auth", "the stored sign-in couldn't be read"

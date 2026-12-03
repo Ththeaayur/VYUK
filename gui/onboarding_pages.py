@@ -479,7 +479,22 @@ class PagesMixin:
     def _refresh_signin_page(self):
         """Syncs the sign-in page with the stored sign-in: the
         status line, and which buttons are live. Read-only —
-        showing the page never signs anyone in or out."""
+        showing the page never signs anyone in or out.
+        Commercial Phase 0: the "Continue with Google" button
+        is hidden when VYUK's sign-in codes are not in this
+        build at all (source checkout, or a release built
+        without the freeze-time injection) — a button that can
+        only return _NO_CODES is a dead button.
+        Commercial Phase 1: the codes check is the merged
+        sign-in's (core/google_signin.py) — the same consent
+        the Google-services page runs."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                google_signin as _signin)
+
+            codes = _signin.client_available()
+        except Exception:  # noqa: BLE001 — no sign-in readable = no codes
+            codes = True
         try:
             from voice_assistant.core.gui_facade import gemini_oauth as _oauth
 
@@ -494,9 +509,18 @@ class PagesMixin:
                     f"Signed in as {email}." if email else
                     "Signed in with Google.")
                 status.setStyleSheet(f"color: {OK};")
+            elif not codes:
+                status.setText(
+                    "Google sign-in isn't set up in this build yet — "
+                    "the release build includes it. The on-device "
+                    "brain works without it.")
+                status.setStyleSheet(f"color: {TEXT_MUTED};")
             else:
                 status.setText("Not signed in yet.")
                 status.setStyleSheet(f"color: {TEXT_MUTED};")
+        signin = getattr(self, "ob_btn_signin", None)
+        if signin is not None:
+            signin.setVisible(signed_in or codes)
         signout = getattr(self, "ob_btn_signout", None)
         if signout is not None:
             signout.setVisible(signed_in)
@@ -510,7 +534,12 @@ class PagesMixin:
         browser and waits for consent), then validates the sign-in
         with one models.get, and reports back on signin_completed
         so the status lands on the GUI thread. A second click
-        while a flow runs is a no-op."""
+        while a flow runs is a no-op.
+        Commercial Phase 1 (2026-12-03): this runs the ONE
+        Google consent (core/google_signin.py) — the cloud brain
+        AND the calendar/mail sending, in one consent. The
+        validation below still checks the Gemini token only;
+        the Google-services page reports the calendar side."""
         if getattr(self, "_ob_signin_running", False):
             return
         self._ob_signin_running = True
@@ -528,9 +557,12 @@ class PagesMixin:
         def run():
             try:
                 from voice_assistant.core.gui_facade import (
+                    google_signin as _signin)
+
+                message = _signin.connect_all()
+                from voice_assistant.core.gui_facade import (
                     gemini_oauth as _oauth)
 
-                message = _oauth.connect()
                 if not _oauth.is_signed_in():
                     self.signin_completed.emit("auth", message)
                     return
@@ -624,17 +656,20 @@ class PagesMixin:
         # Round-3 OAuth build: the key page is gone — the wizard
         # offers one "Continue with Google" button running the
         # standard installed-app OAuth flow. No key to copy, no
-        # paste step; quota stays on the user's own Google
-        # account, the same free tier as a key. The wizard wall
-        # stays: this page is reached only when the pending choice
-        # is cloud or both (see _page_applies), and Continue
-        # without a sign-in warns once and stays (see
-        # FlowMixin._advance_from_signin_page).
+        # paste step. (Commercial Phase 0: the old subtitle's
+        # "on the same free tier as a key" is gone — Gemini API
+        # quotas are per Google Cloud project, and VYUK's client
+        # is one shared project, so the cloud brain is a shared,
+        # limited allowance, not each user's own tier. See
+        # core/gemini_oauth.py and COMMERCIAL_PHASE0.md.) The
+        # wizard wall stays: this page is reached only when the
+        # pending choice is cloud or both (see _page_applies),
+        # and Continue without a sign-in warns once and stays
+        # (see FlowMixin._advance_from_signin_page).
         layout.addWidget(self._title_block(
             "Sign in with Google",
-            "One tap, no key to copy: VYUK thinks with your Google "
-            "account, on the same free tier as a key. Your sign-in "
-            "is stored only on this device, never anywhere else."))
+            "One tap, no key to copy: VYUK thinks with your Google account. "
+            "Your sign-in is stored only on this device, never anywhere else."))
         self.ob_signin_status = QLabel("")
         self.ob_signin_status.setObjectName("muted")
         # The status line carries long single lines (the no-sign-in
@@ -691,6 +726,13 @@ class PagesMixin:
             "✓", OK,
             "Sign-in stays on this device only — sign out any time "
             "from this page or Settings."))
+        # Commercial Phase 1: the same consent also unlocks
+        # the calendar and mail sending — one sign-in, both.
+        layout.addWidget(self._choice_row(
+            "✓", OK,
+            "Your calendar is on — she knows your day, and can "
+            "send mail or add events when you approve them. "
+            "Mail reading isn't part of the free product."))
         # One honest note about the free tier (the old key page's
         # free-key note, kept): Google may use conversations on a
         # free account to improve its products, and its reviewers
@@ -717,10 +759,24 @@ class PagesMixin:
         and the Gemini sign-in flow is untouched (its token is a
         different file, its scopes a different set). A skip is a
         clean skip: nothing is recorded, and the briefing card
-        stays honest about the missing connection. When no client
-        codes are configured, connect() returns _NO_CODES at once
-        — no browser opens — and the page says so honestly with a
-        Settings pointer (see _on_google_services_completed)."""
+        stays honest about the missing connection.
+        Commercial Phase 1 (2026-12-03): this page runs the SAME
+        one consent as the sign-in page (core/google_signin.py)
+        — there is one "Connect Google" in the product, not two
+        buttons that do different things. The button below
+        signs in once for the calendar and mail sending; the
+        Gemini token lands at the same time, so the cloud brain
+        comes with it. Mail reading is not part of the free
+        product. A skip is a clean skip: nothing is recorded,
+        and the briefing card stays honest about the missing
+        connection.
+        Commercial Phase 0 (2026-12-02): when no client codes
+        are configured, the Connect button is HIDDEN, not live —
+        a button that can only return _NO_CODES is a dead button,
+        and dead buttons do not ship. The status line says the
+        connection is coming in a release update; Skip is the
+        path forward until Phase 1 ships the one-tap VYUK
+        sign-in."""
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -739,11 +795,11 @@ class PagesMixin:
         layout.addWidget(self._google_status)
         page._google_status = self._google_status
         self._google_connect_btn = QPushButton(
-            "Connect Gmail and Calendar")
+            "Connect Google")
         self._google_connect_btn.setObjectName("primaryBtn")
         self._google_connect_btn.setMinimumHeight(34)
         self._google_connect_btn.setAccessibleName(
-            "Connect Gmail and Calendar")
+            "Connect Google — calendar and mail sending")
         self._google_connect_btn.clicked.connect(
             self._connect_google_services)
         layout.addWidget(self._google_connect_btn)
@@ -771,34 +827,56 @@ class PagesMixin:
         """Syncs the Google-services page with the stored
         connection: the status line, and whether Connect is
         live. Read-only — showing the page never connects
-        anyone."""
+        anyone. Commercial Phase 0: the Connect button is
+        hidden when no client codes are configured — a button
+        that can only return _NO_CODES is a dead button.
+        Commercial Phase 1: the codes check is the merged
+        sign-in's (core/google_signin.py) — the same consent
+        the sign-in page runs."""
         try:
             from voice_assistant.core.gui_facade import (
                 google_services as _gs)
+            from voice_assistant.core.gui_facade import (
+                google_signin as _signin)
 
             connected = bool(_gs.is_connected())
+            codes = bool(_signin.client_available())
         except Exception:  # noqa: BLE001 — no state = not connected
             connected = False
+            codes = True  # unknown: keep the old visible button
         status = getattr(self, "_google_status", None)
         if status is not None:
             # The label stays muted-styled; the text carries the
             # state (no new stylesheet literal — the ceiling
             # holds). The connected line names what is on.
-            status.setText(
-                "Connected — Gmail and Calendar are on."
-                if connected else "Not connected yet.")
+            if connected:
+                status.setText(
+                    "Connected — your calendar is on and VYUK can "
+                    "send mail when you approve it. Mail reading "
+                    "isn't part of the free product.")
+            elif not codes:
+                status.setText(
+                    "Google connection isn't set up in this build "
+                    "yet — one-tap sign-in with VYUK's own Google "
+                    "app comes with the release build. Skipping is "
+                    "fine; your briefing will say what's missing "
+                    "instead of sitting empty.")
+            else:
+                status.setText("Not connected yet.")
         btn = getattr(self, "_google_connect_btn", None)
         if btn is not None:
-            btn.setVisible(not connected)
+            btn.setVisible(not connected and codes)
 
     def _connect_google_services(self):
-        """Connect Gmail + Calendar on a worker thread (the flow
-        opens the browser and waits for consent), reporting back
-        on google_services_completed so the verdict lands on the
+        """Connect Google on a worker thread (the flow opens the
+        browser and waits for consent), reporting back on
+        google_services_completed so the verdict lands on the
         GUI thread. A second click while a flow runs is a no-op.
-        When no client codes are configured, connect() returns
-        _NO_CODES at once — no browser opens (see the OAuth
-        spike's no-codes leg)."""
+        Commercial Phase 1: this is the ONE consent
+        (core/google_signin.py) — the same flow the sign-in
+        page runs. When no client codes are configured,
+        connect_all() returns _NO_CODES at once — no browser
+        opens (see the OAuth spike's no-codes leg)."""
         if getattr(self, "_ob_google_running", False):
             return
         self._ob_google_running = True
@@ -815,9 +893,9 @@ class PagesMixin:
         def run():
             try:
                 from voice_assistant.core.gui_facade import (
-                    google_services as _gs)
+                    google_signin as _signin)
 
-                result = _gs.connect()
+                result = _signin.connect_all()
             except Exception as exc:  # noqa: BLE001
                 result = f"Couldn't connect: {exc}"
             self.google_services_completed.emit(str(result))
@@ -829,24 +907,31 @@ class PagesMixin:
         btn = getattr(self, "_google_connect_btn", None)
         if btn is not None:
             btn.setEnabled(True)
-            btn.setText("Connect Gmail and Calendar")
+            btn.setText("Connect Google")
         self._refresh_google_page()
         label = getattr(self, "_google_status", None)
         if label is None:
             return
         try:
             from voice_assistant.core.gui_facade import (
-                google_services as _gs)
+                google_signin as _signin)
 
-            no_codes = str(getattr(_gs, "_NO_CODES", "") or "")
+            no_codes = str(getattr(_signin, "_NO_CODES", "") or "")
         except Exception:  # noqa: BLE001 — the message stands as-is
             no_codes = ""
         if message == no_codes and no_codes:
-            # No client codes configured: connect() returned at
-            # once with no browser opened. Say so honestly, with
-            # the Settings pointer — never a silent nothing.
+            # No client codes in this build: connect_all()
+            # returned at once with no browser opened. Say so
+            # honestly — the release build injects VYUK's codes;
+            # a user with their own Google Cloud project can
+            # still connect from Settings → Your world →
+            # Advanced. (Phase 0 hides the button in this state,
+            # so this branch is the belt-and-braces path.)
             label.setText(
-                message + " Nothing was opened; nothing was recorded.")
+                message + " Nothing was opened; nothing was recorded. "
+                "The release build includes VYUK's sign-in codes — "
+                "or connect with your own Google Cloud project in "
+                "Settings → Your world → Advanced.")
         elif not str(message or "").strip():
             label.setText("Couldn't connect — try again, or skip for now.")
         else:

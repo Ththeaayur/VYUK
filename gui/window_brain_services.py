@@ -11,8 +11,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QFileDialog,
     QPushButton,
+    QVBoxLayout,
+    QWidget,
 )
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import VERSION
@@ -570,6 +573,18 @@ class BrainServicesMixin:
         except Exception:  # noqa: BLE001
             return None
 
+    @staticmethod
+    def _google_signin():
+        """core.google_signin — the ONE Google consent (commercial
+        Phase 1): one browser consent against VYUK's own client,
+        saved to both token files. Same lazy/guarded pattern as
+        _google_services above."""
+        try:
+            from voice_assistant.core.gui_facade import google_signin
+            return google_signin
+        except Exception:  # noqa: BLE001
+            return None
+
     def _google_connected(self) -> bool:
         module = self._google_services()
         if module is None:
@@ -603,28 +618,73 @@ class BrainServicesMixin:
             self.world_status_label.setText(
                 "Google connection isn't available in this build.")
             return
+        # Commercial Phase 0 (2026-12-02): the Client ID / Client
+        # secret paste boxes and the Cloud Console guide are NOT
+        # normal UI any more — no normal user should ever see a
+        # "paste your codes from Google Cloud Console" chore. They
+        # live behind an Advanced toggle, collapsed by default.
+        # The toggle is the only way in: with your own Google
+        # Cloud project, mail reading works today (the free
+        # one-tap sign-in covers calendar and sending mail, not
+        # reading mail). The Connect button below stays in the
+        # normal UI — it runs the one-tap VYUK sign-in
+        # (commercial Phase 1), no codes needed. The Advanced
+        # box has its own connect for the own-project path.
+        self.btn_google_advanced = QPushButton(
+            "Advanced: use your own Google Cloud project")
+        self.btn_google_advanced.setCheckable(True)
+        self.btn_google_advanced.setChecked(False)
+        self.btn_google_advanced.setAccessibleName(
+            "Advanced Google setup")
+        self.btn_google_advanced.clicked.connect(
+            self._toggle_google_advanced)
+        world.addWidget(self.btn_google_advanced)
+        self._world_advanced_box = QWidget()
+        self._world_advanced_box.setVisible(False)
+        _adv = QVBoxLayout(self._world_advanced_box)
+        _adv.setContentsMargins(0, 0, 0, 0)
+        _adv.setSpacing(6)
         id_lbl = QLabel("Client ID")
         id_lbl.setObjectName("muted")
-        world.addWidget(id_lbl)
+        _adv.addWidget(id_lbl)
         self.input_google_client_id = QLineEdit(
             str(getattr(config, "google_client_id", "") or ""))
         self.input_google_client_id.setPlaceholderText("Paste your Client ID…")
-        world.addWidget(self.input_google_client_id)
+        _adv.addWidget(self.input_google_client_id)
         secret_lbl = QLabel("Client secret")
         secret_lbl.setObjectName("muted")
-        world.addWidget(secret_lbl)
+        _adv.addWidget(secret_lbl)
         self.input_google_client_secret = QLineEdit(
             str(getattr(config, "google_client_secret", "") or ""))
         self.input_google_client_secret.setEchoMode(QLineEdit.EchoMode.Password)
         self.input_google_client_secret.setPlaceholderText("Paste your Client secret…")
-        world.addWidget(self.input_google_client_secret)
-        guide = QLabel("One-time setup (about 5 minutes): 1) Open Google Cloud Console and start a project. 2) Turn on Gmail and Calendar. 3) Create a 'Desktop app' sign-in for VYUK 4) Copy its two codes into the boxes below.")
+        _adv.addWidget(self.input_google_client_secret)
+        guide = QLabel(
+            "Advanced only — your own Google Cloud project "
+            "(about 5 minutes): 1) Open Google Cloud Console and "
+            "start a project. 2) Turn on Gmail and Calendar. "
+            "3) Create a 'Desktop app' sign-in for VYUK. 4) Copy "
+            "its two codes into the boxes above. Mail reading "
+            "works only through your own project — the free "
+            "one-tap sign-in covers calendar and sending "
+            "mail, not reading mail.")
         guide.setObjectName("cardHint")
         guide.setWordWrap(True)
-        world.addWidget(guide)
+        _adv.addWidget(guide)
         self.btn_google_save = QPushButton("Save codes")
         self.btn_google_save.clicked.connect(self._save_google_codes)
-        world.addWidget(self.btn_google_save)
+        _adv.addWidget(self.btn_google_save)
+        # Commercial Phase 1: the own-project connect lives
+        # HERE, inside Advanced — it runs the old BYOK flow
+        # against the saved codes, with the old scope set
+        # (BYOK_SCOPES, mail reading included). It is never
+        # the normal Connect button's behaviour.
+        self.btn_google_connect_byok = QPushButton(
+            "Connect with my own project")
+        self.btn_google_connect_byok.clicked.connect(
+            self._connect_google_byok)
+        _adv.addWidget(self.btn_google_connect_byok)
+        world.addWidget(self._world_advanced_box)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         self.btn_google_connect = QPushButton("Connect Google")
@@ -632,6 +692,14 @@ class BrainServicesMixin:
         self.btn_google_connect.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
         self.btn_google_connect.clicked.connect(self._connect_google)
         btn_row.addWidget(self.btn_google_connect, stretch=1)
+        # Commercial Phase 1: Reconnect re-runs the consent
+        # only — no revoke, no delete first. It is the fix
+        # for a sign-in that lost a scope or expired beyond
+        # refresh; Disconnect (revoke + delete) is the
+        # separate, destructive action.
+        self.btn_google_reconnect = QPushButton("Reconnect")
+        self.btn_google_reconnect.clicked.connect(self._reconnect_google)
+        btn_row.addWidget(self.btn_google_reconnect)
         self.btn_google_disconnect = QPushButton("Disconnect")
         self.btn_google_disconnect.clicked.connect(self._disconnect_google)
         btn_row.addWidget(self.btn_google_disconnect)
@@ -650,7 +718,7 @@ class BrainServicesMixin:
         if label is None or not getattr(self, "_world_available", False):
             return
         label.setText(
-            "Connected — VYUK can read your calendar and mail."
+            "Connected — VYUK can read your calendar and send mail."
             if self._google_connected() else "Not connected")
 
     def _save_google_codes(self):
@@ -665,13 +733,89 @@ class BrainServicesMixin:
         self.world_feedback_label.setText(
             "Codes saved — press Connect Google when you're ready.")
 
+    def _toggle_google_advanced(self):
+        """Commercial Phase 0: the BYOK Client ID / secret boxes
+        live behind this toggle, collapsed by default. Showing
+        them is a deliberate choice, not the normal path."""
+        box = getattr(self, "_world_advanced_box", None)
+        btn = getattr(self, "btn_google_advanced", None)
+        if box is None or btn is None:
+            return
+        box.setVisible(bool(btn.isChecked()))
+
     def _set_world_busy(self, busy: bool):
-        for attr in ("btn_google_connect", "btn_google_disconnect"):
+        for attr in ("btn_google_connect", "btn_google_disconnect",
+                     "btn_google_reconnect",
+                     "btn_google_connect_byok"):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setEnabled(not busy)
 
     def _connect_google(self):
+        """The ONE Google consent (commercial Phase 1):
+        core/google_signin.connect_all() — one browser consent
+        against VYUK's own client, saved to both token files.
+        Before starting, if an account is already connected
+        the user is warned: a second sign-in REPLACES the
+        first (no multi-account support), and the warning
+        names the account it would replace."""
+        module = self._google_signin()
+        if module is None:
+            return
+        try:
+            current = module.current_account_email()
+        except Exception:  # noqa: BLE001 — no address = no warning
+            current = None
+        if current:
+            answer = QMessageBox.question(
+                self, "Connect Google",
+                f"VYUK is already connected to Google as {current}.\n\n"
+                "Signing in again will replace that account — the "
+                "calendar and mail sending will move to the new "
+                "account. Continue?",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._set_world_busy(True)
+        self.world_feedback_label.setText(
+            "Opening your browser — finish the sign-in there, then come back here.")
+
+        def run():
+            try:
+                result = module.connect_all()
+            except Exception as exc:  # noqa: BLE001
+                result = f"Couldn't connect: {exc}"
+            self.signals.world_status.emit(str(result))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _reconnect_google(self):
+        """Re-runs the consent only — no revoke, no delete
+        first (commercial Phase 1). The fix for a sign-in
+        that lost a scope or expired beyond refresh."""
+        module = self._google_signin()
+        if module is None:
+            return
+        self._set_world_busy(True)
+        self.world_feedback_label.setText(
+            "Opening your browser — approve the sign-in again, "
+            "then come back here.")
+
+        def run():
+            try:
+                result = module.reconnect()
+            except Exception as exc:  # noqa: BLE001
+                result = f"Couldn't reconnect: {exc}"
+            self.signals.world_status.emit(str(result))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _connect_google_byok(self):
+        """Advanced only: connect with the user's OWN Google
+        Cloud project codes (saved above), with the old scope
+        set (BYOK_SCOPES — mail reading included). The normal
+        Connect button never takes this path."""
         module = self._google_services()
         if module is None:
             return
@@ -681,7 +825,7 @@ class BrainServicesMixin:
 
         def run():
             try:
-                result = module.connect()
+                result = module.connect(scopes=module.BYOK_SCOPES)
             except Exception as exc:  # noqa: BLE001
                 result = f"Couldn't connect: {exc}"
             self.signals.world_status.emit(str(result))
