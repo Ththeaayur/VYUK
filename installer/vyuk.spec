@@ -56,7 +56,20 @@ missing UPX must not fail the freeze.
 import json
 import os
 
-SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+# PyInstaller 6 executes the spec with exec() and does NOT define
+# __file__ in the spec namespace — build #2 failed here in 1s with
+# NameError: name '__file__' is not defined (PyInstaller 6.22.3,
+# building/build_main.py exec(code, spec_namespace)). It DOES
+# provide SPECPATH (the directory holding this spec file) and SPEC.
+# Use SPECPATH first; fall back to __file__ (older PyInstaller /
+# plain-python exec) and then to cwd/installer.
+try:
+    SPEC_DIR = os.path.abspath(SPECPATH)
+except NameError:
+    try:
+        SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        SPEC_DIR = os.path.join(os.getcwd(), "installer")
 TREE_DIR = os.path.dirname(SPEC_DIR)
 BUILD_DIR = os.path.dirname(TREE_DIR)
 
