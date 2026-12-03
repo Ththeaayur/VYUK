@@ -26,8 +26,6 @@
 name: Build Windows installer
 
 on:
-  push:
-    branches: [fix-home-merge]  
   workflow_dispatch:
 
 permissions:
