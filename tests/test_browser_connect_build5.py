@@ -244,8 +244,10 @@ class CostLineTests(_StoreMixin):
         self.assertEqual(
             widget.cost_label.text(),
             _asks.ASK_COPY["browser"]["cost_line"])
-        self.assertIn("separate VYUK profile",
+        self.assertIn("adds a small VYUK add-on",
                       widget.cost_label.text())
+        self.assertNotIn("separate VYUK profile",
+                         widget.cost_label.text())
 
     def test_launch_path_does_not_repeat_the_cost(self):
         # The launch line already states the separate-profile
@@ -369,8 +371,109 @@ class NotNowTests(_StoreMixin):
                 __import__("time").sleep(0.05)
             _QA.processEvents()
         self.assertTrue(calls)
-        self.assertIn("Connected — VYUK can see your Chrome.",
+        self.assertIn("Connected — VYUK can see your browser.",
                       widget.status_label.text())
+
+
+@unittest.skipUnless(_QT, "Qt required")
+class ExtensionFlowTests(_StoreMixin):
+    """Phase 3 — the extension-first tap: the add-on first, the
+    CDP direct-drive flow only as an explicit fallback."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = _QA.instance() or _QA([])
+
+    def _widget(self):
+        widget = BrowserConnectWidget()
+        self.addCleanup(widget.deleteLater)
+        return widget
+
+    def _route_module(self):
+        """The extension_route module the widget actually reads
+        (the voice_assistant alias when present — the
+        dual-import trap means patching ``core.browser`` alone
+        would miss it)."""
+        try:
+            from voice_assistant.core.browser import (  # noqa: F401
+                extension_route as _route_mod)
+            return _route_mod
+        except Exception:  # noqa: BLE001 — fall back to core.*
+            from core.browser import extension_route as _route_mod
+            return _route_mod
+
+    def _patch_route(self, *, channel_started=True, probe=False):
+        route = self._route_module()
+        patches = [
+            mock.patch.object(
+                route, "ensure_browser_extension",
+                return_value={
+                    "host_registered": True,
+                    "host_message": "registered (test)",
+                    "channel_started": channel_started,
+                    "channel_message": "listening (test)",
+                    "probe_registered": True,
+                    "ready": channel_started}),
+            mock.patch.object(
+                route, "extension_probe",
+                return_value=(probe, "" if probe else "not connected yet")),
+            mock.patch.object(route, "detect_browser",
+                              return_value="chrome"),
+            mock.patch.object(
+                route, "store_url",
+                return_value="https://example.test/store/vyuk"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return route
+
+    def test_extension_flow_awaiting_opens_store(self):
+        import gui.browser_connect_widget as _widget_mod
+        self._patch_route(channel_started=True, probe=False)
+        opened = []
+        with mock.patch.object(
+                _widget_mod.QDesktopServices, "openUrl",
+                side_effect=lambda url: opened.append(url.toString())):
+            widget = self._widget()
+            result = widget.run_connect_extension_for_tests()
+        self.assertEqual(result["state"], "extension-awaiting")
+        self.assertIn("add the VYUK add-on", result["message"])
+        self.assertEqual(
+            permission_grants.get_state("browser"), "granted")
+        self.assertEqual(opened, ["https://example.test/store/vyuk"])
+
+    def test_extension_flow_attached_when_addon_live(self):
+        import gui.browser_connect_widget as _widget_mod
+        self._patch_route(channel_started=True, probe=True)
+        opened = []
+        with mock.patch.object(
+                _widget_mod.QDesktopServices, "openUrl",
+                side_effect=lambda url: opened.append(url.toString())):
+            widget = self._widget()
+            result = widget.run_connect_extension_for_tests()
+        self.assertEqual(result["state"], "attached")
+        self.assertEqual(opened, [])
+
+    def test_extension_flow_unavailable_when_channel_dead(self):
+        self._patch_route(channel_started=False, probe=False)
+        widget = self._widget()
+        result = widget.run_connect_extension_for_tests()
+        self.assertEqual(result["state"], "extension-unavailable")
+
+    def test_extension_awaiting_renders_check_again_and_fallback(self):
+        widget = self._widget()
+        widget._on_connect_result(json.dumps(
+            {"state": "extension-awaiting",
+             "message": "VYUK is ready — add the VYUK add-on in "
+                        "your chrome, then tap Check again."}))
+        self.assertIn("add the VYUK add-on",
+                      widget.status_label.text())
+        self.assertFalse(widget.btn_chrome_action.isHidden())
+        self.assertEqual(widget.btn_chrome_action.text(), "Check again")
+        self.assertFalse(widget.btn_cdp_fallback.isHidden())
+        self.assertIn("directly instead",
+                      widget.btn_cdp_fallback.text())
 
 
 class OfferFlagTests(unittest.TestCase):

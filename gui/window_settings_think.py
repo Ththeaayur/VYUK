@@ -115,9 +115,14 @@ class SettingsThinkMixin:
         gemini_layout.setContentsMargins(0, 0, 0, 0)
         gemini_layout.setSpacing(8)
         # Round-3 OAuth build: sign in with Google instead of a
-        # key — one tap, same free tier. The key box below stays
-        # as the legacy fallback.
-        signin_hint = QLabel("Prefer no key? Sign in with Google instead — one tap, same free tier. Your sign-in is stored only on this device, never anywhere else.")
+        # key — one tap. (Commercial Phase 4: the old "same free
+        # tier" wording is gone — Gemini API quotas are per
+        # Google Cloud project and VYUK's client is one shared
+        # project, so the cloud brain is a shared, limited
+        # allowance, not each user's own tier. The on-device
+        # brain takes over when it's used up.) The key box below
+        # stays as the legacy fallback.
+        signin_hint = QLabel("Prefer no key? Sign in with Google instead — one tap. The cloud brain is a shared, limited free allowance, not unlimited — the on-device brain takes over when it's used up. Your sign-in is stored only on this device, never anywhere else.")
         signin_hint.setObjectName("cardHint")
         signin_hint.setWordWrap(True)
         gemini_layout.addWidget(signin_hint)

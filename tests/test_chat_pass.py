@@ -272,13 +272,14 @@ class TestChatPassWindow(WindowBase):
         self.assertIn("Private by design", texts)
         self.assertIsNone(getattr(self.window, "privacy_lock", None))
 
-    def test_chat_panel_minimum_width_is_230(self):
-        # UI upgrade Phase 1 §5 (screenshot-size ruling,
-        # 2026-11-24): the chat is no longer frozen at 400/300 —
-        # at 1280 it is ~230 px (sidebar 170, HUD 868, chat 230),
-        # so the panel minimum is 230.
+    def test_chat_panel_minimum_width_is_400(self):
+        # Wide-chat (2026-12-02, branch home-chat-wide): the §5
+        # table is re-balanced so the chat is wide, like the
+        # owner's screenshot 2 — at 1280 it is 400 px (sidebar
+        # 170, HUD 698, chat 400), pinned fixed, not a floor.
         self._show_home()
-        self.assertEqual(self.window.chat_panel.minimumWidth(), 230)
+        self.assertEqual(self.window.chat_panel.minimumWidth(), 400)
+        self.assertEqual(self.window.chat_panel.maximumWidth(), 400)
 
     def test_starter_chips_paint(self):
         # The freeze regression: on an empty conversation the

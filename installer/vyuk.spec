@@ -111,6 +111,17 @@ a = Analysis(
         # Spec-only: no frozen build exists to verify against yet.
         (os.path.join(TREE_DIR, "install_manifest.json"), "."),
         (os.path.join(TREE_DIR, "install_manifest.json.sig"), "."),
+        # Commercial Phase 3 (extension-first): the browser
+        # extension + native host ride with the frozen bundle so
+        # the installer can ship them (installer/vyuk.iss) and
+        # VYUK can register the host at startup
+        # (core/browser/extension_route.ensure_browser_extension).
+        # The store/ subdir (submission docs) rides along — a few
+        # KB of text, and the build script lives with the files
+        # it describes. Spec-only: no frozen build exists to
+        # verify against yet.
+        (os.path.join(TREE_DIR, "browser_extension"),
+         "browser_extension"),
         # GAPS-23 (F-V7): the gui/skills_catalog_data.py datas entry
         # is REMOVED — nothing reads that file as data anymore. The
         # catalogue tables live in core/catalogue_groups_data.py

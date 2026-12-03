@@ -107,14 +107,186 @@ function onHostMessage(message) {
     log('host error:', message.error);
     return;
   }
-  // Command kinds (observe, ...) arrive as native messages from the
-  // host; dispatch them to the page via scripting (see dispatch()).
-  if (message.kind === 'observe' || message.kind === 'command') {
+  // Command kinds (observe, act, ...) arrive as native messages
+  // from the host; dispatch them to the page via scripting
+  // (see dispatch()).
+  if (message.kind === 'observe' || message.kind === 'command' ||
+      message.kind === 'act') {
     dispatch(message);
   }
 }
 
+function postActResult(commandId, result) {
+  const p = ensurePort();
+  if (p) {
+    p.postMessage({
+      v: 1,
+      kind: 'act-result',
+      command_id: commandId || null,
+      result: result,
+    });
+  }
+}
+
+function actResultError(commandId, error, extra) {
+  postActResult(commandId, Object.assign(
+    { ok: false, error: error }, extra || {}));
+}
+
+async function activeTab() {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs && tabs[0] ? tabs[0] : null;
+}
+
+function originOf(url) {
+  try {
+    return new URL(url || '').origin;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Per-site permission gate (Phase 3, optional_host_permissions):
+// a page act needs the origin granted — activeTab alone covers
+// the tab in front of the user at invocation, not a background
+// tab or a navigation. When the origin is not granted yet, ask
+// the browser for it in context; a denial answers
+// needs_permission, which VYUK surfaces as the plain-words
+// per-site ask instead of acting. chrome://, extension pages
+// and other non-http(s) tabs can never be granted — refuse.
+async function ensureSitePermission(tab) {
+  const origin = originOf(tab && tab.url);
+  if (!origin || !/^https?:$/.test(new URL(tab.url).protocol)) {
+    return { ok: false, error: 'that page is not a web page VYUK can work on' };
+  }
+  const pattern = origin + '/*';
+  let has = false;
+  try {
+    has = await chrome.permissions.contains({ origins: [pattern] });
+  } catch (err) {
+    has = false;
+  }
+  if (has) {
+    return { ok: true, origin: origin };
+  }
+  let granted = false;
+  try {
+    granted = await chrome.permissions.request({ origins: [pattern] });
+  } catch (err) {
+    granted = false;
+  }
+  if (!granted) {
+    return { ok: false, error: 'site permission needed', needs_permission: origin };
+  }
+  return { ok: true, origin: origin };
+}
+
+async function dispatchAct(command) {
+  const commandId = command.command_id || null;
+  let tab = null;
+  const target = command.target || {};
+  if (target.tabId) {
+    try {
+      tab = await chrome.tabs.get(target.tabId);
+    } catch (err) {
+      tab = null;
+    }
+  }
+  if (!tab) {
+    tab = await activeTab();
+  }
+  if (!tab || !tab.id) {
+    actResultError(commandId, 'no browser tab to act on — open a page first');
+    return;
+  }
+  const action = String(command.action || '').trim().toLowerCase();
+  try {
+    if (action === 'navigate') {
+      const url = String(command.url || '').trim();
+      if (!url) {
+        actResultError(commandId, 'a navigate needs a URL to go to');
+        return;
+      }
+      const gate = await ensureSitePermission({ url: url });
+      if (!gate.ok) {
+        actResultError(commandId, gate.error,
+          gate.needs_permission ? { needs_permission: gate.needs_permission } : {});
+        return;
+      }
+      await chrome.tabs.update(tab.id, { url: url });
+      postActResult(commandId,
+        { ok: true, status: 'navigated', report: 'Opened ' + url + '.' });
+      return;
+    }
+    if (action === 'screenshot') {
+      const dataUrl = await chrome.tabs.captureVisibleTab(
+        tab.windowId, { format: 'jpeg', quality: 50 });
+      if (!dataUrl || dataUrl.length > 900000) {
+        actResultError(commandId,
+          'the screenshot was too large to send back — try a smaller window');
+        return;
+      }
+      postActResult(commandId,
+        { ok: true, status: 'read', report: dataUrl });
+      return;
+    }
+    if (action === 'request-permission') {
+      const origin = originOf('https://' + String(command.target || ''));
+      if (!origin) {
+        actResultError(commandId, 'that site could not be read');
+        return;
+      }
+      let granted = false;
+      try {
+        granted = await chrome.permissions.request(
+          { origins: [origin + '/*'] });
+      } catch (err) {
+        granted = false;
+      }
+      postActResult(commandId, granted
+        ? { ok: true, status: 'read', report: 'Allowed on ' + origin + '.' }
+        : { ok: false, error: 'site permission needed', needs_permission: origin });
+      return;
+    }
+    // Page acts (click / type / read / press / scroll): the
+    // permission gate runs first, then act.js resolves the
+    // element in the page itself.
+    const gate = await ensureSitePermission(tab);
+    if (!gate.ok) {
+      actResultError(commandId, gate.error,
+        gate.needs_permission ? { needs_permission: gate.needs_permission } : {});
+      return;
+    }
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (descriptor) => {
+        window.__vyukAct = descriptor;
+      },
+      args: [command],
+    });
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['act.js'],
+    });
+    const result = (results && results[0] && results[0].result) || null;
+    if (!result || typeof result !== 'object') {
+      actResultError(commandId, 'the page act answered oddly — nothing was done');
+      return;
+    }
+    postActResult(commandId, result);
+  } catch (err) {
+    actResultError(commandId,
+      err && err.message ? err.message : String(err));
+  }
+}
+
 async function dispatch(command) {
+  // Phase 3: act commands go to the page-act path; observe
+  // commands keep the existing observation path below.
+  if (command.kind === 'act') {
+    await dispatchAct(command);
+    return;
+  }
   const target = command.target || {};
   if (!target.tabId) {
     log('observe command without a tabId — refusing');

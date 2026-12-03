@@ -1879,14 +1879,20 @@ class TestInstallRegister(unittest.TestCase):
 
 class TestExtensionFiles(unittest.TestCase):
     def test_manifest(self):
+        # Phase 3 (extension-first): activeTab + tabs joined the
+        # permissions, the two-host allowlist left host_permissions
+        # for optional_host_permissions (per-site, first use), and
+        # the dev "key" stays for unpacked installs only (store
+        # builds strip it — see browser_extension/store/).
         manifest = json.loads(
             (TREE / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["manifest_version"], 3)
         self.assertEqual(manifest["permissions"],
-                         ["scripting", "nativeMessaging", "alarms", "storage"])
-        self.assertEqual(manifest["host_permissions"], [
-            "https://resobin.gymkhana.iitb.ac.in/*",
-            "https://gymkhana.iitb.ac.in/*"])
+                         ["scripting", "nativeMessaging", "alarms", "storage",
+                          "tabs", "activeTab"])
+        self.assertNotIn("host_permissions", manifest)
+        self.assertEqual(manifest["optional_host_permissions"],
+                         ["https://*/*", "http://*/*"])
         self.assertNotIn("content_scripts", manifest)
         self.assertNotIn("<all_urls>", json.dumps(manifest))
         self.assertTrue(manifest["key"])  # stable id from the signing store

@@ -30,6 +30,19 @@
 ;   delete-my-data choice. The default is keep.
 ; * Any Source under data/ — user data is created by the app at
 ;   first run and is never shipped inside the installer.
+;
+; Commercial Phase 2 (2026-12-03) — unsigned installer:
+; VYUK ships unsigned (a code-signing certificate costs
+; ~$200-500/year; VYUK is $0, so there is no certificate).
+; Windows SmartScreen therefore shows "Unknown publisher" and
+; the "Windows protected your PC" dialog when the installer is
+; first run. InfoBeforeFile below shows installer\
+; smartscreen-note.txt (canonical copy: core/install_polish.py
+; smartscreen_note_text()) before installing, so the user meets
+; the explanation before the dialog, not after it. The note is
+; also shipped in {app} so it can be re-read after install.
+; The file is NOT in [Files] as a freeze output — it is a tree
+; file, verified by the test suite like LICENSE/EULA.
 
 [Setup]
 AppId={{372B5186-6FF8-481E-A5FA-EEF593A5BC5F}
@@ -43,6 +56,7 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 LicenseFile=..\EULA.txt
+InfoBeforeFile=smartscreen-note.txt
 SetupIconFile=..\gui\assets\vyuk.ico
 WizardStyle=modern
 WizardImageFile=wizard_image.bmp
@@ -79,6 +93,38 @@ Source: "..\dist\vyuk\install_manifest.json.sig"; DestDir: "{app}"; Flags: ignor
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+; Commercial Phase 2: the SmartScreen note, so it can be re-read
+; after install (it is also shown before installing via
+; InfoBeforeFile above).
+Source: "smartscreen-note.txt"; DestDir: "{app}"; Flags: ignoreversion
+; Browser extension + native host (commercial Phase 3,
+; extension-first). The frozen bundle stages browser_extension/
+; via installer\vyuk.spec, so these sources exist after the
+; freeze step. The host manifest JSON itself
+; (com.vyuk.browser_host.json) is written by VYUK on first start
+; (register_browser_host, re-run every start) - or by the
+; post-install [Run] entry below - so it is not a Source here.
+; The store/ submission docs ride along as documentation.
+Source: "..\dist\vyuk\browser_extension\manifest.json"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\background.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\observe.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\act.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\popup.html"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\popup.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\host_launcher.exe"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\host_launcher.README.md"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
+Source: "..\dist\vyuk\browser_extension\store\*"; DestDir: "{app}\browser_extension\store"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Registry]
+; Native-messaging host registration (Phase 3): Chrome and Edge
+; read these keys to find the host manifest, which names
+; host_launcher.exe and the extension id(s) in allowed_origins.
+; The manifest file itself is written by VYUK on first start
+; (and by the post-install run below); the keys are written here
+; at install so a first start never has to guess where they go.
+; Uninstall removes them (see CurUninstallStepChanged below).
+Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.vyuk.browser_host"; ValueType: string; ValueName: ""; ValueData: "{app}\browser_extension\com.vyuk.browser_host.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.vyuk.browser_host"; ValueType: string; ValueName: ""; ValueData: "{app}\browser_extension\com.vyuk.browser_host.json"; Flags: uninsdeletekey
 
 [Icons]
 Name: "{group}\VYUK"; Filename: "{app}\vyuk.exe"
@@ -87,6 +133,12 @@ Name: "{autodesktop}\VYUK"; Filename: "{app}\vyuk.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\vyuk.exe"; Description: "{cm:LaunchProgram,VYUK}"; Flags: nowait postinstall skipifsilent
+; Register the browser host at install (Phase 3): writes the
+; host manifest (allowed_origins) + PythonPath key so the
+; extension can connect on first run without waiting for a
+; VYUK start to do it. Hidden, best-effort - a failure here
+; never fails the install; VYUK re-registers on every start.
+Filename: "{app}\vyuk.exe"; Parameters: "--register-browser-host"; Flags: runhidden skipifsilent
 
 [Code]
 var
@@ -127,6 +179,19 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep <> usUninstall then
     Exit;
+  { Phase 3: remove the browser-host registration. The
+    [Registry] entries above carry uninsdeletekey, but the
+    VYUK-side key (HKCU\Software\VYUK\BrowserHost, written by
+    register_browser_host on every start) has no installer
+    entry - delete it here, and delete the Chrome/Edge keys
+    outright in case an older installer wrote them without
+    the flag. Registry deletes are best-effort: a missing key
+    is not an error. }
+  RegDeleteKeyIncluding(HKEY_CURRENT_USER,
+    'Software\Google\Chrome\NativeMessagingHosts\com.vyuk.browser_host');
+  RegDeleteKeyIncluding(HKEY_CURRENT_USER,
+    'Software\Microsoft\Edge\NativeMessagingHosts\com.vyuk.browser_host');
+  RegDeleteKeyIncluding(HKEY_CURRENT_USER, 'Software\VYUK\BrowserHost');
   { Read the choice only if the page actually exists; a missing
     page means no explicit delete choice was ever made. }
   if UninstallDataPage <> nil then

@@ -22,10 +22,15 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-# §4 scope guard. The proof site is full-scope; the SSO host is
-# detection-only ("login host, detection only: no reads, no
-# clicks"). The list is deliberately short: a site joins it by
-# the owner's decision, never by being visited.
+# §4 scope guard (Phase 3, extension-first). The two seed hosts
+# below are the pre-granted sites from the Batch 1 proof work;
+# every other site joins by the user's own per-site yes, stored
+# in core/browser/site_grants.py — never by being visited, never
+# by an owner-maintained list. ``site_scope`` returning None for
+# an unlisted host means "ask per site", not "refused": the act
+# layer prompts (site_grants.site_grant_prompt) and the extension
+# asks the browser for that origin, before anything is read or
+# clicked there. The denylist still wins over any grant.
 ALLOWED_SITES = {
     "resobin.gymkhana.iitb.ac.in": "full",
     "gymkhana.iitb.ac.in": "detection-only",
@@ -68,7 +73,10 @@ def site_scope(host: str):
     of a listed host inherits that host's scope). The longest
     match wins, so resobin.gymkhana.iitb.ac.in is "full" even
     though it is also a subdomain of gymkhana.iitb.ac.in
-    ("detection-only")."""
+    ("detection-only"). A host with a stored per-site grant
+    (core/browser/site_grants.py) is "full" too — the user's own
+    yes, in context. None means "ask per site", never a refusal:
+    the act layer prompts before reading or clicking there."""
     host = host_of(host)
     if not host:
         return None
@@ -79,7 +87,15 @@ def site_scope(host: str):
         if host.endswith("." + listed):
             if best is None or len(listed) > len(best[0]):
                 best = (listed, scope)
-    return best[1] if best else None
+    if best is not None:
+        return best[1]
+    try:
+        from core.browser import site_grants as _grants
+        if _grants.is_granted(host):
+            return "full"
+    except Exception:  # noqa: BLE001 — grants unreadable: unlisted
+        pass
+    return None
 
 
 def site_allowed_for_navigation(host: str) -> bool:

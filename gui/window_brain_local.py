@@ -243,6 +243,22 @@ class BrainLocalMixin:
             text += f" · {format_bytes(done)} of {format_bytes(int(total))}"
             if info.get("pct") is not None:
                 text += f" ({int(info['pct'])}%)"
+        # Commercial Phase 2: overall bytes too — the current stage
+        # is one piece; the user is waiting on the whole pack.
+        # Guarded: the banner must never break the window.
+        try:
+            from voice_assistant.core.gui_facade import format_bytes as _fb
+
+            overall_total = progress.get("overall_total_bytes")
+            if overall_total:
+                overall_done = int(progress.get("overall_done_bytes") or 0)
+                overall_pct = progress.get("overall_pct")
+                text += (f" · {_fb(overall_done)} of "
+                         f"{_fb(int(overall_total))} overall")
+                if overall_pct is not None:
+                    text += f" ({int(overall_pct)}%)"
+        except Exception:  # noqa: BLE001 — overall bytes are a nicety
+            pass
         self.setup_banner_label.setText(text)
         bar_pct = info.get("pct")
         if bar_pct is None:

@@ -116,7 +116,15 @@ def live_quota_after_turn(*, ledger: Any = None,
     is hit mid-session (the session keeps running — the spend is
     already spent — but the user is told the next session will
     not start). Returns None while the spend is comfortably
-    under the cap, and None when already warned. Never raises."""
+    under the cap, and None when already warned. Never raises.
+
+    Commercial Phase 4: the same once-per-session warning also
+    fires on the advisory daily cloud-request count (the
+    ledger's cloud_request_status): at >= 80% of the budget
+    the user hears the count is nearly used up, before Google
+    refuses. Advisory only — it warns, it never blocks, and a
+    ledger without the Phase 4 method (an old fake in tests)
+    is simply skipped."""
     if warned:
         return None
     try:
@@ -124,6 +132,25 @@ def live_quota_after_turn(*, ledger: Any = None,
         if verdict["action"] in ("warn", "confirm"):
             warning = verdict.get("warning")
             return str(warning) if warning else None
+    except Exception:  # noqa: BLE001 — a failed check warns nothing
         return None
+    try:
+        own_ledger = ledger is None
+        led = ledger if ledger is not None else _ledger_factory()()
+        try:
+            status_fn = getattr(led, "cloud_request_status", None)
+            if not callable(status_fn):
+                return None
+            status = status_fn()
+            if status.get("action") in ("warn", "over"):
+                warning = status.get("warning")
+                return str(warning) if warning else None
+            return None
+        finally:
+            if own_ledger:
+                try:
+                    led.close()
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception:  # noqa: BLE001 — a failed check warns nothing
         return None

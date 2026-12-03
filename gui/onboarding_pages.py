@@ -280,14 +280,17 @@ class PagesMixin:
              "Sign in with Google — one tap, no key to copy"],
             ["Needs an internet connection",
              "Your voice is processed by Google (their terms apply)",
-             "Needs a Google sign-in on the next step"],
+             "Needs a Google sign-in on the next step",
+             "Shared, limited free allowance — not unlimited; "
+             "the on-device brain takes over when it's used up"],
             footnote="Prefer Llama 3.3 70B? Groq is available in "
                      "Settings."), stretch=1)
         cards.addWidget(self._choice_card(
             "both", "Both", "Cloud first, on-PC as the safety net.",
             ["Everything in both options, in one choice",
              "Cloud thinks first — the on-PC brain takes over "
-             "automatically if the cloud can't be reached",
+             "automatically if the cloud can't be reached, or "
+             "when the free cloud allowance runs out for the day",
              "Works offline too, once the one-time download lands",
              "The download starts only after you choose, in the "
              "background"],
@@ -746,6 +749,19 @@ class PagesMixin:
         tier_hint.setObjectName("muted")
         tier_hint.setWordWrap(True)
         layout.addWidget(tier_hint)
+        # Commercial Phase 4: the free-tier reality, on the
+        # page where the cloud is offered — the cloud brain
+        # runs on a shared, limited allowance, not each user's
+        # own tier, and it is best-effort: the on-device brain
+        # takes over when the allowance runs out for the day.
+        allowance_hint = QLabel(
+            "The cloud brain runs on a shared free allowance — "
+            "limited and best-effort, not unlimited. When it's "
+            "used up for the day, the on-device brain takes over "
+            "until it resets at midnight Pacific.")
+        allowance_hint.setObjectName("muted")
+        allowance_hint.setWordWrap(True)
+        layout.addWidget(allowance_hint)
         layout.addStretch()
         self._refresh_signin_page()
         return page
@@ -2424,9 +2440,33 @@ class PagesMixin:
                                f"on {(eff['tier'] or '').capitalize()}")
         except Exception:  # noqa: BLE001 — the size is a nicety
             size_clause = ""
+        # Commercial Phase 2: a Lite-bundled install on a PC that
+        # qualifies for a bigger brain says so here, with the plain
+        # fact that Lite keeps working until the bigger one lands.
+        # The upgrade line is a nicety — any failure leaves the
+        # body text exactly as it was.
+        upgrade_clause = ""
+        try:
+            from voice_assistant.core.gui_facade import install_polish
+            from voice_assistant.core.gui_facade import local_assets as _la
+
+            bundled_path = _la.bundled_model_path()
+            bundled_tier = (install_polish.tier_of_filename(
+                bundled_path.name) if bundled_path is not None else None)
+            eff2 = _la.effective_model()
+            ram_tier = _la.auto_tier_for_ram(_la.total_ram_gb())
+            downloaded_tier = None if _la.model_is_bundled() \
+                else eff2.get("tier")
+            line = install_polish.upgrade_line(
+                bundled_tier=bundled_tier, ram_tier=ram_tier,
+                downloaded_tier=downloaded_tier)
+            if line:
+                upgrade_clause = " " + line
+        except Exception:  # noqa: BLE001 — the upgrade line is a nicety
+            upgrade_clause = ""
         return (f"One-time setup{size_clause}. VYUK already works while "
                 "this finishes; waiting here just means she's at her "
-                "best from your first word.")
+                "best from your first word." + upgrade_clause)
 
     def _page_setup(self) -> QWidget:
         page = QWidget()
@@ -2543,8 +2583,30 @@ class PagesMixin:
             elif state == "paused":
                 text = "Paused"
             elif state in ("downloading", "partial"):
-                text = (f"Downloading… {int(pct)}%" if pct is not None
-                        else "Downloading…")
+                # Commercial Phase 2: real byte counts next to the
+                # percentage — "Downloading… 812 MB of 2.5 GB (32%)".
+                # A stage with no known total says how much has
+                # landed instead of inventing a number; any failure
+                # here falls back to the old percentage-only text.
+                try:
+                    from voice_assistant.core.gui_facade import format_bytes
+
+                    verb = ("Downloading…" if state == "downloading"
+                            else "Partly downloaded…")
+                    total = info.get("total_bytes")
+                    done_b = int(info.get("done_bytes") or 0)
+                    if total:
+                        pct_text = (f" ({int(pct)}%)"
+                                    if pct is not None else "")
+                        text = (f"{verb} {format_bytes(done_b)} of "
+                                f"{format_bytes(int(total))}{pct_text}")
+                    elif done_b:
+                        text = f"{verb} {format_bytes(done_b)} so far"
+                    else:
+                        text = verb
+                except Exception:  # noqa: BLE001 — fall back, never break the page
+                    text = (f"Downloading… {int(pct)}%" if pct is not None
+                            else "Downloading…")
             else:
                 text = "Waiting"
             lbl.setText(text)

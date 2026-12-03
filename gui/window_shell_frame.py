@@ -113,6 +113,30 @@ _DICTATE_TEXT_WIDTH = 420
 _DICTATE_HIDE_WIDTH = 380
 
 
+def _hud_pin_owner(obj):
+    """The class that owns the chat pin for this window, or None.
+
+    Wide-chat Windows fix (2026-12-02): the Home HUD mixin sits
+    first in ShellMixin's bases, so its _fix_chat_width /
+    _apply_breakpoint_tier normally win the MRO — but the frame
+    versions still exist, and any explicit call to them (or a
+    future caller that reaches the frame body) applies the old
+    300 px chat floor and un-pins the wide chat. When the HUD
+    has built (_home_stage exists) and the MRO resolves the pin
+    to a class other than this frame mixin, that class owns the
+    pin and the frame methods must delegate to it instead of
+    running the old body. Returns None when the HUD has not
+    built (other pages / pre-HUD states) or no other class owns
+    the pin — then the old frame body is the correct fallback.
+    """
+    if getattr(obj, "_home_stage", None) is None:
+        return None
+    for cls in type(obj).__mro__:
+        if "_fix_chat_width" in cls.__dict__:
+            return cls if cls is not ShellFrameMixin else None
+    return None
+
+
 class ShellFrameMixin(ShellBootMixin):
     """The shell frame. The boot-sequence group lives in
     gui/window_shell_boot.py (ShellBootMixin, GAPS-28 G-V7) and
@@ -722,7 +746,27 @@ class ShellFrameMixin(ShellBootMixin):
         _fix_chat_width, which runs on every resize and at first
         show, so tier changes track the window width without a
         separate resize hook.
+
+        Wide-chat Windows fix (2026-12-02): when the Home HUD
+        has built, the HUD owns the chat pin — its tier sets the
+        chat FIXED at its §5 width (620 at 1920). This frame
+        version sets the chat minimum to the old 300 floor, which
+        un-pins it: a later layout pass can then squeeze the chat
+        back to ~300 and hand the missing width to the stage
+        (the owner's Windows screenshot: rail 280 / centre 600 /
+        right 180 — the wide-chat tier HAD run — but chat ~300
+        with a ~327 px void in the stage). So when the HUD owns
+        the pin, delegate to the MRO-resolved tier instead of
+        applying the old floors. Before the HUD builds (other
+        pages / pre-HUD states) the old body still runs.
         """
+        _owner = _hud_pin_owner(self)
+        if _owner is not None:
+            try:
+                return getattr(type(self), "_apply_breakpoint_tier")(
+                    self)
+            except Exception:  # noqa: BLE001 — fall through below
+                pass
         try:
             stage = getattr(self, "_stage_widget", None)
             if stage is None:
@@ -788,7 +832,20 @@ class ShellFrameMixin(ShellBootMixin):
         while the stage shrinks continuously (no cliff). No-op
         until the splitter is laid out.
         Programmatic moves are guarded so they never
-        mark the width user-set."""
+        mark the width user-set.
+
+        Wide-chat Windows fix (2026-12-02): when the Home HUD
+        owns the chat pin (see _hud_pin_owner), delegate to it —
+        this old body restores stored / dragged widths and
+        clamps the chat to the 300 floor, which un-pins the wide
+        chat. Before the HUD builds, the old body still runs.
+        """
+        if _hud_pin_owner(self) is not None:
+            try:
+                return getattr(type(self), "_fix_chat_width")(
+                    self, first=first)
+            except Exception:  # noqa: BLE001 — fall through below
+                pass
         split = getattr(self, "_chat_splitter", None)
         if split is None or split.width() < 100:
             return

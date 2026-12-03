@@ -269,11 +269,26 @@ def model_path() -> Path:
     """Where the built-in LLM file lives — the RESOLVED path every
     consumer (model_ready(), the llama load, the doctor) reads.
 
-    v4.0: a bundled GGUF (shipped inside the install) wins — it is
-    read-only install content, verified at build time. Otherwise the
-    EFFECTIVE model (v3.2 — the explicit pick, else a tier already on
-    disk, else the RAM-sized tier; see effective_model()) under
-    data/models, exactly as before."""
+    Commercial Phase 2: a DOWNLOADED copy of the effective model
+    wins over the bundled one. v4.0 made the bundled GGUF win
+    unconditionally, which silently broke the upgrade path the
+    installer plan promises: a Lite-bundled install whose user
+    picked Balanced in Settings would download the 2.5 GB file
+    into data/models and then keep loading the bundled Lite
+    forever, because the load path reads this function. The
+    bundled copy is now the FLOOR a fresh install starts from,
+    not a ceiling: the effective file (explicit pick, else a tier
+    already on disk, else the RAM-sized tier — see
+    effective_model()) serves from data/ as soon as it clears
+    the readiness floor, and the bundled copy serves only while
+    it has not landed yet — so the Lite brain keeps working
+    during a bigger-brain download and hands over on the next
+    local connect. With no downloaded copy the behaviour is
+    exactly as before (bundled, else the effective path under
+    data/models)."""
+    downloaded = MODELS_DIR / effective_model_file()
+    if _size(downloaded) > MIN_MODEL_BYTES:
+        return downloaded
     bundled = bundled_model_path()
     if bundled is not None:
         return bundled

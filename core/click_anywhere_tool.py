@@ -1213,11 +1213,11 @@ def visible_click(x, y):
 # ---------------------------------------------------------------------------
 
 # Route-availability probes. The browser worker owns core/browser/
-# (conversion, host, channel, extension, CDP bypass, denylist); a
-# probe for the extension route is registered by that worker via
-# register_route_probe when its host lands — until then the
-# extension route honestly reports itself unavailable instead of
-# being guessed at.
+# (conversion, host, channel, extension, CDP bypass, denylist); the
+# extension probe is registered by core/browser/extension_route at
+# startup (register_extension_route) once the channel is up — until
+# then the extension route honestly reports itself unavailable
+# instead of being guessed at.
 _ROUTE_PROBES: dict = {}
 
 
@@ -1236,8 +1236,8 @@ def _extension_available():
         except Exception as exc:  # noqa: BLE001 — probe failed: dead
             return False, "extension probe failed: %s" % exc
     return False, ("the extension route is unavailable — the "
-                   "browser host in core/browser/ has not landed "
-                   "yet (another worker owns it)")
+                   "browser host in core/browser/ has not started "
+                   "yet (start VYUK and connect the browser add-on)")
 
 
 def _cdp_available():
@@ -1677,6 +1677,227 @@ def _cdp_act(action, target, by, role, name, text, confirm):
 
 
 # ---------------------------------------------------------------------------
+# The extension act (commercial Phase 3, extension-first)
+# ---------------------------------------------------------------------------
+
+def _extension_send(command):
+    """Extension act seam — the real transport via
+    core/browser/extension_route.send_act_command (channel queue
+    + waited-for act-result). Lazy import: the browser stack is
+    only pulled in when an extension act actually runs, so
+    importing this module never drags it in. Tests stub this
+    seam, or the transport function itself."""
+    try:
+        from .browser import extension_route as _route
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core.browser import extension_route as _route
+    return _route.send_act_command(command)
+
+
+def _extension_act_result(result, *, action, target, by):
+    """Translate the extension's act-result dict into the
+    click_anywhere dict. A landed act carries ok True with a
+    status naming what happened (clicked / typed / pressed /
+    navigated / read); anything else fails with the extension's
+    own words. A ``needs_permission`` answer is its own rule:
+    the site has no per-site grant yet, so the act asks — in
+    plain words — instead of failing as a dead route."""
+    if not isinstance(result, dict):
+        return _fail("the browser add-on answered oddly — nothing was done",
+                     rule="extension-act-failed")
+    if result.get("needs_permission"):
+        host = str(result.get("needs_permission") or "").strip()
+        try:
+            from .browser import site_grants as _grants
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core.browser import site_grants as _grants
+        prompt = _grants.site_grant_prompt(host or target)
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "ask",
+                    "announce": prompt,
+                    "report": (prompt + " (say yes and I will ask "
+                               "the browser for that site, then "
+                               "try again)")})
+    if not result.get("ok"):
+        return _fail(str(result.get("error") or
+                         "the browser add-on refused the act"),
+                     rule="extension-act-failed")
+    status = str(result.get("status") or "").strip()
+    report = str(result.get("report") or "").strip()
+    if action == "click" and status == "clicked":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "clicked",
+                    "report": report or "clicked it in your browser"})
+    if action == "type" and status == "typed":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "typed",
+                    "report": report or "typed it in your browser"})
+    if action == "press" and status == "pressed":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "pressed",
+                    "report": report or "pressed it in your browser"})
+    if action == "navigate" and status == "navigated":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "navigated",
+                    "report": report or "opened it in your browser"})
+    if action == "read" and status == "read":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "read",
+                    "report": report})
+    return _fail("the browser add-on answered without a landed "
+                 "status (%s) — nothing was done" % (status or "none"),
+                 rule="extension-act-failed")
+
+
+def _extension_act(action, target, by, role, name, text, confirm):
+    """The extension act (Phase 3): on a live extension route,
+    click/type/press/navigate/read act at DOM level
+    through the add-on instead of returning 'routed' and doing
+    nothing. The element is named the way the observation named
+    it — a stable ``ref`` from a fresh observation when the
+    caller has one (by="ref"), a CSS selector (by="selector"),
+    or the accessible name / visible text + role (dom /
+    uia_name / ocr). No screen coordinates are ever sent: the
+    DOM *is* the coordinate system; the sight fallback keeps
+    viewport conversion for the pages DOM access cannot reach.
+
+    Mapping (click_anywhere `by` -> act descriptor):
+    - click ref -> ref (the observation's stable element id).
+    - click selector -> selector (1:1).
+    - click dom / uia_name -> name + role (the observation's
+      name/role for that element); ocr -> visible text.
+    - click mark -> NO mapping (a grounding mark is not an
+      observation ref): a clear fail, never a guess.
+    - click/type/press point -> the C4 ask, mirrored from the
+      sight/CDP branch: a raw point asks first; only a click
+      re-issued with confirm=true acts (the add-on resolves
+      the point to the element under it in the page). A
+      type/press at a point keeps asking, exactly as on sight
+      — it has no act of its own.
+    - type dom / uia_name -> label/name; type selector ->
+      selector; type ocr / mark -> a clear fail, never a
+      guessed fill.
+    - press needs no locator: the key in `text` maps straight
+      onto the add-on's key dispatch (any non-point `by`).
+    - navigate -> tabs.update(url=target): the target IS the
+      URL. An empty target is a clear fail, never a call with
+      an empty URL. A navigate to a site with no per-site grant
+      asks first (plain words), it does not silently act.
+    - read -> page text ("text") or a find for that text
+      ("find"). A find with no hits is a completed read, not
+      a failure.
+
+    Confirm: only the raw point rung reads click_anywhere's
+    confirm (C4) — every other rung passes the funnel's
+    confirm gate first and the browser trust gates second.
+    A result that did not land fails with the add-on's own
+    words."""
+    by = str(by or "dom").strip().lower()
+    confirm_yes = str(confirm).strip().lower() in ("true", "1", "yes", "on")
+    if by == "point":
+        if action == "click" and confirm_yes:
+            try:
+                x_text, y_text = str(target or "").split(",", 1)
+                point = {"x": int(x_text), "y": int(y_text)}
+            except (ValueError, TypeError):
+                return _fail("the raw-coordinates rung needs a "
+                             "target of the form 'x,y'",
+                             rule="raw-point-shape")
+            return _extension_act_result(
+                _extension_send({"action": "click", "by": "point",
+                                 "point": point}),
+                action=action, target=target, by=by)
+        return _ok({"action": action, "target": target,
+                    "route": "extension", "status": "ask",
+                    "announce": RAW_COORDINATE_ANNOUNCE,
+                    "report": (RAW_COORDINATE_ANNOUNCE + ": the "
+                               "only coordinate is a raw screen "
+                               "point — confirm before I click it "
+                               "(re-issue this call with "
+                               "confirm=true to proceed)")})
+    if action == "click":
+        if by == "mark":
+            return _fail("a grounding mark needs a fresh observation "
+                         "first — click by the element's name, by "
+                         "text, or by its ref on the extension route",
+                         rule="extension-mark-needs-observation")
+        element = (str(target or "").strip()
+                   or str(name or "").strip()
+                   or str(text or "").strip())
+        if by == "ref":
+            descriptor = {"ref": element}
+        elif by == "selector":
+            descriptor = {"selector": element}
+        elif by in ("dom", "uia_name", "ocr"):
+            descriptor = {"name": element, "role": role, "text": text}
+        else:
+            return _fail("unknown locator %r for an extension click" % by,
+                         rule="extension-unknown-by")
+        descriptor["action"] = "click"
+        descriptor["by"] = by
+        return _extension_act_result(
+            _extension_send(descriptor),
+            action=action, target=target, by=by)
+    if action == "type":
+        if by in ("dom", "uia_name"):
+            descriptor = {"name": (str(target or "").strip()
+                                   or str(name or "").strip()),
+                          "role": role}
+        elif by == "selector":
+            descriptor = {"selector": str(target or "").strip()}
+        elif by == "ref":
+            descriptor = {"ref": str(target or "").strip()}
+        else:
+            return _fail("a %s type has no clean mapping onto "
+                         "the add-on (it types by name or "
+                         "selector) — type by the field's name or "
+                         "selector on the extension route" % by,
+                         rule="extension-type-unmapped-by")
+        descriptor["action"] = "type"
+        descriptor["by"] = by
+        descriptor["text"] = text
+        return _extension_act_result(
+            _extension_send(descriptor),
+            action=action, target=target, by=by)
+    if action == "press":
+        return _extension_act_result(
+            _extension_send({"action": "press", "key": text, "by": by}),
+            action=action, target=target, by=by)
+    if action == "navigate":
+        url = str(target or "").strip()
+        if not url:
+            return _fail("a navigate needs a URL to go to — "
+                         "refusing without one",
+                         rule="extension-navigate-needs-url")
+        try:
+            from . import browser_scope as _scope
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core import browser_scope as _scope
+        host = _scope.host_of(url)
+        if host and _scope.site_scope(host) is None:
+            try:
+                from .browser import site_grants as _grants
+            except Exception:  # noqa: BLE001 — dual-import trap
+                from core.browser import site_grants as _grants
+            prompt = _grants.site_grant_prompt(host)
+            return _ok({"action": action, "target": target, "by": by,
+                        "route": "extension", "status": "ask",
+                        "announce": prompt,
+                        "report": (prompt + " (say yes and I will "
+                                   "ask the browser for that site, "
+                                   "then open the page)")})
+        return _extension_act_result(
+            _extension_send({"action": "navigate", "url": url, "by": by}),
+            action=action, target=target, by=by)
+    if action == "read":
+        return _extension_act_result(
+            _extension_send({"action": "read", "query": target, "by": by}),
+            action=action, target=target, by=by)
+    return _fail("unknown action %r for the extension route" % action,
+                 rule="extension-unknown-action")
+
+
+# ---------------------------------------------------------------------------
 # The tool handler
 # ---------------------------------------------------------------------------
 
@@ -1751,12 +1972,15 @@ def click_anywhere(action, target="", by="dom", action_class="",
     if action in ("navigate", "read"):
         # Hunt fix #2c (2026-11-16): navigate/read ACT on a live
         # CDP route through browser_control("goto") / browser_read
-        # instead of returning "routed" and doing nothing. Any
-        # other live route has no navigate/read act wiring:
-        # refuse honestly rather than returning a "routed" no-op
-        # — sight observes the desktop, it cannot navigate a
-        # browser, and the extension route has no act wiring
-        # until the browser add-on host lands.
+        # instead of returning "routed" and doing nothing. Phase 3
+        # wires the same acts on a live extension route through
+        # the add-on (tabs.update / page read). Any other live
+        # route has no navigate/read act wiring: refuse honestly
+        # rather than returning a "routed" no-op — sight observes
+        # the desktop, it cannot navigate a browser.
+        if live_route == "extension":
+            return _extension_act(action, target, by, role, name, text,
+                                  confirm)
         if live_route == "cdp":
             return _cdp_act(action, target, by, role, name, text,
                             confirm)
@@ -1768,8 +1992,11 @@ def click_anywhere(action, target="", by="dom", action_class="",
     # act (browser routes). The sight and desktop routes click
     # visibly; the CDP route acts at DOM level through
     # browser_click / browser_type / browser_press (hunt fix #2b);
-    # the extension route has no act wiring until the browser
-    # add-on host lands.
+    # the extension route acts at DOM level through the add-on
+    # (Phase 3).
+    if live_route == "extension":
+        return _extension_act(action, target, by, role, name, text,
+                              confirm)
     if live_route in ("sight", "desktop"):
         if by == "point":
             try:
@@ -1835,12 +2062,10 @@ def click_anywhere(action, target="", by="dom", action_class="",
                              "picked point visibly" % live_route))
     if live_route == "cdp":
         return _cdp_act(action, target, by, role, name, text, confirm)
-    # Any other live route (today only the extension, if a probe
-    # is ever registered) has no act wiring: refuse honestly
+    # Any other live route has no act wiring: refuse honestly
     # rather than returning a "routed" no-op.
     return _fail("the %s route is live but has no click act wired "
-                 "yet — the browser add-on host has not landed, so "
-                 "nothing was clicked" % live_route,
+                 "yet — nothing was clicked" % live_route,
                  rule="route-act-unwired")
 
 

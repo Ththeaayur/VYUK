@@ -39,7 +39,12 @@ Endpoints (every request carries the token in the
 - GET ``/events`` — 30 s long-poll: responds immediately when a
   command is queued, else ``{"v": 1, "command": null}`` on timeout.
 - POST ``/observation`` — body ``{v, observation_pass_id, ...}``;
-  updates the goal's in-memory ``latest_pass_id``.
+  updates the goal's in-memory ``latest_pass_id``. A body with
+  ``kind: "act-result"`` and a ``command_id`` is stored as that
+  act's answer instead (the host's compat path; the primary
+  act-answer endpoint is ``POST /act-result``).
+- POST ``/act-result`` — body ``{v, command_id, result}``; stores
+  the extension's answer for the waiter on that command_id.
 - GET ``/goal`` — ``{goal, state_version, latest_pass_id}``; the live
   goal record (state ``"running" | "paused"``) or ``null`` when no
   goal is running. A PAUSED goal is live.
@@ -145,6 +150,19 @@ class BrowserHostChannel:
         self._goal = None
         self._state_version = 0
         self._latest_pass_id = None
+        # Act results (Phase 3, extension-first): a queued act
+        # command's answer, keyed by command_id, waited on by
+        # extension_route.send_act_command. The extension answers
+        # over POST /act-result (or POST /observation with
+        # kind "act-result"); the waiter pops the entry.
+        self._results = {}
+        self._results_cond = threading.Condition(self._lock)
+        # Last handshake from the native host (epoch float, or
+        # None before any extension has connected). The route
+        # probe treats "channel up, never handshaken" as not
+        # live — a queued act with no extension listening would
+        # sit in /events until it timed out.
+        self.last_handshake_at = None
 
     # -- port pick (companion _pick_port shape) -----------------------
     @staticmethod
@@ -248,6 +266,43 @@ class BrowserHostChannel:
         with self._cond:
             self._commands.append(cmd)
             self._cond.notify_all()
+
+    def queue_act_command(self, cmd):
+        """Queue an act command and return its command_id (minted
+        when absent). The answer arrives via ``POST /act-result``
+        and is waited on with :meth:`wait_for_act_result`."""
+        import secrets as _secrets
+        cmd = dict(cmd or {})
+        command_id = str(cmd.get("command_id") or _secrets.token_hex(8))
+        cmd["command_id"] = command_id
+        self.queue_command(cmd)
+        return command_id
+
+    def store_act_result(self, command_id, result):
+        """Store an act answer for its waiter (popped on read)."""
+        with self._results_cond:
+            self._results[str(command_id)] = result
+            self._results_cond.notify_all()
+
+    def wait_for_act_result(self, command_id, timeout=30.0):
+        """Wait up to ``timeout`` seconds for the act answer with
+        this command_id; the result dict, or None on timeout."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._results_cond:
+            while True:
+                key = str(command_id)
+                if key in self._results:
+                    return self._results.pop(key)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._results_cond.wait(timeout=min(remaining, 0.5))
+
+    def _note_handshake(self):
+        """Record that the native host handshook (the extension
+        is connected)."""
+        with self._lock:
+            self.last_handshake_at = time.time()
 
     def set_goal(self, goal_dict):
         """Store the live goal record (a copy). Bumps state_version.
@@ -362,6 +417,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 })
                 return
             goal = channel.get_goal()
+            channel._note_handshake()
             self._send_json(200, {
                 "v": 1,
                 "goal": goal,
@@ -369,6 +425,23 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 "state_version": channel.state_version,
                 "dpi_awareness": level,
             })
+            return
+        if self.path == "/act-result":
+            if not self._check_token():
+                return
+            body = self._read_json()
+            if body is None:
+                self._send_json(400, {"v": 1, "error": "act-result body must be a JSON object"})
+                return
+            if body.get("v") != 1:
+                self._send_json(400, {"v": 1, "error": "act-result v must be 1"})
+                return
+            command_id = body.get("command_id")
+            if not command_id:
+                self._send_json(400, {"v": 1, "error": "act-result needs a command_id"})
+                return
+            channel.store_act_result(command_id, body.get("result") or {})
+            self._send_json(200, {"v": 1, "stored": True})
             return
         if self.path == "/observation":
             if not self._check_token():
@@ -379,6 +452,11 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 return
             if body.get("v") != 1:
                 self._send_json(400, {"v": 1, "error": "observation v must be 1"})
+                return
+            if body.get("kind") == "act-result" and body.get("command_id"):
+                channel.store_act_result(
+                    body.get("command_id"), body.get("result") or {})
+                self._send_json(200, {"v": 1, "stored": True})
                 return
             channel._note_observation(body.get("observation_pass_id"))
             self._send_json(200, {"v": 1, "latest_pass_id": channel.latest_pass_id})

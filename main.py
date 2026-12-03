@@ -98,6 +98,23 @@ from voice_assistant.gui.style import load_bundled_fonts
 
 
 def main():
+    # Commercial Phase 3 (extension-first): the installer runs
+    # `vyuk.exe --register-browser-host` after install to write
+    # the native-messaging host manifest + registry keys before
+    # first run. It registers and exits — no window, no Qt app —
+    # so it runs before anything else constructs. A failure
+    # exits non-zero (the installer treats it as best-effort);
+    # VYUK re-registers on every normal start anyway.
+    if "--register-browser-host" in sys.argv:
+        try:
+            from voice_assistant.core.browser import (
+                install_register as _reg)
+            ok, message = _reg.register_browser_host()
+            print(f"[browser] register: ok={ok} {message}")
+            return 0 if ok else 1
+        except Exception as exc:  # noqa: BLE001 — report, exit 1
+            print(f"[browser] register failed: {exc}")
+            return 1
     # Auto-update (v5.2): apply an update staged by a previous run
     # BEFORE anything else constructs. Guarded end to end — the
     # updater reports outcomes as state dicts and logs them to
@@ -198,6 +215,23 @@ def main():
                   "local brain, builtin backend, watchers off")
     except Exception as exc:  # noqa: BLE001 — startup survives
         print(f"[safe-mode] check failed, starting normally: {exc}")
+
+    # Browser extension (commercial Phase 3, extension-first):
+    # register the native host (re-written every start), start
+    # the localhost channel so the rendezvous file exists, and
+    # register the extension route probe so click_anywhere sees
+    # the route live. Guarded end to end — a failure never stops
+    # the launch; the route simply stays unavailable until its
+    # host lands, and the connect widget says so.
+    try:
+        from voice_assistant.core.browser import (
+            extension_route as _ext_route)
+        _ext = _ext_route.ensure_browser_extension()
+        print(f"[browser] host: {_ext['host_message']}; "
+              f"channel: {_ext['channel_message']}")
+    except Exception as exc:  # noqa: BLE001 — startup survives
+        print(f"[browser] extension wiring failed, starting "
+              f"normally: {exc}")
 
     # Capability probes (v5.54, Wave 0 — EY-H1's report-only
     # leg): a few seconds after startup, probe the bundled

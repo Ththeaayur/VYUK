@@ -230,6 +230,9 @@ class ChannelClient:
     def post_observation(self, observation):
         return self._request("POST", "/observation", observation, timeout=10.0)
 
+    def post_act_result(self, payload):
+        return self._request("POST", "/act-result", payload, timeout=10.0)
+
     def get_goal(self):
         return self._request("GET", "/goal", timeout=10.0)
 
@@ -247,6 +250,12 @@ class BridgeHost:
         self.client = None
         self.latest_pass_id = None
         self._stop = threading.Event()
+        # The stdio stream the extension is written to, set by
+        # run(). _dispatch_command forwards act/observe commands
+        # over it; the run loop's replies use the same stream,
+        # so writes go through one lock.
+        self._stdout = None
+        self._stdout_lock = threading.Lock()
 
     # -- connection + rotation -----------------------------------------
     def connect(self):
@@ -349,6 +358,28 @@ class BridgeHost:
                 self.latest_pass_id = obs["observation_pass_id"]
             return {"v": 1, "kind": "observation-ack",
                     "latest_pass_id": payload.get("latest_pass_id")}
+        if kind == "act-result":
+            # The extension answered an act command: forward the
+            # answer to the channel, where the waiter on that
+            # command_id is holding. A failed forward is a
+            # rotation (the channel moved) or an honest error —
+            # never a silent drop.
+            if self.client is None:
+                return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
+            try:
+                status, _payload = self.client.post_act_result({
+                    "v": 1, "command_id": message.get("command_id"),
+                    "result": message.get("result") or {},
+                })
+            except (ConnectionError, OSError, http.client.HTTPException) as exc:
+                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc)}
+            if status == 403:
+                return {"v": 1, "kind": "rotation", "status": self.rotate()}
+            if status != 200:
+                return {"v": 1, "kind": "error",
+                        "error": f"POST /act-result failed ({status})"}
+            return {"v": 1, "kind": "act-result-ack",
+                    "command_id": message.get("command_id")}
         if kind == "goal-status":
             # The orphaned-alarm clearer (N-19, R-7) asks through here:
             # the host GETs /goal and applies alarm_clear_decision.
@@ -392,6 +423,7 @@ class BridgeHost:
         """
         stdin = stdin if stdin is not None else sys.stdin.buffer
         stdout = stdout if stdout is not None else sys.stdout.buffer
+        self._stdout = stdout
         try:
             self.connect()
         except FileNotFoundError as exc:
@@ -452,8 +484,9 @@ class BridgeHost:
                     return {"ok": True, "reason": "stdin closed"}
                 reply = self.handle_native_message(message)
                 if reply is not None:
-                    stdout.write(encode_message(reply))
-                    stdout.flush()
+                    with self._stdout_lock:
+                        stdout.write(encode_message(reply))
+                        stdout.flush()
             # Then drain channel events.
             try:
                 while True:
@@ -491,9 +524,27 @@ class BridgeHost:
             # The main process sends "clear-alarm" on the next /events
             # poll when a goal ends (secondary to the N-19 clearer).
             return
-        # Other command kinds (observe, click, ...) are dispatched to
-        # the extension over stdio by the main loop's caller; the host
-        # itself only bridges — nothing to do here for unknown kinds.
+        # Act / observe commands (Phase 3, extension-first) are
+        # forwarded to the extension over stdio as native messages
+        # — the extension dispatches them (background.js dispatch)
+        # and answers with an observation or an act-result. The
+        # host itself only bridges; the answer comes back as a
+        # native message and is handled in handle_native_message.
+        # Unknown kinds are forwarded too: the extension refuses
+        # what it does not know, honestly, rather than the host
+        # guessing.
+        if self._stdout is None:
+            return
+        try:
+            framed = encode_message(cmd)
+        except ValueError:
+            return  # over the host->browser cap: never sent
+        with self._stdout_lock:
+            try:
+                self._stdout.write(framed)
+                self._stdout.flush()
+            except (OSError, ValueError):
+                pass
 
 
 def main(argv=None):
