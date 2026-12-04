@@ -229,13 +229,29 @@ def _resolve_theme(theme: dict) -> dict:
     # Mirrors core/tokens_theme.build_python_tokens exactly — the
     # INV-11 proof compares the two resolvers key by key.
     light = _luminance(bg) > 0.5
+    # Tier 8 0i: on light chrome the 20%-toward-white hover wash
+    # measures 3.22-3.44:1 against the light bg (below the 4.5:1
+    # floor the tests pin), and the pale highlight tint (#E3F0FF)
+    # is 1.10:1 — invisible on near-white. Derive both darker on
+    # light instead: hover 12% toward black (the same step the
+    # pressed derivation already uses, and
+    # test_pressed_derivation_is_012 pins), highlight the accent
+    # darkened 10% (#1A64CA on Light, 5.35:1 vs the bg). The raw
+    # dicts are untouched (Light's #E3F0FF stays pinned by
+    # test_light_palette_exact — it is decorative for Light now);
+    # only the RESOLVED tokens change, and only on light: every
+    # other theme keeps the house derivation. Mirrors
+    # core/tokens_theme.build_python_tokens exactly — the INV-11
+    # proof compares the two resolvers key by key.
     return {
         "accent": accent,
         "accent_2": accent_2,
         "accent_hover": theme.get("accent_hover")
-        or _mix(accent, "#FFFFFF", 0.20),
+        or (_mix(accent, "#000000", 0.12) if light
+            else _mix(accent, "#FFFFFF", 0.20)),
         "accent_2_hover": theme.get("accent_2_hover")
-        or _mix(accent_2, "#FFFFFF", 0.20),
+        or (_mix(accent_2, "#000000", 0.12) if light
+            else _mix(accent_2, "#FFFFFF", 0.20)),
         "accent_pressed": theme.get("accent_pressed")
         # Contrast floor: pressed gradients carry BG-coloured button
         # text, which must stay >= 4.5:1. At 0.18 the derived pressed
@@ -245,8 +261,10 @@ def _resolve_theme(theme: dict) -> dict:
         or _mix(accent, "#000000", 0.12),
         "accent_2_pressed": theme.get("accent_2_pressed")
         or _mix(accent_2, "#000000", 0.12),
-        "highlight": theme.get("highlight")
-        or _mix(accent, "#FFFFFF", 0.78),
+        "highlight": (
+            _mix(accent, "#000000", 0.10) if light
+            else theme.get("highlight")
+            or _mix(accent, "#FFFFFF", 0.78)),
         "disabled_a": theme.get("disabled_a")
         or _mix(accent, BG, 0.60),
         "disabled_b": theme.get("disabled_b")

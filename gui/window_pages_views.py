@@ -68,7 +68,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -83,6 +82,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .design_system.dialogs import HudDialog
 from .design_system.drawer import ContextDrawer
 from .design_system.empty import EmptyState
 from .design_system.pills import StatusPill
@@ -1111,6 +1111,13 @@ class PagesViewsMixin:
             self._views_month_delegate)
         self._views_month_table.currentCellChanged.connect(
             self._on_views_month_cell_changed)
+        # Tier 8 0k: following an other-month day is an activation,
+        # not a selection change — click (cellClicked) or Enter
+        # (cellActivated). Arrow keys only move the selection.
+        self._views_month_table.cellClicked.connect(
+            self._on_views_month_cell_activated)
+        self._views_month_table.cellActivated.connect(
+            self._on_views_month_cell_activated)
         month_lay.addWidget(self._views_month_table, 1)
         self._views_calendar_day_label = QLabel("This day")
         # No colour baked in: the sheet used to carry the dark
@@ -1824,12 +1831,34 @@ class PagesViewsMixin:
         # the previous month. A negative cell is no selection.
         if row < 0 or col < 0:
             return
+        # Tier 8 0k: selection change NEVER follows an other-month
+        # day — arrow-key navigation fired this handler on every
+        # step and the page jumped months under the cursor. Moving
+        # the selection only moves the selected date and refills
+        # the day agenda; following is an activation (click or
+        # Enter) and lives in _on_views_month_cell_activated.
+        first = self._views_calendar_page_date.replace(day=1)
+        grid_start = first - datetime.timedelta(days=first.weekday())
+        day = grid_start + datetime.timedelta(days=row * 7 + col)
+        self._views_calendar_selected_date = day
+        self._views_fill_day_agenda()
+
+    def _on_views_month_cell_activated(self, row: int, col: int) -> None:
+        """Follow an other-month day on click / Enter only.
+
+        Tier 8 0k: activation is the deliberate gesture — a click
+        (cellClicked) or Enter (cellActivated) — so only here does
+        an other-month day move the page to its month, like the old
+        calendar widget did. A same-month activation just selects
+        the day (the change handler already did that; this keeps
+        the activated path idempotent).
+        """
+        if row < 0 or col < 0:
+            return
         first = self._views_calendar_page_date.replace(day=1)
         grid_start = first - datetime.timedelta(days=first.weekday())
         day = grid_start + datetime.timedelta(days=row * 7 + col)
         if day.month != first.month:
-            # Tapping an other-month day follows it, like the old
-            # calendar widget did.
             self._views_calendar_page_date = day.replace(day=1)
             self._views_calendar_selected_date = day
             self._refresh_calendar_page()
@@ -3311,10 +3340,14 @@ class PagesViewsMixin:
                            or (values.get("body") or "").strip()
                            or values.get("attachments"))
         if has_content:
-            answer = QMessageBox.question(
-                self, "Discard this draft?",
-                "Discard this draft? It is not saved anywhere.")
-            if answer != QMessageBox.StandardButton.Yes:
+            # Tier 8 fixes Group C: stock dialog replaced with the
+            # HUD confirm (Command Deck guard — the Tier 2
+            # pattern, HudDialog.confirm, default No;
+            # destructive: the draft is not saved anywhere).
+            if not HudDialog.confirm(
+                    self, "Discard this draft?",
+                    "Discard this draft? It is not saved anywhere.",
+                    destructive=True):
                 return
         self._views_compose_draft = None
         self._views_compose_saved = None

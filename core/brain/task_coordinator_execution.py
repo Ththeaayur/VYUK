@@ -767,6 +767,21 @@ class TurnCoordinatorExecutionMixin:
                 task._pending_monitor = None
                 # B15: a terminal task's question pause dies
                 # with it too — same rule, same reason.
+                # Tier 8 0j: a terminal task's step-approval pause
+                # dies with it too — same rule, same reason. A
+                # paused task keeps its approval (resume re-stops
+                # at the pending step); a terminal task never
+                # resumes, so a pending record left on it strands
+                # the approval card forever — the rebuild path
+                # (resolve_pending_answer) resumes the task, the
+                # step re-gates and fails, and the record settles
+                # failed WITH the pending approval still attached.
+                task._pending_approval = None
+                # The receipt-path ledger write above already ran
+                # with the pendings intact — persist the cleared
+                # record, or the card reads the stale pending
+                # approval off disk and never clears.
+                self._ledger_write(task)
 
     # -- B22: sub-goal decomposition + re-planning --------------------
     def _replan_attempt_for_step(self, task: Task, index: int):

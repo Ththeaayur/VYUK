@@ -11,12 +11,12 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QFileDialog,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
+from .design_system.dialogs import HudDialog
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import VERSION
 
@@ -767,15 +767,15 @@ class BrainServicesMixin:
         except Exception:  # noqa: BLE001 — no address = no warning
             current = None
         if current:
-            answer = QMessageBox.question(
-                self, "Connect Google",
-                f"VYUK is already connected to Google as {current}.\n\n"
-                "Signing in again will replace that account — the "
-                "calendar and mail sending will move to the new "
-                "account. Continue?",
-                QMessageBox.StandardButton.Yes
-                | QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes:
+            # Tier 8 fixes Group C: stock dialog replaced with the
+            # HUD confirm (Command Deck guard — the Tier 2
+            # pattern, HudDialog.confirm, default No).
+            if not HudDialog.confirm(
+                    self, "Connect Google",
+                    f"VYUK is already connected to Google as {current}.\n\n"
+                    "Signing in again will replace that account — the "
+                    "calendar and mail sending will move to the new "
+                    "account. Continue?"):
                 return
         self._set_world_busy(True)
         self.world_feedback_label.setText(

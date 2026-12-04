@@ -750,6 +750,15 @@ class TestCap01Kind(unittest.TestCase):
 # ----------------------------------------------------------------------
 
 class TestCov02Five(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P1): the five tools are free by design in a
+        # user-started session — without this the provenance lock
+        # gates them and the assertFalse verdicts fail. The taint
+        # legs below are unaffected: taint gates before the lock.
+        self._orig_prov = gate.session_provenance()
+        gate.set_session_provenance("user")
+        self.addCleanup(gate.set_session_provenance, self._orig_prov)
+
     def test_five_are_out_of_read_only(self):
         for name in COV02_FIVE:
             with self.subTest(tool=name):

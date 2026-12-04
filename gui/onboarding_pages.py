@@ -209,8 +209,16 @@ class PagesMixin:
                      recommended: bool = False) -> _ChoiceCard:
         card = _ChoiceCard()
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 10, 16, 10)
-        lay.setSpacing(3)
+        # Tier 8 fix 0f: the choice cards were tightened (was
+        # 10 px vertical margins, 3 px spacing) so the page
+        # still fits its 530 px cap after Commercial Phase 1
+        # added the free-allowance honesty copy to the cloud
+        # card (a 4th con) and the both card (a longer bullet)
+        # — +51 px of copy, all of it deliberate and kept. The
+        # tightening recovers ~20 px; the copy, the pill rows
+        # and the tagline alignment are untouched.
+        lay.setContentsMargins(16, 6, 16, 6)
+        lay.setSpacing(2)
         header = QHBoxLayout()
         t = QLabel(title)
         t.setStyleSheet(f"font-size: {TYPE_BODY}px; font-weight: 600;"

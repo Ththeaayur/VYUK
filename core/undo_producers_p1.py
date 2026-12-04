@@ -422,7 +422,14 @@ def write_file_with_undo(path: str, content: str, *, append: bool = False,
                                        encoding=encoding,
                                        change_id=change_id)
     if not recorded.get("ok"):
-        return recorded
+        # Tier 8 fix 0c: a record failure IS a file-write failure
+        # — the write is refused because its undo record could
+        # not be saved (e.g. the journal hit a disk-full), so say
+        # so in the writer's own words, keeping the cause. The
+        # file itself is untouched (record-first, write-second).
+        return {"ok": False,
+                "reason": "file write failed: "
+                          f"{recorded.get('reason', 'record failed')}"}
     try:
         parent = os.path.dirname(os.path.abspath(path))
         if parent:

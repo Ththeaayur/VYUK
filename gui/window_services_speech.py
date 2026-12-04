@@ -615,7 +615,28 @@ class ServicesSpeechMixin:
         # Pre-HUD windows fall back to the old status_pill.
         line = getattr(self, "home_state_line", None)
         if line is not None:
-            line.setText(STATUS_DISPLAY_WORDS.get(word, word))
+            # Tier 8 fix 0e: home_state_line IS state_label (the
+            # same QLabel — window_home_hud.py binds both names to
+            # it), so the state label and the pill share one
+            # widget. _on_status (and the connect / drop paths)
+            # write a DETAILED label first — "Connecting…", the
+            # Round-3 fix #6 retry words, friendly error
+            # sentences, "Connection dropped" — and then call
+            # _set_pill, which used to overwrite the detail with
+            # the plain display word in the same call: the retry
+            # notice could never be visible in the state label.
+            # The pill word must never downgrade a detail: write
+            # the plain word only when the line currently holds a
+            # plain word (or is empty). A detailed label stays —
+            # and still takes the pill's role colour below, so
+            # the retry detail shows in the CONNECTING colour.
+            # Every status change funnels through _on_status,
+            # which always writes a fresh label first, so a
+            # detail here is never stale — it is this call's.
+            _plain = set(STATUS_DISPLAY_WORDS.values())
+            _current = line.text()
+            if not _current or _current in _plain:
+                line.setText(STATUS_DISPLAY_WORDS.get(word, word))
             try:
                 vis = getattr(self, "visualizer", None)
                 accent = vis.accent_color().name() if vis is not None \

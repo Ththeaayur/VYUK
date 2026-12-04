@@ -346,13 +346,18 @@ def build_python_tokens(theme_name: str) -> dict:
     """Resolved token dict for one theme (DTCG -> Python tokens).
 
     Derivation rules mirror the shipped resolver exactly: hover is
-    the accent mixed 20% toward white, pressed 12% toward black
-    (the shipped 0.12: at 0.18 the derived pressed ends of
-    Graphite / Aurora / Ember measured below the 4.5:1 floor),
-    highlight 78% toward white when not stated, disabled is the
-    accent mixed 60% toward the background. Explicit DTCG tokens
-    (Mono's derivatives, Contrast's chrome + focus ring) win over
-    derivation. Unknown theme names raise ValueError.
+    the accent mixed 20% toward white — except on light chrome,
+    where it is 12% toward black (the white wash measures
+    3.22-3.44:1 against a light bg, below the 4.5:1 floor) — and
+    pressed 12% toward black (the shipped 0.12: at 0.18 the
+    derived pressed ends of Graphite / Aurora / Ember measured
+    below the 4.5:1 floor); highlight 78% toward white when not
+    stated — except on light chrome, where it is the accent
+    darkened 10% (the pale tint is 1.10:1 on near-white);
+    disabled is the accent mixed 60% toward the background.
+    Explicit DTCG tokens (Mono's derivatives, Contrast's chrome +
+    focus ring) win over derivation. Unknown theme names raise
+    ValueError.
     """
     if theme_name not in DTCG_SOURCE["color"]["theme"]:
         raise ValueError(
@@ -380,19 +385,29 @@ def build_python_tokens(theme_name: str) -> dict:
     light = _luminance(bg) > 0.5
     _surface_2 = (_theme_value(theme_name, "surface_2")
                   or chrome["surface_2"]["$value"])
+    # Tier 8 0i (mirrors gui/style_theme._resolve_theme exactly):
+    # on light chrome the 20%-toward-white hover wash measures
+    # 3.22-3.44:1 against the light bg (below the 4.5:1 floor) and
+    # the pale highlight tint is 1.10:1 — invisible on near-white.
+    # Derive both darker on light instead: hover 12% toward black
+    # (the pressed step), highlight the accent darkened 10%.
     return {
         "accent": accent,
         "accent_2": accent_2,
         "accent_hover": _theme_value(theme_name, "accent_hover")
-        or _mix(accent, "#FFFFFF", 0.20),
+        or (_mix(accent, "#000000", 0.12) if light
+            else _mix(accent, "#FFFFFF", 0.20)),
         "accent_2_hover": _theme_value(theme_name, "accent_2_hover")
-        or _mix(accent_2, "#FFFFFF", 0.20),
+        or (_mix(accent_2, "#000000", 0.12) if light
+            else _mix(accent_2, "#FFFFFF", 0.20)),
         "accent_pressed": _theme_value(theme_name, "accent_pressed")
         or _mix(accent, "#000000", 0.12),
         "accent_2_pressed": _theme_value(theme_name, "accent_2_pressed")
         or _mix(accent_2, "#000000", 0.12),
-        "highlight": _theme_value(theme_name, "highlight")
-        or _mix(accent, "#FFFFFF", 0.78),
+        "highlight": (
+            _mix(accent, "#000000", 0.10) if light
+            else _theme_value(theme_name, "highlight")
+            or _mix(accent, "#FFFFFF", 0.78)),
         "disabled_a": _theme_value(theme_name, "disabled_a")
         or _mix(accent, _BG, 0.60),
         "disabled_b": _theme_value(theme_name, "disabled_b")

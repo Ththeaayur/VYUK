@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -31,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .design_system import HudBackdrop, HudPanel, HudSwitch, HudTabs
+from .design_system.dialogs import HudDialog
 from .design_system.empty import EmptyState
 from .design_system.flowlayout import FlowLayout
 from .design_system.switches import toggle_row
@@ -889,13 +889,13 @@ class PagesMemoryMixin:
         source = self._doc_selected_source
         if not source:
             return
-        answer = QMessageBox.question(
-            self, "Forget document",
-            f"Forget this document?\n{source}\n\nIts passages leave "
-            "VYUK's memory. The file itself is not deleted.",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
+        # Tier 8 fixes Group C: stock dialog replaced with the
+        # HUD confirm (Command Deck guard — the Tier 2
+        # pattern, HudDialog.confirm, default No).
+        if not HudDialog.confirm(
+                self, "Forget document",
+                f"Forget this document?\n{source}\n\nIts passages leave "
+                "VYUK's memory. The file itself is not deleted."):
             return
         try:
             from voice_assistant.core.gui_facade import (
@@ -2050,7 +2050,15 @@ class PagesMemoryMixin:
         left_widget = QWidget()
         left = QVBoxLayout(left_widget)
         left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(10)
+        # Tier 8 0g: spacing 10 -> 8. The left column's row gaps
+        # used to match the page shell's spacing (10); trimming
+        # 2 px per gap recovers 8 px of the 12 px galaxy-page
+        # overflow at 1280x800 (the other 12 come from the galaxy
+        # container's padding above — 20 px saved in total, so the
+        # page minimum is 661 px against the 669 px viewport, with
+        # headroom for font-metric wobble). The catalogue view
+        # shares this column and already fit; it only gains room.
+        left.setSpacing(8)
         # v5.18 (Eyes E21): the catalogue, two ways of looking at
         # it — the grouped list, or the Galaxy star map. The choice
         # persists (skills/view); the galaxy is built lazily.
@@ -2158,7 +2166,14 @@ class PagesMemoryMixin:
         self.skills_galaxy_container = QFrame()
         self.skills_galaxy_container.setObjectName("card")
         sg_layout = QHBoxLayout(self.skills_galaxy_container)
-        sg_layout.setContentsMargins(8, 8, 8, 8)
+        # Tier 8 0g: the galaxy page's honest minimum was 681 px
+        # against a 669 px viewport at 1280x800, so it scrolled
+        # by 12 px (visible on Light, where the scroll area
+        # honours the minimum; Dark masked it with stale sizing
+        # after the lazy galaxy build). The canvas minimum
+        # (360 px) is guarded, so the 12 px comes out of this
+        # container's vertical padding instead: 8 -> 2.
+        sg_layout.setContentsMargins(8, 2, 8, 2)
         sg_layout.setSpacing(8)
         self.skills_galaxy_container.setVisible(False)
         left.addWidget(self.skills_galaxy_container, stretch=3)

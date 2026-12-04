@@ -57,6 +57,7 @@ from core import w10_wiring
 from core.desktop import control as control_mod  # Phase 3 D4a INTENTIONAL: control hub moved to core/desktop/
 from core.health import integrity as integrity_mod  # Phase 3 H1 INTENTIONAL: module moved to core/health/
 from core.health import updater as updater_mod  # Phase 3 H1 INTENTIONAL: module moved to core/health/
+from core.funnel import tools_gate as tools_gate_mod  # Phase 3 F1 INTENTIONAL: tools_gate moved to core/funnel/
 from core.funnel.tools_gate import _needs_confirmation  # Phase 3 F1 INTENTIONAL: tools_gate moved to core/funnel/
 from core.funnel.tools_registry import tools  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
 
@@ -165,6 +166,15 @@ class ShellSweepTests(unittest.TestCase):
 class ShellGateTests(unittest.TestCase):
     def setUp(self):
         confirm_gate.register_handler(None)
+        # Tier 8 (P1): the gate verdicts below are for a
+        # user-started session — without this the provenance lock
+        # gates the job actions (e.g. cancel) and the assertions
+        # fail. The no-handler refusal tests below are unaffected:
+        # run_command/uninstall_app gate by classification either way.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
         self.calls = []
 
     def tearDown(self):

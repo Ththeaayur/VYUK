@@ -19,6 +19,7 @@ discipline restores data/ delete-first after runs.
 import unittest
 
 # Phase 4 D1 INTENTIONAL: staged eval-rig import removed with its deleted module (plan §4.1 D-2).
+from core import confirm_gate
 from core.funnel import toolbox as tb  # Phase 3 F2a INTENTIONAL: toolbox moved to core/funnel/
 from core.funnel.tools_registry import tools  # Phase 4 S1a INTENTIONAL: core.tools shim -> funnel target (see refactor_phase4_deadcode_plan.md §7 S1a)
 from core.funnel.tools_registry import OPEN_SCHEMA_TOOLS  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
@@ -75,6 +76,16 @@ class Tool01Tests(unittest.TestCase):
 
 
 class Tool02Tests(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P2): test_dispatch_refuses_effectful_open_tool
+        # needs the funnel to reach the dispatch-stage
+        # undeclared-key check, which sits AFTER _exec_confirm —
+        # without an approving handler the confirm stage refuses
+        # first and the check never runs. The check itself is NOT
+        # moved earlier (design decision, see TIER8_FINDINGS §4.2).
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def test_full_registry_closed_except_use_toolbox(self):
         decls = tools.get_declarations()
         # Library sweep INTENTIONAL (641 -> 645): four funnel tools; §7 consumers batch 1: INTENTIONAL — 4 tools added (645 -> 649): menu_action, file_dialog_action, system_surface_action, adapter_action; §7 consumers batch 2: INTENTIONAL — 3 tools added (649 -> 652): drag_drop_action, monitor_action, journal_action; §7 consumers batch 8: INTENTIONAL — 1 tool added (652 -> 653): context_menu_action; stale-pin sweep: INTENTIONAL — 1 tool added (653 -> 654): wallpaper_apply (closed tool; closed count 652 -> 653 with wallpaper_apply, 653 -> 654 with wallpaper_revert); wallpaper-revert batch (2026-11-05): INTENTIONAL — 1 tool added (654 -> 655): wallpaper_revert

@@ -25,6 +25,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from core import confirm_gate
 from core import skills_window_control as h3  # Phase C C6 INTENTIONAL: hands3 renamed to window_control
 # SKILLS SPLIT PHASE A BATCH 2 INTENTIONAL: capture-scroll
 # implementations moved to this module; the capture-function
@@ -416,6 +417,15 @@ class ScreenDiffMonitorTests(unittest.TestCase):
 
 
 class TakeScreenshotMonitorTests(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P2): take_screenshot is confirm-gated, so the
+        # funnel refuses with no 'result' key without an approving
+        # handler and the monitor-routing code under test never
+        # runs. The unknown-monitor / scope-conflict legs still
+        # refuse at the handler, not at confirm.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def _handler_with_stubs(self, calls):
         handler = object.__new__(th.ToolHandlersMixin)
         saved_capture = _vision.vision_manager.capture_screen

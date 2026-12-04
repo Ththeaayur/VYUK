@@ -328,6 +328,21 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "teach_list_sequences": ("the routine I taught",
                             "show my taught sequences"),
     "teach_replay_sequence": ("replay the routine I taught",),
+    # Tier 8 fix 0b: teach_record_sequence had NO synonym row,
+    # so for its own canonical phrase "teach me a routine" it
+    # scored only on its name (12) + description (4) = 16 and
+    # ranked #10, outside the router's top 8 — while its two
+    # sibling teach tools (list/replay) already had rows from
+    # the fix #32 follow-up above. The row below lifts it to
+    # 32 for that phrase (record-first, which is the intent:
+    # teaching a routine means recording one). Guard rails
+    # hold: "list my routines" still routes to list_routines
+    # (the plural stem "routin" never matches the singular
+    # "routine" in this row), "replay my routine" still
+    # routes to run_routine (30 > ~8), and "remember how to
+    # do this" shares no token with the row, so the deliberate
+    # memory non-steal is untouched.
+    "teach_record_sequence": ("teach me a routine",),
     "speed_test": ("how fast is my internet", "check connection speed"),
     "public_ip": ("my ip address", "what is my ip"),
     "open_path": ("open this folder", "open the file"),

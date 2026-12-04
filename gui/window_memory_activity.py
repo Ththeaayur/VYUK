@@ -1033,10 +1033,17 @@ class MemoryActivityMixin:
         stopped = False
         coord = getattr(self, "_task_coordinator", None)
         if coord is not None:
-            try:
-                stopped = bool(coord.cancel_task(task_id))
-            except Exception:  # noqa: BLE001 — try the ledger
-                stopped = False  # below instead.
+            # Tier 8 0h: the rail Stop goes through the presenter
+            # (gui/pending_approval.cancel_held_task) — the single
+            # place outside cancel_pending_answer that may call
+            # cancel_task — instead of calling it directly. A held
+            # mission is not a pending approval, so
+            # cancel_pending_answer would refuse it; cancel_held_task
+            # returns bool and never raises, so the ledger-abandon
+            # fallback below still runs when it returns False.
+            from voice_assistant.gui.pending_approval import (
+                cancel_held_task)
+            stopped = cancel_held_task(task_id, live_coordinator=coord)
         if not stopped:
             try:
                 from voice_assistant.core.gui_facade import TaskLedger

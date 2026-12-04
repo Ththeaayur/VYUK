@@ -438,12 +438,29 @@ def register_undo_restorer(change_class: str, restorer) -> dict:
 
 def record_undo_change(change_id: str, *, change_class: str,
                        before, after) -> dict:
-    """Record a change in the shared undo store, if configured."""
+    """Record a change in the shared undo store, if configured.
+
+    Tier 8 fix 0c: the journal save is fail-honest. A disk-full
+    (or any other OSError / corrupt-history error) while saving
+    the undo journal used to propagate raw out of here — out of
+    write_file_with_undo, which promises an {'ok': False} dict —
+    and the caller saw a traceback instead of a failure. The
+    store's _save is already atomic (temp file + os.replace,
+    temp unlinked on failure), so a failed save leaves the
+    previous undo.json intact; the only gap was the uncaught
+    raise. Now a save failure returns {'ok': False} naming the
+    cause, and every producer that checks .get("ok") refuses
+    the change instead of crashing.
+    """
     if _UNDO_STORE is None:
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
-    entry = _UNDO_STORE.record(str(change_id), change_class=change_class,
-                               before=before, after=after)
+    try:
+        entry = _UNDO_STORE.record(str(change_id), change_class=change_class,
+                                   before=before, after=after)
+    except Exception as exc:  # noqa: BLE001 — journal save must fail honest
+        return {"ok": False,
+                "reason": f"undo journal could not be saved: {exc}"}
     return {"ok": True, "record": entry}
 
 

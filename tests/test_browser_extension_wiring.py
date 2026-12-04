@@ -581,11 +581,14 @@ class TestManifestAndPackaging(unittest.TestCase):
             "NativeMessagingHosts\\com.vyuk.browser_host", iss)
         self.assertIn("--register-browser-host", iss)
         # Uninstall removes the Chrome/Edge keys and the VYUK key.
-        self.assertIn("RegDeleteKeyIncluding(HKEY_CURRENT_USER,\n"
+        # Tier 8 fixes Group C: the .iss uses
+        # RegDeleteKeyIncludingSubkeys (build #8 fix); the old
+        # RegDeleteKeyIncluding pin predates it.
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,\n"
                       "    'Software\\Google\\Chrome\\"
                       "NativeMessagingHosts\\com.vyuk.browser_host')",
                       iss)
-        self.assertIn("RegDeleteKeyIncluding(HKEY_CURRENT_USER, "
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, "
                       "'Software\\VYUK\\BrowserHost')", iss)
 
     def test_first_run_copy_is_extension_first(self):

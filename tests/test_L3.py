@@ -333,9 +333,19 @@ class NoDeleteAllTeardownTests(unittest.TestCase):
                         and node.name == "tearDownModule"):
                     continue
                 segment = ast.get_source_segment(src, node) or ""
+                # Assignment-form restore (sys.modules[key] = mod
+                # from a setUpModule snapshot) is a real restore,
+                # same as sys.modules.update(...) — Tier 8 fixes
+                # Group C. The del itself is `del sys.modules[key]`,
+                # so the check must look for `] =` (an assignment),
+                # not a bare `sys.modules[` substring.
+                import re as _re_restore
                 if ("voice_assistant" in segment
                         and "del sys.modules" in segment
-                        and "sys.modules.update(" not in segment):
+                        and "sys.modules.update(" not in segment
+                        and not _re_restore.search(
+                            r"sys\.modules\[[^\]]+\]\s*=",
+                            segment)):
                     offenders.append(path.name)
         self.assertEqual(offenders, [], offenders)
 

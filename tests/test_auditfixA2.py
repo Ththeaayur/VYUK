@@ -270,6 +270,18 @@ class TestBudgetUnavailable(_A2Base):
             list(tools_handlers_mod._budget_timestamps), before)
 
     def test_funnel_mutating_refused_read_succeeds(self):
+        # Tier 8 (P2): the budget stage runs AFTER _exec_confirm,
+        # so the probe must be approved to reach it — without a
+        # handler the funnel refuses as not_confirmed first.
+        # Scoped to this test only: the sibling classes pin
+        # guard refusals, so no handler is registered in setUp.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        try:
+            self._funnel_mutating_refused_read_succeeds_inner()
+        finally:
+            confirm_gate.clear_handler()
+
+    def _funnel_mutating_refused_read_succeeds_inner(self):
         reg, called = self._registry_with_probe()
         tools_handlers_mod._budget_now = _raise()
         result = reg.execute("a2_probe_write", {})
