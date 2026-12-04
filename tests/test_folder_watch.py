@@ -378,6 +378,56 @@ class FolderWatchTests(unittest.TestCase):
             self.assertEqual(watch.drain()["events"], [])
         watch.close()
 
+    def test_drain_keeps_arrival_order_not_alphabetical(self):
+        # D-13: two events promoted in one sweep share the sweep
+        # timestamp — drain must still report arrival order
+        # (z.txt arrived first), not alphabetical order.
+        watch, backend, clock = _watcher()
+        with tempfile.TemporaryDirectory() as d:
+            watch.register(d)
+            late_alpha = os.path.join(d, "a.txt")
+            first = os.path.join(d, "z.txt")
+            backend.fire("created", first)
+            clock.advance(0.2)
+            backend.fire("created", late_alpha)
+            clock.advance(2.0)
+            watch.sweep()
+            events = watch.drain()["events"]
+            self.assertEqual([e["path"] for e in events],
+                             [first, late_alpha])
+            self.assertLess(events[0]["seq"], events[1]["seq"])
+        watch.close()
+
+    def test_move_out_of_watched_folder_is_dropped(self):
+        # D-14: a file moved out of the watched folder reports
+        # nothing — its destination was never asked to be
+        # watched. A move inside the folder still reports.
+        stat = _FakeStat()
+        watch, backend, clock = _watcher(stat=stat)
+        with tempfile.TemporaryDirectory() as d:
+            outside = tempfile.mkdtemp()
+            try:
+                watch.register(d)
+                gone = os.path.join(d, "leaving.txt")
+                backend.fire("moved", gone,
+                             os.path.join(outside, "leaving.txt"))
+                clock.advance(2.0)
+                watch.sweep()
+                self.assertEqual(watch.drain()["events"], [])
+                staying = os.path.join(d, "staying.txt")
+                stayed = os.path.join(d, "stayed.txt")
+                stat.set(stayed, 40)
+                backend.fire("moved", staying, stayed)
+                clock.advance(2.0)
+                watch.sweep()
+                events = watch.drain()["events"]
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["kind"], "moved")
+                self.assertEqual(events[0]["path"], stayed)
+            finally:
+                shutil.rmtree(outside, ignore_errors=True)
+        watch.close()
+
     def test_close_stops_everything(self):
         watch, backend, _ = _watcher()
         with tempfile.TemporaryDirectory() as d:

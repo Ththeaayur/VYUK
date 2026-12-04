@@ -36,6 +36,33 @@ from __future__ import annotations
 
 import re
 
+# Tier 5 B-L24: minimum normalised length for a distinctive line
+# to count as match evidence (see editor_truth_check).
+_MIN_MATCH_LEN = 4
+
+
+def _valid_rect(rect):
+    """(left, top, right, bottom) ints for a rect, or None.
+
+    Tier 5 B-L23: a 2-element rect, a dict (whose tuple is its
+    keys), string values, or an inverted/empty rect must not
+    propagate to the caller's screenshot crop. Only a 4-element
+    list/tuple of ints (right > left, bottom > top) is returned.
+    """
+    if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+        return None
+    try:
+        # Strings/bools are not coordinates, even when int()
+        # would coerce them ("10" -> 10, True -> 1).
+        if any(isinstance(v, (bool, str)) for v in rect):
+            return None
+        left, top, right, bottom = (int(v) for v in rect)
+    except (TypeError, ValueError):
+        return None
+    if right <= left or bottom <= top:
+        return None
+    return (left, top, right, bottom)
+
 
 def normalise_ocr_text(text: str) -> str:
     """Alphanumeric-only, case-insensitive, confusable-folded.
@@ -102,7 +129,13 @@ def editor_truth_check(*, expected_lines, ocr_words, tab_title="",
     """
     observed = normalise_ocr_text(_ocr_words_text(ocr_words))
     wanted = [normalise_ocr_text(line) for line in (expected_lines or [])]
-    wanted = [w for w in wanted if w]
+    # Tier 5 B-L24: a short distinctive line can false-match by
+    # substring — a 2–3 character line (e.g. `x=1` -> `Xl`) can
+    # match unrelated OCR text and, combined with the tab-title
+    # check, yield a `match`. A line must normalise to at least
+    # _MIN_MATCH_LEN characters to count as evidence at all; shorter
+    # lines are dropped from `wanted` (they cannot ground a match).
+    wanted = [w for w in wanted if w and len(w) >= _MIN_MATCH_LEN]
     matched = [w for w in wanted if w and w in observed]
     tab_settles = bool(file_name) and bool(tab_title) and (
         normalise_ocr_text(file_name) in normalise_ocr_text(tab_title))
@@ -145,27 +178,44 @@ def editor_region(*, tree=None, window_rect=None):
     pane rect is the region, the window rect is the fallback.
     ``tree`` is a list of control dicts with "type"/"name"/
     "rect" keys; the pane is the control whose type or name
-    names the editor pane ("editor", "document", "pane")."""
+    names the editor pane ("editor", "document", "pane").
+
+    Tier 5 B-L23: rects are validated by _valid_rect before
+    returning (a 2-element rect, a dict, or string values no
+    longer propagate to the caller's screenshot crop), and the
+    passes prefer a Document/Edit TYPE over a name substring:
+    a control merely NAMED "Editor settings" no longer wins
+    over the real editor pane."""
+    # Pass 1: a Document/Edit control TYPE is the editor pane,
+    # whatever it is named.
+    for control in tree or []:
+        if not isinstance(control, dict):
+            continue
+        ctype = str(control.get("type") or "").strip().lower()
+        if ctype in ("document", "edit"):
+            rect = _valid_rect(control.get("rect"))
+            if rect is not None:
+                return rect
     for control in tree or []:
         if not isinstance(control, dict):
             continue
         hay = ((str(control.get("type") or "") + " "
                 + str(control.get("name") or "")).strip().lower())
-        rect = control.get("rect")
+        rect = _valid_rect(control.get("rect"))
         if rect is None:
             continue
         if ("editor" in hay or "document" in hay) and "pane" in hay:
-            return tuple(rect)
+            return rect
     for control in tree or []:
         if not isinstance(control, dict):
             continue
         hay = ((str(control.get("type") or "") + " "
                 + str(control.get("name") or "")).strip().lower())
-        rect = control.get("rect")
+        rect = _valid_rect(control.get("rect"))
         if rect is None:
             continue
         if "editor" in hay:
-            return tuple(rect)
+            return rect
     if window_rect is not None:
-        return tuple(window_rect)
+        return _valid_rect(window_rect)
     return None

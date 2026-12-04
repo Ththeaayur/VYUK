@@ -44,6 +44,13 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 
+#: Longest renderable text per request — mirrors
+#: ``kokoro_voice.MAX_TEXT_CHARS`` (the parent cap). The child
+#: enforces it too: it is a trust boundary with its own
+#: validation, so a caller that bypasses the parent cannot make
+#: it render an arbitrarily long text (D-17).
+MAX_TEXT_CHARS = 10_000
+
 SPEED_MIN = 0.0  # exclusive
 SPEED_MAX = 4.0  # inclusive
 
@@ -67,6 +74,9 @@ def _validate(req):
     text = req.get("text")
     if not isinstance(text, str) or not text.strip():
         return "text must be a non-empty string"
+    if len(text) > MAX_TEXT_CHARS:
+        return (f"text must be at most {MAX_TEXT_CHARS} characters "
+                f"(got {len(text)}) — chunk it first")
     for field in ("voice", "lang", "model_path", "voices_path"):
         value = req.get(field)
         if not isinstance(value, str) or not value.strip():

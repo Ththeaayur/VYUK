@@ -68,7 +68,8 @@ class FakeDialogBackend:
 
     def __init__(self, kind="open", folder="/docs", items=None,
                  exposed=True, password=False, fg=None,
-                 close_after_reads=None, on_read=None, folders=None):
+                 close_after_reads=None, on_read=None, folders=None,
+                 filename_stuck=None, report_filename_value=True):
         self.kind = kind
         self.current_folder = folder
         self.items = list(items) if items is not None else []
@@ -78,6 +79,8 @@ class FakeDialogBackend:
         self.close_after_reads = close_after_reads
         self.on_read = on_read
         self.folders = folders
+        self.filename_stuck = filename_stuck
+        self.report_filename_value = report_filename_value
         self.reads = 0
         self.closed = False
         self.filename_set = None
@@ -99,12 +102,18 @@ class FakeDialogBackend:
         if self.closed or (self.close_after_reads is not None
                            and self.reads > self.close_after_reads):
             return None
-        return {"kind": self.kind, "title": "Open",
-                "current_folder": self.current_folder,
-                "items": list(self.items),
-                "filename_field": True, "exposed": self.exposed,
-                "has_password_field": self.password,
-                "file_type_filter": self.filter_set, "note": ""}
+        state = {"kind": self.kind, "title": "Open",
+                 "current_folder": self.current_folder,
+                 "items": list(self.items),
+                 "filename_field": True, "exposed": self.exposed,
+                 "has_password_field": self.password,
+                 "file_type_filter": self.filter_set, "note": ""}
+        if self.report_filename_value:
+            state["filename_value"] = (
+                self.filename_stuck
+                if self.filename_stuck is not None
+                else self.filename_set)
+        return state
 
     def set_folder(self, folder):
         if self.folders is not None and folder not in self.folders:
@@ -342,7 +351,8 @@ class RefusalTests(_Base):
         self.assertEqual(backend.invoke_calls, [])
 
     def test_dialog_closed_before_execution(self):
-        # Read 1 anchors; read 2 is the execution re-check.
+        # Read 1 anchors; read 2 is the filename re-read after the
+        # set (D-01) — the dialog is already closed by then.
         backend = FakeDialogBackend(kind="open", folder="/docs",
                                     items=["x.txt"],
                                     close_after_reads=1)
@@ -360,6 +370,51 @@ class RefusalTests(_Base):
         self.assertEqual(result["refusal"]["code"],
                          "dialog-still-open")
         self.assertTrue(result["invoked"])
+
+    def test_filename_set_not_reflected_refuses(self):
+        # D-01: the set reports success but the re-read shows a
+        # different name — the dialog is never invoked.
+        backend = FakeDialogBackend(kind="open", folder="/docs",
+                                    items=["x.txt"],
+                                    filename_stuck="other.txt")
+        result = self.drive(backend, "open", filename="x.txt")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["refusal"]["code"],
+                         "filename-not-set")
+        self.assertEqual(backend.invoke_calls, [])
+
+    def test_filename_value_unreported_refuses(self):
+        # D-01: a backend that cannot report the filename field's
+        # value cannot prove the set — refuse, never invoke.
+        backend = FakeDialogBackend(kind="open", folder="/docs",
+                                    items=["x.txt"],
+                                    report_filename_value=False)
+        result = self.drive(backend, "open", filename="x.txt")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["refusal"]["code"],
+                         "filename-unverifiable")
+        self.assertEqual(backend.invoke_calls, [])
+
+    def test_filename_retargeted_between_consent_and_execution(self):
+        # D-01: the field reads the consented name at set time but
+        # a different name at the execution re-check.
+        backend = FakeDialogBackend(kind="open", folder="/docs",
+                                    items=["x.txt"])
+        reads = {"n": 0}
+        orig_state = backend.dialog_state
+
+        def state_with_swap():
+            reads["n"] += 1
+            if reads["n"] == 3:
+                backend.filename_stuck = "swapped.txt"
+            return orig_state()
+
+        backend.dialog_state = state_with_swap
+        result = self.drive(backend, "open", filename="x.txt")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["refusal"]["code"],
+                         "filename-retargeted")
+        self.assertEqual(backend.invoke_calls, [])
 
     def test_invoke_failure(self):
         backend = FakeDialogBackend(kind="open", folder="/docs",
@@ -405,7 +460,8 @@ class CanonicalChangeTests(_Base):
 
             def swap_on_third_read(reads):
                 # Reads: 1 anchor, 2 folder-landing check,
-                # 3 execution re-check.
+                # 3 filename re-read after the set (D-01),
+                # 4 execution re-check.
                 if reads == 3:
                     os.unlink(link)
                     os.symlink(other, link)
@@ -429,17 +485,18 @@ class CanonicalChangeTests(_Base):
             doc = os.path.join(tmp, "doc.txt")
             os.symlink(target_a, doc)
 
-            def swap_on_second_read(reads):
-                # Reads: 1 anchor, 2 execution re-check. The
-                # file handle was minted at consent (target A);
+            def swap_on_third_read(reads):
+                # Reads: 1 anchor, 2 filename re-read after the
+                # set (D-01), 3 execution re-check. The file
+                # handle was minted at consent (target A);
                 # swapping before resolution must refuse.
-                if reads == 2:
+                if reads == 3:
                     os.unlink(doc)
                     os.symlink(target_b, doc)
 
             backend = FakeDialogBackend(
                 kind="open", folder=tmp, items=["doc.txt"],
-                on_read=swap_on_second_read)
+                on_read=swap_on_third_read)
             result = self.drive(backend, "open", filename="doc.txt")
             self.assertFalse(result["ok"])
             self.assertEqual(result["refusal"]["code"],

@@ -210,7 +210,11 @@ class FakeDialogBackend:
                 "items": list(self.items),
                 "filename_field": True, "exposed": self.exposed,
                 "has_password_field": self.password,
-                "file_type_filter": self.filter_set, "note": ""}
+                "file_type_filter": self.filter_set, "note": "",
+                # D-01 protocol: the filename field's current text
+                # echoes the last set (mirrors
+                # tests/test_s7_file_dialogs.py).
+                "filename_value": self.filename_set}
 
     def set_folder(self, folder):
         if self.folders is not None and folder not in self.folders:
@@ -262,9 +266,12 @@ class FakeSurfaceBackend:
             "t2": ([_snode("m9", "Open")], "stamp-t2"),
         }
         self.expansions = {
+            # D-05 protocol: the stamp is the TREE's version —
+            # expanding a submenu of the same tree returns the
+            # same stamp (mirrors test_s7_system_surfaces.py).
             "m2": ([_snode("m4", "General"),
                     _snode("m5", "Advanced", enabled=False)],
-                   "stamp-m2"),
+                   "stamp-t1"),
         }
         self.taskbar = [
             {"button_id": "b1", "app": "Browser", "title": "Browser",

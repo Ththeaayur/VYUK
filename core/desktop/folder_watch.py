@@ -200,8 +200,18 @@ class Settler:
         self._now = now or time.monotonic
         self._stat = stat_fn or os.stat
         # path -> {"kind", "first_seen", "last_seen", "size",
-        #          "mtime", "is_directory", "src_path"}
+        #          "mtime", "is_directory", "src_path", "seq"}
         self._pending: dict[str, dict] = {}
+        # D-13: monotonic arrival sequence. A sweep promotes
+        # every quiet entry with the sweep's timestamp, so the
+        # timestamp alone cannot order events within a sweep —
+        # the sequence (assigned when the burst first arrives)
+        # is the arrival order drain() sorts by.
+        self._seq = 0
+
+    def _next_seq(self) -> int:
+        self._seq += 1
+        return self._seq
 
     def pending_count(self) -> int:
         """Paths currently held, not yet settled."""
@@ -254,6 +264,7 @@ class Settler:
                 "kind": kind, "first_seen": now, "last_seen": now,
                 "size": size, "mtime": mtime,
                 "is_directory": is_directory, "src_path": None,
+                "seq": self._next_seq(),
             }
             return
         # A path born in this burst stays "created", and a path
@@ -279,6 +290,7 @@ class Settler:
                 "kind": "deleted", "first_seen": now,
                 "last_seen": now, "size": None, "mtime": None,
                 "is_directory": is_directory, "src_path": None,
+                "seq": self._next_seq(),
             }
             return
         if entry["kind"] == "created":
@@ -300,12 +312,17 @@ class Settler:
         # The source's burst moves with it; a pending entry at
         # the destination (a modify that landed just before the
         # move) is absorbed — the move is the one event.
-        self._pending.pop(src, None)
+        # D-13: the burst keeps the source's arrival sequence
+        # (a fresh sequence only when the source had none).
+        moved_entry = self._pending.pop(src, None)
+        seq = (moved_entry.get("seq") if moved_entry is not None
+               else self._next_seq())
         size, mtime = self._file_fingerprint(dest, is_directory)
         self._pending[dest] = {
             "kind": "moved", "first_seen": now, "last_seen": now,
             "size": size, "mtime": mtime,
             "is_directory": is_directory, "src_path": src,
+            "seq": seq,
         }
 
     def _file_fingerprint(self, path: str, is_directory: bool):
@@ -371,6 +388,9 @@ class Settler:
                 "timestamp": now,
                 "is_directory": entry["is_directory"],
                 "size": entry["size"],
+                # D-13: arrival sequence — drain() orders by
+                # this, not by the shared sweep timestamp.
+                "seq": entry["seq"],
             })
             del self._pending[path]
         return settled
@@ -525,6 +545,15 @@ class FolderWatch:
         """A raw event from a backend thread: feed the settler
         only. Never blocks, never reads file contents."""
         with self._lock:
+            if kind == "moved" and dest_path:
+                # D-14: a move whose destination is outside every
+                # watched folder is dropped — the driver never
+                # asked to watch that path, so no "moved" event
+                # may report it.
+                if not any(dest_path == root or dest_path.startswith(
+                        root + os.sep)
+                        for root in self._watches):
+                    return
             self._settler.note(kind, path, dest_path, is_directory)
 
     def sweep(self) -> list[dict]:
@@ -703,15 +732,18 @@ class FolderWatch:
     def drain(self) -> dict:
         """Settled events since the last drain, oldest first:
         {"ok", "events": [{kind, path, src_path, stable,
-        timestamp, is_directory, size}], "reason"}. Non-blocking;
-        an empty queue is an honest empty list, never an error.
-        A sweep is NOT run here — the settle thread (or the
-        caller's explicit sweep() with a fake clock) promotes
-        events; drain() only reports what has settled."""
+        timestamp, is_directory, size, seq}], "reason"}.
+        Non-blocking; an empty queue is an honest empty list,
+        never an error. Oldest means arrival order — the
+        promotion sequence (D-13), not the shared sweep
+        timestamp and not the path. A sweep is NOT run here —
+        the settle thread (or the caller's explicit sweep()
+        with a fake clock) promotes events; drain() only
+        reports what has settled."""
         with self._lock:
             events = self._settled
             self._settled = []
-        events.sort(key=lambda e: (e["timestamp"], e["path"]))
+        events.sort(key=lambda e: e["seq"])
         return {"ok": True, "events": events, "reason": None}
 
     def pending_count(self) -> int:

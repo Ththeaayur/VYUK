@@ -247,12 +247,21 @@ class _PycawBackend:
                 state = str(session.State)
             except Exception:  # noqa: BLE001
                 state = "unknown"
+            # Tier 5 L32(a): guard each session's volume read —
+            # the old code guarded pid/name/state but not the
+            # volume, so one dead COM session raised and
+            # list_sessions reported failure with zero sessions.
+            try:
+                volume = float(vol.GetMasterVolume())
+                muted = bool(vol.GetMute())
+            except Exception:  # noqa: BLE001 — a dead session is skipped, not fatal
+                continue
             out.append({
                 "key": session,
                 "pid": pid,
                 "name": name,
-                "volume": float(vol.GetMasterVolume()),
-                "muted": bool(vol.GetMute()),
+                "volume": volume,
+                "muted": muted,
                 "state": state,
             })
         return out
@@ -470,7 +479,8 @@ def list_sessions(backend=None) -> dict:
 
 
 def set_app_volume(*, pid=None, name=None, session=None, level=None,
-                   mute=None, backend=None) -> dict:
+                   mute=None, backend=None, expected_volume=None,
+                   expected_muted=None) -> dict:
     """Set ONE app's volume and/or mute, by session identity.
 
     Identity is (pid + session index from ``list_sessions``);
@@ -483,8 +493,22 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
     between list and set fails honestly — nothing is claimed
     changed that did not change.
 
+    Tier 5 L32(b): a session index is stable only within one
+    listing — set_app_volume re-lists, so an index can address
+    a DIFFERENT session of the same pid if the set changed
+    between list and set, and the read-back then "confirmed" a
+    change to the wrong session. Two mitigations: (1) a driver
+    that lists first can pass ``expected_volume`` /
+    ``expected_muted`` (what its listing showed for that
+    session) and the set refuses on mismatch instead of
+    changing the wrong session; (2) the result always reports
+    the session's volume/mute BEFORE the change
+    (``previous_volume`` / ``previous_muted``), so a
+    wrong-session pick is visible, not silently confirmed.
+
     Returns {"ok", "pid", "name", "volume" (actual read-back),
-    "muted" (actual read-back), "reason"}.
+    "muted" (actual read-back), "previous_volume",
+    "previous_muted", "reason"}.
     """
     if level is None and mute is None:
         return {"ok": False, "pid": pid, "name": name, "volume": None,
@@ -515,7 +539,46 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
     if err:
         return {"ok": False, "pid": pid, "name": name, "volume": None,
                 "muted": None, "reason": err}
+    # Tier 5 L32(b): when the driver passes what its listing
+    # showed for this session, refuse on mismatch — the session
+    # set may have changed between list and set, and the index
+    # may now address a different session of the same pid.
+    if expected_volume is not None:
+        try:
+            expected_pct = int(expected_volume)
+        except (TypeError, ValueError):
+            expected_pct = None
+        if (expected_pct is not None
+                and _pct(target.get("volume", 0)) != expected_pct):
+            return {"ok": False, "pid": target.get("pid"),
+                    "name": target.get("name"), "volume": None,
+                    "muted": None,
+                    "reason": f"{target.get('name')} (pid "
+                              f"{target.get('pid')}) now reads "
+                              f"{_pct(target.get('volume', 0))}%, not the "
+                              f"expected {expected_pct}% — the audio "
+                              "sessions changed since the listing, so "
+                              "nothing was changed. List again and retry."}
+    if expected_muted is not None:
+        if bool(target.get("muted")) != bool(expected_muted):
+            return {"ok": False, "pid": target.get("pid"),
+                    "name": target.get("name"), "volume": None,
+                    "muted": None,
+                    "reason": f"{target.get('name')} (pid "
+                              f"{target.get('pid')}) is now "
+                              f"{'muted' if target.get('muted') else 'live'}, "
+                              "not as listed — the audio sessions "
+                              "changed since the listing, so nothing "
+                              "was changed. List again and retry."}
     key = target["key"]
+    # Tier 5 L32(b): the pre-change read-back, reported in the
+    # result so a wrong-session pick is visible.
+    try:
+        prev_level = _pct(be.session_volume(key))
+        prev_muted = bool(be.session_muted(key))
+    except Exception:  # noqa: BLE001 — pre-change read is best-effort
+        prev_level = _pct(target.get("volume", 0))
+        prev_muted = bool(target.get("muted"))
     try:
         if wanted_level is not None:
             be.set_session_volume(key, wanted_level / 100.0)
@@ -540,6 +603,8 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
         return {"ok": False, "pid": target.get("pid"),
                 "name": target.get("name"), "volume": now_level,
                 "muted": now_muted,
+                "previous_volume": prev_level,
+                "previous_muted": prev_muted,
                 "reason": f"Asked for {wanted_level}% but "
                           f"{target.get('name')} reads back "
                           f"{now_level}% — the change did not land."}
@@ -547,13 +612,16 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
         return {"ok": False, "pid": target.get("pid"),
                 "name": target.get("name"), "volume": now_level,
                 "muted": now_muted,
+                "previous_volume": prev_level,
+                "previous_muted": prev_muted,
                 "reason": f"Asked for {'muted' if mute else 'unmuted'} "
                           f"but {target.get('name')} reads back "
                           f"{'muted' if now_muted else 'unmuted'} — "
                           "the change did not land."}
     return {"ok": True, "pid": target.get("pid"),
             "name": target.get("name"), "volume": now_level,
-            "muted": now_muted, "reason": ""}
+            "muted": now_muted, "previous_volume": prev_level,
+            "previous_muted": prev_muted, "reason": ""}
 
 
 def app_mute(*, pid=None, name=None, session=None, mute, backend=None) -> dict:

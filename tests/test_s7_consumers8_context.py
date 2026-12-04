@@ -14,9 +14,11 @@ walks it with the item-3 engine itself. This suite proves:
   not-found + siblings, rebuilt, not-a-submenu, C-14
   stop-then-resolve with zero invokes, Save exclusion,
   invoked-without-verification honesty, invoke-failed).
-- VS Code "delete file": the adapter phrase resolves
-  confirm-gated with the explorer_context_menu quirk, and
-  the context engine drives a Delete path for a target
+- VS Code "delete file": the adapter phrase REFUSES (D-23:
+  its explorer_context_menu quirk is not working until a
+  driver consumes the resolution, with the manual path in
+  the refusal), while the context engine independently
+  drives a Delete path for an explicit target
   (engine-level + funnel-level).
 - funnel: registration + count 655 (stale-pin sweep: INTENTIONAL — 653 -> 654: wallpaper_apply; wallpaper-revert batch (2026-11-05): INTENTIONAL — 654 -> 655: wallpaper_revert), gate legs (trigger /
   invoke gated, list free), approved paths reach the
@@ -592,7 +594,13 @@ class TestVSCodeDeleteFile(unittest.TestCase):
     def tearDown(self):
         aa.reset_registry()
 
-    def test_adapter_delete_file_resolves_confirm_gated(self):
+    def test_adapter_delete_file_refuses_until_drivable(self):
+        # D-23: the adapter phrase refuses (its quirk is not
+        # working until a driver consumes the resolution) with
+        # the manual path — confirmed or not — instead of
+        # resolving ok. The vocabulary entry and the
+        # confirm-gating stay in the record for when the quirk
+        # turns working.
         record = va.vscode_adapter_record()
         entry = record["vocabulary"]["delete file"]
         self.assertEqual(entry["kind"], "action")
@@ -600,14 +608,15 @@ class TestVSCodeDeleteFile(unittest.TestCase):
         self.assertIn("action:delete file", record["confirm_actions"])
         fg = {"proc": "Code.exe", "title": "file.txt - VS Code",
               "hwnd": 5, "pid": 9}
-        stopped = aa.resolve("delete file", foreground=fg,
-                             confirmed=False)
-        self.assertFalse(stopped["ok"])
-        self.assertTrue(stopped["needs_confirmation"])
-        resolved = aa.resolve("delete file", foreground=fg,
-                              confirmed=True)
-        self.assertTrue(resolved["ok"])
-        self.assertEqual(resolved["target"]["name"], "delete file")
+        for confirmed in (False, True):
+            result = aa.resolve("delete file", foreground=fg,
+                                confirmed=confirmed)
+            self.assertFalse(result["ok"], confirmed)
+            self.assertEqual(result["refusal"]["code"], "quirk-failed")
+            self.assertIn("explorer_context_menu",
+                          result["refusal"]["reason"])
+            self.assertIn("right-click", result["refusal"]["reason"])
+            self.assertIsNone(result["target"])
 
     def test_context_engine_drives_delete_path(self):
         # The adapter names the job; the context engine drives
@@ -765,8 +774,10 @@ class FunnelTests(unittest.TestCase):
         self.assertEqual(out["status"], "refused", out)
 
     def test_vscode_delete_file_funnel_path(self):
-        # Adapter resolution (confirm-gated) + context engine
-        # drive of the Delete leaf, through the funnel.
+        # D-23: the adapter resolution refuses (no driver
+        # consumes it yet), while the context engine drive of
+        # the Delete leaf — for an explicit target and path —
+        # still works through the funnel.
         aa.reset_registry()
         va.register_vscode_adapter()
         try:
@@ -774,9 +785,9 @@ class FunnelTests(unittest.TestCase):
                   "title": "file.txt - VS Code", "hwnd": 5, "pid": 9}
             resolution = aa.resolve("delete file", foreground=fg,
                                     confirmed=True)
-            self.assertTrue(resolution["ok"])
-            self.assertEqual(resolution["target"]["name"],
-                             "delete file")
+            self.assertFalse(resolution["ok"])
+            self.assertEqual(resolution["refusal"]["code"],
+                             "quirk-failed")
             snap = self._snap_arg()
             out = self.call("context_menu_action",
                             {"action": "invoke", "target": "report.txt",
@@ -910,6 +921,74 @@ class TestCoordinatorRuns(unittest.TestCase):
         receipt2 = coord.resolve_pending(task.id, approved=True)
         self.assertIsNone(coord.pending_approval(task.id))
         self.assertEqual(task.outcomes[0].status, "success")
+
+class _FakeRect:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top = left, top
+        self.right, self.bottom = right, bottom
+
+
+class _FakeInfo:
+    def __init__(self, name, control_type, rect):
+        self.name = name
+        self.class_name = "FakeMenuClass"
+        self.control_type = control_type
+        self.rectangle = rect
+
+
+class _FakeElement:
+    def __init__(self, name, control_type, rect):
+        self.element_info = _FakeInfo(name, control_type, rect)
+
+
+class DefaultBackendPopupDiffTests(unittest.TestCase):
+    """D-06: the default backend finds the popup that appeared
+    after the right-click, not the first Menu in the walk."""
+
+    def setUp(self):
+        from core.desktop import context_menus_default as cmd
+        from core.desktop import uia as _uia
+        self.cmd = cmd
+        self.uia = _uia
+        self.backend = cmd._DefaultContextBackend()
+        self._uia_window = _uia._uia_window
+        self._descendants = _uia._descendants
+
+    def tearDown(self):
+        self.uia._uia_window = self._uia_window
+        self.uia._descendants = self._descendants
+
+    def _walk(self, elements):
+        self.uia._uia_window = lambda title: (object(), "")
+        self.uia._descendants = lambda win: (list(elements), None)
+
+    def _menu(self, name, rect):
+        return _FakeElement(name, "Menu", rect)
+
+    def test_prefers_menu_that_appeared_after_trigger(self):
+        old = self._menu("Old menu", _FakeRect(0, 0, 10, 10))
+        new = self._menu("Popup", _FakeRect(100, 100, 200, 200))
+        before = {self.backend._menu_key(
+            self.uia._element_facts(old))}
+        self._walk([old, new])
+        found, note = self.backend._find_menu_popup(before=before)
+        self.assertIs(found, new)
+
+    def test_no_new_menu_refuses_instead_of_first_menu(self):
+        old = self._menu("Old menu", _FakeRect(0, 0, 10, 10))
+        before = {self.backend._menu_key(
+            self.uia._element_facts(old))}
+        self._walk([old])
+        found, note = self.backend._find_menu_popup(before=before)
+        self.assertIsNone(found)
+        self.assertIn("no new Menu popup", note)
+
+    def test_re_read_without_trigger_keeps_first_menu(self):
+        first = self._menu("Open menu", _FakeRect(0, 0, 10, 10))
+        second = self._menu("Other", _FakeRect(50, 50, 60, 60))
+        self._walk([first, second])
+        found, note = self.backend._find_menu_popup()
+        self.assertIs(found, first)
 
 
 if __name__ == "__main__":

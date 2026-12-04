@@ -295,7 +295,15 @@ def click_by_mark(mark_id, button: str = "left", expect: str = "",
                 "produced none (or none has happened yet). Take a "
                 "screenshot or use screen_look first so controls "
                 "are numbered, then click_by_mark with an id.")
-    mark = next((m for m in table if int(m.get("id") or 0) == wanted), None)
+    # Tier 5 B-L06: a malformed mark id in the table (non-numeric)
+    # must not raise out of the tool — skip ids that do not coerce.
+    def _mark_id(m):
+        try:
+            return int(m.get("id") or 0)
+        except (TypeError, ValueError):
+            return None
+
+    mark = next((m for m in table if _mark_id(m) == wanted), None)
     if mark is None:
         ids = ", ".join(str(m.get("id")) for m in table[:20])
         return (f"Mark {wanted} is not in the last grounding table "
@@ -347,9 +355,15 @@ def click_by_mark(mark_id, button: str = "left", expect: str = "",
             "foreground": {"hwnd": foreground_hwnd(),
                            "title": foreground_title()},
             "bounds": bounds})
-    except Exception:  # noqa: BLE001 — a broken handle layer must
-        _resolved = {"ok": True}  # never block an already-validated
-        _handle = {"id": "unavailable"}  # click; the pinned checks
+    except Exception as e:  # noqa: BLE001 — Tier 5 B-L07: a broken
+        # handle layer FAILS CLOSED. The old code treated an
+        # exception as {"ok": True} and clicked without handle
+        # proof — a refusal and a raise are opposites by design,
+        # and the pinned staleness + bounds checks above are not a
+        # substitute for the handle re-proof. Refuse honestly.
+        return (f"Not clicking mark {wanted} ('{mark.get('name')}'): "
+                f"the target-handle check could not run ({e}) — "
+                "re-observe and try again.")
     if not _resolved.get("ok"):  # above already refused stale marks
         refusal = (_resolved.get("refusal") or {}).get("reason") or \
             "target-handle resolution refused the click."
@@ -377,9 +391,19 @@ def click_by_mark(mark_id, button: str = "left", expect: str = "",
 
     snap_before = _safe_snapshot()
     result = _cursor.click_cursor(button=button_key, count=1, x=cx, y=cy)
+    # Tier 5 B-L08: click-failure detection was a failure-string
+    # allowlist ("could not" / "move aborted" / …) — any
+    # differently-worded cursor failure was reported as a click
+    # anyway. Inverted to a SUCCESS allowlist, fail-closed: only
+    # the cursor path's own success wordings ("Clicked",
+    # "Double-clicked", "Triple-clicked") count as landed; every
+    # other result — including "Could not click (no display …)"
+    # and any future wording — is reported as not landed. (Case
+    # was already normalised by the .lower() below; the hole was
+    # the allowlist direction, not the case.)
     lowered = result.lower()
-    if lowered.startswith(("could not", "move aborted", "cursor control unavailable")) \
-            or "failsafe has tripped" in lowered:
+    if not lowered.startswith(("clicked", "double-clicked",
+                               "triple-clicked")):
         return (f"click_by_mark {wanted} ('{mark.get('name')}') did not "
                 f"land: {result}")
     # Command Deck Phase F: the numeric grounding rectangle is the

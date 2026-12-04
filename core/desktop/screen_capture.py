@@ -398,6 +398,11 @@ class _DxcamBackend:
     (``core/desktop/pywinctl_wrapper.py`` ``monitors()``) —
     the already-approved monitor source — and the DXcam
     output_idx is that monitor's index on the same host.
+    Tier 5 B-L14: that last identity is ASSUMED, not verified —
+    DXcam exposes no output rectangle to match by, so on a
+    multi-monitor Windows host the mapping still needs a live
+    check (verify on Windows); each output carries its device
+    name so a mismatch can at least be diagnosed after the fact.
     The camera is created per grab (one-shot path) or held
     for a loop; ``output_color="RGB"`` and
     ``processor_backend="numpy"`` so no OpenCV is ever
@@ -425,6 +430,17 @@ class _DxcamBackend:
                 "width": int(m["width"]),
                 "height": int(m["height"]),
                 "primary": bool(m["primary"]),
+                # Tier 5 B-L14: the device name rides along so a
+                # wrong-monitor grab can be diagnosed (which
+                # physical display the index was taken to mean).
+                # The index mapping itself — PyMonCtl list order
+                # == DXcam output_idx order — is still an ASSUMED
+                # identity, not a verified one: DXcam exposes no
+                # output rectangle to match by, so a multi-monitor
+                # Windows host must still verify it live (flagged
+                # "verify on Windows"); if the enumerations ever
+                # disagree, grab() captures the wrong monitor.
+                "device": m.get("name"),
             })
         return out
 
@@ -585,6 +601,20 @@ class _ImageGrabBackend:
             image = grab.grab(bbox=bbox)
         return self._to_array(image)
 
+    def _refresh_size(self, arr):
+        """Tier 5 B-L15: the non-Windows size probe was cached once
+        and never refreshed, so a display resize left stale
+        geometry for the process lifetime. A grab whose pixels
+        disagree with the cached size re-measures it (the grab
+        already happened — the refresh costs nothing)."""
+        try:
+            h, w = int(arr.shape[0]), int(arr.shape[1])
+        except Exception:  # noqa: BLE001 — shape unreadable: keep cache
+            return arr
+        if self._size is None or tuple(self._size) != (w, h):
+            self._size = (w, h)
+        return arr
+
     def grab_virtual(self, bbox):
         """One FRESH frame for a virtual-screen bbox, or the
         whole virtual desktop when bbox is None. The only
@@ -600,7 +630,14 @@ class _ImageGrabBackend:
                 image = grab.grab()
             else:
                 image = grab.grab(bbox=bbox)
-        return self._to_array(image)
+        arr = self._to_array(image)
+        # Tier 5 B-L15: only a FULL grab re-measures the cached
+        # non-Windows size (a region grab's size is not the screen
+        # size); a full grab whose pixels disagree with the cache
+        # means the display resized, so refresh the cache.
+        if bbox is None:
+            return self._refresh_size(arr)
+        return arr
 
     def start_loop(self, output: int, region, target_fps: int) -> None:
         if self._loop_thread is not None \
@@ -717,6 +754,38 @@ def _fail(reason: str, backend=None, **extra) -> dict:
            "backend": backend}
     out.update(extra)
     return out
+
+
+def _capture_block_reason(bbox=None) -> str | None:
+    """Tier 5 B-H01: the sensitive-window denylist + the PF-17
+    user exclusion list, checked by the capture OWNER before any
+    grab. Returns the honest refusal reason, else None.
+
+    The built-in denylist (core/capture_guard.
+    foreground_capture_block) runs first; the user list
+    (core/vision_exclusions.user_exclusion_block, process/title
+    plus the capture region when `bbox` is given) extends it.
+    Never raises and never blocks on an unknown foreground or an
+    unreadable exclusion list — "unknown" is not "sensitive".
+    The guard runs for injected backends too: the backend seam
+    changes which engine serves the frame, never whether the
+    foreground may be captured."""
+    try:
+        from ..capture_guard import foreground_capture_block
+
+        blocked = foreground_capture_block()
+    except Exception:  # noqa: BLE001 — a broken guard never blocks
+        blocked = None
+    if blocked is not None:
+        return blocked
+    try:
+        from ..vision_exclusions import (
+            foreground_probe, user_exclusion_block)
+
+        proc, title = foreground_probe()
+        return user_exclusion_block(proc, title, bbox)
+    except Exception:  # noqa: BLE001 — probe failure is not a block
+        return None
 
 
 def _check_frame(frame, what: str):
@@ -863,6 +932,16 @@ def grab(monitor: int = 0, region=None, backend=None,
     region, err = _validate_region(outputs, monitor, region)
     if err:
         return _fail(err, backend=name, monitor=monitor)
+    # Tier 5 B-H01: denylist + user exclusions before any pixels
+    # are grabbed (the monitor origin translates the region to
+    # virtual-screen coordinates for the region-exclusion check).
+    out = next(o for o in outputs if o["index"] == monitor)
+    vbox = (int(out["x"]) + region[0], int(out["y"]) + region[1],
+            int(out["x"]) + region[2], int(out["y"]) + region[3])
+    blocked = _capture_block_reason(vbox)
+    if blocked is not None:
+        return _fail(blocked, backend=name, monitor=monitor,
+                     region=region)
     try:
         raw = be.grab_frame(monitor, region)
     except CaptureFailed as e:
@@ -919,6 +998,12 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
         vbox, err = _validate_virtual_bbox(outputs, bbox)
         if err:
             return _fail(err, backend=name)
+    # Tier 5 B-H01: denylist + user exclusions before any pixels
+    # are grabbed (None bbox = the whole virtual desktop, so the
+    # region check runs against the virtual bounds themselves).
+    blocked = _capture_block_reason(vbox)
+    if blocked is not None:
+        return _fail(blocked, backend=name)
     hit = [o for o in outputs
            if _rects_overlap(vbox, (int(o["x"]), int(o["y"]),
                                     int(o["x"]) + int(o["width"]),
@@ -1045,6 +1130,17 @@ def start_capture(monitor: int = 0, region=None, target_fps: int = 30,
     if err:
         return {"ok": False, "monitor": monitor, "region": None,
                 "target_fps": None, "reason": err}
+    # Tier 5 B-H01: denylist + user exclusions before the loop
+    # starts capturing (a loop would otherwise keep grabbing a
+    # denylisted foreground until stopped). collect_frames funnels
+    # through here, so it is gated too.
+    out = next(o for o in outputs if o["index"] == monitor)
+    vbox = (int(out["x"]) + region[0], int(out["y"]) + region[1],
+            int(out["x"]) + region[2], int(out["y"]) + region[3])
+    blocked = _capture_block_reason(vbox)
+    if blocked is not None:
+        return {"ok": False, "monitor": monitor, "region": region,
+                "target_fps": None, "reason": blocked}
     try:
         be.start_loop(monitor, region, target_fps)
     except CaptureFailed as e:
@@ -1160,13 +1256,22 @@ def collect_frames(monitor: int = 0, region=None, duration_s: float = 1.0,
         return {"ok": False, "frames": [], "count": 0,
                 "duration_s": 0.0, "reason": started["reason"]}
     frames = []
+    # Tier 5 B-L02: the ImageGrab loop backend serves the same
+    # buffered frame for ~3 polls (a GDI grab takes ~100 ms), so
+    # append a frame only when its timestamp is NEWER than the
+    # last appended frame's — duplicate buffered frames no longer
+    # inflate `count`.
+    last_ts = None
     try:
         begin = now.monotonic()
         while (len(frames) < int(max_frames)
                and now.monotonic() - begin < float(duration_s)):
             got = latest_frame(clock=clock)
             if got["ok"]:
-                frames.append(got)
+                ts = got.get("timestamp")
+                if last_ts is None or (ts is not None and ts > last_ts):
+                    frames.append(got)
+                    last_ts = ts
             now.sleep(1.0 / int(target_fps))
     finally:
         stop_capture()

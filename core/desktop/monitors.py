@@ -144,9 +144,25 @@ def canonical_sort(table):
     a presentation label for the current table, never identity —
     identity (``monitor_id``) survives the sort untouched, so a
     reorder never renames a monitor, it only relabels shorthands.
+
+    Tier 5 B-L10: one malformed entry must not discard the whole
+    table — entries that are not dicts, or whose left/top are not
+    numbers, are skipped per-entry (the rest of the table still
+    sorts); read_table then returns the usable monitors instead
+    of an empty table.
     """
+    usable = []
+    for m in (table or []):
+        if not isinstance(m, dict):
+            continue
+        try:
+            int(m.get("left", 0))
+            int(m.get("top", 0))
+        except (TypeError, ValueError):
+            continue
+        usable.append(dict(m))
     ordered = sorted(
-        (dict(m) for m in (table or [])),
+        usable,
         key=lambda m: (
             not bool(m.get("primary")),
             int(m.get("left", 0)),
@@ -729,9 +745,12 @@ def _live_enumerate():
                     ("szDevice", wintypes.WCHAR * 32)]
 
     monitors = []
+    # Tier 5 B-L09: the 4th callback parameter is LPARAM — a
+    # pointer-sized integer, not a double. c_double works by size
+    # on 64-bit but is wrong on 32-bit; c_void_p is correct on both.
     callback_type = ctypes.WINFUNCTYPE(
         ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong,
-        ctypes.POINTER(RECT), ctypes.c_double)
+        ctypes.POINTER(RECT), ctypes.c_void_p)
 
     def _collect(hmonitor, _hdc, _rect, _data):
         info = MONITORINFOEX()

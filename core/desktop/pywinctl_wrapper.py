@@ -202,26 +202,46 @@ class _PyWinCtlBackend:
 
 
 # The real backend is built at most once per process; a failed
-# build is remembered too, so a second call does not re-import.
+# build is remembered too, so a second call does not re-import —
+# but only for a while (Tier 5 B-L13): a transient import failure
+# (e.g. no X display at first call) used to be cached forever and
+# never retried. The error is now retried after
+# _BACKEND_ERROR_RETRY_S seconds, and engine_status() refreshes
+# with it (it calls _get_backend, so a recovered backend reports
+# available again without a restart).
 _real_backend = None
 _real_backend_error = None
+_real_backend_error_at = None  # time.monotonic() of the failure
+_BACKEND_ERROR_RETRY_S = 60.0
 
 
 def _get_backend(backend):
     """The backend to use: the injected one, else the lazy real
     one. Raises _EngineUnavailable when the real one cannot be
     built."""
-    global _real_backend, _real_backend_error
+    global _real_backend, _real_backend_error, _real_backend_error_at
     if backend is not None:
         return backend
     if _real_backend is not None:
         return _real_backend
     if _real_backend_error is not None:
-        raise _EngineUnavailable(_real_backend_error)
+        import time as _time
+
+        if (_real_backend_error_at is not None
+                and _time.monotonic() - _real_backend_error_at
+                < _BACKEND_ERROR_RETRY_S):
+            raise _EngineUnavailable(_real_backend_error)
+        # Retry window elapsed: clear the remembered failure and
+        # try building again below.
+        _real_backend_error = None
+        _real_backend_error_at = None
     try:
         _real_backend = _PyWinCtlBackend()
     except _EngineUnavailable as e:
+        import time as _time
+
         _real_backend_error = e.detail
+        _real_backend_error_at = _time.monotonic()
         raise
     return _real_backend
 
@@ -280,7 +300,31 @@ def _window_info(win, monitors):
 def _monitor_dict(mon, index: int) -> dict:
     """A PyMonCtl monitor -> plain dict. ``box`` is the full
     rect; ``workarea`` is the usable rect (taskbar excluded).
-    Rects are (left, top, right, bottom)."""
+    Rects are (left, top, right, bottom).
+
+    Tier 5 B-L12 — CONVENTION, DOCUMENTED (not converted): this
+    module's tables use the PyMonCtl enumeration order for
+    ``index`` (0-based) and EXCLUSIVE work edges
+    (``work_right``/``work_bottom`` are the raw right/bottom
+    edge, so width is right-left) — pinned by
+    test_window_control.test_monitors_reports_both_with_work_areas
+    and consumed with exclusive arithmetic by _snap_rect in this
+    module and by skills_hands3_window_manip._snap_rect.
+    core/desktop/monitors.py's canonical tables differ on BOTH
+    halves: indices reassigned primary-first (1-based) by
+    canonical_sort, and work_right/work_bottom INCLUSIVE
+    (right-1, so width is right-left+1, as
+    place_rect_on_monitor computes). A "monitor 2" or a work rect
+    therefore means different things depending on which module
+    produced the table — DO NOT mix tables across the boundary.
+    Converting this module to inclusive would break its own
+    pinned test and its snap arithmetic, so the conversion stays
+    owed as a multi-module migration (pywinctl _snap_rect,
+    skills_hands3 _snap_rect, and both fixtures would have to
+    move together); until then, convert at the boundary when
+    crossing modules: subtract 1 from work_right/work_bottom
+    going pywinctl -> monitors, add 1 going back.
+    """
     box = mon.box
     work = mon.workarea
     return {
@@ -478,6 +522,12 @@ def _ensure_movable(backend, handle):
             if _find_window(backend, handle).isMaximized():
                 return False, ("restore_failed: the window is still "
                                "maximised, so it cannot be moved")
+            # Tier 5 B-L11: verify minimise too, not just maximise
+            # — a window still minimised after restore() proceeds
+            # to move(), whose read-back then fails a step late.
+            if _find_window(backend, handle).isMinimized():
+                return False, ("restore_failed: the window is still "
+                               "minimised, so it cannot be moved")
     except Exception as e:  # noqa: BLE001
         return False, f"restore_failed: {type(e).__name__}: {e}"
     return True, None

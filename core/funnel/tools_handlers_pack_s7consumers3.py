@@ -1,9 +1,12 @@
 """Pack registration for the §7 consumers batch 8 (2026-11-02).
 
 Item 3 shipped menu-bar roots only; the context-menu trigger
-(``core.desktop.context_menus``) closes that gap, and it unblocks the
-VS Code adapter's "delete file" job (the phrase names the job;
-context-menu driving builds the path). This pack gives the
+(``core.desktop.context_menus``) closes that gap for
+explicit-target drives (a caller supplies a target and a
+path, e.g. Delete for a file). It does NOT unblock the VS
+Code adapter's "delete file" resolution on its own: that
+phrase carries no target, so it still refuses until a
+driver consumes the resolution (D-23). This pack gives the
 trigger one funnel tool:
 
 - context_menu_action — trigger / list / invoke a target's

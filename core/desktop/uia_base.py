@@ -180,6 +180,25 @@ def _control_usable(el, facts) -> tuple[bool, str]:
             return False, "off-screen (zero-size rectangle)"
     except Exception:  # noqa: BLE001
         pass
+    # Tier 5 B-M08: an off-screen rectangle is positively-known bad
+    # state, not "unknown" — a control on a minimised window (rects
+    # typically around -32000) or otherwise far off-screen must not
+    # read as usable and be clicked at the virtual-screen edge.
+    # Unknown bounds skip this check (never refuse what cannot be
+    # measured); bounds are inclusive (right = left+width-1).
+    try:
+        rect = el.element_info.rectangle
+        if rect is not None:
+            from .cursor import _virtual_bounds as _vb
+
+            bounds = _vb()
+            if bounds is not None:
+                bl, bt, br, bb = (int(v) for v in bounds)
+                if (int(rect.right) <= bl or int(rect.left) > br
+                        or int(rect.bottom) <= bt or int(rect.top) > bb):
+                    return False, "off-screen"
+    except Exception:  # noqa: BLE001 — unreadable rect/bounds: the
+        pass  # zero-size check above already ran; unknown stays usable
     return True, ""
 
 

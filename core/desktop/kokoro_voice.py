@@ -844,8 +844,28 @@ def engine_status() -> dict:
             "licence": None,
             "phonemizer_note": None,
         }
-    model_path, voices_path = eng["assets"].kokoro_paths()
-    ready = bool(eng["assets"].kokoro_ready())
+    try:
+        # D-19: the asset reads sit outside the probe try above,
+        # but a status call must never raise — a config/data-dir
+        # fault in the resolver reports unavailable, like every
+        # other failure in this function.
+        model_path, voices_path = eng["assets"].kokoro_paths()
+        ready = bool(eng["assets"].kokoro_ready())
+    except Exception as e:  # noqa: BLE001 — the reason IS the report
+        return {
+            "ok": False,
+            "available": False,
+            "backend": None,
+            "kokoro_available": False,
+            "model_path": None,
+            "voices_path": None,
+            "model_ready": False,
+            "degraded": True,
+            "reason": ("Kokoro asset paths could not be read "
+                       f"({type(e).__name__}: {e})"),
+            "licence": None,
+            "phonemizer_note": None,
+        }
     return {
         "ok": True,
         "available": True,

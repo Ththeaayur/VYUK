@@ -55,7 +55,10 @@ for an undriven dialog).
 Backends: :func:`drive_dialog` takes an optional ``backend``
 implementing the dialog protocol (``foreground_identity``,
 ``bounds``, ``dialog_state``, ``set_folder``, ``set_filename``,
-``set_filter``, ``invoke``). The default backend wires the
+``set_filter``, ``invoke``). ``dialog_state`` reports the
+filename field's current text as ``filename_value`` (None when
+the backend cannot read it); a set the re-read does not reflect
+refuses. The default backend wires the
 tree's existing UIA walk with lazy imports, so importing this
 module needs only the standard library. Tests drive the
 protocol with a fake backend; live Windows behaviour — real
@@ -242,6 +245,36 @@ def _read_state(backend):
 
 def _canonical(path):
     return os.path.realpath(os.path.abspath(str(path)))
+
+
+def _filename_refusal(state, filename, mismatch_code):
+    """(code, reason) when the re-read filename does not prove the set.
+
+    Returns None when the dialog's filename field reads exactly
+    the consented name (case-insensitive, Windows-like — the same
+    compare as the folder check). A backend that reports no
+    filename value cannot prove the set, so it refuses rather
+    than invoking on an unverified filename.
+    """
+    value = state.get("filename_value")
+    if value is None:
+        return ("filename-unverifiable",
+                "the dialog backend cannot report the filename "
+                "field's value, so the filename set cannot be "
+                "proven — refusing rather than invoking on an "
+                "unverified filename.")
+    if str(value).strip().lower() != (filename or "").strip().lower():
+        if mismatch_code == "filename-retargeted":
+            reason = ("the dialog's filename changed between consent "
+                      "and execution ('%s' vs consented '%s') — the "
+                      "action refuses rather than acting on a "
+                      "different file." % (value, filename))
+        else:
+            reason = ("the filename field reads '%s', not the "
+                      "consented '%s' — the set did not take, so the "
+                      "dialog is not invoked." % (value, filename))
+        return (mismatch_code, reason)
+    return None
 
 
 def _exact_matches(items, filename):
@@ -460,6 +493,27 @@ def drive_dialog(action, *, folder=None, filename=None, file_type=None,
                          folder_canonical=folder_canonical,
                          filename=filename,
                          path_canonical=target_path)
+        # D-01: the set is only proven when a re-read of the dialog
+        # shows the filename field holding the consented name — a
+        # silent failure, a wrong edit control, or a user typing
+        # over it must refuse before anything is invoked.
+        state, note = _read_state(backend)
+        if state is None:
+            return _fail("dialog-closed",
+                         "the dialog closed while setting the "
+                         "filename — re-open it and try again.",
+                         action, window_handle_id, stamp,
+                         folder_canonical=folder_canonical,
+                         filename=filename,
+                         path_canonical=target_path)
+        refusal = _filename_refusal(state, filename,
+                                    "filename-not-set")
+        if refusal is not None:
+            code, reason = refusal
+            return _fail(code, reason, action, window_handle_id,
+                         stamp, folder_canonical=folder_canonical,
+                         filename=filename,
+                         path_canonical=target_path)
 
     # --- Consent point: mint the file handle NOW, so the
     # execution re-check below resolves the consented handle
@@ -528,6 +582,19 @@ def drive_dialog(action, *, folder=None, filename=None, file_type=None,
                      folder_canonical=folder_canonical,
                      filename=filename, path_canonical=target_path,
                      file_handle_id=file_handle["id"])
+    if action in ("open", "save"):
+        # D-01: the filename is re-proven at execution too — a
+        # user typing over it between consent and execution must
+        # refuse before the invoke, not after.
+        refusal = _filename_refusal(state, filename,
+                                    "filename-retargeted")
+        if refusal is not None:
+            code, reason = refusal
+            return _fail(code, reason, action, window_handle_id,
+                         stamp, folder_canonical=folder_canonical,
+                         filename=filename,
+                         path_canonical=target_path,
+                         file_handle_id=file_handle["id"])
     resolved = _th.resolve(file_handle["id"], {})
     if not resolved.get("ok"):
         inner = (resolved.get("refusal") or {}).get("reason") or \
@@ -608,6 +675,7 @@ class _DefaultBackend:
 
     def __init__(self):
         self._wrappers = {}
+        self._filename_note = ""
 
     def foreground_identity(self):
         try:
@@ -642,13 +710,20 @@ class _DefaultBackend:
         if elements is None:
             return {"kind": None, "title": None, "current_folder": None,
                     "items": [], "filename_field": False,
+                    "filename_value": None,
                     "exposed": False, "has_password_field": False,
                     "file_type_filter": None,
                     "note": failure or "no dialog walk"}
+        try:
+            from .uia_base import _current_text as _read_edit_text
+        except Exception:  # noqa: BLE001
+            _read_edit_text = None
         filename_edit = None
+        self._filename_note = ""
         buttons = {}
         items = []
         password = False
+        edits = []
         for el in elements:
             try:
                 from . import uia as _uia  # Phase 3 D4b: uia hub now in core/desktop/; S7a interim closed
@@ -662,8 +737,8 @@ class _DefaultBackend:
             if ctype == "Edit":
                 if "password" in name.lower():
                     password = True
-                elif filename_edit is None:
-                    filename_edit = el
+                else:
+                    edits.append((el, name))
             elif ctype == "Button":
                 key = name.strip().lower()
                 if key in ("open", "save", "select folder", "cancel"):
@@ -671,6 +746,30 @@ class _DefaultBackend:
             elif ctype in ("ListItem", "DataItem"):
                 if name:
                     items.append(name)
+        # D-02: identify the filename edit positively — never take
+        # the first Edit. Prefer the Edit labelled as the filename
+        # field (common dialogs name it "File name:"); otherwise
+        # take the only Edit; with several unlabelled Edits (a
+        # search box, a filter box) the field cannot be
+        # distinguished and is refused rather than guessed.
+        labelled = [el for el, name in edits
+                    if "file name" in name.lower()
+                    or "filename" in name.lower()]
+        if len(labelled) == 1:
+            filename_edit = labelled[0]
+        elif len(edits) == 1:
+            filename_edit = edits[0][0]
+        elif len(edits) > 1:
+            self._filename_note = (
+                "cannot distinguish the filename field among %d "
+                "edit controls — none is labelled as the filename "
+                "field" % len(edits))
+        filename_value = None
+        if filename_edit is not None and _read_edit_text is not None:
+            try:
+                filename_value = _read_edit_text(filename_edit)
+            except Exception:  # noqa: BLE001
+                filename_value = None
         if filename_edit is not None:
             self._wrappers["filename"] = filename_edit
         for key, wrapper in buttons.items():
@@ -685,12 +784,14 @@ class _DefaultBackend:
             return {"kind": None, "title": None,
                     "current_folder": None, "items": items,
                     "filename_field": filename_edit is not None,
+                    "filename_value": filename_value,
                     "exposed": False, "has_password_field": password,
                     "file_type_filter": None,
                     "note": "no Open / Save / Select Folder button exposed"}
         return {"kind": kind, "title": None, "current_folder": None,
                 "items": items,
                 "filename_field": filename_edit is not None,
+                "filename_value": filename_value,
                 "exposed": True, "has_password_field": password,
                 "file_type_filter": None, "note": ""}
 
@@ -704,7 +805,8 @@ class _DefaultBackend:
     def set_filename(self, name):
         wrapper = self._wrappers.get("filename")
         if wrapper is None:
-            return False, "no filename edit was proven"
+            return False, (self._filename_note or
+                           "no filename edit was proven")
         try:
             wrapper.set_edit_text(name)
         except Exception as exc:  # noqa: BLE001

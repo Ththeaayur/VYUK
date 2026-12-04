@@ -234,7 +234,17 @@ def match_watch_command(text: str) -> bool | None:
     lowered = " ".join(str(text).lower().split())
     for phrase in _STOP_PHRASES:
         if phrase in lowered:
-            return False
+            # Tier 5 B-L17: a bare substring disarms on near-misses
+            # ("stop watching the movie on my screen" contains
+            # "stop watching"). The phrase must BE the utterance
+            # or be followed only by a screen/watch word — anything
+            # else after it (a film, a show, …) is not a stop.
+            idx = lowered.find(phrase)
+            rest = lowered[idx + len(phrase):].strip()
+            if rest == "" or rest.startswith(
+                    ("my screen", "the screen", "screen",
+                     "my watch", "the watch", "watch")):
+                return False
     # v5.48 (programme item 21): arm phrases intentionally fall
     # through — no return True exists in this function anymore.
     return None
@@ -295,7 +305,17 @@ class ScreenWatcher:
     def start(self):
         """Arms the watcher with NO baseline: the first captured
         frame is sent (her first look), then becomes the
-        baseline every later frame diffs against."""
+        baseline every later frame diffs against.
+
+        Tier 5 B-L18: the engine consults the switchboard —
+        start() refuses (returns False, stays disarmed) when
+        watch_enabled() is off, so the Settings-switch opt-in is
+        enforced by the engine itself, not only by the GUI wiring
+        that happens to call it. Returns True when armed. (The
+        GUI already flips the switchboard before calling start,
+        so its path is unchanged.)"""
+        if not watch_enabled():
+            return False
         self.active = True
         self._last_sent_frame = None
         self._last_sent_at = 0.0
@@ -303,6 +323,7 @@ class ScreenWatcher:
         self.last_change_fraction = None
         self.last_event = None
         self.last_block_reason = None
+        return True
 
     def stop(self):
         """Disarms and DROPS the baseline frame — session end

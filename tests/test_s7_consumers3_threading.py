@@ -164,6 +164,7 @@ class FakeDialogBackend:
         self.password = False
         self.fg = dict(FG)
         self.closed = False
+        self.filename_set = None
         self.invoke_calls = []
         self.invoke_result = (True, True, None, "")
         self.app_reported = None
@@ -182,13 +183,18 @@ class FakeDialogBackend:
                 "items": list(self.items),
                 "filename_field": True, "exposed": self.exposed,
                 "has_password_field": self.password,
-                "file_type_filter": None, "note": ""}
+                "file_type_filter": None, "note": "",
+                # D-01 protocol: the filename field's current text
+                # echoes the last set (mirrors
+                # tests/test_s7_file_dialogs.py).
+                "filename_value": self.filename_set}
 
     def set_folder(self, folder):
         self.current_folder = folder
         return True, ""
 
     def set_filename(self, name):
+        self.filename_set = name
         return True, ""
 
     def set_filter(self, file_type):

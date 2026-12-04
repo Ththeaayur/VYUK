@@ -381,24 +381,51 @@ def _scancode_type(text: str, clear_first: bool = False) -> _SendOutcome:
                 (None, _event(back_scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)),
             ]
         VK_SHIFT = 0x10
+        VK_CONTROL = 0x11
+        VK_MENU = 0x12  # Alt; Ctrl+Alt together is AltGr
         for ci, ch in enumerate(text):
             # VkKeyScanW: low byte VK, high byte shift state
-            # (bit 0 = Shift). -1 = unmappable: fail, don't guess.
+            # (bit 0 = Shift, bit 1 = Ctrl, bit 2 = Alt). -1 =
+            # unmappable: fail, don't guess.
             packed = user32.VkKeyScanW(ord(ch))
             if packed == -1:
                 return _SendOutcome(False, False, 0, len(text))
             vk = packed & 0xFF
             shift = bool(packed & 0x0100)
+            # Tier 5 B-L19: Ctrl (0x0200) / Alt (0x0400) were
+            # ignored, so characters needing AltGr (e.g. €, @ on
+            # some layouts) typed the wrong character. Hold the
+            # modifiers the layout asks for — Ctrl first, then
+            # Alt — around the keystroke, and fail the character
+            # when a needed modifier has no scan code.
+            ctrl = bool(packed & 0x0200)
+            alt = bool(packed & 0x0400)
             scan = _vk_scan(vk)
             if not scan:
                 return _SendOutcome(False, False, 0, len(text))
             shift_scan = _vk_scan(VK_SHIFT) if shift else 0
+            ctrl_scan = _vk_scan(VK_CONTROL) if ctrl else 0
+            alt_scan = _vk_scan(VK_MENU) if alt else 0
             if shift and not shift_scan:
+                return _SendOutcome(False, False, 0, len(text))
+            if ctrl and not ctrl_scan:
+                return _SendOutcome(False, False, 0, len(text))
+            if alt and not alt_scan:
                 return _SendOutcome(False, False, 0, len(text))
             if shift:
                 events.append((ci, _event(shift_scan, KEYEVENTF_SCANCODE)))
+            if ctrl:
+                events.append((ci, _event(ctrl_scan, KEYEVENTF_SCANCODE)))
+            if alt:
+                events.append((ci, _event(alt_scan, KEYEVENTF_SCANCODE)))
             events.append((ci, _event(scan, KEYEVENTF_SCANCODE)))
             events.append((ci, _event(scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)))
+            if alt:
+                events.append((ci, _event(alt_scan,
+                                          KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)))
+            if ctrl:
+                events.append((ci, _event(ctrl_scan,
+                                          KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)))
             if shift:
                 events.append((ci, _event(shift_scan,
                                           KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)))

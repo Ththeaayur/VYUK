@@ -341,7 +341,10 @@ def _validate_secret(secret):
 
 
 def _target_service(service):
-    return _SERVICE_PREFIX + service
+    # D-16: the target is built from the stripped name, so a
+    # service spelled with stray whitespace addresses the same
+    # entry as the bare spelling.
+    return _SERVICE_PREFIX + str(service).strip()
 
 
 # -- real backend (keyring) ---------------------------------------------
@@ -453,6 +456,10 @@ class KeyringStore:
         err = _validate_secret(secret)
         if err:
             return _refuse(err)
+        # D-16: strip before use — " gemini " and "gemini" are
+        # one identity, so set and get address the same entry.
+        service = service.strip()
+        username = username.strip()
         backend, failure = self._engine_or_none()
         if failure is not None:
             return failure
@@ -489,6 +496,10 @@ class KeyringStore:
         err = _validate_name(username, "username")
         if err:
             return _refuse(err)
+        # D-16: strip before use — " gemini " and "gemini" are
+        # one identity, so set and get address the same entry.
+        service = service.strip()
+        username = username.strip()
         backend, failure = self._engine_or_none()
         if failure is not None:
             return failure
@@ -518,6 +529,10 @@ class KeyringStore:
         err = _validate_name(username, "username")
         if err:
             return _refuse(err)
+        # D-16: strip before use — " gemini " and "gemini" are
+        # one identity, so set and get address the same entry.
+        service = service.strip()
+        username = username.strip()
         backend, failure = self._engine_or_none()
         if failure is not None:
             return failure
@@ -553,6 +568,8 @@ class KeyringStore:
         err = _validate_name(service, "service")
         if err:
             return _refuse(err)
+        # D-16: strip before use, as in set/get/delete.
+        service = service.strip()
         backend, failure = self._engine_or_none()
         if failure is not None:
             return failure

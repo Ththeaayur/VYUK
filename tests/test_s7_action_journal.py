@@ -127,6 +127,35 @@ class TestOutcomeKnown(unittest.TestCase):
 
 
 # ----------------------------------------------------------------------
+# Pre-§7 records carry no dispatched field (D-08)
+# ----------------------------------------------------------------------
+
+class TestPreSection7Records(unittest.TestCase):
+    def test_missing_dispatched_defaults_to_never_ran(self):
+        # D-08: a pre-§7 record with no dispatched field and a
+        # non-outcome status never ran — it is retryable, not
+        # blocked as unknown.
+        for status in ("attempted", ""):
+            entry = aj.entry_for(
+                {"receipt_id": "r1", "tool": "press_hotkey",
+                 "status": status})
+            self.assertEqual(entry["state"], "attempted")
+            self.assertFalse(entry["dispatched"])
+            self.assertEqual(aj.classify(entry), "retryable")
+
+    def test_missing_dispatched_cancelled_stays_unknown(self):
+        # D-08: a cancelled record with no dispatched field may
+        # have run — its effect is genuinely unknown, so it
+        # stays blocked (fail-closed), as before.
+        entry = aj.entry_for(
+            {"receipt_id": "r1", "tool": "press_hotkey",
+             "status": "cancelled"})
+        self.assertEqual(entry["state"], "dispatched")
+        self.assertIsNone(entry["outcome"])
+        self.assertEqual(aj.classify(entry), "unknown")
+
+
+# ----------------------------------------------------------------------
 # Unknown stays blocked until reconciled
 # ----------------------------------------------------------------------
 
@@ -371,6 +400,27 @@ class TestCorruptAndCredentials(unittest.TestCase):
         check = aj.check_journal(self.store)
         self.assertTrue(check["ok"])
         self.assertEqual(check["entries"], 1)
+
+    def test_check_journal_os_error_is_fail_closed_dict(self):
+        # D-09: an OSError from the fresh load (missing /
+        # unreadable journal file) returns the promised
+        # {ok: False, repair_steps} dict, never propagates.
+        orig = tr.ReceiptStore
+
+        class _RaisingStore:
+            def __init__(self, path=None, **kw):
+                raise OSError("journal file unreadable")
+
+        tr.ReceiptStore = _RaisingStore
+        try:
+            check = aj.check_journal(self.store)
+        finally:
+            tr.ReceiptStore = orig
+        self.assertFalse(check["ok"])
+        self.assertIn("unreadable", check["error"])
+        self.assertTrue(check["repair_steps"])
+        self.assertTrue(any("Back up" in s
+                            for s in check["repair_steps"]))
 
     def test_journal_never_stores_credentials(self):
         attempt = self.store.record_attempt(

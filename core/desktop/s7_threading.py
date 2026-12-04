@@ -249,12 +249,28 @@ def note_produced(handle_id, snapshot=None, stamp=None):
 
 
 def threaded():
-    """Currently threaded (handle_id, stamp), or (None, None)."""
+    """Currently threaded (handle_id, stamp), or (None, None).
+
+    Tier 5 L33: the pair is screened by the same capture-status
+    rule resolve_for_call() enforces — a stored snapshot that
+    was never a successful capture (capture_status not ok)
+    returns (None, None) and is cleared, instead of handing a
+    caller evidence the module's own rule calls stale on
+    arrival. (Full fg/bounds staleness still needs a consuming
+    call's snapshot as oracle — see resolve_for_call — so this
+    is the no-oracle half of the check, exactly as
+    _stale_reason applies it.)
+    """
     with _lock:
         if _task_token is None:
             return None, None
-        stamp = (_snapshot_slice or {}).get("stamp")
-        return _handle_id, stamp
+        stored = _snapshot_slice
+        handle = _handle_id
+    if _stale_reason(stored, None) is not None:
+        _clear_if_handle(handle)
+        return None, None
+    stamp = (stored or {}).get("stamp")
+    return handle, stamp
 
 
 def resolve_for_call(explicit_handle=None, explicit_stamp=None,

@@ -10,9 +10,10 @@ that speaks the real /events + /act-result endpoints.
 No browser is needed: nothing here opens Chrome, Edge or
 Firefox, and nothing touches a store. Windows-only behaviour
 (host registration) is asserted through the (False, reason)
-shape on this Linux lab, plus a monkeypatched winreg-free
-success path is NOT faked — registration on Windows is owed
-a field check (see the module docstring in install_register).
+shape on this Linux lab, plus a monkeypatched winreg success
+path (Tier 5 C-H6: a fake winreg + sys.platform win32 — the
+registration itself is still owed a field check on Windows,
+see the module docstring in install_register).
 """
 
 import http.client
@@ -581,11 +582,14 @@ class TestManifestAndPackaging(unittest.TestCase):
             "NativeMessagingHosts\\com.vyuk.browser_host", iss)
         self.assertIn("--register-browser-host", iss)
         # Uninstall removes the Chrome/Edge keys and the VYUK key.
-        self.assertIn("RegDeleteKeyIncluding(HKEY_CURRENT_USER,\n"
+        # Tier 5 C-(e): the .iss has used
+        # RegDeleteKeyIncludingSubkeys since build #8 (d48c3a4);
+        # the old RegDeleteKeyIncluding assertions were stale.
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,\n"
                       "    'Software\\Google\\Chrome\\"
                       "NativeMessagingHosts\\com.vyuk.browser_host')",
                       iss)
-        self.assertIn("RegDeleteKeyIncluding(HKEY_CURRENT_USER, "
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, "
                       "'Software\\VYUK\\BrowserHost')", iss)
 
     def test_first_run_copy_is_extension_first(self):
@@ -596,6 +600,218 @@ class TestManifestAndPackaging(unittest.TestCase):
         self.assertNotIn("separate VYUK profile", browser["body"])
         self.assertIn("add-on", browser["direct_line"])
         self.assertIn("add-on", browser["cost_line"])
+
+
+class _FakeWinreg:
+    """Minimal winreg stand-in for the H6 registration success
+    path: records the keys created and the values set. CreateKey
+    returns a context manager (a MagicMock), as the real one
+    does."""
+
+    HKEY_CURRENT_USER = "HKCU"
+    REG_SZ = 1
+
+    def __init__(self):
+        self.created = []
+        self.sets = []
+
+    def CreateKey(self, _root, path):
+        self.created.append(path)
+        return mock.MagicMock()
+
+    def SetValueEx(self, _key, name, _reserved, _kind, value):
+        self.sets.append((name, value))
+
+
+_DEV_ID = "dhijpihjphegakcmkihpofcdlododgdh"
+
+
+class TestTier5CFixes(_AppDataMixin):
+    """Tier 5 Group C fixes, through the real code: H6 (the
+    manifest never gets an empty allowed_origins), H7 (the
+    frozen exe dispatches to the bridge host), H9 (goal /
+    disconnect), H8 (one observe producer to one consumer)."""
+
+    # -- H6 ------------------------------------------------------
+    def test_dev_extension_id_derived_from_manifest_key(self):
+        from core.browser import extension_ids as _ids
+
+        manifest = json.loads(
+            (TREE / "browser_extension" / "manifest.json").read_text(
+                encoding="utf-8"))
+        derived = _ids.extension_id_from_key(manifest["key"])
+        # Pinned: Chromium GenerateId over the dev manifest key.
+        self.assertEqual(derived, _DEV_ID)
+        self.assertTrue(_ids.is_valid_chrome_extension_id(derived))
+
+    def test_resolve_host_manifest_never_empty_when_id_known(self):
+        manifest, origins, _note = _reg.resolve_host_manifest(
+            "com.vyuk.browser_host", "/tmp/host_launcher.exe",
+            extension_ids={"chrome": _DEV_ID})
+        self.assertTrue(origins, manifest)
+        self.assertIn(f"chrome-extension://{_DEV_ID}/", origins)
+
+    def test_register_browser_host_writes_origins_with_fake_winreg(self):
+        fake = _FakeWinreg()
+        with mock.patch.object(sys, "platform", "win32"):
+            sys.modules["winreg"] = fake
+            try:
+                ok, message = _reg.register_browser_host(
+                    python_path="/fake/vyuk.exe",
+                    launcher_path="/fake/host_launcher.exe",
+                    extension_ids={"chrome": _DEV_ID},
+                    manifest_dir=self._tmp.name)
+            finally:
+                sys.modules.pop("winreg", None)
+        self.assertTrue(ok, message)
+        written = json.loads((
+            pathlib.Path(self._tmp.name)
+            / "com.vyuk.browser_host.json").read_text(encoding="utf-8"))
+        self.assertIn(f"chrome-extension://{_DEV_ID}/",
+                      written["allowed_origins"])
+        self.assertTrue(any("Chrome" in p for p in fake.created))
+        self.assertTrue(any("Edge" in p for p in fake.created))
+        values = dict(fake.sets)
+        self.assertIn("", values)  # the manifest path value
+        self.assertEqual(values.get("PythonPath"), "/fake/vyuk.exe")
+
+    def test_register_browser_host_refuses_when_no_origin_knowable(self):
+        fake = _FakeWinreg()
+        with mock.patch.object(sys, "platform", "win32"), mock.patch(
+                "core.browser.extension_ids.resolve_extension_ids",
+                return_value={}):
+            sys.modules["winreg"] = fake
+            try:
+                ok, message = _reg.register_browser_host(
+                    python_path="/fake/vyuk.exe",
+                    launcher_path="/fake/host_launcher.exe",
+                    manifest_dir=self._tmp.name)
+            finally:
+                sys.modules.pop("winreg", None)
+        self.assertFalse(ok)
+        self.assertIn("refusing", message)
+        self.assertFalse((pathlib.Path(self._tmp.name)
+                          / "com.vyuk.browser_host.json").exists())
+        self.assertEqual(fake.created, [])  # nothing touched
+
+    # -- H7 ------------------------------------------------------
+    def test_main_dispatch_reaches_bridge_host(self):
+        import subprocess
+
+        env = dict(os.environ)
+        env["APPDATA"] = self._tmp.name
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        proc = subprocess.run(
+            [sys.executable, str(TREE / "main.py"),
+             "-m", "core.browser.bridge_host"],
+            cwd=str(TREE), env=env, capture_output=True,
+            text=True, timeout=60)
+        # The bridge host exits 1 with no rendezvous file — and
+        # it must get there WITHOUT launching the GUI: a GUI
+        # launch would hang (no display) or exit 0.
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        combined = proc.stdout + proc.stderr
+        self.assertIn("bridge_host", combined)
+        self.assertIn("VYUK not running", combined)
+
+    # -- H9 ------------------------------------------------------
+    def test_disconnect_clears_handshake_and_probe_fails_fast(self):
+        channel = self._live_extension()
+        self.assertIsNotNone(channel.last_handshake_at)
+        rendezvous = json.loads(
+            _channel_mod.rendezvous_path().read_text(encoding="utf-8"))
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", rendezvous["port"], timeout=5)
+        try:
+            conn.request("POST", "/disconnect",
+                         body=json.dumps({"v": 1}),
+                         headers={"X-VYUK-Browser-Token": rendezvous["token"],
+                                  "Content-Type": "application/json"})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 200)
+        finally:
+            conn.close()
+        self.assertIsNone(channel.last_handshake_at)
+        available, reason = _route.extension_probe()
+        self.assertFalse(available, reason)
+        self.assertIn("not connected yet", reason)
+
+    def test_begin_and_end_browser_goal(self):
+        channel = self._start_channel()
+        self.assertIsNone(channel.get_goal())
+        record = _route.begin_browser_goal({"scope": "test"})
+        self.assertIsNotNone(record)
+        self.assertEqual(channel.get_goal().get("state"), "running")
+        self.assertTrue(_route.end_browser_goal())
+        self.assertIsNone(channel.get_goal())
+
+    # -- H8 ------------------------------------------------------
+    def test_observation_round_trip_through_real_channel(self):
+        # A fake host thread speaks the real endpoints: GET
+        # /events receives the observe command, POST /observation
+        # answers it. The producer is request_observation, the
+        # consumer is the channel store + pick_browser's flat
+        # list — nothing stubbed on the VYUK side.
+        channel = self._live_extension()
+        rendezvous = json.loads(
+            _channel_mod.rendezvous_path().read_text(encoding="utf-8"))
+        token = rendezvous["token"]
+        port = rendezvous["port"]
+        frame = {"elements": [
+            {"ref": "r1", "name": "Next", "centre_x": 100,
+             "centre_y": 50, "x": 90, "y": 40, "w": 20, "h": 20},
+        ], "frames": []}
+        body = {"v": 1, "tabId": 42, "observations": [
+            {"url": "https://example.com", "frames": [frame]}]}
+
+        def fake_host():
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", port, timeout=10)
+            try:
+                conn.request("GET", "/events", headers={
+                    "X-VYUK-Browser-Token": token})
+                resp = conn.getresponse()
+                payload = json.loads(resp.read().decode("utf-8"))
+            finally:
+                conn.close()
+            cmd = payload.get("command") or {}
+            assert cmd.get("kind") == "observe", cmd
+            posted = dict(body)
+            posted["observation_pass_id"] = cmd.get(
+                "observation_pass_id")
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", port, timeout=5)
+            try:
+                conn.request("POST", "/observation",
+                             body=json.dumps(posted),
+                             headers={"X-VYUK-Browser-Token": token,
+                                      "Content-Type": "application/json"})
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 200, resp.status
+            finally:
+                conn.close()
+
+        thread = threading.Thread(target=fake_host, daemon=True)
+        thread.start()
+        obs, error = _route.request_observation(timeout=10.0)
+        thread.join(timeout=10)
+        self.assertIsNone(error, error)
+        self.assertIsNotNone(obs)
+        self.assertEqual(obs.get("tabId"), 42)
+        # The observation pins the next acts to this tab.
+        self.assertEqual(_route.get_pinned_tab_id(), 42)
+        # The channel stored it (the consumer side).
+        self.assertEqual(
+            channel.get_latest_observation().get("tabId"), 42)
+        # pick_browser's flat list reads the frame's elements.
+        elements = []
+        for record in (obs.get("observations") or []):
+            for fr in (record.get("frames") or []):
+                elements.extend(_ca._flatten_observation_frame(fr))
+        self.assertEqual(len(elements), 1)
+        self.assertEqual(elements[0].get("name"), "Next")
 
 
 if __name__ == "__main__":

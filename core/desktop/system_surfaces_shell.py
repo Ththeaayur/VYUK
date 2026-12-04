@@ -162,17 +162,22 @@ def list_notifications(*, backend=None, include_body=False,
 
 
 def act_notification(notification_id, expected_title, action, *,
-                     backend=None, confirmed=False,
+                     backend=None, confirmed=False, effectful=None,
                      target_handle_id=None):
     """Act on one notification, named by id + confirmed text.
 
     Resolution (fresh listing inside the call): the id must
     still exist; an expired or dismissed notification refuses
     naming it; a title that no longer matches the confirmed
-    text refuses naming the current title. Dismissal is
-    effectful and confirm-gated. No position-only addressing
-    exists: an index is not an id, so it matches nothing and
-    refuses as not-found.
+    text refuses naming the current title. The confirmed title
+    is required — an empty title refuses rather than acting by
+    id alone. Dismissal is effectful and confirm-gated; any
+    other action the caller declares effectful
+    (``effectful=True``) is confirm-gated the same way, so a
+    state-changing notification action never runs with
+    ``confirmed=False``. No position-only addressing exists:
+    an index is not an id, so it matches nothing and refuses
+    as not-found.
     """
     backend = _backend(backend)
     notification_id = _clean(notification_id)
@@ -181,6 +186,12 @@ def act_notification(notification_id, expected_title, action, *,
         return _fail("notification-not-found",
                      "no notification id was named — list the "
                      "notifications and name one by id.",
+                     "notification", "acted")
+    if not expected:
+        return _fail("notification-title-required",
+                     "acting on a notification needs its confirmed "
+                     "title — name the title you saw, so a "
+                     "notification is never acted on by id alone.",
                      "notification", "acted")
     items, note = _read(backend, "notifications")
     if items is None:
@@ -234,6 +245,17 @@ def act_notification(notification_id, expected_title, action, *,
                         ", ".join(str(item) for item in
                                   entry["actions"])),
                      "notification", "acted")
+    if effectful and action != "dismiss" and not confirmed:
+        # D-07: a caller-declared effectful action is gated
+        # like dismissal — it never runs unconfirmed.
+        return _fail("needs-confirmation",
+                     "action '%s' on notification '%s' changes "
+                     "state (the caller declared it effectful), "
+                     "so it needs your confirmation first — "
+                     "confirm and retry." % (action, notification_id),
+                     "notification", "acted",
+                     instruction="Confirm this action explicitly, "
+                     "then retry.")
     handle_id, refusal = _prove_target(
         "notification", notification_id, current_title,
         _candidate("notification", notification_id, current_title),

@@ -330,6 +330,27 @@ class TestUpdate(unittest.TestCase):
         self.assertIn("not installed", r["reason"])
         self.assertFalse(any(c[1] == "upgrade" and "--id" in c for c in fake.calls))
 
+    def test_update_absent_package_with_nonzero_list_still_not_installed(self):
+        # D-10: winget can exit non-zero for an absent package
+        # while still printing its "No installed package"
+        # message — that reads as "not installed", never as
+        # "the installed list couldn't be read".
+        class _NonZeroAbsentList(_FakeWinget):
+            def run(self, args, timeout_s, cancel_token=None):
+                self.calls.append(list(args))
+                if args[1] == "list" and "--id" in args:
+                    return 1, LIST_EMPTY, ""
+                return super().run(args, timeout_s, cancel_token)
+
+        fake = _NonZeroAbsentList(installed_version=None)
+        mgr = am.AppManagement(backend=fake)
+        r = mgr.update("VideoLAN.VLC", confirm=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("not installed", r["reason"])
+        self.assertNotIn("couldn't be read", r["reason"])
+        self.assertFalse(any(c[1] == "upgrade" and "--id" in c
+                             for c in fake.calls))
+
     def test_update_no_pending_reports_up_to_date(self):
         fake = _FakeWinget(pending=False)
         mgr = am.AppManagement(backend=fake)

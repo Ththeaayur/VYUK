@@ -310,6 +310,46 @@ class TestConvert(_EngineGate):
         self.assertFalse(result["ok"])
         self.assertIn("overwrite", result["reason"])
 
+    def test_convert_to_file_refuses_existing_output(self):
+        # D-03: an existing file at the output path is a user
+        # document until the driver says otherwise. The refusal
+        # happens before conversion, so it needs no engine.
+        path = _fixture("sample.docx")
+        tmpdir = tempfile.mkdtemp()
+        try:
+            out = os.path.join(tmpdir, "out.md")
+            with open(out, "w", encoding="utf-8") as fh:
+                fh.write("keep me")
+            result = dc.convert_to_file(path, out)
+            self.assertFalse(result["ok"])
+            self.assertIn("already exists", result["reason"])
+            with open(out, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "keep me")
+            if not self._format_or_unavailable(path):
+                return
+            replaced = dc.convert_to_file(path, out, overwrite=True)
+            self.assertTrue(replaced["ok"], replaced["reason"])
+            with open(out, encoding="utf-8") as fh:
+                self.assertIn("# Integration by Parts", fh.read())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_xlsx_ragged_rows_pad_header_to_widest_row(self):
+        # D-12: a later row wider than the header row must not
+        # produce a table with more cells than the header.
+        # (ragged.xlsx: header ["a", "b"], then ["1".."4"] —
+        # committed fixture, built with openpyxl like sample.xlsx.)
+        path = _fixture("ragged.xlsx")
+        if not self._format_or_unavailable(path):
+            return
+        result = dc.convert(path)
+        self.assertTrue(result["ok"], result["reason"])
+        lines = [ln for ln in result["markdown"].splitlines()
+                 if ln.startswith("|")]
+        self.assertEqual(len(lines), 3)
+        for ln in lines:
+            self.assertEqual(ln.count("|"), 5)
+
     def test_convert_to_file_requires_an_output_path(self):
         path = _fixture("sample.docx")
         result = dc.convert_to_file(path, "")

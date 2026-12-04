@@ -148,6 +148,23 @@ class KeyringStoreTest(unittest.TestCase):
         self.assertEqual(got["secret"], FAKE_SECRET)
         self._assert_secret_nowhere_leaked()
 
+    def test_whitespace_padded_names_are_one_identity(self):
+        # D-16: " gemini " set and "gemini" get must address the
+        # same entry — the names are stripped before use.
+        result = ks.set_secret(" gemini ", " aayur ", FAKE_SECRET)
+        self._collect(result)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["service"], "gemini")
+        self.assertEqual(result["username"], "aayur")
+        got = ks.get_secret("gemini", "aayur")
+        self._collect(got)
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["secret"], FAKE_SECRET)
+        gone = ks.delete_secret(" gemini ", " aayur ")
+        self.assertTrue(gone["ok"], gone)
+        self.assertFalse(ks.get_secret("gemini", "aayur")["ok"])
+        self._assert_secret_nowhere_leaked()
+
     def test_get_missing_is_honest_refusal_not_default(self):
         got = ks.get_secret("gemini", "nobody")
         self._collect(got)

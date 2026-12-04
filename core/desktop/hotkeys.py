@@ -67,6 +67,15 @@ class HotkeyDaemon:
         self._ptt_active = False
         self._summon_active = False
         self._panic_active = False
+        # Tier 5 L36: edge-trigger state for screen/mute (see
+        # _handle_press) — holding the combo must not re-fire.
+        self._screen_active = False
+        self._mute_active = False
+        # Tier 5 M7: every Win32 pump thread id, not just the
+        # latest — stop() must quit all of them.
+        self._win32_thread_ids: list[int] = []
+        # Tier 5 M8: combo names whose registration collided.
+        self._win32_failed: list[str] = []
         # Which backend is live: "win32" or None. Tests read this
         # and can force a backend by patching _use_win32_backend /
         # _start_win32_backend on the instance.
@@ -94,10 +103,18 @@ class HotkeyDaemon:
         registration fails — global hotkeys are honestly
         unavailable: there is no fallback listener.
         """
+        # Tier 5 M7: idempotent — a second start() used to spawn a
+        # second pump thread registering the same hotkey ids, so
+        # every hotkey fired twice (and stop() only quit the
+        # latest thread, leaking the first).
+        if self._backend is not None and self._running:
+            return
         self._running = True
         self._ptt_active = False
         self._summon_active = False
         self._panic_active = False
+        self._screen_active = False
+        self._mute_active = False
         if self._use_win32_backend():
             try:
                 if self._start_win32_backend():
@@ -107,6 +124,10 @@ class HotkeyDaemon:
                           "Ctrl+Shift+N (PTT), Ctrl+Shift+S (Screen), "
                           "Ctrl+Shift+M (Mute), Ctrl+Shift+Space "
                           "(Summon), Ctrl+Alt+Break (Panic)")
+                    if self._win32_failed:
+                        print("[Hotkeys] Could not register (already "
+                              "owned by another app): "
+                              + ", ".join(self._win32_failed))
                     return
             except Exception as e:  # noqa: BLE001 — unavailable, never die
                 print(f"[Hotkeys] RegisterHotKey backend failed ({e}) "
@@ -170,9 +191,14 @@ class HotkeyDaemon:
             # the window toggle; it re-arms when a key is released.
             self._summon_active = True
             self._fire("summon")
-        elif _SCREEN_KEYS <= self._pressed:
+        elif _SCREEN_KEYS <= self._pressed and not self._screen_active:
+            # Tier 5 L36: edge-triggered like PTT/summon/panic —
+            # holding the combo (key repeat) used to machine-gun
+            # screen captures on every press event.
+            self._screen_active = True
             self._fire("screen")
-        elif _MUTE_KEYS <= self._pressed:
+        elif _MUTE_KEYS <= self._pressed and not self._mute_active:
+            self._mute_active = True
             self._fire("mute")
 
     def _handle_release(self, key_n: str):
@@ -194,6 +220,11 @@ class HotkeyDaemon:
             self._summon_active = False
         if self._panic_active and (key_n in _PANIC_KEYS):
             self._panic_active = False
+        # Tier 5 L36: re-arm screen/mute on release.
+        if self._screen_active and (key_n in _SCREEN_KEYS):
+            self._screen_active = False
+        if self._mute_active and (key_n in _MUTE_KEYS):
+            self._mute_active = False
 
     # -- Windows RegisterHotKey backend -------------------------------
     # The OS consumes a registered combo, so it never reaches the
@@ -279,9 +310,12 @@ class HotkeyDaemon:
     def _start_win32_backend(self) -> bool:
         """Register all combos + pump messages on a daemon thread.
 
-        Returns False when ctypes or any single registration
-        fails; partial registrations are undone first so no combo
-        is ever owned twice."""
+        Tier 5 M8: registration is per-combo best-effort, not
+        all-or-nothing — one colliding combo used to disable all
+        five, including the panic stop. The panic combo is
+        attempted last, so it is never the one sacrificed to an
+        earlier collision. Returns False only when NO combo
+        registered (or ctypes itself failed)."""
         import ctypes
         from ctypes import wintypes
 
@@ -299,14 +333,24 @@ class HotkeyDaemon:
                         ("pt", wintypes.POINT)]
 
         def _run():
+            # Tier 5 M7: track EVERY pump thread id (stop() quits
+            # all of them); _win32_thread_id keeps the latest for
+            # existing readers.
             self._win32_thread_id = kernel32.GetCurrentThreadId()
+            self._win32_thread_ids.append(self._win32_thread_id)
             registered = []
+            failed = []
+            # Tier 5 M8: per-combo best-effort, panic attempted
+            # last so a collision elsewhere never costs the stop.
+            order = sorted(_WIN32_HOTKEYS,
+                           key=lambda i: (i == 5, i))
             try:
-                for hotkey_id, (_action, mods, vk) in _WIN32_HOTKEYS.items():
-                    if not user32.RegisterHotKey(None, hotkey_id, mods, vk):
-                        raise OSError(
-                            f"RegisterHotKey failed for id {hotkey_id}")
-                    registered.append(hotkey_id)
+                for hotkey_id in order:
+                    _action, mods, vk = _WIN32_HOTKEYS[hotkey_id]
+                    if user32.RegisterHotKey(None, hotkey_id, mods, vk):
+                        registered.append(hotkey_id)
+                    else:
+                        failed.append(_action)
             except Exception as e:  # noqa: BLE001 — reported to start()
                 for hotkey_id in registered:
                     try:
@@ -314,6 +358,13 @@ class HotkeyDaemon:
                     except Exception:  # noqa: BLE001
                         pass
                 outcome["error"] = e
+                ready.set()
+                return
+            self._win32_failed = failed
+            if not registered:
+                outcome["error"] = OSError(
+                    "RegisterHotKey failed for every combo: "
+                    + ", ".join(failed))
                 ready.set()
                 return
             outcome["ok"] = True
@@ -349,15 +400,25 @@ class HotkeyDaemon:
         self._ptt_active = False
         self._summon_active = False
         self._panic_active = False
-        if self._backend == "win32" and self._win32_thread_id:
+        self._screen_active = False
+        self._mute_active = False
+        if self._backend == "win32":
+            # Tier 5 M7: quit EVERY pump thread ever started, not
+            # just the latest — the first thread used to keep
+            # running with its hotkeys live after "stop".
             try:
                 import ctypes
 
-                ctypes.windll.user32.PostThreadMessageW(
-                    self._win32_thread_id, _WM_QUIT, 0, 0)
+                for _tid in list(self._win32_thread_ids):
+                    try:
+                        ctypes.windll.user32.PostThreadMessageW(
+                            _tid, _WM_QUIT, 0, 0)
+                    except Exception:  # noqa: BLE001 — best-effort per thread
+                        pass
             except Exception:  # noqa: BLE001
                 pass
             self._win32_thread_id = None
+            self._win32_thread_ids = []
         self._backend = None
 
 

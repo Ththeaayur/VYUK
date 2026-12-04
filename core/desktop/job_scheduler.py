@@ -467,7 +467,11 @@ def _build_sqlite_job_store(BaseJobStore):
                         f"INSERT INTO {_JOBS_TABLE} "
                         "(id, next_run_time, job_state) VALUES (?, ?, ?)",
                         (job.id,
-                         datetime_to_utc_timestamp(job.next_run_time),
+                         # D-15: a paused job has next_run_time None
+                         # — store NULL like upstream, never crash
+                         # converting it.
+                         datetime_to_utc_timestamp(job.next_run_time)
+                         if job.next_run_time is not None else None,
                          pickle.dumps(job.__getstate__(), self._protocol)),
                     )
                     conn.commit()
@@ -486,7 +490,10 @@ def _build_sqlite_job_store(BaseJobStore):
                     cur = conn.execute(
                         f"UPDATE {_JOBS_TABLE} SET next_run_time = ?, "
                         "job_state = ? WHERE id = ?",
-                        (datetime_to_utc_timestamp(job.next_run_time),
+                        (# D-15: as in add_job — a paused job's NULL
+                         # next_run_time stores as NULL.
+                         datetime_to_utc_timestamp(job.next_run_time)
+                         if job.next_run_time is not None else None,
                          pickle.dumps(job.__getstate__(), self._protocol),
                          job.id),
                     )

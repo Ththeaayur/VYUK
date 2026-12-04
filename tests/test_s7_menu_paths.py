@@ -205,7 +205,10 @@ class InvokeTests(_Base):
         self.assertTrue(result["invoked"])
         self.assertFalse(result["opened"])
         self.assertEqual(result["path"], ["File", "Save"])
-        self.assertEqual(backend.expanded, ["File", "Save"])
+        # D-21: the walk expands File then the leaf Save; the
+        # leaf re-check re-expands the parent File before the
+        # invoke, so File appears twice.
+        self.assertEqual(backend.expanded, ["File", "Save", "File"])
         self.assertEqual(backend.invoked, ["Save"])
         self.assertEqual(result["verification"],
                          "invoked-without-verification")
@@ -305,6 +308,23 @@ class InvokeTests(_Base):
                                 backend=backend)
         self.assertFalse(result["ok"])
         self.assertEqual(result["refusal"]["code"], "menu-rebuilt")
+        self.assertEqual(backend.invoked, [])
+
+    def test_leaf_disabled_between_match_and_invoke_refuses(self):
+        # D-21: the leaf is enabled at match time but disabled
+        # by the time its expand runs — the re-check before the
+        # invoke must refuse, never invoke the dead item.
+        class _DisablingBackend(FakeMenuBackend):
+            def expand(self, node):
+                if node.get("name") == "Save":
+                    node["enabled"] = False
+                return super().expand(node)
+
+        backend = _DisablingBackend()
+        result = mp.invoke_path(["File", "Save"],
+                                snapshot=_snapshot(), backend=backend)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["refusal"]["code"], "item-disabled")
         self.assertEqual(backend.invoked, [])
 
     def test_expected_stamp_mismatch_refuses_before_walk(self):

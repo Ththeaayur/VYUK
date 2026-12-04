@@ -693,6 +693,58 @@ class TestRealEngine(unittest.TestCase):
         self.assertIsNone(third.lookup_job("store-job"))
         self.assertEqual(third.get_all_jobs(), [])
 
+    def test_paused_job_with_null_next_run_time_roundtrips(self):
+        """D-15: a paused job has next_run_time None — upstream
+        stores NULL for it. add_job and update_job must store
+        NULL, never crash converting None to a timestamp, and
+        the job must still reconstitute from its pickled state."""
+        import copy
+
+        from apscheduler.schedulers.background import BackgroundScheduler
+        from apscheduler.triggers.date import DateTrigger
+
+        cls = js.SQLiteJobStore()
+        path = str(self.store_path)
+        run_at = datetime.datetime.now(UTC) + datetime.timedelta(hours=1)
+        sched = BackgroundScheduler(
+            jobstores={"default": cls(path)}, timezone="UTC")
+        sched.start()
+        try:
+            sched.add_job("core.desktop.job_scheduler:_fire_job",
+                          trigger=DateTrigger(run_date=run_at),
+                          id="paused-job", args=["record", {"s": 1}],
+                          misfire_grace_time=3600, coalesce=True,
+                          max_instances=1)
+            # pause_job clears next_run_time and persists via the
+            # store's update_job — the D-15 crash site.
+            sched.pause_job("paused-job")
+            paused = sched.get_job("paused-job")
+            self.assertIsNone(paused.next_run_time)
+        finally:
+            sched.shutdown(wait=True)
+        conn = sqlite3.connect(path)
+        try:
+            row = conn.execute(
+                "SELECT next_run_time FROM apscheduler_jobs "
+                "WHERE id = 'paused-job'").fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        self.assertIsNone(row[0])
+        second = cls(path)
+        found = second.lookup_job("paused-job")
+        self.assertIsNotNone(found)
+        self.assertIsNone(found.next_run_time)
+        # add_job with a None next_run_time: a copy under a new
+        # id stores NULL too, and still reconstitutes.
+        job_copy = copy.copy(found)
+        job_copy.id = "paused-add"
+        second.add_job(job_copy)
+        added = second.lookup_job("paused-add")
+        self.assertIsNotNone(added)
+        self.assertIsNone(added.next_run_time)
+        self.assertEqual(added.args[1], {"s": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

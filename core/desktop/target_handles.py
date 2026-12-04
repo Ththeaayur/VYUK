@@ -241,6 +241,11 @@ def _clean_identity(identity) -> dict:
             continue
         if isinstance(value, str) and not value.strip():
             continue
+        # Tier 5 L34(b): hwnd=0 / pid=0 are not identity — 0 is
+        # not a valid window handle or process id, so keeping it
+        # as evidence would let a look-alike match on "0".
+        if field in ("hwnd", "pid") and not value:
+            continue
         cleaned[field] = value
     proc = (identity or {}).get("proc")
     if isinstance(proc, str) and proc.strip():
@@ -290,6 +295,22 @@ def mint_mark(mark, stamp) -> dict:
     (F-07: unknown never counts as a change)."""
     row = dict(mark or {})
     stamp = dict(stamp or {})
+    # Tier 5 L34(c): validate the rectangle at mint time — a
+    # rect-less or degenerate mark used to be accepted here and
+    # fail only at resolve time, after consent was already
+    # given for a target that cannot be acted on.
+    rect = row.get("rect")
+    try:
+        left, top, right, bottom = (int(v) for v in rect)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "cannot mint a mark handle: the mark has no usable "
+            "rectangle (rect must be four numbers)")
+    if right <= left or bottom <= top:
+        raise ValueError(
+            "cannot mint a mark handle: the mark rectangle "
+            "(%d, %d, %d, %d) has no area"
+            % (left, top, right, bottom))
     mark_id = row.get("id")
     label = str(row.get("name") or "").strip() or "an unnamed mark"
     desc = "mark %s '%s'" % (mark_id, label) if mark_id is not None \
@@ -391,6 +412,7 @@ def _resolve_window_control(record, observation):
         candidates = []
     best = None
     best_strength = -1
+    first_contradiction = None
     for cand in candidates:
         if not isinstance(cand, dict):
             continue
@@ -401,6 +423,13 @@ def _resolve_window_control(record, observation):
             # the only candidate, handled below.
             if len(candidates) == 1:
                 return False, refusal
+            # Tier 5 L34(a): remember the first contradiction —
+            # when no candidate matches, the caller gets the
+            # specific reason ("the target's hwnd changed…")
+            # instead of a generic "target-not-present".
+            if (first_contradiction is None
+                    and refusal.get("code") == "identity-contradiction"):
+                first_contradiction = refusal
             continue
         strength = sum(
             1 for f in _IDENTITY_FIELDS
@@ -421,6 +450,11 @@ def _resolve_window_control(record, observation):
                 "identity-evidence-missing",
                 "the target's identity cannot be re-proven: none "
                 "of the minted identity fields is observable now.")
+        # Tier 5 L34(a): a remembered contradiction beats the
+        # generic "target-not-present" — the consented target
+        # was OBSERVED and contradicted, not merely absent.
+        if first_contradiction is not None:
+            return False, first_contradiction
         return False, _refusal(
             "target-not-present",
             "no currently-observable target matches the minted "

@@ -532,14 +532,22 @@ class TurnPredictor:
         # 3. Engine (lazy). Without it, nothing can be scored.
         backend, failure = self._engine_or_none()
         if failure is not None:
+            # Tier 5 L29: the machine is reset on the
+            # engine-unavailable path too — the docstring promises
+            # "an engine error resets the machine to listening",
+            # but the old code left a stale in_turn behind and no
+            # max-turn flush could ever run (every later call
+            # failed at this same step).
+            self._reset_machine()
             failure.update({
-                "state": self._state,
+                "state": "listening",
                 "backend": None,
                 "probability": None,
-                "turn_open": self._state == "in_turn",
-                "turn_s": self._turn_age(timestamp),
+                "turn_open": False,
+                "turn_s": 0.0,
                 "completed": False,
                 "timestamp": timestamp,
+                "reset_on_error": True,
             })
             return failure
 
@@ -703,7 +711,15 @@ def engine_status() -> dict:
             "licence": None,
             "weights_note": None,
         }
-    weights = eng["find_weights"]()
+    # Tier 5 L30(b): a weights-probe failure used to propagate
+    # out of engine_status() instead of a status dict. Treat a
+    # failed probe as "no weights" and say so in the reason.
+    weights_probe_error = None
+    try:
+        weights = eng["find_weights"]()
+    except Exception as e:  # noqa: BLE001 — probe failure = no weights
+        weights = None
+        weights_probe_error = f"{type(e).__name__}: {e}"
     smartturn_available = bool(weights is not None
                                and _onnxruntime_available())
     return {
@@ -715,8 +731,12 @@ def engine_status() -> dict:
         "weights_path": str(weights) if weights else None,
         "degraded": not smartturn_available,
         "reason": (None if smartturn_available else
-                   "no smart-turn.onnx found, or onnxruntime absent "
-                   "— the heuristic fallback runs, labelled as such"),
+                   ("weights probe failed "
+                    f"({weights_probe_error}) — the heuristic "
+                    "fallback runs, labelled as such"
+                    if weights_probe_error else
+                    "no smart-turn.onnx found, or onnxruntime absent "
+                    "— the heuristic fallback runs, labelled as such")),
         "licence": eng["licence"],
         "weights_note": eng["weights_note"],
     }

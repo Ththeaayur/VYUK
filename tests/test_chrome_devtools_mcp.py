@@ -430,6 +430,14 @@ class WebSocketTests(_FakeBase):
         self.assertIn("sec-websocket-accept", src.lower())
         self.assertIn("does not match", src)
 
+    def test_websocket_refuses_non_loopback_host(self):
+        # Tier 5 C-M15: a webSocketDebuggerUrl naming a foreign
+        # host is refused before any socket is opened.
+        with self.assertRaises(cdp._CdpError) as caught:
+            cdp._CdpWebSocket(
+                "ws://192.168.1.10:9222/devtools/page/AAAA")
+        self.assertIn("non-local host", str(caught.exception))
+
 
 class CollectorTests(_FakeBase):
     """The three collectors against the scripted fake."""
@@ -480,6 +488,29 @@ class CollectorTests(_FakeBase):
         out = cdp.browser_console(seconds=1, target="zzz-no-such-page")
         self.assertIn("No open Chrome page matches", out)
         self.assertIn("Example Page", out)
+
+    def test_target_hint_ambiguous_asks(self):
+        # Tier 5 C-M8: a hint matching several pages asks instead
+        # of inspecting the first match — "example.com" is in
+        # both fake pages' URLs.
+        out = cdp.browser_console(seconds=1, target="example.com")
+        self.assertIn("Several open Chrome pages match", out)
+        self.assertIn("Example Page", out)
+        self.assertIn("Second Page", out)
+
+    def test_no_hint_prefers_tracked_active_tab(self):
+        # Tier 5 C-M8: with no hint the picker prefers the tab
+        # VYUK tracks as active — here the second page — over
+        # pages[0] (list order).
+        class _Tracked:
+            url = "https://example.com/second"
+
+        with mock.patch(
+                "core.desktop.browser_session._tracked_page",
+                return_value=_Tracked()):
+            out = cdp.browser_console(seconds=1)
+        self.assertIn("Second Page", out)
+        self.assertNotIn("Example Page", out)
 
     def test_only_read_only_domains_are_called(self):
         cdp.browser_console(seconds=1)

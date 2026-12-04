@@ -88,7 +88,14 @@ _FLAG = "browser_toggle_left_on.json"
 
 
 def _data_path(name):
-    return ROOT / "data" / name
+    # Tier 5 C-L42: the flag and the activity log live in the
+    # per-user data dir now, not the install-tree data/ dir —
+    # resolve through the production function, not a hardcoded
+    # tree path (the old ROOT/"data" path is what the migration
+    # moved away from).
+    from core.desktop.control_files import _vyuk_data_dir
+
+    return _vyuk_data_dir() / name
 
 
 def _env_path():

@@ -314,7 +314,7 @@ def observe(scope="", *, backend=None):
     pixels, notes["pixels"] = _run_section(be, "pixels", capture)
     if capture is None and not notes["pixels"]:
         notes["pixels"] = "no captured image — pixel probes unavailable"
-    return {
+    snapshot = {
         "stamp": _mint_stamp(fg, bounds),
         "stamped_at": datetime.now(timezone.utc).isoformat(),
         "scope": scope,
@@ -328,6 +328,31 @@ def observe(scope="", *, backend=None):
         "capture_status": "ok",
         "capture_reason": "",
     }
+    # Tier 5 B-L25: the foreground was read BEFORE capture(), but
+    # the UIA marks/controls walk runs after it against the LIVE
+    # foreground — if the window changed mid-observation, the
+    # marks describe a different window than the image under one
+    # stamp. Re-read the identity and refuse the snapshot as
+    # stale when it changed (same hwnd-first / title-fallback
+    # rule is_stale() applies at consumption, reused here so the
+    # two can never disagree). An unreadable re-read never counts
+    # as a change, exactly as is_stale() treats it.
+    try:
+        fg_after = be.foreground_identity() or {}
+    except Exception:  # noqa: BLE001 — unreadable, not a change
+        fg_after = dict(fg)
+    try:
+        bounds_after = be.bounds()
+    except Exception:  # noqa: BLE001 — unreadable, not a change
+        bounds_after = bounds
+    stale = is_stale(snapshot, current=(fg_after, bounds_after))
+    if stale is not None:
+        return _empty_snapshot(
+            fg_after, bounds_after, scope, "failed",
+            "foreground changed during the observation (%s) — the "
+            "marks describe a different window than the captured "
+            "image; re-observe before acting" % stale)
+    return snapshot
 
 
 # ---------------------------------------------------------------------------
