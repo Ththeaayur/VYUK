@@ -124,13 +124,20 @@ class TestCancelledRowMapping(unittest.TestCase):
 
     def test_history_placement_by_source_scan(self):
         src = _refresh_source()
-        # In progress = running/paused only; cancelled is not there.
-        self.assertIn('in ("running", "paused")', src)
+        # In progress = running/paused/verifying — the refresh now
+        # splits via TaskLedger().all_records() (Tier 8 fixes
+        # Group C: the old 'in ("running", "paused")' pin predates
+        # the verifying split); cancelled is not there.
+        self.assertIn('in ("running", "paused", "verifying")', src)
         # History = completed/failed/cancelled.
         self.assertIn('in ("completed", "failed", "cancelled")', src)
-        # History rows render with NO live-gate hint passed.
+        # History rows render with NO live-gate hint passed: the
+        # done loop renders render_task(r) with no pending_tool
+        # and adds it via _add_history_row.
+        self.assertIn("rendered = render_task(r)", src)
         self.assertIn(
-            "add_task_row(history, render_task(r), parent=history)", src)
+            "_add_history_row(history, r, rendered, _journal_rows)",
+            src)
 
 
 @unittest.skipUnless(_QT, "PySide6 required for widget assertions")

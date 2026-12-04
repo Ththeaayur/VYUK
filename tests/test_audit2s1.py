@@ -607,7 +607,12 @@ class TestSlice1StaticPins(unittest.TestCase):
         # label's own sheet). One new site styles one new widget;
         # no widget is styled twice. The cap still binds
         # above 307.
-        self.assertLessEqual(_count_setstylesheet(), 307)
+        # Commercial Phase 1 (commit 619ac84): 307 -> 308. Net +1 —
+        # gui/onboarding_pages.py +1 (the status label's own
+        # sheet). One new site styles one new widget; no widget
+        # is styled twice. The cap still binds above 308.
+        # Tier 8 fixes Group C.
+        self.assertLessEqual(_count_setstylesheet(), 308)
 
     def test_200pct_fit_pinned_not_fitting(self):
         # INTENTIONAL UPDATE (UI breakpoints slice, 2026-10-30):

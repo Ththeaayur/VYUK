@@ -184,8 +184,15 @@ class PageMigrationTests(unittest.TestCase):
         self.assertRegex(
             senses, r"from \.style import[^\n]*TEXT, TEXT_MUTED, ACCENT, ACCENT_2")
         pulse = _src("gui/pulse_page.py")
+        # Tier 8 fixes Group C: the import is parenthesised across
+        # two lines (OK, AMBER, on the first, DANGER, LINE_SUBTLE
+        # on the second), so [^\n]* can never match it — follow
+        # the tokens with \s+ across the line break, as the
+        # #9/#10/#11 comments do for the other split pages.
         self.assertRegex(
-            pulse, r"from \.style import[^\n]*OK, AMBER, DANGER, LINE_SUBTLE")
+            pulse,
+            r"from \.style import \(TEXT, TEXT_MUTED, ACCENT, ACCENT_2, "
+            r"OK, AMBER,\s+DANGER, LINE_SUBTLE\)")
         # GUI split #9 INTENTIONAL: the ACCENT_2/AMBER style import lives
         # in the bubbles module now. Assertion unchanged.
         chat = _src("gui/window_chat_bubbles.py")

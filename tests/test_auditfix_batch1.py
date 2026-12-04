@@ -619,13 +619,17 @@ class TestWeb03Ambiguity(_BrowserCase):
         self.assertIn("won't fill", result)
         self.assertTrue(all(not l.filled for l in locs))
 
-    def test_non_password_multi_match_still_fills_first(self):
+    def test_non_password_multi_match_asks_instead_of_filling_first(self):
+        # Tier 5 C-M7: the old behaviour (fill the first match,
+        # with a disclosure note) is the bug — the same no-guess
+        # rule as clicks now applies: several visible matches
+        # ask, listing the candidates, and nothing is filled.
         page = _search_page()
         locs = [_FakeLoc("text"), _FakeLoc("text")]
         self._wire_type(page, locs)
         result = browser_mod._impl_type("Email", "v", "label", False)
-        self.assertIn("Filled 'Email'", result)
-        self.assertEqual(locs[0].filled, ["v"])
+        self.assertIn("won't guess", result)
+        self.assertEqual(locs[0].filled, [])
         self.assertEqual(locs[1].filled, [])
 
     def test_single_text_match_fills(self):

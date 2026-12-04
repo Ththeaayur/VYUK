@@ -44,6 +44,25 @@ _RGB = re.compile(r"rgba?\s*\([^)]*\)")
 _HTML_TEMPLATES = ()
 
 
+def _is_concrete_colour(literal):
+    """True when an rgb()/rgba() match names a concrete colour.
+
+    Tier 8 fixes Group C: the regex also matches format templates
+    (``rgba(th["text"], 0.12)``, ``rgba({}, 115)``,
+    ``rgba(%d, %d, %d, %.2f)``, ``rgba(...)``) that carry no literal
+    colour — the colour comes from a token variable at runtime.
+    A match is a real literal only when it is a hex, contains a
+    hex (``rgb("#6e6e6e")``), or its channels are purely numeric
+    (``rgba(53, 214, 255, 52)``).
+    """
+    if "#" in literal:
+        return True
+    inner = literal[literal.index("(") + 1:-1]
+    if "..." in inner:
+        return False
+    return re.fullmatch(r"[0-9.,\s]+", inner) is not None
+
+
 def _scan_colours():
     """Return {(relpath, literal)} for every colour literal in scope."""
     found = set()
@@ -55,7 +74,9 @@ def _scan_colours():
         for m in _HEX.finditer(src):
             found.add((rel, m.group(0).lower()))
         for m in _RGB.finditer(src):
-            found.add((rel, re.sub(r"\s+", "", m.group(0).lower())))
+            lit = re.sub(r"\s+", "", m.group(0).lower())
+            if _is_concrete_colour(lit):
+                found.add((rel, lit))
     for html in _HTML_TEMPLATES:
         path = TREE / html
         if not path.exists():
@@ -64,7 +85,9 @@ def _scan_colours():
         for m in _HEX.finditer(src):
             found.add((html, m.group(0).lower()))
         for m in _RGB.finditer(src):
-            found.add((html, re.sub(r"\s+", "", m.group(0).lower())))
+            lit = re.sub(r"\s+", "", m.group(0).lower())
+            if _is_concrete_colour(lit):
+                found.add((html, lit))
     return found
 
 

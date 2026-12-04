@@ -103,6 +103,38 @@ class TestBootSequence(unittest.TestCase):
         out = seq.advance()
         self.assertEqual(out["verdict"], "failed")
 
+    def test_malformed_stage_fails_at_construction_naming_it(self):
+        # D-11: a driver-supplied stage missing check / id /
+        # label raises ValueError naming the stage, instead of
+        # a KeyError out of the constructor.
+        def _ok():
+            return {"verdict": "ready", "reason": "", "checked": True}
+
+        with self.assertRaises(ValueError) as ctx:
+            bs.BootSequence(stages=[
+                {"id": "no-check", "label": "No check", "beat": "suit"},
+            ], clock=_fixed_clock(9))
+        self.assertIn("no-check", str(ctx.exception))
+        with self.assertRaises(ValueError) as ctx:
+            bs.BootSequence(stages=[
+                {"label": "No id", "beat": "suit", "check": _ok},
+            ], clock=_fixed_clock(9))
+        self.assertIn("id", str(ctx.exception))
+        with self.assertRaises(ValueError) as ctx:
+            bs.BootSequence(stages=[
+                {"id": "no-label", "beat": "suit", "check": _ok},
+            ], clock=_fixed_clock(9))
+        self.assertIn("no-label", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            bs.BootSequence(stages=["not a dict"],
+                            clock=_fixed_clock(9))
+        with self.assertRaises(ValueError) as ctx:
+            bs.BootSequence(stages=[
+                {"id": "bad-check", "label": "Bad check",
+                 "beat": "suit", "check": "not callable"},
+            ], clock=_fixed_clock(9))
+        self.assertIn("bad-check", str(ctx.exception))
+
     def test_skip_ends_cleanly_and_records_it(self):
         seq = bs.BootSequence(
             stages=_fake_stages([("ready", ""), ("ready", ""),

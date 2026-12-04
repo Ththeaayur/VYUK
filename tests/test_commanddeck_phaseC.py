@@ -185,6 +185,11 @@ CIRCLE_EXEMPT = {("style_sheet.py", 22), ("style_sheet.py", 9)}
 # circles above — it exempts exactly this one radius, nowhere
 # else.
 STRIP_EXEMPT = {("status_strip.py", 8)}
+# Tier 8 fixes Group C: the Doctor page's finding-highlight
+# sheet — gui/doctor_page.py:1945, border-radius: 8px (UI Phase 4
+# Doctor highlight). A precise (file, value) exemption for that
+# one sheet, nowhere else.
+FINDING_EXEMPT = {("doctor_page.py", 8)}
 _RADIUS_RE = re.compile(r"RADIUS_([A-Z_]+)\s*=\s*(\d+)")
 _QSS_RADIUS_RE = re.compile(r"border-radius:\s*(\d+)px")
 
@@ -220,6 +225,8 @@ class ShapeTests(unittest.TestCase):
                     if (path.name, value) in CIRCLE_EXEMPT:
                         continue
                     if (path.name, value) in STRIP_EXEMPT:
+                        continue
+                    if (path.name, value) in FINDING_EXEMPT:
                         continue
                     offenders.append(f"{path.name}:{lineno} {value}px :: {line.strip()[:90]}")
         self.assertEqual(offenders, [])

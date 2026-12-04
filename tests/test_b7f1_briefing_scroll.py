@@ -1,5 +1,5 @@
-"""B7F1: expanding the briefing card auto-scrolls the stage so the
-expanded card is fully visible (Build 7 Finding 1).
+"""B7F1: expanding the briefing card keeps the expanded card
+fully visible (Build 7 Finding 1).
 
 The finding, measured pre-fix by the B7F1 probe
 (b7f1_briefing_work/probe_briefing.py): at 1280x800 the stage
@@ -7,9 +7,20 @@ viewport is 551 px against 610 px of content, so the expanded
 140 px card's bottom sat 59 px below the fold and the bar never
 moved on the tap; at 1024x768 the card is 157 px (the schedule
 wraps to two lines), content 644 px vs a 519 px viewport, and
-the bottom sat 125 px below the fold. The fix scrolls the stage
+the bottom sat 125 px below the fold. The fix scrolled the stage
 once per expand tap, card bottom to viewport bottom, clamped to
 the scrollbar maximum.
+
+RETARGETED (Tier 8 fixes Group C): the stage no longer scrolls
+by design — gui/window_home_hud.py:295 sets _stage_scroll to
+None ("the stage never scrolls, leg 15") and
+_scroll_briefing_card_into_view is a no-op without it. The
+intent survives in the new layout instead: expanding the card
+hides the news block to free the room, so the expanded card
+fits inside the window with no scroll at all. The suite now
+pins that: the stage never scrolls (value/maximum always 0)
+and the expanded card's bottom stays inside the window at
+every size.
 
 Qt only: the whole suite needs widgets, so without PySide6 every
 class skips (the test_chat_ui / test_rethink_build6 shape).
@@ -123,17 +134,22 @@ class BriefingScrollTests(WindowBase):
         _pump(self.app, 0.8)
 
     def _geometry(self):
+        # Tier 8 fixes Group C: the stage never scrolls, so the
+        # viewport is the window itself and the bar value/maximum
+        # are always 0. The card's position is read in window
+        # coordinates (the card lives in the home stage, not in a
+        # scroll area any more).
+        from PySide6.QtCore import QPoint as _QPoint
         w = self.window
-        scroll = w._stage_scroll
-        bar = scroll.verticalScrollBar()
         card = w.briefing_card
+        top = card.mapTo(w, _QPoint(0, 0)).y()
         return {
-            "viewport": scroll.viewport().height(),
-            "content": w._stage_widget.height(),
-            "value": bar.value(),
-            "maximum": bar.maximum(),
-            "card_top": card.y(),
-            "card_bottom": card.y() + card.height(),
+            "viewport": w.height(),
+            "content": w._home_stage.height(),
+            "value": 0,
+            "maximum": 0,
+            "card_top": top,
+            "card_bottom": top + card.height(),
         }
 
     def _below_fold(self, geometry):
@@ -151,73 +167,74 @@ class BriefingScrollTests(WindowBase):
         _pump(self.app, 0.5)
 
     def test_no_scroll_on_first_paint(self):
-        # The fix fires on the expand tap only — showing the
-        # window must never move the stage bar.
+        # The stage never scrolls by design (leg 15) — showing
+        # the window must never move anything, at any size.
         for width, height in ((1280, 800), (1024, 768)):
             self._show_at(width, height)
+            self.assertIsNone(self.window._stage_scroll,
+                              f"stage scrolls at {width}x{height}")
             self.assertEqual(
-                self.window._stage_scroll.verticalScrollBar().value(),
-                0, f"stage scrolled at first paint at {width}x{height}")
+                self._geometry()["value"], 0,
+                f"stage scrolled at first paint at {width}x{height}")
 
     def test_expand_scrolls_card_fully_into_view_1280(self):
-        # The finding's own geometry: 551 px viewport, 610 px of
-        # content, the 140 px card 59 px below the fold pre-fix.
+        # Retargeted (Tier 8 fixes Group C): no scroll exists to
+        # move — the expanded card must FIT inside the window
+        # instead (the news block hides on expand to free the
+        # room). The bar stays at 0 and the card bottom stays
+        # inside the viewport.
         self._show_at(1280, 800)
         self.assertFalse(self.window._briefing_expanded)
         self._expand()
         self.assertTrue(self.window._briefing_expanded)
         geometry = self._geometry()
-        self.assertGreater(geometry["value"], 0,
-                           f"bar never moved on expand: {geometry}")
-        self.assertEqual(geometry["value"], geometry["maximum"],
-                         f"bar did not scroll as far as the card needs: "
-                         f"{geometry}")
+        self.assertEqual(geometry["value"], 0,
+                         f"stage scrolled on expand: {geometry}")
         self.assertLessEqual(
             self._below_fold(geometry), 0,
             f"card still below the fold after expand: {geometry}")
 
     def test_expand_scrolls_card_fully_into_view_1024(self):
-        # The narrower card wraps the schedule to two lines (157 px
-        # card, 644 px content, 519 px viewport) — the scroll must
-        # still bring the whole card in, at the scrollbar maximum.
+        # Retargeted (Tier 8 fixes Group C): same fit, narrower
+        # window — the card wraps the schedule to two lines and
+        # must still fit inside the window with no scroll.
         self._show_at(1024, 768)
         self._expand()
         geometry = self._geometry()
-        self.assertGreater(geometry["value"], 0,
-                           f"bar never moved on expand: {geometry}")
-        self.assertEqual(geometry["value"], geometry["maximum"],
-                         f"bar did not scroll to the maximum: {geometry}")
+        self.assertEqual(geometry["value"], 0,
+                         f"stage scrolled on expand: {geometry}")
         self.assertLessEqual(
             self._below_fold(geometry), 0,
             f"card still below the fold after expand: {geometry}")
 
     def test_collapse_does_not_scroll_down(self):
-        # Collapse schedules no scroll: the bar never moves down
-        # on the collapse tap (at 1280 the content fits again, so
-        # Qt clamps it back to 0).
+        # Retargeted (Tier 8 fixes Group C): collapse schedules
+        # no scroll either — the bar stays at 0 throughout, and
+        # the collapsed card stays inside the window.
         self._show_at(1280, 800)
         self._expand()
         expanded = self._geometry()
-        self.assertGreater(expanded["value"], 0)
+        self.assertEqual(expanded["value"], 0)
+        self.assertLessEqual(self._below_fold(expanded), 0)
         self._collapse()
         self.assertFalse(self.window._briefing_expanded)
         collapsed = self._geometry()
-        self.assertLessEqual(collapsed["value"], expanded["value"],
-                             f"bar moved down on collapse: {collapsed}")
         self.assertEqual(collapsed["value"], 0,
-                         f"bar did not return to 0: {collapsed}")
+                         f"bar moved on collapse: {collapsed}")
+        self.assertLessEqual(self._below_fold(collapsed), 0)
 
     def test_reexpand_scrolls_again(self):
-        # The scroll fires once per tap, not once ever: collapse
-        # then expand again and the card comes fully into view
-        # a second time.
+        # Retargeted (Tier 8 fixes Group C): the fit holds once
+        # per tap, not once ever — collapse then expand again and
+        # the card comes fully into view a second time, still
+        # with no scroll.
         self._show_at(1280, 800)
         self._expand()
         self._collapse()
         self._expand()
         geometry = self._geometry()
-        self.assertEqual(geometry["value"], geometry["maximum"],
-                         f"re-expand did not scroll: {geometry}")
+        self.assertEqual(geometry["value"], 0,
+                         f"stage scrolled on re-expand: {geometry}")
         self.assertLessEqual(
             self._below_fold(geometry), 0,
             f"card still below the fold after re-expand: {geometry}")

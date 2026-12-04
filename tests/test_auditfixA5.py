@@ -48,6 +48,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from core import confirm_gate
 from core import injection
 from core import tool_receipts as receipts_mod
 from core.brain import planner as planner_mod  # Phase 3 B2-remainder INTENTIONAL: planner moved to core/brain/
@@ -241,6 +242,13 @@ class BracketProtocolTests(unittest.TestCase):
 
 class FunnelContractTests(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P2): the probe tools below are unclassified, so
+        # the funnel refuses them at _exec_confirm without an
+        # approving handler and the outcome-shaping code under test
+        # never runs. The validation / unknown-tool refusals in
+        # this class happen before confirm, so they are unaffected.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         ops_mod.set_store({})
         # Budget isolation (the A4 lesson, applied here
         # first): the executor's safety budget is a
