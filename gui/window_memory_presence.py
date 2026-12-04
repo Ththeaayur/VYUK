@@ -4,7 +4,10 @@ Split from gui/window_memory.py (GUI split #12 batch 1, move only).
 """
 
 import os
-from core.gui_facade import config_spec
+try:
+    from voice_assistant.core.gui_facade import config_spec
+except Exception:  # noqa: BLE001 — standalone import fallback
+    from core.gui_facade import config_spec  # noqa: PLC0415
 import threading
 from PySide6.QtCore import (
     QMetaObject,
@@ -61,7 +64,7 @@ class MemoryPresenceMixin:
         # a retention preference, not a config field). The toggle is
         # the on-demand opt-in; the time applies from the next day.
         try:
-            from core.gui_facade import daily_count as _dc
+            from voice_assistant.core.gui_facade import daily_count as _dc
 
             _nudge_state = _dc.DailyCountStore().read()
         except Exception:  # noqa: BLE001 — a dead store reads as opted out
@@ -88,7 +91,9 @@ class MemoryPresenceMixin:
                           ("chk_watch_privacy", "privacy"),
                           ("chk_watch_fullscreen", "fullscreen"),
                           ("chk_watch_load", "load")):
-            chk = getattr(self, attr)
+            chk = getattr(self, attr, None)
+            if chk is None:
+                continue
             chk.setChecked(
                 bool(qsettings_get(f"watchers/{key}", settings=self.settings)))
             chk.toggled.connect(
@@ -152,16 +157,11 @@ class MemoryPresenceMixin:
         if hasattr(self, "presence_status_label"):
             self.presence_status_label.setText(text)
 
-    def _on_autostart_toggled(self, enabled: bool):
-        try:
-            from voice_assistant.core.gui_facade import presence
-
-            self._set_presence_status(str(presence.set_autostart(bool(enabled))))
-        except Exception as exc:  # noqa: BLE001
-            self._set_presence_status(f"ERROR: could not change auto-start — {exc}")
-            self.chk_autostart.blockSignals(True)
-            self.chk_autostart.setChecked(not enabled)
-            self.chk_autostart.blockSignals(False)
+    # NOTE (Tier 2 Group B): the presence copy of
+    # _on_autostart_toggled used to live here — deleted:
+    # MainWindow MRO puts the Settings mixin first, so the
+    # lifecycle version in window_settings_privacy.py won
+    # and this one was dead code. One definition only.
 
     def _on_connect_launch_toggled(self, enabled: bool):
         qsettings_set("presence/connect_on_launch", bool(enabled), settings=self.settings)
@@ -220,7 +220,7 @@ class MemoryPresenceMixin:
         silent, never a toggle that claims a state it did not reach.
         """
         try:
-            from core.gui_facade import daily_count as _dc
+            from voice_assistant.core.gui_facade import daily_count as _dc
 
             store = _dc.DailyCountStore()
             if enabled:
@@ -250,7 +250,7 @@ class MemoryPresenceMixin:
         opted in, a change re-schedules the job (cancel + ensure);
         while opted out it only updates the stored preference."""
         try:
-            from core.gui_facade import daily_count as _dc
+            from voice_assistant.core.gui_facade import daily_count as _dc
 
             store = _dc.DailyCountStore()
             when = qtime.toString("HH:mm")

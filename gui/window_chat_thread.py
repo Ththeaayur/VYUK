@@ -605,6 +605,11 @@ class ChatThreadMixin:
             if len(bubbles) <= before:
                 return None
             bubble = bubbles[-1]
+            # A-02: tag the bubble with its queued text, so the
+            # flush can find it again to clear the Queued line
+            # (the lookup reads _chat_queued_text; nothing ever
+            # set it, so the status row stayed forever).
+            bubble._chat_queued_text = text
             bubble.set_status(
                 "queued", "Queued — will send when she's done",
                 show_retry=False)

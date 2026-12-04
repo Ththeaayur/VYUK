@@ -68,7 +68,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -83,6 +82,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .design_system.dialogs import HudDialog
 from .design_system.drawer import ContextDrawer
 from .design_system.empty import EmptyState
 from .design_system.pills import StatusPill
@@ -2211,9 +2211,9 @@ class PagesViewsMixin:
         start = event.get("start")
         day = start.date() if isinstance(start, datetime.datetime) \
             else self._views_calendar_selected_date
+        # A-23: a duplicate `duration = 60` for a datetime start
+        # was dead and removed — this one assignment covers it.
         duration = 60
-        if isinstance(start, datetime.datetime):
-            duration = 60
         try:
             text = google_services.find_free_slots(
                 day.isoformat(), duration)
@@ -3311,10 +3311,12 @@ class PagesViewsMixin:
                            or (values.get("body") or "").strip()
                            or values.get("attachments"))
         if has_content:
-            answer = QMessageBox.question(
-                self, "Discard this draft?",
-                "Discard this draft? It is not saved anywhere.")
-            if answer != QMessageBox.StandardButton.Yes:
+            # A-09: the stock question dialog is banned — the HUD
+            # confirm is the one dialog shape (default No, like
+            # the old check).
+            if not HudDialog.confirm(
+                    self, "Discard this draft?",
+                    "Discard this draft? It is not saved anywhere."):
                 return
         self._views_compose_draft = None
         self._views_compose_saved = None
@@ -3950,7 +3952,6 @@ class PagesViewsMixin:
     def _views_contact_save_edited(self, name: str, old_detail: str,
                                    new_detail: str) -> None:
         from voice_assistant.core.gui_facade import skills_admin_schedules
-        from voice_assistant.core.gui_facade import skills_admin_schedules
         from voice_assistant.core.gui_facade import outcome_kind
         new_detail = (new_detail or "").strip()
         if not new_detail:
@@ -4008,7 +4009,6 @@ class PagesViewsMixin:
                                      self._views_contacts_main)
 
     def _views_contact_rename(self, name: str, new_name: str) -> None:
-        from voice_assistant.core.gui_facade import skills_admin_schedules
         from voice_assistant.core.gui_facade import skills_admin_schedules
         from voice_assistant.core.gui_facade import outcome_kind
         new_name = (new_name or "").strip()
@@ -4314,9 +4314,26 @@ class PagesViewsMixin:
                     str(row.get("outcome")) != outcome:
                 continue
             if date_filter is not None:
-                started = str(row.get("started") or "")
-                if not started.startswith(
-                        date_filter.toString("yyyy-MM-dd")):
+                # A-06: `started` is an epoch float (see
+                # _views_call_when), not a "yyyy-MM-dd" string —
+                # comparing the raw string never matched, so any
+                # date pick showed "No calls match those filters".
+                # Compare dates the way _views_call_when parses
+                # the stamp (epoch first, ISO strings too).
+                try:
+                    _started = datetime.datetime.fromtimestamp(
+                        float(row.get("started")))
+                except (TypeError, ValueError, OverflowError,
+                        OSError):
+                    try:
+                        _started = datetime.datetime.fromisoformat(
+                            str(row.get("started")))
+                    except (TypeError, ValueError):
+                        _started = None
+                _wanted = date_filter.toPython()
+                if isinstance(_wanted, datetime.datetime):
+                    _wanted = _wanted.date()
+                if _started is None or _started.date() != _wanted:
                     continue
             shown.append(row)
         total = len(self._views_calls)

@@ -17,6 +17,9 @@ from .window_widgets import BackendWorker
 from voice_assistant.core.gui_facade import qsettings_get
 
 
+# Main stack page indices (order in window_shell_sidebar.py).
+PAGE_SETTINGS = 4
+
 # Shown under the orb when the microphone permission itself is off.
 _MIC_OFF_HINT = ("The microphone is switched off in VYUK, so nothing "
                  "you say is heard \u2014 turn it on in Settings "
@@ -183,7 +186,7 @@ class SessionConnectionMixin:
             choice = "not_now"
         if choice == "settings":
             try:
-                self._show_page(4)
+                self._show_page(PAGE_SETTINGS)
             except Exception:  # noqa: BLE001 — the page open never breaks the ask
                 pass
             return "settings"
@@ -286,7 +289,7 @@ class SessionConnectionMixin:
             provider = config.selected_provider()
             display = {"groq": "Groq", "gemini": "Gemini"}.get(
                 provider, "cloud")
-            self._show_page(4)
+            self._show_page(PAGE_SETTINGS)
             self.state_label.setText(
                 f"Add your {display} key to use the {display} cloud brain")
             self._set_caption(config.missing_provider_key_message())
@@ -403,7 +406,7 @@ class SessionConnectionMixin:
             self._clear_deaf_hint()
             return
         try:
-            status = audio_manager.mic_status()
+            status = audio_manager.mic_status() or {}
         except Exception as exc:  # noqa: BLE001 — the watch must never break the GUI
             # Field-check fix #16 (T8 #26): a mic_status() that
             # keeps raising used to end the tick silently — the
@@ -476,11 +479,8 @@ class SessionConnectionMixin:
         if status.get("open_error"):
             try:
                 from voice_assistant.core.gui_facade import platform_permission_probe as _ppp
-            except Exception:  # noqa: BLE001
-                try:
-                    from core.gui_facade import platform_permission_probe as _ppp
-                except Exception:  # noqa: BLE001
-                    _ppp = None
+            except Exception:  # noqa: BLE001 — no probe, no OS hint
+                _ppp = None
             if _ppp is not None:
                 try:
                     _states = _ppp.probe_platform_permissions()
@@ -713,6 +713,16 @@ class SessionConnectionMixin:
         # session state. Unmuting clears both, exactly.
         try:
             self.visualizer.set_muted(muted)
+        except Exception:  # noqa: BLE001
+            pass
+        # The floating mini orb carries the same mute (its canvas
+        # has the same _is("MUTED") branches); without this it
+        # stays fully bright with no badge while the main window
+        # is hidden.
+        try:
+            mini = getattr(self, "mini_orb", None)
+            if mini is not None:
+                mini.set_muted(muted)
         except Exception:  # noqa: BLE001
             pass
         self._sync_muted_label()

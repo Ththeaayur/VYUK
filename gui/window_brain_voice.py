@@ -48,6 +48,7 @@ class BrainVoiceMixin:
     def _save_kokoro_voice(self):
         voice = self.input_kokoro_voice.text().strip()
         if not voice:
+            self._note_settings_feedback("Enter a Kokoro voice first.")
             return
         self._apply_kokoro_voice(voice)
 

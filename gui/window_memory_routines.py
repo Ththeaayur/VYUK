@@ -104,6 +104,9 @@ class MemoryRoutinesMixin:
         lines = [str(report.get("summary") or report.get("reason")
                      or "Routine %r: no report" % name)]
         for index, step in enumerate(report.get("steps") or []):
+            if not isinstance(step, dict):
+                lines.append("%d. %s" % (index + 1, step))
+                continue
             line = "%d. %s — %s" % (index + 1, step.get("tool"),
                                     step.get("outcome"))
             if step.get("reason"):
@@ -439,8 +442,7 @@ class MemoryRoutinesMixin:
         """Rebuild the Reminders page's Plan rows from
         planner.plan_progress() (v5.49, programme item 32).
         No-op until the page has been built. The plan ids come
-        from planner's own store loader (the GUI already reads
-        planner storage helpers directly for routines); every
+        from the public facade seam load_event_plans(); every
         row's numbers come from the public plan_progress()."""
         layout = getattr(self, "plans_layout", None)
         if layout is None:
@@ -460,9 +462,10 @@ class MemoryRoutinesMixin:
         self._plan_resume_buttons = {}
         progresses = []
         try:
+            from voice_assistant.core.gui_facade import load_event_plans
             from voice_assistant.core.gui_facade import planner  # Phase 3 B2-remainder: planner moved to core/brain/
 
-            plans, _damaged = planner._load_plans()
+            plans, _damaged = load_event_plans()
             for plan in plans or []:
                 if isinstance(plan, dict) and plan.get("id"):
                     prog = planner.plan_progress(str(plan["id"]))

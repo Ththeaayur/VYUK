@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QKeyEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -345,7 +346,7 @@ class MemoryLearnedMixin:
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             focused = self.focusWidget()
-            if not isinstance(focused, (QLineEdit,)):
+            if not isinstance(focused, (QLineEdit, QAbstractButton)):
                 self._on_ptt_pressed()
                 event.accept()
                 return
@@ -354,36 +355,50 @@ class MemoryLearnedMixin:
     def keyReleaseEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             focused = self.focusWidget()
-            if not isinstance(focused, (QLineEdit,)):
+            if not isinstance(focused, (QLineEdit, QAbstractButton)):
                 self._on_ptt_released()
                 event.accept()
                 return
         super().keyReleaseEvent(event)
 
     def _add_reminder_from_ui(self):
-        msg = self.input_reminder_msg.text().strip()
+        _msg_box = getattr(self, "input_reminder_msg", None)
+        if _msg_box is None:
+            return
+        msg = _msg_box.text().strip()
         if not msg:
             self._notify("Type the reminder first — e.g. “Call the lab”.")
             return
         now = datetime.datetime.now()
         at_mode = (getattr(self, "chk_reminder_at", None) is not None
                    and self.chk_reminder_at.isChecked())
+        _hour_box = getattr(self, "input_reminder_h", None)
+        _min_box = getattr(self, "input_reminder_m", None)
+        _mins_box = getattr(self, "input_reminder_min", None)
         if at_mode:
+            if _hour_box is None or _min_box is None:
+                return
             fire_at = now.replace(
-                hour=self.input_reminder_h.value(),
-                minute=self.input_reminder_m.value(),
+                hour=_hour_box.value(),
+                minute=_min_box.value(),
                 second=0, microsecond=0)
             tomorrow = fire_at <= now
             if tomorrow:
                 fire_at += datetime.timedelta(days=1)
         else:
-            minutes = self.input_reminder_min.value()
+            if _mins_box is None:
+                return
+            minutes = _mins_box.value()
             fire_at = now + datetime.timedelta(minutes=minutes)
             tomorrow = False
         label = f"ui_reminder_{now.strftime('%H%M%S%f')}"
-        scheduler.add_reminder(label=label, fire_at=fire_at,
-                               message=msg, repeat=False)
-        self.input_reminder_msg.clear()
+        try:
+            scheduler.add_reminder(label=label, fire_at=fire_at,
+                                   message=msg, repeat=False)
+        except Exception:  # noqa: BLE001 — a failed add is reported, not raised
+            self._notify("Couldn't set that reminder — try again.")
+            return
+        _msg_box.clear()
         self._refresh_reminders()
         if at_mode:
             when = fire_at.strftime("%H:%M")
@@ -405,7 +420,10 @@ class MemoryLearnedMixin:
         # scheduler-side briefing reminder left from before the
         # merge is still cancelled, and the startup migration
         # (migrate_legacy_briefing_records) preserves its time.
-        hour = self.spin_brief_hour.value()
+        _spin = getattr(self, "spin_brief_hour", None)
+        if _spin is None:
+            return
+        hour = _spin.value()
         scheduler.cancel_reminder("morning_briefing")
         qsettings_set("presence/briefing_enabled", True, settings=self.settings)
         qsettings_set("presence/briefing_time", f"{hour:02d}:00",

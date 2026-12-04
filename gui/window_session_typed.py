@@ -194,8 +194,15 @@ class SessionTypedMixin:
                     _diag_inner._diag_typed_echo_ran = False
             except Exception:  # noqa: BLE001 — diagnostics never break send
                 pass
-            _send_future = asyncio.run_coroutine_threadsafe(
-                live_session.send_text(text), self.worker.loop)
+            try:
+                _send_future = asyncio.run_coroutine_threadsafe(
+                    live_session.send_text(text), self.worker.loop)
+            except RuntimeError:  # noqa: BLE001 — loop closed between check and call
+                self._add_system(
+                    "Couldn't send that — the connection closed. "
+                    "Press Connect and try again.")
+                self.input_cmd.setText(text)
+                return
             # Chat UI (2026-11-16): the future is kept, not
             # dropped — Stop cancels it (best effort), and the
             # send button's mode reads it. Cleared by the done
@@ -361,8 +368,15 @@ class SessionTypedMixin:
         if not (self.worker and self.worker.loop and live_session.is_connected):
             self._notify("Connect first, then I can look at your screen.")
             return
-        img_bytes, mime = vision_manager.capture_screen()
-        self.earcons.capture()
+        try:
+            img_bytes, mime = vision_manager.capture_screen()
+        except Exception:  # noqa: BLE001 — a failed capture is feedback, not a crash
+            self._notify("Couldn't capture the screen — try again.")
+            return
+        try:
+            self.earcons.capture()
+        except Exception:  # noqa: BLE001 — cue never breaks the share
+            pass
         # v5.45 (H12): a frame handed to the model is untrusted
         # content — note it for the injection taint, as the tools_handlers.py
         # frame sink already does for tool-path frames.
@@ -371,7 +385,11 @@ class SessionTypedMixin:
             note_image_frame()
         except Exception:  # noqa: BLE001 — bookkeeping never breaks delivery
             pass
-        asyncio.run_coroutine_threadsafe(live_session.send_image_frame(img_bytes, mime), self.worker.loop)
+        try:
+            asyncio.run_coroutine_threadsafe(live_session.send_image_frame(img_bytes, mime), self.worker.loop)
+        except RuntimeError:  # noqa: BLE001 — loop closed between check and call
+            self._notify("The connection closed before the screen could be shared — press Connect and try again.")
+            return
         self._add_system("Screen shared with VYUK")
 
     def _deliver_tool_frame(self, image_bytes: bytes, mime_type: str = "image/jpeg"):
@@ -415,15 +433,9 @@ class SessionTypedMixin:
             note_image_frame()
         except Exception:  # noqa: BLE001 — bookkeeping never breaks delivery
             pass
-        engine = str(getattr(live_session, "_engine", "") or "").lower()
-        inner = getattr(live_session, "_inner", None)
-        # GAPS-22 (B-V3): a Gemini session is identified by its
-        # engine attribute, never by its class name. (Compared by
-        # value here — Engine is a str enum, so "gemini" matches
-        # Engine.GEMINI; the type itself is not imported in the GUI.)
-        native_vision = engine == "gemini" or (
-            inner is not None
-            and getattr(inner, "engine", None) == "gemini")
+        # Tier 2 Group B: the native-vision determination lives
+        # on the session (BrainSession.has_native_frame_vision) —
+        # the GUI no longer reads the private _engine/_inner.
         # EYES E5a (v5.45): a session that declares native frame
         # vision (the Groq brain — GroqSession.native_frame_vision)
         # also takes this branch. Since v5.53 (F8) the branch
@@ -432,12 +444,14 @@ class SessionTypedMixin:
         # Groq turn that degrades to OCR internally reports
         # "degraded" and the sink does NOT call it vision —
         # the frame produced a real turn, but a text one.
-        if not native_vision and inner is not None and bool(
-                getattr(inner, "native_frame_vision", False)):
-            native_vision = True
+        native_vision = live_session.has_native_frame_vision()
         if native_vision:
-            future = asyncio.run_coroutine_threadsafe(
-                live_session.send_image_frame(image_bytes, mime_type), loop)
+            try:
+                future = asyncio.run_coroutine_threadsafe(
+                    live_session.send_image_frame(image_bytes, mime_type), loop)
+            except RuntimeError as exc:  # noqa: BLE001 — loop closed between check and call
+                raise RuntimeError(
+                    "frame delivery not confirmed (loop closed)") from exc
             status = _await_frame_delivery(future, loop)
             if status == "delivered":
                 return None
@@ -457,4 +471,4 @@ class SessionTypedMixin:
                 f"frame delivery not confirmed ({status})")
         from voice_assistant.core.gui_facade import LocalLiveSession  # Phase 3 V1b: moved to core/voice/
 
-        return LocalLiveSession._describe_frame(image_bytes)
+        return LocalLiveSession.describe_frame(image_bytes)

@@ -90,13 +90,13 @@ class SettingsPrivacyMixin:
             self._w10_port_status.setText(
                 f"Imported: applied "
                 f"{len(_rep.get('applied', []))} files, "
-                f"{len(_applied['applied'])} settings; missing "
+                f"{len(_applied.get('applied', []) or [])} settings; missing "
                 f"{len(_rep.get('missing', []))}, extra "
                 f"{len(_rep.get('extra', []))}, failed "
                 f"{len(_rep.get('failed', []))}"
                 + (f"; skipped settings: "
-                   f"{', '.join(_applied['skipped'])}"
-                   if _applied["skipped"] else "") + ".")
+                   f"{', '.join(_applied.get('skipped', []) or [])}"
+                   if _applied.get('skipped') else "") + ".")
             self._apply_saved_settings()
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:
@@ -444,7 +444,7 @@ class SettingsPrivacyMixin:
                             break
                 except Exception:  # noqa: BLE001 — the code stands
                     pass
-                voice = str(getattr(config, "local_voice", "") or "")
+                voice = str(getattr(config, "local_tts_voice", "") or "")
                 return f"{label}" + (f" · {voice}" if voice else "")
             if title == "About":
                 from voice_assistant.core.gui_facade import VERSION as _v

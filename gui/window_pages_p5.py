@@ -20,7 +20,7 @@ with user content. Refresh is a re-read, never a rebuild: view,
 selection, search and scroll survive it.
 """
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -46,6 +46,41 @@ from voice_assistant.core.gui_facade import (
     skills_money_budget as _money)
 from voice_assistant.core.gui_facade import skills_money_helpers as _helpers
 from voice_assistant.core.gui_facade import skills_notes as _notes
+
+class _PageWorker(QThread):
+    """Run one blocking callable off the GUI thread (Tier 2 Group
+    B): the Devices refresh / control and the money-alert check
+    do network I/O that used to freeze the UI. The callable's
+    dict result lands on `done` on the GUI thread; a raised
+    exception lands as {"error": ...}. Same shape as
+    gui/doctor_worker.py."""
+
+    done = Signal(dict)
+
+    def __init__(self, parent, job):
+        super().__init__(parent)
+        self._job = job
+
+    def run(self):
+        try:
+            result = self._job()
+        except Exception as err:  # noqa: BLE001 — lands as an error result
+            result = {"error": err}
+        if not isinstance(result, dict):
+            result = {"value": result}
+        self.done.emit(result)
+
+
+def _notes_first_line(entry):
+    """A note's list title: the stored title, else the first line
+    of its text — never an IndexError on an empty title AND an
+    empty text (Tier 2 Group B)."""
+    title = (entry or {}).get("title") or ""
+    if title:
+        return title
+    lines = ((entry or {}).get("text") or "").splitlines()
+    return lines[0][:60] if lines else ""
+
 
 # The money formatter is a pure function on the helpers module.
 _fmt = _helpers._money
@@ -336,8 +371,7 @@ class NotesPage(QWidget):
             self._notes_list.setVisible(True)
             self._notes_list.clear()
             for entry in shown:
-                title = (entry.get("title") or
-                         (entry.get("text") or "").splitlines()[0][:60])
+                title = _notes_first_line(entry)
                 marker = "Pinned — " if entry.get("pinned") else ""
                 item = QListWidgetItem(
                     f"{marker}{title}\n{entry.get('added') or ''}")
@@ -394,7 +428,7 @@ class NotesPage(QWidget):
                       if e.get("key") == key), None)
         self._open_key = key
         layout = self._drawer_body()
-        self._drawer._title.setText("Note")
+        self._drawer.set_title("Note")
         if entry is None:
             gone = QLabel("This note was removed.")
             gone.setWordWrap(True)
@@ -465,7 +499,7 @@ class NotesPage(QWidget):
         entry = next((e for e in (entries or [])
                       if e.get("key") == key), None)
         layout = self._drawer_body()
-        self._drawer._title.setText("Edit note")
+        self._drawer.set_title("Edit note")
         if entry is None:
             gone = QLabel("This note was removed.")
             gone.setWordWrap(True)
@@ -534,7 +568,7 @@ class NotesPage(QWidget):
         if _is_private():
             return
         layout = self._drawer_body()
-        self._drawer._title.setText("Take a note")
+        self._drawer.set_title("Take a note")
         title_edit = QLineEdit()
         title_edit.setPlaceholderText("Title (optional)")
         title_edit.setMaxLength(100)
@@ -1040,10 +1074,23 @@ class FinancePage(QWidget):
     def _on_check_alerts(self):
         """Newly-due alerts, on demand (the check may fetch price
         pages — that is the tool's own behaviour, and it runs only
-        when the user asks)."""
-        try:
-            answer = str(self._check() or "")
-        except Exception:  # noqa: BLE001
+        when the user asks). The fetch runs on a worker thread
+        (Tier 2 Group B); the parse + render land on
+        _on_check_alerts_result."""
+        if getattr(self, "_check_busy", False):
+            return
+        self._check_busy = True
+        worker = _PageWorker(self, lambda: {"answer": str(self._check() or "")})
+        worker.done.connect(self._on_check_alerts_result)
+        self._check_worker = worker
+        worker.start()
+
+    def _on_check_alerts_result(self, result):
+        """GUI-thread landing for the alert check: parse the
+        answer text into due / failed lines and re-render."""
+        self._check_busy = False
+        answer = str(result.get("answer") or "")
+        if "error" in result:
             answer = ""
         due, failures = [], []
         section = None
@@ -1071,7 +1118,7 @@ class FinancePage(QWidget):
     def _drawer_body(self, title):
         layout = self._drawer.content_layout()
         _clear_layout(layout)
-        self._drawer._title.setText(title)
+        self._drawer.set_title(title)
         return layout
 
     def _number_field(self, layout, placeholder):
@@ -1450,16 +1497,36 @@ class DevicesPage(QWidget):
                 reason or "The hub couldn't be reached.")
             return
         self._client = client
-        try:
+        if getattr(self, "_refresh_busy", False):
+            return
+        self._refresh_busy = True
+        self._refresh_btn.setEnabled(False)
+        self._stale_label.setText("Reading the hub…")
+
+        def _read():
             client.health()
-            areas = client.get_areas()
-            devices = client.get_devices()
-            states = client.get_states()
-        except Exception as err:  # noqa: BLE001 — keep the last good
-            self._render_error(self._error_line(err))
+            return {"areas": client.get_areas(),
+                    "devices": client.get_devices(),
+                    "states": client.get_states()}
+
+        worker = _PageWorker(self, _read)
+        worker.done.connect(self._on_refresh_result)
+        self._refresh_worker = worker
+        worker.start()
+
+    def _on_refresh_result(self, result):
+        """GUI-thread landing for the hub read (Tier 2 Group B):
+        join + render, or keep the last good snapshot on error."""
+        self._refresh_busy = False
+        self._refresh_btn.setEnabled(True)
+        if "error" in result:
+            # Keep the last good snapshot (S-P5-05).
+            self._render_error(self._error_line(result["error"]))
             return
         import datetime as _dt
-        self._snapshot = self._join(areas, devices, states)
+        self._snapshot = self._join(
+            result.get("areas"), result.get("devices"),
+            result.get("states"))
         self._last_good_at = _dt.datetime.now().astimezone()
         self._render_connected()
 
@@ -1633,7 +1700,7 @@ class DevicesPage(QWidget):
     def _drawer_body(self, title):
         layout = self._drawer.content_layout()
         _clear_layout(layout)
-        self._drawer._title.setText(title)
+        self._drawer.set_title(title)
         return layout
 
     def _controllable(self, entity_id):
@@ -1707,7 +1774,11 @@ class DevicesPage(QWidget):
         card (exact target + intended change), then the state is
         re-read and the receipt names what the hub confirmed. A
         failed toggle leaves the state as last read and says so —
-        the intended state is never shown as current."""
+        the intended state is never shown as current.
+
+        The hub calls (get_state / call_service / get_state) run
+        on a worker thread (Tier 2 Group B); the receipt lands on
+        _on_control_result."""
         domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
         label = f"{name} ({room_name})" if room_name else name
         sentence = (f"Turn {name} {verb}." if action != "toggle"
@@ -1721,28 +1792,66 @@ class DevicesPage(QWidget):
         if client is None:
             status.setText(reason or "The hub couldn't be reached.")
             return
-        try:
-            before = client.get_state(entity_id)
-            old_state = str((before or {}).get("state") or "unknown")
-        except Exception:  # noqa: BLE001 — the old state stays unknown
-            old_state = "unknown"
-        try:
-            client.call_service(domain, action, entity_id)
-        except Exception as err:  # noqa: BLE001 — refused or failed
-            status.setText(
-                f"Still {old_state} — the hub didn't confirm the "
-                f"change. {self._error_line(err)}")
+        if getattr(self, "_control_busy", False):
             return
-        try:
-            after = client.get_state(entity_id)
-            new_state = str((after or {}).get("state") or "unknown")
-        except Exception:  # noqa: BLE001 — the call landed, the
-            # confirm read failed: say exactly that.
+        self._control_busy = True
+        self._control_pending = {"status": status, "name": name}
+        status.setText("Sending…")
+
+        def _control():
+            try:
+                before = client.get_state(entity_id)
+                old_state = str((before or {}).get("state") or "unknown")
+            except Exception:  # noqa: BLE001 — the old state stays unknown
+                old_state = "unknown"
+            try:
+                client.call_service(domain, action, entity_id)
+            except Exception as err:  # noqa: BLE001 — refused or failed
+                return {"stage": "refused", "old_state": old_state,
+                        "error": err}
+            try:
+                after = client.get_state(entity_id)
+                new_state = str((after or {}).get("state") or "unknown")
+            except Exception:  # noqa: BLE001 — the call landed, the
+                # confirm read failed: say exactly that.
+                return {"stage": "unconfirmed", "old_state": old_state}
+            return {"stage": "done", "old_state": old_state,
+                    "new_state": new_state}
+
+        worker = _PageWorker(self, _control)
+        worker.done.connect(self._on_control_result)
+        self._control_worker = worker
+        worker.start()
+
+    def _on_control_result(self, result):
+        """GUI-thread landing for a device control: the receipt
+        names what the hub confirmed, then the page re-reads."""
+        self._control_busy = False
+        pending = getattr(self, "_control_pending", None) or {}
+        status = pending.get("status")
+        name = pending.get("name", "")
+        if status is None:
+            return
+        stage = result.get("stage")
+        if stage == "refused":
+            status.setText(
+                f"Still {result.get('old_state', 'unknown')} — the hub "
+                f"didn't confirm the change. "
+                f"{self._error_line(result.get('error'))}")
+            return
+        if stage == "unconfirmed":
             status.setText(
                 "Sent — but the hub didn't confirm the new state. "
                 "Refresh to re-read it.")
             self.refresh()
             return
+        if "error" in result:
+            status.setText(
+                f"Still {result.get('old_state', 'unknown')} — the hub "
+                f"didn't confirm the change. "
+                f"{self._error_line(result.get('error'))}")
+            return
+        new_state = str(result.get("new_state") or "unknown")
         status.setText(f"{name} is {new_state} — confirmed by the hub.")
         _call_win(self._win, "_views_toast",
                   f"{name} is {new_state} — confirmed by the hub.")

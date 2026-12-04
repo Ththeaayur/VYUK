@@ -9,6 +9,7 @@ import threading
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -188,6 +189,8 @@ class _ApprovalCard(HudPanel):
         btn_row = QVBoxLayout() if narrow else QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(6)
+        self._btn_row = btn_row
+        self._btn_narrow = narrow
         self._allow_btn = QPushButton("Allow once")
         self._allow_btn.setObjectName("approvalAllowBtn")
         self._allow_btn.clicked.connect(
@@ -261,6 +264,26 @@ class _ApprovalCard(HudPanel):
         self.set_remaining(self._remaining - 1)
         if self._remaining <= 0:
             self._expire()
+
+    def resizeEvent(self, event):  # noqa: N802 (Qt naming)
+        """Re-measure the button row on resize: the ≤640 px
+        stacked-vs-side-by-side choice was made once at
+        construction, so a resized window kept the wrong
+        layout. QBoxLayout direction flips in place."""
+        super().resizeEvent(event)
+        window = getattr(self, "_window", None)
+        if window is None:
+            return
+        try:
+            narrow = window.width() <= 640
+        except Exception:  # noqa: BLE001 — keep the current layout
+            return
+        if narrow == getattr(self, "_btn_narrow", None):
+            return
+        self._btn_narrow = narrow
+        self._btn_row.setDirection(
+            QBoxLayout.Direction.TopToBottom if narrow
+            else QBoxLayout.Direction.LeftToRight)
 
     def _resolve(self, approved):
         if self._resolved:
@@ -798,6 +821,10 @@ class MemoryActivityMixin:
         # included, never hidden by the time filter.
         mission_log = getattr(self, "_mission_log_list", None)
         if mission_log is not None:
+            for _i in range(mission_log.count()):
+                _w = mission_log.itemWidget(mission_log.item(_i))
+                if _w is not None:
+                    _w.deleteLater()
             mission_log.clear()
             state_filter = getattr(self, "_mission_log_state", "All")
             days = getattr(self, "_mission_log_days", 0)
@@ -912,8 +939,10 @@ class MemoryActivityMixin:
         # before. Idle here means the rendered tab shows
         # nothing: no live rows and no attention rows (the
         # footer count alone does not make the page busy).
+        _journal_list = getattr(self, "_activity_journal_list", None)
         _idle = (in_progress.count() == 0
-                 and self._activity_journal_list.count() == 0)
+                 and (_journal_list.count() == 0
+                      if _journal_list is not None else True))
         _headline_ip = (getattr(self, "_activity_headlines", None)
                         or {}).get("in_progress")
         if _headline_ip is not None:
@@ -921,8 +950,8 @@ class MemoryActivityMixin:
             if _wrap is not None:
                 _wrap.setVisible(bool(live))
         in_progress.setVisible(in_progress.count() > 0)
-        self._activity_journal_list.setVisible(
-            self._activity_journal_list.count() > 0)
+        if _journal_list is not None:
+            _journal_list.setVisible(_journal_list.count() > 0)
         _ip_layout = getattr(self, "_activity_in_progress_layout",
                              None)
         if _ip_layout is not None:
@@ -1164,7 +1193,7 @@ class MemoryActivityMixin:
             from voice_assistant.gui.journal_surface import (
                 journal_row_details)
             try:
-                from gui.design_system.dialogs import HudDialog
+                from .design_system.dialogs import HudDialog
             except ImportError:
                 from voice_assistant.gui.design_system.dialogs import (  # type: ignore
                     HudDialog)
@@ -1500,7 +1529,7 @@ class MemoryActivityMixin:
             else:
                 return
             try:
-                from gui.design_system.dialogs import HudDialog
+                from .design_system.dialogs import HudDialog
             except ImportError:
                 from voice_assistant.gui.design_system.dialogs import (  # type: ignore
                     HudDialog)
@@ -1687,7 +1716,7 @@ class MemoryActivityMixin:
         no longer carries.
         """
         try:
-            from gui.design_system.dialogs import HudDialog
+            from .design_system.dialogs import HudDialog
         except ImportError:
             from voice_assistant.gui.design_system.dialogs import HudDialog  # type: ignore
         plan_id = str(prog.get("plan_id") or "")
@@ -1910,10 +1939,10 @@ class MemoryActivityMixin:
         storage to clear one. planner exposes no public clear API,
         so this loads the records via the public get_routines(),
         drops the "schedule"/"schedule_text" keys, and writes back
-        through planner's own storage helper (_save_list +
-        _ROUTINES_PATH, both private) so the write keeps planner's
-        atomic, corruption-tolerant format rather than the GUI
-        inventing its own file handling.
+        through the public facade seam save_routine_records (the
+        planner storage helper behind it) so the write keeps
+        planner's atomic, corruption-tolerant format rather than
+        the GUI inventing its own file handling.
         """
         try:
             from voice_assistant.core.gui_facade import planner  # Phase 3 B2-remainder: planner moved to core/brain/
@@ -1931,7 +1960,9 @@ class MemoryActivityMixin:
                 return
             target.pop("schedule", None)
             target.pop("schedule_text", None)
-            if not planner._save_list(planner._ROUTINES_PATH, routines):
+            from voice_assistant.core.gui_facade import (
+                save_routine_records as _save_routines)
+            if not _save_routines(routines):
                 self._add_system(
                     f"Could not clear the schedule for '{name}': "
                     "failed to write data/routines.json.")

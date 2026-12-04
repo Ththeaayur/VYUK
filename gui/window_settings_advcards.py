@@ -5,6 +5,7 @@ from .window_widgets import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QAbstractScrollArea,
     QAbstractSpinBox,
     QColorDialog,
@@ -25,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import (
     QEvent,
+    QThread,
+    Signal,
     QObject,
     QPointF,
     QSettings,
@@ -50,6 +53,63 @@ from .style import (
     RADIUS_BTN,
 )
 
+
+
+# Main stack page index for Doctor (order in window_shell_sidebar.py).
+PAGE_DOCTOR = 7
+
+
+def _hud_text_input(parent, title, prompt, password=False):
+    """One-line text input on a HudDialog (the stock input dialog is banned).
+
+    Returns (text, ok): ok is False when the user cancels.
+    """
+    try:
+        from .design_system.dialogs import HudDialog
+    except Exception:  # noqa: BLE001 — standalone import fallback
+        from voice_assistant.gui.design_system.dialogs import HudDialog
+    dialog = HudDialog(parent, title=title)
+    dialog.add_title(title)
+    dialog.add_body(prompt)
+    edit = QLineEdit(dialog)
+    if password:
+        edit.setEchoMode(QLineEdit.EchoMode.Password)
+    dialog.content_layout().addWidget(edit)
+    dialog.add_buttons([("ok", "OK", "accept", True, False),
+                        ("cancel", "Cancel", "reject", False, False)])
+    if dialog.exec() == QDialog.DialogCode.Accepted:
+        return edit.text(), True
+    return "", False
+
+
+class _HaWorker(QThread):
+    """Home Assistant network calls off the GUI thread (Tier 2
+    Group B): client.health() / client.get_states() freeze the UI
+    on a slow or unreachable hub. The worker runs ONLY the network
+    calls; the GUI slot applies the results (staging, saves,
+    status lines). Same shape as gui/doctor_worker.py."""
+
+    done = Signal(dict)
+
+    def __init__(self, parent, kind, client):
+        super().__init__(parent)
+        self._kind = kind
+        self._client = client
+
+    def run(self):
+        result = {"kind": self._kind, "health_error": None,
+                  "states": [], "states_error": None}
+        try:
+            self._client.health()
+        except Exception as err:  # noqa: BLE001 — failed test: nothing saved
+            result["health_error"] = err
+            self.done.emit(result)
+            return
+        try:
+            result["states"] = self._client.get_states() or []
+        except Exception as err:  # noqa: BLE001 — discovery failing
+            result["states_error"] = err
+        self.done.emit(result)
 
 
 class SettingsAdvCardsMixin:
@@ -257,13 +317,14 @@ class SettingsAdvCardsMixin:
                     _btn.setObjectName("chipBtn")
 
                     def _w9_reset(_checked=False, _name=_row.name,
-                                  _lbl=_line, _self=self):
+                                  _label=_row.label, _lbl=_line,
+                                  _self=self):
                         try:
                             _w9s.reset_settings_row(
                                 _w9s.settings_store(_self.settings),
                                 _name)
                             _lbl.setText(
-                                f"{_row.label}: "
+                                f"{_label}: "
                                 f"{_w9s.settings_store(_self.settings).read(_name)!r}")
                             _self._apply_saved_settings()
                             _self._apply_appearance()
@@ -295,21 +356,20 @@ class SettingsAdvCardsMixin:
         """Loophole batch 3 (#10): ask for a passphrase (typed
         twice, masked), store it protected, refresh the status."""
         try:
-            from PySide6.QtWidgets import QInputDialog, QLineEdit
             from voice_assistant.core.gui_facade import backup as _backup
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
-            first, ok = QInputDialog.getText(
+            first, ok = _hud_text_input(
                 self, "Set backup passphrase",
                 "Backups will be encrypted with this passphrase.\n"
                 "Keep it somewhere safe — a backup cannot be "
                 "restored without it.",
-                QLineEdit.EchoMode.Password)
+                password=True)
             if not ok or not (first or "").strip():
                 return
-            second, ok2 = QInputDialog.getText(
+            second, ok2 = _hud_text_input(
                 self, "Set backup passphrase",
                 "Type the passphrase again to confirm.",
-                QLineEdit.EchoMode.Password)
+                password=True)
             if not ok2 or second != first:
                 self.backup_passphrase_label.setText(
                     "The two passphrases did not match — nothing "
@@ -409,7 +469,7 @@ class SettingsAdvCardsMixin:
             "Her health, at a glance — what passed, what needs a "
             "look, and what to do next.")
         self.btn_doctor_card = QPushButton("Open Doctor")
-        self.btn_doctor_card.clicked.connect(lambda: self._show_page(7))
+        self.btn_doctor_card.clicked.connect(lambda: self._show_page(PAGE_DOCTOR))
         doctor.addWidget(self.btn_doctor_card)
 
         report = self._settings_card(
@@ -757,7 +817,10 @@ class SettingsAdvCardsMixin:
     def _ha_refresh_card(self):
         """Fill the card from the stored config (on build, and
         after every save/remove)."""
-        cfg = self._ha_config_mod.load_ha_config()
+        try:
+            cfg = self._ha_config_mod.load_ha_config() or {}
+        except Exception:  # noqa: BLE001 — a failed read fills nothing
+            cfg = {}
         self._ha_host_edit.setText(cfg.get("host") or "")
         if cfg.get("has_token"):
             self._ha_token_edit.setPlaceholderText(
@@ -866,7 +929,14 @@ class SettingsAdvCardsMixin:
     def _ha_test_and_save(self):
         """ONE button: validate pre-network, test live, then save
         host + token + allowlist together. A failed test saves
-        NOTHING (S-P5-03) — there is no separate Save button."""
+        NOTHING (S-P5-03) — there is no separate Save button.
+
+        The network calls (health / get_states) run on a worker
+        thread — on the GUI thread they freeze the UI on a slow
+        or unreachable hub. The result lands on
+        _on_ha_test_result, which does the staging + saves."""
+        if getattr(self, "_ha_busy", False):
+            return
         hac = self._ha_config_mod
         host = self._ha_host_edit.text().strip()
         if not host:
@@ -885,17 +955,33 @@ class SettingsAdvCardsMixin:
             self._ha_status.setText(reason or
                                     "The hub couldn't be reached.")
             return
-        try:
-            client.health()
-        except Exception as err:  # noqa: BLE001 — failed test:
-            # nothing is saved.
+        self._ha_busy = True
+        self._ha_pending = {"host": host, "token": token}
+        _btn = getattr(self, "_ha_test_btn", None)
+        if _btn is not None:
+            _btn.setEnabled(False)
+        self._ha_status.setText("Testing the connection…")
+        worker = _HaWorker(self, "test", client)
+        worker.done.connect(self._on_ha_test_result)
+        self._ha_worker = worker
+        worker.start()
+
+    def _on_ha_test_result(self, result):
+        """GUI-thread landing for the test worker: stage the
+        discovered entities, then save host + token + allowlist
+        together. A failed test saves nothing."""
+        self._ha_busy = False
+        _btn = getattr(self, "_ha_test_btn", None)
+        if _btn is not None:
+            _btn.setEnabled(True)
+        hac = self._ha_config_mod
+        err = result.get("health_error")
+        if err is not None:
             self._ha_status.setText(hac.ha_error_line(err))
             return
-        try:
-            states = client.get_states()
-        except Exception:  # noqa: BLE001 — discovery failing does
-            states = []  # not fail the save
-        for state in states or []:
+        # Discovery failing does not fail the save (states land
+        # as an empty list).
+        for state in result.get("states") or []:
             eid = str((state or {}).get("entity_id") or "")
             if not eid:
                 continue
@@ -904,6 +990,9 @@ class SettingsAdvCardsMixin:
             self._ha_discovered[eid] = friendly
             self._ha_staged.setdefault(
                 eid, {"allow": False, "room": "", "assist": False})
+        pending = getattr(self, "_ha_pending", None) or {}
+        host = pending.get("host", "")
+        token = pending.get("token", "")
         ok_token, token_msg = hac.save_ha_token(token)
         if not ok_token:
             self._ha_status.setText(token_msg)
@@ -936,7 +1025,12 @@ class SettingsAdvCardsMixin:
 
     def _ha_discover(self):
         """Refresh the entity list from the hub without saving
-        anything (the list is staged until the next Test & save)."""
+        anything (the list is staged until the next Test & save).
+
+        The network call runs on a worker thread; the result
+        lands on _on_ha_discover_result."""
+        if getattr(self, "_ha_busy", False):
+            return
         hac = self._ha_config_mod
         host = self._ha_host_edit.text().strip()
         if not host:
@@ -955,13 +1049,29 @@ class SettingsAdvCardsMixin:
             self._ha_status.setText(reason or
                                     "The hub couldn't be reached.")
             return
-        try:
-            states = client.get_states()
-        except Exception as err:  # noqa: BLE001
+        self._ha_busy = True
+        _btn = getattr(self, "_ha_discover_btn", None)
+        if _btn is not None:
+            _btn.setEnabled(False)
+        self._ha_status.setText("Discovering entities…")
+        worker = _HaWorker(self, "discover", client)
+        worker.done.connect(self._on_ha_discover_result)
+        self._ha_worker = worker
+        worker.start()
+
+    def _on_ha_discover_result(self, result):
+        """GUI-thread landing for the discover worker."""
+        self._ha_busy = False
+        _btn = getattr(self, "_ha_discover_btn", None)
+        if _btn is not None:
+            _btn.setEnabled(True)
+        hac = self._ha_config_mod
+        err = result.get("health_error") or result.get("states_error")
+        if err is not None:
             self._ha_status.setText(hac.ha_error_line(err))
             return
         found = 0
-        for state in states or []:
+        for state in result.get("states") or []:
             eid = str((state or {}).get("entity_id") or "")
             if not eid:
                 continue

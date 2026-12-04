@@ -146,9 +146,16 @@ def build_cost_dialog(parent=None, db_path=None):
             view.addItem(render_cost_text(result))
             return
         summary = result.get("summary") or {}
+
+        def _usd(value):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return 0.0
+
         status.setText(
-            f"Spend today ${summary.get('spend_today_usd', 0):.4f} / "
-            f"month ${summary.get('spend_month_usd', 0):.4f}.")
+            f"Spend today ${_usd(summary.get('spend_today_usd', 0)):.4f} / "
+            f"month ${_usd(summary.get('spend_month_usd', 0)):.4f}.")
         view.clear()
         for line in render_cost_text(result).splitlines():
             view.addItem(line)

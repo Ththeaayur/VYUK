@@ -48,7 +48,8 @@ class MemoryWatchersMixin:
                 print("[Watchers] safe mode — watchers off")
                 return
         except Exception:  # noqa: BLE001 — guard failure never starts
-            pass
+            print("[Watchers] safe-mode check failed — watchers off")
+            return
         try:
             from voice_assistant.core.gui_facade import WatcherEngine
         except Exception:  # noqa: BLE001
@@ -430,17 +431,32 @@ class MemoryWatchersMixin:
                 self._flush_activity_days()
         except Exception:  # noqa: BLE001
             pass
-        qsettings_set("geometry", self.saveGeometry(), settings=self.settings)
-        if self.tray is not None:
-            self.tray.hide()
-        audio_manager.stop()
+        # Tier 2 Group B: the whole tail is per-step guarded —
+        # closing must never break on teardown (a failure in one
+        # step used to abort the rest, including worker.stop()).
+        try:
+            qsettings_set("geometry", self.saveGeometry(), settings=self.settings)
+        except Exception:  # noqa: BLE001 — closing must never break
+            pass
+        try:
+            if self.tray is not None:
+                self.tray.hide()
+        except Exception:  # noqa: BLE001 — closing must never break
+            pass
+        try:
+            audio_manager.stop()
+        except Exception:  # noqa: BLE001 — closing must never break
+            pass
         # GAPS-28 (G-V8): the background services stop through
         # the host that started them. The audio manager is not
         # a host service (it starts with the voice session), so
         # it stops here, directly, as before.
         _host = getattr(self, "service_host", None)
         if _host is not None:
-            _host.stop()
+            try:
+                _host.stop()
+            except Exception:  # noqa: BLE001 — closing must never break
+                pass
         # Hardening (v4.3): stop the failsafe heartbeat timer
         # and drop the confirm handler so nothing outlives the
         # window. (The watchdog itself stops through the host.)
@@ -480,7 +496,11 @@ class MemoryWatchersMixin:
             except Exception:  # noqa: BLE001
                 pass
 
-        if len(self._transcript_history) >= 4:
+        try:
+            _history_len = len(self._transcript_history)
+        except Exception:  # noqa: BLE001 — no history, no summary
+            _history_len = 0
+        if _history_len >= 4:
             history_copy = list(self._transcript_history)
             client_ref = live_session.client
             model_ref = config.model_name
@@ -505,6 +525,9 @@ class MemoryWatchersMixin:
 
             threading.Thread(target=_summarize_and_save, daemon=True).start()
 
-        if self.worker:
-            self.worker.stop()
+        try:
+            if self.worker:
+                self.worker.stop()
+        except Exception:  # noqa: BLE001 — closing must never break
+            pass
         event.accept()

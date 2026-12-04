@@ -84,6 +84,10 @@ from .window_settings_advcards import SettingsAdvCardsMixin as _SettingsAdvCards
 from .window_settings_appearance import SettingsAppearanceMixin as _SettingsAppearanceMixin
 from .window_settings_privacy import SettingsPrivacyMixin as _SettingsPrivacyMixin
 
+# Main stack page index for Settings (order in window_shell_sidebar.py).
+PAGE_SETTINGS = 4
+
+
 class _SettingsWheelFilter(QObject):
     """Phase 0 field fix (Settings scroll): Qt routes a wheel event to
     the widget under the cursor, and combo boxes, sliders and spin
@@ -426,7 +430,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         border once. Unknown titles land on Settings itself.
         """
         try:
-            self._show_page(4)
+            self._show_page(PAGE_SETTINGS)
         except Exception:  # noqa: BLE001
             return
         try:
@@ -470,7 +474,16 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                         pass
             scroll.ensureWidgetVisible(target)
             target.setStyleSheet(f"border: 1px solid {ACCENT};")
-            QTimer.singleShot(1400, lambda: target.setStyleSheet(""))
+
+            def _clear_flash():
+                # The card may be deleted before the timer fires
+                # (page rebuild) — a dead target must not raise.
+                try:
+                    target.setStyleSheet("")
+                except RuntimeError:  # noqa: BLE001 — target gone
+                    pass
+
+            QTimer.singleShot(1400, _clear_flash)
             # Round-2 N3: re-scroll once the layout pass has run —
             # the synchronous scroll above can still measure stale
             # geometry when the Advanced drawer just opened. Only

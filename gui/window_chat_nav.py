@@ -134,11 +134,22 @@ class ChatNavMixin:
                 pass
         # Keep the offline-pack storage readout honest each time a page opens
         # (no-op until the Brain card has been built; cheap stat calls).
-        self._refresh_pack_storage()
+        # A-18: guarded like everything else in this method — a
+        # failing refresh must not break navigation.
+        try:
+            self._refresh_pack_storage()
+        except Exception:  # noqa: BLE001 — navigation never breaks
+            pass
         # Same for the Your-world connection state (cheap local check).
-        self._refresh_world_status()
+        try:
+            self._refresh_world_status()
+        except Exception:  # noqa: BLE001 — navigation never breaks
+            pass
         # Same for the Browser-control state (cheap local check).
-        self._refresh_browser_enable_status()
+        try:
+            self._refresh_browser_enable_status()
+        except Exception:  # noqa: BLE001 — navigation never breaks
+            pass
         # UI Phase 2 (D-P2-12): the sidebar badges refresh on
         # every page show — Activity from the shared pending
         # count, Inbox from the cached unread count. No network
@@ -513,7 +524,14 @@ class ChatNavMixin:
         btn.setAccessibleName("Send message")
         btn.setAccessibleDescription(
             "Send the typed message")
-        btn.setEnabled(bool(self.input_cmd.text().strip()))
+        # A-18: the composer may not exist yet — read it guarded.
+        _input = getattr(self, "input_cmd", None)
+        _text = ""
+        try:
+            _text = _input.text() if _input is not None else ""
+        except Exception:  # noqa: BLE001 — no text reads as empty
+            _text = ""
+        btn.setEnabled(bool(_text.strip()))
     def _set_hero_collapsed(self, collapsed: bool):
         """Split layout (v5.34, Aayur 2026-10-22): RETIRED as a
         visual behaviour. The Phase-2 fold existed to give the

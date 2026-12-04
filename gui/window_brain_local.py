@@ -117,7 +117,9 @@ class BrainLocalMixin:
             return
         self.pack_diag_label.setText("Checking the download services…")
         self.pack_diag_label.setVisible(True)
-        self.btn_diagnose_downloads.setEnabled(False)
+        _btn = getattr(self, "btn_diagnose_downloads", None)
+        if _btn is not None:
+            _btn.setEnabled(False)
 
         def _work():
             try:
@@ -176,16 +178,27 @@ class BrainLocalMixin:
             progress = local_assets.pack_progress()
         except Exception:  # noqa: BLE001 — the banner must never break the window
             return
+        _banner_label = getattr(self, "setup_banner_label", None)
+        _banner_bar = getattr(self, "setup_banner_bar", None)
+        _banner_btn = getattr(self, "btn_setup_banner", None)
+        if _banner_label is None or _banner_bar is None \
+                or _banner_btn is None:
+            return
         if progress.get("complete"):
             if getattr(self, "_banner_was_incomplete", False):
                 self._banner_was_incomplete = False
                 self._banner_done_until = time.monotonic() + 4.0
-                self.earcons.ready()
+                _earcons = getattr(self, "earcons", None)
+                if _earcons is not None:
+                    try:
+                        _earcons.ready()
+                    except Exception:  # noqa: BLE001 — cue is best-effort
+                        pass
             if time.monotonic() < getattr(self, "_banner_done_until", 0.0):
-                self.setup_banner_label.setText("VYUK is fully set up ✓")
-                self.setup_banner_bar.setRange(0, 100)
-                self.setup_banner_bar.setValue(100)
-                self.btn_setup_banner.setVisible(False)
+                _banner_label.setText("VYUK is fully set up ✓")
+                _banner_bar.setRange(0, 100)
+                _banner_bar.setValue(100)
+                _banner_btn.setVisible(False)
                 banner.setVisible(True)
                 self._start_banner_timer()
             else:
@@ -194,7 +207,7 @@ class BrainLocalMixin:
             return
         self._banner_was_incomplete = True
         self._banner_done_until = 0.0
-        self.btn_setup_banner.setVisible(True)
+        _banner_btn.setVisible(True)
         stage_names = {
             "ears": "her ears (speech recognition)",
             "voice": "her voice",
@@ -215,17 +228,17 @@ class BrainLocalMixin:
         failed = (progress.get("state") in ("failed", "error")
                   or bool(info.get("error")))
         if failed:
-            self.setup_banner_label.setText(
+            _banner_label.setText(
                 f"Couldn't download {what} — check your connection "
                 "and try again")
             bar_pct = info.get("pct")
             if bar_pct is None:
                 bar_pct = progress.get("overall_pct")
-            self.setup_banner_bar.setRange(0, 100)
-            self.setup_banner_bar.setValue(
+            _banner_bar.setRange(0, 100)
+            _banner_bar.setValue(
                 max(0, min(100, int(bar_pct))) if bar_pct is not None
                 else 0)
-            self.btn_setup_banner.setText("Retry")
+            _banner_btn.setText("Retry")
             banner.setVisible(True)
             self._start_banner_timer()
             return
@@ -259,20 +272,20 @@ class BrainLocalMixin:
                     text += f" ({int(overall_pct)}%)"
         except Exception:  # noqa: BLE001 — overall bytes are a nicety
             pass
-        self.setup_banner_label.setText(text)
+        _banner_label.setText(text)
         bar_pct = info.get("pct")
         if bar_pct is None:
             bar_pct = progress.get("overall_pct")
         if bar_pct is None:
-            self.setup_banner_bar.setRange(0, 0)  # indeterminate — honestly unknown
+            _banner_bar.setRange(0, 0)  # indeterminate — honestly unknown
         else:
-            self.setup_banner_bar.setRange(0, 100)
-            self.setup_banner_bar.setValue(max(0, min(100, int(bar_pct))))
+            _banner_bar.setRange(0, 100)
+            _banner_bar.setValue(max(0, min(100, int(bar_pct))))
         try:
             running = local_assets.downloads.is_running()
         except Exception:  # noqa: BLE001
             running = False
-        self.btn_setup_banner.setText("Pause" if running else "Resume")
+        _banner_btn.setText("Pause" if running else "Resume")
         banner.setVisible(True)
         self._start_banner_timer()
 
@@ -390,6 +403,7 @@ class BrainLocalMixin:
     def _save_ollama_model(self):
         model = self.input_ollama_model.text().strip()
         if not model:
+            self._note_settings_feedback("Enter an Ollama model first.")
             return
         config.ollama_model = model
         self._persist_config_setting("OLLAMA_MODEL", model)

@@ -103,6 +103,12 @@ from voice_assistant.core.gui_facade import (
     qsettings_set,
 )
 
+# Stack page indices (frozen order: 0 Home, 1 Activity, 2 Memory,
+# 3 Skills, 4 Settings, 5 Pulse, 6 Senses, 7 Doctor, 8 Calendar,
+# 9 Inbox, 10 Contacts, 11 Calls, 12 Notes, 13 Finance,
+# 14 Devices). Named here so a reorder only touches one place.
+_SETTINGS_PAGE_INDEX = 4
+
 # -- theme helpers -------------------------------------------------------
 # All HUD stylesheets are built from the resolved theme, never from
 # hardcoded hex. _rgba() turns a resolved hex into an rgba() string
@@ -415,11 +421,15 @@ class HomeHudMixin:
         dots.setStyleSheet("color: %s; font-size: 11px;" % th["text_muted"])
         cluster.addWidget(dots)
         self.home_conn_dots = dots
+        # A-10: the muted colour, kept so the dots can go back
+        # to it when the session disconnects.
+        self._home_conn_dots_muted = th["text_muted"]
         perm = QPushButton("Permissions")
         perm.setObjectName("homePermissionsPill")
         perm.setToolTip("Permissions — open Settings")
         perm.clicked.connect(
-            lambda: self._show_page(4) if hasattr(self, "_show_page") else None)
+            lambda: self._show_page(_SETTINGS_PAGE_INDEX)
+            if hasattr(self, "_show_page") else None)
         cluster.addWidget(perm)
         self.home_permissions_pill = perm
         quiet = QLabel("")
@@ -682,19 +692,11 @@ class HomeHudMixin:
         self.home_suggestions = (
             self._home_rail_sections["suggestions"][0])
         rlay.addStretch(1)
-        # Hide buttons (H-02: orb / chat / greeting / briefing
-        # summary can never be hidden — no buttons for them).
-        for name, widget in (
-                ("services", services), ("alerts", alerts),
-                ("status", block), ("comms", comms_panel),
-                ("suggestions", sugg_panel)):
-            btn = QPushButton("Hide %s" % name)
-            btn.setObjectName("homeHide-%s" % name)
-            btn.setVisible(False)
-            btn.clicked.connect(
-                lambda _c, w=widget: w.hide())
-            rlay.addWidget(btn)
-            setattr(self, "_home_hide_%s_btn" % name, btn)
+        # A-22: the Hide buttons used to be created here with
+        # setVisible(False) and nothing ever showed them — dead
+        # controls by design. Removed; sections are restored by
+        # _restore_home_panels (leg 20), which shows the panels
+        # themselves rather than needing a button per panel.
         self._home_hidden_panels = []
 
     def _build_home_rail_section(self, rlay, th, key, title,
@@ -1183,9 +1185,13 @@ class HomeHudMixin:
                 ("Reminders", "bell", 1),
                 ("Email", "envelope", 9),
                 ("Calendar", "calendar", 8),
-                ("Notes", "note", None),
-                ("Home", "house", None),
-                ("Money", "currency-dollar", None),
+                # A-03: these three were page=None (dead buttons).
+                # Notes is stack 12, Home is stack 0, Money
+                # (Finance) is stack 13 — verified against
+                # window_shell_sidebar._build_ui's frozen order.
+                ("Notes", "note", 12),
+                ("Home", "house", 0),
+                ("Money", "currency-dollar", 13),
             ]
             for label, icon_name, page in tiles:
                 btn = QPushButton(label)
@@ -2787,6 +2793,37 @@ class HomeHudMixin:
             except Exception:  # noqa: BLE001
                 muted = False
             mute.setText("Muted" if muted else "Mute")
+        # A-10: the connection dots follow the live connection
+        # state (they were a static "●" nothing ever updated).
+        # Accent colour + "Connected" while a session is live,
+        # the muted header colour + "Not connected" otherwise.
+        # Runs on the Home refresh (1 s tick + Home show).
+        dots = getattr(self, "home_conn_dots", None)
+        if dots is not None:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    live_session as _live_session)
+
+                connected = bool(getattr(
+                    _live_session, "is_connected", False))
+            except Exception:  # noqa: BLE001 — fall back to the
+                connected = bool(getattr(self, "_connected", False))
+            try:
+                vis = getattr(self, "visualizer", None)
+                accent = vis.accent_color().name() \
+                    if vis is not None else "#35D6FF"
+            except Exception:  # noqa: BLE001
+                accent = "#35D6FF"
+            muted = getattr(self, "_home_conn_dots_muted", None) \
+                or accent
+            try:
+                dots.setStyleSheet(
+                    "color: %s; font-size: 11px;"
+                    % (accent if connected else muted))
+                dots.setToolTip(
+                    "Connected" if connected else "Not connected")
+            except Exception:  # noqa: BLE001 — dots are a nicety
+                pass
         # Private-mode muting of the orb (leg 45): the visualizer
         # snaps to the grey triple immediately (its set_private_mode
         # does the snap); the ring goes grey with it.
@@ -3187,8 +3224,6 @@ class HomeHudMixin:
             except Exception:  # noqa: BLE001 — cosmetic
                 pass
         # Column hairlines.
-        for rule in stage.findChildren(QLabel):
-            pass
         try:
             from PySide6.QtWidgets import QFrame
             for rule in stage.findChildren(QFrame):
@@ -3353,7 +3388,7 @@ class HomeHudMixin:
                 text = "Listening…"
             elif raw in ("PROCESSING", "RESPONDING"):
                 text = "Working on it…"
-            elif raw in ("SPEAKING", "RESPONDING"):
+            elif raw in ("SPEAKING",):
                 text = "Speaking…"
             else:
                 text = "Ask anything"
@@ -3401,6 +3436,10 @@ class HomeHudMixin:
             if not rail_w:
                 rail.hide()
             else:
+                # A-05: a rail left as a stage Popup by the
+                # overlay toggle goes back into the columns
+                # layout before it is shown again.
+                self._restore_rail_in_layout()
                 rail.setFixedWidth(rail_w)
                 rail.show()
         if centre is not None:
@@ -3508,20 +3547,25 @@ class HomeHudMixin:
         # elision in _elide_greeting falls back to the short form
         # ("Nothing scheduled today.") with the full text in the
         # tooltip. At 1920 the stage is 1060 px, the greeting
-        # gets ~700 px, and the full headline reads whole. The
-        # two widest non-mode items — the Permissions pill
-        # (96 px) and the Connect button (100 px) — hide at
-        # <=1280, as before. The rest of the cluster still
-        # collapses at <=1024 as before; the mode pills never
-        # collapse.
+        # gets ~700 px, and the full headline reads whole.
+        # The two widest non-mode items used to hide at <=1280
+        # (the Permissions pill, 96 px, and the Connect button,
+        # 100 px). A-08: the default window opens 1108 px wide,
+        # so hiding Connect there left a first-open user with no
+        # Connect button on Home. Connect now stays visible at
+        # the 1280 tier and only the Permissions pill collapses
+        # (Settings still reaches it); the greeting elides to
+        # its short form instead, as documented above. A-12: the
+        # overflow button stays visible at <=1024 too — it is
+        # the fallback for everything else that collapses.
         cluster_wide = width <= 1280
-        for name in ("home_permissions_pill", "btn_connect"):
+        for name in ("home_permissions_pill",):
             w = getattr(self, name, None)
             if w is not None:
                 w.setVisible(not cluster_wide)
         cluster_narrow = width <= 1024
         for name in ("home_conn_dots",
-                     "home_mute_pill", "btn_header_overflow"):
+                     "home_mute_pill"):
             w = getattr(self, name, None)
             if w is not None:
                 w.setVisible(not cluster_narrow)
@@ -3832,7 +3876,10 @@ class HomeHudMixin:
         off the window edge; at the new 400 px chat it is still
         hidden, at the 620 px chat it shows, as in screenshot 2)."""
         try:
-            super()._apply_dock_narrow_rule(panel_w)
+            # A-04: the base rule takes no argument — passing
+            # panel_w raised TypeError on every call (swallowed
+            # here), so the base rule never ran under the HUD.
+            super()._apply_dock_narrow_rule()
         except Exception:  # noqa: BLE001
             pass
         panel = getattr(self, "chat_panel", None)
@@ -3892,17 +3939,24 @@ class HomeHudMixin:
                     dictate.setText("")
                 except Exception:  # noqa: BLE001
                     pass
+            else:
+                # A-04: restore the label when the dock widens
+                # again — without this it stayed icon-only
+                # permanently after one narrow pass.
+                try:
+                    dictate.setText("Dictate")
+                except Exception:  # noqa: BLE001
+                    pass
         # The dock waveform's fit (look-fix 2026-11-24, the
-        # speaking-state "Ask" clip): the base rule's computation
-        # never runs under Phase 1 — the override's super() call
-        # above passes panel_w, which the base signature does not
-        # take, so it raises and is swallowed, and
-        # _dock_waveform_allowed stays at its getattr default
-        # True. The telemetry tick then shows the 104 px ribbon
-        # at ANY width, and at the 230 px chat it crushes the
-        # input to its minimum and the placeholder clips to
-        # "Ask". Compute the allowance here from this override's
-        # own (reliable) width and the Phase 1 visibility rules:
+        # speaking-state "Ask" clip): the base rule now runs (the
+        # no-arg super() call above, A-04 — the old call passed
+        # panel_w, which the base signature does not take, so it
+        # raised, was swallowed, and _dock_waveform_allowed stayed
+        # at its getattr default True, showing the 104 px ribbon
+        # at ANY width). The allowance is still computed here
+        # from this override's own (reliable) width and the
+        # Phase 1 visibility rules, because the base reads the
+        # panel width, which lags the layout:
         # input min + send + dictate + mic + screen (when shown)
         # + waveform + the pill's inner gaps and margins must fit,
         # or the ribbon stays hidden and the MicLevelArc ring
@@ -4028,6 +4082,33 @@ class HomeHudMixin:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _restore_rail_in_layout(self):
+        """A-05: put an overlaid rail back into the columns
+        layout. _toggle_rail_overlay re-parents the rail onto
+        the stage as a Popup; without a way back, a later tier
+        pass's rail.show() showed it as a floating popup instead
+        of in-layout. No-op unless the rail is currently a
+        Popup. The rail goes back first in the columns row
+        (its build position, ahead of centre / right)."""
+        rail = getattr(self, "_home_left_rail", None)
+        cols = getattr(self, "_home_columns", None)
+        if rail is None or cols is None:
+            return
+        try:
+            if not (rail.windowFlags() & Qt.Popup):
+                return
+        except Exception:  # noqa: BLE001 — leave the rail alone
+            return
+        try:
+            rail.hide()
+            rail.setParent(cols)
+            rail.setWindowFlags(Qt.Widget)
+            lay = cols.layout()
+            if lay is not None:
+                lay.insertWidget(0, rail)
+        except Exception:  # noqa: BLE001 — leave the rail alone
+            pass  # (it stays hidden until a later tier pass)
+
     def _toggle_rail_overlay(self):
         """H-05: the rail as an overlay at the narrow tiers."""
         rail = getattr(self, "_home_left_rail", None)
@@ -4035,6 +4116,10 @@ class HomeHudMixin:
             return
         if rail.isVisible():
             rail.hide()
+            # A-05: toggling off returns the rail to the columns
+            # layout, so the next tier pass shows it in-layout
+            # instead of as a leftover floating popup.
+            self._restore_rail_in_layout()
             return
         stage = getattr(self, "_home_stage", None)
         if stage is None:

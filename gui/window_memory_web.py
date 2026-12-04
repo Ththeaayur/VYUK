@@ -41,6 +41,11 @@ from .memory_web import (
 from .window_chat import ChatMixin  # v5.50 item 43: _delete_layout_items lives there now
 from voice_assistant.core.gui_facade import qsettings_set
 
+# Memory tab indices in the memory section's QTabWidget
+# (named so the List/Web mapping cannot silently drift).
+MEMORY_TAB_LIST = 0
+MEMORY_TAB_WEB = 4
+
 
 def _mem_when_text(epoch):
     """Short 'when' for a memory row: today / yesterday / 12 Nov /
@@ -101,7 +106,8 @@ class MemoryWebMixin:
     def _refresh_memories(self):
         if not hasattr(self, "memory_list"):
             return
-        query = self.mem_search.text().strip()
+        _search = getattr(self, "mem_search", None)
+        query = _search.text().strip() if _search is not None else ""
         combo = getattr(self, "mem_cat_filter", None)
         chosen = "All categories"
         if combo is not None:
@@ -180,7 +186,9 @@ class MemoryWebMixin:
             item.setSizeHint(QSize(
                 0, max(52, card.sizeHint().height())))
             self.memory_list.setItemWidget(item, card)
-        self.mem_empty.setVisible(not shown)
+        _empty = getattr(self, "mem_empty", None)
+        if _empty is not None:
+            _empty.setVisible(not shown)
         if hasattr(self, "mem_art"):
             self.mem_art.setVisible(not shown)
         # S12 (M1): the count, always visible in list view.
@@ -310,15 +318,18 @@ class MemoryWebMixin:
     def _show_mem_overflow_menu(self):
         """Export, Import, Forget selected, Tour, Clear
         conversation history — the rare acts, one tap away."""
-        menu = QMenu(self.btn_mem_overflow)
+        button = getattr(self, "btn_mem_overflow", None)
+        if button is None:
+            return
+        menu = QMenu(button)
         menu.addAction(self._mem_export_action)
         menu.addAction(self._mem_import_action)
         menu.addAction(self._mem_forget_action)
         menu.addAction(self._mem_tour_action)
         menu.addSeparator()
         menu.addAction(self._mem_clear_action)
-        menu.exec(self.btn_mem_overflow.mapToGlobal(
-            self.btn_mem_overflow.rect().bottomLeft()))
+        menu.exec(button.mapToGlobal(
+            button.rect().bottomLeft()))
 
     def _add_memory_fact(self):
         """The add-fact row: a plain save, or — while an edit is
@@ -348,9 +359,29 @@ class MemoryWebMixin:
             if len(widgets) > 2 and widgets[2] is not None:
                 widgets[2].setText("Remember this")
             if k == old_key:
-                _store.save_fact(old_cat, k, v, source=old_source)
+                try:
+                    saved = bool(_store.save_fact(
+                        old_cat, k, v, source=old_source))
+                except Exception:  # noqa: BLE001 — refused save
+                    saved = False
+                if not saved:
+                    # Refused save (e.g. credential-shaped value):
+                    # keep the edit open and the old fact intact.
+                    self._mem_editing_fact = old
+                    self._refresh_memories()
+                    return
             else:
-                _store.save_fact(old_cat, k, v, source=old_source)
+                try:
+                    saved = bool(_store.save_fact(
+                        old_cat, k, v, source=old_source))
+                except Exception:  # noqa: BLE001 — refused save
+                    saved = False
+                if not saved:
+                    # Refused save: the old fact must survive —
+                    # never delete it, keep the edit open.
+                    self._mem_editing_fact = old
+                    self._refresh_memories()
+                    return
                 fresh = _store.get_fact(old_cat, k)
                 new_id = fresh.get("id") \
                     if isinstance(fresh, dict) else None
@@ -371,7 +402,11 @@ class MemoryWebMixin:
             self.input_mem_v.clear()
             self._refresh_memories()
             return
-        if _store.save_fact("general", k, v):
+        try:
+            saved = bool(_store.save_fact("general", k, v))
+        except Exception:  # noqa: BLE001 — refused save
+            saved = False
+        if saved:
             self.input_mem_k.clear()
             self.input_mem_v.clear()
         self._refresh_memories()
@@ -391,7 +426,7 @@ class MemoryWebMixin:
         self._mem_view = mode
         tabs = getattr(self, "_memory_tabs", None)
         if tabs is not None:
-            index = 4 if mode == "web" else 0
+            index = MEMORY_TAB_WEB if mode == "web" else MEMORY_TAB_LIST
             tabs.blockSignals(True)
             tabs.setCurrentIndex(index)
             tabs.blockSignals(False)
@@ -759,7 +794,10 @@ class MemoryWebMixin:
         widget = getattr(self, "memory_web", None)
         if widget is None:
             return
-        node = widget.graph.node(node_id)
+        graph = getattr(widget, "graph", None)
+        if graph is None:
+            return
+        node = graph.node(node_id)
         if node is not None and node.kind == "fact":
             widget.expand_category(node.category)
         widget.select_node(node_id)

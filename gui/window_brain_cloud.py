@@ -51,6 +51,8 @@ class BrainCloudMixin:
             self._sync_test_key_button()
             # Phase 4 (D-P4-33): the truth lines re-read the file.
             self._refresh_brain_truth()
+        else:
+            self._notify("Enter your Gemini API key first.")
 
     def _offer_cloud_switch(self) -> bool:
         """v5.29: the modal switch offer after a key save on the
@@ -100,6 +102,13 @@ class BrainCloudMixin:
             if idx >= 0:
                 combo.setCurrentIndex(idx)
                 return
+            # The combo is built but holds no such engine: say so
+            # and change nothing — persisting here would leave the
+            # stored engine and the combo showing different brains.
+            self._notify(
+                "I couldn't switch the brain — pick it in Settings "
+                "under \u201cHow VYUK thinks\u201d.")
+            return
         config.brain_engine = engine
         if not self._persist_config_setting("BRAIN_ENGINE", engine):
             # v5.54.1: same no-silent-failure rule as the combo
@@ -189,6 +198,8 @@ class BrainCloudMixin:
             # Phase 4 (D-P4-33): the truth lines re-read the file.
             self._refresh_brain_truth()
             self._sync_test_groq_button()
+        else:
+            self._notify("Enter your Groq API key first.")
 
     def _sync_test_groq_button(self):
         btn = getattr(self, "btn_test_groq_key", None)

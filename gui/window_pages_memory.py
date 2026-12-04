@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -31,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .design_system import HudBackdrop, HudPanel, HudSwitch, HudTabs
+from .design_system.dialogs import HudDialog
 from .design_system.empty import EmptyState
 from .design_system.flowlayout import FlowLayout
 from .design_system.switches import toggle_row
@@ -51,6 +51,9 @@ from voice_assistant.core.gui_facade import (
     qsettings_remove,
     qsettings_set,
 )
+
+# Main stack page index for Skills (order in window_shell_sidebar.py).
+PAGE_SKILLS = 3
 
 
 class _ResizeWatcher(QObject):
@@ -889,13 +892,10 @@ class PagesMemoryMixin:
         source = self._doc_selected_source
         if not source:
             return
-        answer = QMessageBox.question(
-            self, "Forget document",
-            f"Forget this document?\n{source}\n\nIts passages leave "
-            "VYUK's memory. The file itself is not deleted.",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
+        if not HudDialog.confirm(
+                self, "Forget document",
+                f"Forget this document?\n{source}\n\nIts passages leave "
+                "VYUK's memory. The file itself is not deleted."):
             return
         try:
             from voice_assistant.core.gui_facade import (
@@ -904,12 +904,12 @@ class PagesMemoryMixin:
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
             self._doc_detail.setText(f"Couldn't forget it: {exc}")
             return
-        if not result.get("ok"):
+        if not (result or {}).get("ok"):
             self._doc_detail.setText(
-                f"Couldn't forget it: {result.get('reason', 'unknown')}")
+                f"Couldn't forget it: {(result or {}).get('reason', 'unknown')}")
             return
         self._doc_detail.setText(
-            f"Forgotten: {result.get('passages_removed', 0)} "
+            f"Forgotten: {(result or {}).get('passages_removed', 0)} "
             "passage(s) removed.")
         self._refresh_documents()
 
@@ -1452,10 +1452,7 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
-            rows = _store._execute(
-                "SELECT COUNT(*) AS n FROM episodes", fetch_one=True)
-            if isinstance(rows, dict):
-                return int(rows.get("n") or 0)
+            return int(_store.episode_count())
         except Exception:  # noqa: BLE001
             pass
         return 0
@@ -1831,11 +1828,8 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
-            rows = _store._execute(
-                "SELECT date, COUNT(*) AS count FROM episodes "
-                "GROUP BY date ORDER BY date DESC LIMIT 30",
-                fetch=True)
-            return list(rows) if isinstance(rows, list) else []
+            days = _store.episode_days(limit=30)
+            return list(days) if isinstance(days, list) else []
         except Exception:  # noqa: BLE001
             return []
 
@@ -1845,11 +1839,8 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
-            rows = _store._execute(
-                "SELECT id, date, ts, kind, text FROM episodes "
-                "WHERE date = ? ORDER BY id ASC LIMIT 50",
-                (date_str,), fetch=True)
-            return list(rows) if isinstance(rows, list) else []
+            entries = _store.episode_entries(date_str)
+            return list(entries) if isinstance(entries, list) else []
         except Exception:  # noqa: BLE001
             return []
 
@@ -2571,7 +2562,7 @@ class PagesMemoryMixin:
         scroll = None
         page_v = None
         try:
-            scroll = self.pages.widget(3)
+            scroll = self.pages.widget(PAGE_SKILLS)
             page_v = scroll.verticalScrollBar().value()
         except Exception:  # noqa: BLE001
             scroll = None

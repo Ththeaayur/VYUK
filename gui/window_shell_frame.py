@@ -186,8 +186,9 @@ class ShellFrameMixin(ShellBootMixin):
                                              _avail.height()))
         else:
             self.resize(1108, 750)
-        # v3.0: register the bundled Inter faces before the stylesheet
-        # (whose stack names Inter first) is applied. Idempotent; the
+        # v3.0: register the bundled font faces (Sora / Orbitron /
+        # Share Tech Mono — Inter was removed) before the stylesheet
+        # is applied. Idempotent; the
         # app entry point does this too — whichever runs first wins.
         load_bundled_fonts()
         self.setStyleSheet(PREMIUM_STYLE)

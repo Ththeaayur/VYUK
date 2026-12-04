@@ -154,34 +154,44 @@ class SettingsAppearanceMixin:
         _style = _mig_orb(qsettings_get("orb_style", settings=self.settings))
         qsettings_set("orb_style", _style, settings=self.settings)
         qsettings_set("orb_style_chosen", True, settings=self.settings)
-        self.visualizer.set_orb_style(_style)
+        _viz = getattr(self, "visualizer", None)
+        if _viz is not None:
+            _viz.set_orb_style(_style)
         _mini = getattr(self, "mini_orb", None)
         if _mini is not None:
             _mini.set_orb_style(_style)
-        self.chk_sounds.setChecked(self.earcons.enabled)
+        _earcons = getattr(self, "earcons", None)
+        _chk_sounds = getattr(self, "chk_sounds", None)
+        if _chk_sounds is not None and _earcons is not None:
+            _chk_sounds.setChecked(_earcons.enabled)
         # v5.65 (Wave 10 — PF-24): sync the autostart box from the
         # real mechanism state (None/unavailable -> unchecked).
         # Guarded so the sync itself never fires the toggle handler.
         try:
             from voice_assistant.core.gui_facade import lifecycle as _lc
             _state = _lc.current_autostart_state()
-            self._syncing_autostart = True
-            try:
-                self.chk_autostart.setChecked(bool(_state))
-            finally:
-                self._syncing_autostart = False
+            _chk_auto = getattr(self, "chk_autostart", None)
+            if _chk_auto is not None:
+                self._syncing_autostart = True
+                try:
+                    _chk_auto.setChecked(bool(_state))
+                finally:
+                    self._syncing_autostart = False
         except Exception:  # noqa: BLE001
             pass
-        self.slider_volume.setValue(int(self.earcons.volume * 100))
+        _slider = getattr(self, "slider_volume", None)
+        if _slider is not None and _earcons is not None:
+            _slider.setValue(int(_earcons.volume * 100))
         # v5.17: earcon family + per-cue switches, pace chips.
-        try:
-            self.earcons.set_family(str(qsettings_get("sounds/family", settings=self.settings)))
-            from voice_assistant.gui.sounds import CUE_NAMES as _CUES
-            for _cue in _CUES:
-                self.earcons.set_cue_enabled(
-                    _cue, bool(qsettings_get(f"sounds/cue_{_cue}", settings=self.settings)))
-        except Exception:  # noqa: BLE001
-            pass
+        if _earcons is not None:
+            try:
+                _earcons.set_family(str(qsettings_get("sounds/family", settings=self.settings)))
+                from voice_assistant.gui.sounds import CUE_NAMES as _CUES
+                for _cue in _CUES:
+                    _earcons.set_cue_enabled(
+                        _cue, bool(qsettings_get(f"sounds/cue_{_cue}", settings=self.settings)))
+            except Exception:  # noqa: BLE001
+                pass
         self._sync_earcon_family_buttons()
         self._sync_pace_buttons()
 

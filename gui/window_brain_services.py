@@ -7,11 +7,11 @@ methods moved verbatim from there.
 import json
 import threading
 from pathlib import Path
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QFileDialog,
     QPushButton,
     QVBoxLayout,
@@ -19,6 +19,11 @@ from PySide6.QtWidgets import (
 )
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import VERSION
+
+try:
+    from .design_system.dialogs import HudDialog
+except Exception:  # noqa: BLE001 — standalone import fallback
+    from voice_assistant.gui.design_system.dialogs import HudDialog
 
 
 class BrainServicesMixin:
@@ -98,11 +103,32 @@ class BrainServicesMixin:
     # --------------------------------- browser enable (Batch 3)
     def _browser_enable_set_busy(self, busy: bool):
         """Disable the two browser buttons while an enable /
-        launch / restart runs on a worker thread."""
+        launch / restart runs on a worker thread. A watchdog
+        timer arms on every busy set: if the worker's result
+        signal never lands (emit failure), the buttons are
+        re-enabled after 90 s instead of staying busy forever."""
         for attr in ("btn_browser_enable", "btn_browser_chrome_action"):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setEnabled(not busy)
+        if busy:
+            token = getattr(self, "_browser_enable_token", 0) + 1
+            self._browser_enable_token = token
+            QTimer.singleShot(
+                90000,
+                lambda _t=token: self._browser_enable_busy_watchdog(_t))
+
+    def _browser_enable_busy_watchdog(self, token: int):
+        """Watchdog for the browser-enable busy state: re-enable
+        only if no completion landed for this run (the completed
+        handler bumps the token, so a stale timer is a no-op)."""
+        if getattr(self, "_browser_enable_token", None) != token:
+            return
+        self._browser_enable_set_busy(False)
+        label = getattr(self, "browser_enable_status_label", None)
+        if label is not None:
+            label.setText(
+                "Browser control timed out — press Enable again.")
 
     def _on_browser_enable_clicked(self):
         """Settings → Browser control → Enable browser control.
@@ -207,6 +233,9 @@ class BrainServicesMixin:
             self._browser_chrome_pending = None
             if btn is not None:
                 btn.setVisible(False)
+        # A completion landed — retire any armed busy watchdog.
+        self._browser_enable_token = getattr(
+            self, "_browser_enable_token", 0) + 1
         self._browser_enable_set_busy(False)
         # Keep the checkbox honest with the stored opt-in.
         try:
@@ -233,9 +262,14 @@ class BrainServicesMixin:
         if label is None:
             return
         try:
-            from voice_assistant.core.gui_facade import browser_enable as _be
-            on = bool(_be._opt_in())
-            connected = bool(_be._is_connected())
+            from voice_assistant.core.gui_facade import (
+                browser_control_is_connected,
+                browser_control_opted_in,
+            )
+            on = bool(browser_control_opted_in())
+            connected = bool(browser_control_is_connected())
+            from voice_assistant.core.gui_facade import (
+                browser_enable as _be)
             notice = _be.toggle_notice()
         except Exception:  # noqa: BLE001 — status never breaks Settings
             label.setText("Browser status unavailable.")
@@ -362,7 +396,9 @@ class BrainServicesMixin:
         label = getattr(self, "update_label", None)
         info = getattr(self, "_update_info", None)
         self._update_busy = True
-        self.btn_updates.setEnabled(False)
+        _btn_updates = getattr(self, "btn_updates", None)
+        if _btn_updates is not None:
+            _btn_updates.setEnabled(False)
         if info:
             self.btn_updates.setText("Downloading…")
             if label is not None:
@@ -722,16 +758,36 @@ class BrainServicesMixin:
             if self._google_connected() else "Not connected")
 
     def _save_google_codes(self):
+        """Save the BYOK Google codes — non-empty fields only,
+        so pasting one code never wipes the other with "".
+        Updates the in-memory config too, and says so when a
+        persist fails instead of claiming the save landed."""
         client_id = self.input_google_client_id.text().strip()
         secret = self.input_google_client_secret.text().strip()
         if not client_id and not secret:
             self.world_feedback_label.setText(
                 "Nothing to save yet — paste the two codes from Google Cloud Console first.")
             return
-        self._persist_config_setting("GOOGLE_CLIENT_ID", client_id)
-        self._persist_config_setting("GOOGLE_CLIENT_SECRET", secret)
-        self.world_feedback_label.setText(
-            "Codes saved — press Connect Google when you're ready.")
+        failed = []
+        if client_id:
+            if self._persist_config_setting(
+                    "GOOGLE_CLIENT_ID", client_id):
+                config.google_client_id = client_id
+            else:
+                failed.append("Client ID")
+        if secret:
+            if self._persist_config_setting(
+                    "GOOGLE_CLIENT_SECRET", secret):
+                config.google_client_secret = secret
+            else:
+                failed.append("Client secret")
+        if failed:
+            self.world_feedback_label.setText(
+                "Could not save " + " and ".join(failed) +
+                " — the change works for this session only.")
+        else:
+            self.world_feedback_label.setText(
+                "Codes saved — press Connect Google when you're ready.")
 
     def _toggle_google_advanced(self):
         """Commercial Phase 0: the BYOK Client ID / secret boxes
@@ -761,21 +817,20 @@ class BrainServicesMixin:
         names the account it would replace."""
         module = self._google_signin()
         if module is None:
+            self.world_feedback_label.setText(
+                "Google sign-in is unavailable in this build.")
             return
         try:
             current = module.current_account_email()
         except Exception:  # noqa: BLE001 — no address = no warning
             current = None
         if current:
-            answer = QMessageBox.question(
-                self, "Connect Google",
-                f"VYUK is already connected to Google as {current}.\n\n"
-                "Signing in again will replace that account — the "
-                "calendar and mail sending will move to the new "
-                "account. Continue?",
-                QMessageBox.StandardButton.Yes
-                | QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes:
+            if not HudDialog.confirm(
+                    self, "Connect Google",
+                    f"VYUK is already connected to Google as {current}.\n\n"
+                    "Signing in again will replace that account — the "
+                    "calendar and mail sending will move to the new "
+                    "account. Continue?"):
                 return
         self._set_world_busy(True)
         self.world_feedback_label.setText(
@@ -796,6 +851,8 @@ class BrainServicesMixin:
         that lost a scope or expired beyond refresh."""
         module = self._google_signin()
         if module is None:
+            self.world_feedback_label.setText(
+                "Google sign-in is unavailable in this build.")
             return
         self._set_world_busy(True)
         self.world_feedback_label.setText(
@@ -818,6 +875,8 @@ class BrainServicesMixin:
         Connect button never takes this path."""
         module = self._google_services()
         if module is None:
+            self.world_feedback_label.setText(
+                "Google services are unavailable in this build.")
             return
         self._set_world_busy(True)
         self.world_feedback_label.setText(
@@ -835,6 +894,8 @@ class BrainServicesMixin:
     def _disconnect_google(self):
         module = self._google_services()
         if module is None:
+            self.world_feedback_label.setText(
+                "Google services are unavailable in this build.")
             return
         self._set_world_busy(True)
         self.world_feedback_label.setText("Disconnecting…")
