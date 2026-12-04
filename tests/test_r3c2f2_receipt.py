@@ -181,16 +181,19 @@ class TestReceiptOutcomeForResult(_ReceiptBase):
         self.assertEqual(status, "failed")
         self.assertIn("Could not write file", summary)
 
-    def test_structured_unverified_stays_success(self):
-        # B13: an unverified act is an honest success, never a
-        # failure — the world was not re-read.
+    def test_structured_unverified_stays_unknown(self):
+        # Tier 4: an unverified act is NOT a success — the old
+        # B13 reading recorded it "succeeded", resolving the
+        # attempt and releasing the guard on a possibly-unlanded
+        # effect. It is "unknown" now, so the guard keeps
+        # blocking a re-run until the state is verified.
         status, summary = tool_receipts.receipt_outcome_for_result({
             "status": "success",
             "result": "Clicked 'Save' — could not confirm it landed",
             "outcome_verified": False,
             "outcome_evidence": "no re-read available",
             "outcome_kind": "unverified"})
-        self.assertEqual(status, "succeeded")
+        self.assertEqual(status, "unknown")
         self.assertIn("Clicked 'Save'", summary)
 
     def test_structured_verified_stays_success(self):

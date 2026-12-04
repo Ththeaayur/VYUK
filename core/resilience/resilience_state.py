@@ -82,7 +82,11 @@ def apply_durable_pragmas(db_path: str) -> dict:
         con.execute("PRAGMA synchronous=FULL")
         journal_mode = con.execute("PRAGMA journal_mode").fetchone()[0]
         synchronous = con.execute("PRAGMA synchronous").fetchone()[0]
-        return {"journal_mode": journal_mode, "synchronous": synchronous}
+        # Tier 4 L22: an explicit ok verdict, so a caller that ignores
+        # the raw values cannot silently proceed on a non-WAL store.
+        return {"ok": journal_mode == "wal"
+                and synchronous in (2, "FULL"),
+                "journal_mode": journal_mode, "synchronous": synchronous}
     finally:
         con.close()
 
@@ -102,6 +106,8 @@ def create_snapshot(db_path: str, snapshot_dir: str, keep: int = 3) -> dict:
     fsyncs the copy, then prunes older snapshots keeping the newest
     ``keep``. Returns the snapshot path and the pruned list.
     """
+    keep = max(1, int(keep))  # Tier 4 L21: keep <= 0 must never prune
+    # the snapshot this call just created.
     os.makedirs(snapshot_dir, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     final = os.path.join(snapshot_dir, "%s%s-%d.sqlite3"
@@ -112,6 +118,14 @@ def create_snapshot(db_path: str, snapshot_dir: str, keep: int = 3) -> dict:
         dst = sqlite3.connect(tmp)
         try:
             src.backup(dst)
+        except BaseException:
+            # Tier 4 L21: a failed backup must not leave its .tmp
+            # file behind.
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         finally:
             dst.close()
     finally:
@@ -136,11 +150,31 @@ def restore_snapshot(snapshot_path: str, db_path: str) -> dict:
     Copies to a temp file in the destination directory, fsyncs, then
     renames over the target, so a crash mid-restore never leaves a torn
     database behind. Returns the restored path.
+
+    Tier 4 M9: before the replace, the target is checkpointed/closed
+    and its ``-wal``/``-shm`` sidecars are deleted — otherwise SQLite
+    replays the stale WAL over the restored database and silently
+    defeats the restore. The directory is fsynced after the rename.
     """
     if not os.path.isfile(snapshot_path):
         raise FileNotFoundError("snapshot not found: %s" % snapshot_path)
     directory = os.path.dirname(os.path.abspath(db_path)) or "."
     os.makedirs(directory, exist_ok=True)
+    if os.path.isfile(db_path):
+        try:
+            target = sqlite3.connect(db_path)
+            try:
+                target.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                target.commit()
+            finally:
+                target.close()
+        except sqlite3.Error:
+            pass
+    for sidecar in (db_path + "-wal", db_path + "-shm"):
+        try:
+            os.remove(sidecar)
+        except OSError:
+            pass
     fd, tmp = tempfile.mkstemp(prefix=".restore-", dir=directory)
     try:
         with os.fdopen(fd, "wb") as out:
@@ -159,4 +193,12 @@ def restore_snapshot(snapshot_path: str, db_path: str) -> dict:
         except OSError:
             pass
         raise
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
     return {"restored": db_path, "from": snapshot_path}

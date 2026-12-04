@@ -402,6 +402,24 @@ SHELL_LAUNCH_NAMES = frozenset({
     "python.exe", "pythonw.exe", "python3.exe", "node.exe",
     "regedit.exe", "mmc.exe", "msiexec.exe", "rundll32.exe",
     "regsvr32.exe",
+    # Tier 4, I1: the Windows Python launcher ("py" runs
+    # arbitrary code with -c), PowerShell ISE (a script host),
+    # same-class interpreters, and versioned python3.x stems
+    # (the gate strips only ".exe", so "python3.12.exe" stems
+    # to "python3.12", which the set never contained).
+    # Versioned stems are ENUMERATED here, not a stem-prefix
+    # rule: a prefix rule would have to live in the gate
+    # (core/funnel/tools_gate_shell._is_shell_launch), which is
+    # outside this fix group's scope; 3.10–3.14 covers every
+    # shipping CPython at the time of writing.
+    "py", "py.exe",
+    "powershell_ise", "powershell_ise.exe",
+    "perl", "ruby", "php", "deno", "bun",
+    "perl.exe", "ruby.exe", "php.exe", "deno.exe", "bun.exe",
+    "python3.10", "python3.11", "python3.12", "python3.13",
+    "python3.14",
+    "python3.10.exe", "python3.11.exe", "python3.12.exe",
+    "python3.13.exe", "python3.14.exe",
 })
 
 # True shells / terminal hosts only — editors (code.exe) are NOT
@@ -415,6 +433,8 @@ SHELL_FOREGROUND_PROCS = frozenset({
     "wsl.exe", "mintty.exe", "conemu64.exe", "alacritty.exe",
     "windowsterminal.exe", "conhost.exe", "openconsole.exe",
     "powershell_ise.exe",
+    # Tier 4, I3: modern terminal hosts.
+    "wezterm-gui.exe", "hyper.exe",
 })
 
 # Foreground WINDOW classes that mean "this window is a console"
@@ -516,4 +536,8 @@ def foreground_is_shell() -> bool:
             _foreground_window_class(),
             _is_windows())
     except Exception:  # noqa: BLE001 — never raise from a check
-        return False
+        # Tier 4, I2: fail closed — on Windows a probe failure
+        # must read as "shell" (the _shell_verdict blind-on-
+        # Windows rule), not "not a shell"; off Windows the
+        # probes cannot be shells, so False is the closed answer.
+        return _is_windows()

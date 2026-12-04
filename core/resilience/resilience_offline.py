@@ -175,6 +175,7 @@ def download_resumable(url: str, dest_path: str,
     request = urllib.request.Request(url)
     if existing > 0:
         request.add_header("Range", "bytes=%d-" % existing)
+    written = existing
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as resp:
             status = resp.status
@@ -189,7 +190,7 @@ def download_resumable(url: str, dest_path: str,
                     written += len(chunk)
     except Exception as exc:  # noqa: BLE001 — transport error is a verdict
         return {"status": "error", "error": str(exc),
-                "bytes_written": existing,
+                "bytes_written": written,
                 "dest": dest_path}
     digest = None
     if expected_sha256 is not None:
@@ -202,11 +203,20 @@ def download_resumable(url: str, dest_path: str,
                 hasher.update(chunk)
         digest = hasher.hexdigest()
         if digest != expected_sha256.lower():
+            # Tier 4 M4: drop the corrupt file so the next call
+            # restarts cleanly instead of resuming from full size
+            # into a 416/error loop forever.
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
             return {"status": "hash-mismatch", "bytes": written,
                     "sha256": digest, "sha256_ok": False,
                     "dest": dest_path}
+    # Tier 4 M3: with no expected hash, no verification happened —
+    # never claim sha256_ok True.
     return {"status": "complete", "bytes": written,
-            "sha256": digest, "sha256_ok": True,
+            "sha256": digest, "sha256_ok": digest is not None,
             "dest": dest_path}
 
 
@@ -236,21 +246,29 @@ def verify_model_file(path: str, expected_sha256: str,
     if not os.path.isfile(path):
         return {"verdict": "missing", "hash_ok": False, "sha256": None,
                 "path": path}
-    data = None
+    # Tier 4 L12: stream-hash in chunks — a ~1.1 GB GGUF model must
+    # never be loaded whole into RAM just to hash it.
     last_error = None
+    hasher = None
     for wait in range(max_lock_waits + 1):
         try:
+            hasher = hashlib.sha256()
             with open(path, "rb") as handle:
-                data = handle.read()
+                while True:
+                    chunk = handle.read(1024 * 256)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
             break
         except OSError as exc:  # noqa: BLE001 — locked file is a verdict
             last_error = exc
+            hasher = None
             if wait < max_lock_waits:
                 time.sleep(0.05 * (2 ** wait))
-    if data is None:
+    if hasher is None:
         return {"verdict": "locked", "hash_ok": False, "sha256": None,
                 "path": path, "error": str(last_error)}
-    digest = hashlib.sha256(data).hexdigest()
+    digest = hasher.hexdigest()
     if digest == expected_sha256.lower():
         return {"verdict": "clean", "hash_ok": True, "sha256": digest,
                 "path": path}

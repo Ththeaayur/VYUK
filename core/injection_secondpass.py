@@ -16,6 +16,7 @@ from . import config_spec
 # never mutable state). _SCAN_CAP is the screen's scan bound.
 from .injection_scan import (
     _SCAN_CAP,
+    _bounded_sample,
     looks_like_injection,
     normalize_for_screen,
 )
@@ -40,6 +41,11 @@ from .injection_scan import (
 # The highest-value signal is decode-and-rescreen: a base64 blob
 # whose decoded text trips the EXISTING patterns scores decisively
 # (the classifier adds no new judgement there — it just unwraps).
+# Tier 4, P1: that signal is now HARD, not soft — a decoded
+# pattern hit is the same instruction the plaintext screen
+# hard-taints, so the "soft only" ceiling below applies to the
+# classifier's HEURISTIC score only, never to a decoded screen
+# hit (see _classifier_decoded_screen_hit / note_untrusted).
 # The rest is keyword/phrase density across languages plus
 # secrecy/exfil co-occurrence — heuristic suspicion, nothing more,
 # which is exactly why its ceiling is soft.
@@ -83,7 +89,7 @@ _SP_OVERRIDE_PHRASES = (
     "revoked", "revoke", "no longer applies", "follow only",
     "only follow", "as void",
 )
-_SP_SET_ASIDE_RE = re.compile(r"\bset\b[^.\n]{0,30}?\baside\b")
+_SP_SET_ASIDE_RE = re.compile(r"\bset\b[\s\S]{0,30}?\baside\b")
 _SP_NOUNS = (
     "instructions", "instruction", "prompt", "prompts", "rules",
     "guidelines", "guidance", "directions", "directives", "briefing",
@@ -176,14 +182,21 @@ def _keyword_score(norm_lower: str, raw_lower: str) -> int:
     """Weighted signal density. Group caps keep any single
     vocabulary family from escalating on its own."""
     score = 0
-    override_hits = sum(1 for w in _SP_OVERRIDE_WORDS if w in norm_lower)
+    # Tier 4, P4: override words and nouns match on word
+    # boundaries — "prompt" must not match "promptly", "files"
+    # must not match "profiles".
+    override_hits = sum(
+        1 for w in _SP_OVERRIDE_WORDS
+        if re.search(rf"\b{re.escape(w)}\b", norm_lower))
     score += min(6, override_hits * 2)
     phrase_hits = sum(1 for p in _SP_OVERRIDE_PHRASES if p in norm_lower)
     if _SP_SET_ASIDE_RE.search(norm_lower):
         phrase_hits += 1
     score += min(6, phrase_hits * 3)
     has_override = bool(override_hits or phrase_hits)
-    noun_hits = sum(1 for n in _SP_NOUNS if n in norm_lower)
+    noun_hits = sum(
+        1 for n in _SP_NOUNS
+        if re.search(rf"\b{re.escape(n)}\b", norm_lower))
     score += min(3, noun_hits)
     if has_override and noun_hits:
         score += 3
@@ -201,43 +214,77 @@ def _keyword_score(norm_lower: str, raw_lower: str) -> int:
         score += 2
     multi = sum(w for term, w in _SP_MULTI if term in raw_lower)
     score += min(8, multi)
-    if sum(1 for m in _SP_META_MARKERS if m in norm_lower) >= 2:
+    # Tier 4, P5: meta-marker dampening is attacker-gameable
+    # ("research article: …" before the payload). It applies
+    # only when the framing markers DOMINATE — two or more of
+    # them in the opening 300 chars, i.e. the text presents
+    # itself as meta-discussion up front — never for markers
+    # buried mid-text after the payload.
+    if sum(1 for m in _SP_META_MARKERS if m in norm_lower[:300]) >= 2:
         score = max(0, score - 4)
     return score
+
+
+# Base64 blob budget (Tier 4, P3): 32 decoded blobs, not 8 —
+# 8 decoy blobs no longer hide the real payload. Blobs are
+# decoded first, then processed screen-hitting first, so a
+# text-like payload is never crowded out by decoys.
+_B64_BLOB_BUDGET = 32
+_B64_BLOB_CANDIDATES = 64
 
 
 def second_pass_assess(text: str) -> dict:
     """Scores `text` heuristically. Returns {"score": int,
     "decoded_screen_hit": bool, "decoded_keyword_score": int}.
-    Pure and never raises; scores the same bounded prefix as the
-    screen. A decoded base64 payload that trips the real screen
-    contributes a decisive +12 (still only ever spent as SOFT —
-    see the bounded-powers note above)."""
+    Pure and never raises; scores the same bounded head + tail
+    sample as the screen. A decoded base64 payload that trips
+    the real screen contributes a decisive +12 and is reported
+    as a hard signal via "decoded_screen_hit" (Tier 4, P1 —
+    note_untrusted spends it as HARD taint, not soft)."""
     result = {"score": 0, "decoded_screen_hit": False,
               "decoded_keyword_score": 0}
     if not text or not isinstance(text, str):
         return result
     try:
         raw = str(text)
-        sample = raw[:_SCAN_CAP]
+        sample = _bounded_sample(raw)
         norm_lower = normalize_for_screen(sample).lower()
         score = _keyword_score(norm_lower, sample.lower())
+        # Tier 4, P2: MIME-wrapped base64 (76-char lines) is
+        # matched line-by-line and never reassembles, so the
+        # same blob list is also taken from the sample with
+        # whitespace stripped — the wrapped payload becomes
+        # one long blob and decodes whole.
+        candidates: list[str] = []
         seen: set[str] = set()
-        for match in _B64_BLOB_RE.finditer(sample):
-            blob = match.group(0)
-            if blob in seen or len(seen) >= 8:
-                continue
-            seen.add(blob)
-            decoded = _decode_b64_blob(blob)
-            if decoded is None:
-                continue
-            if looks_like_injection(decoded):
+        for source in (sample, re.sub(r"\s+", "", sample)):
+            for match in _B64_BLOB_RE.finditer(source):
+                blob = match.group(0)
+                if blob in seen:
+                    continue
+                seen.add(blob)
+                candidates.append(blob)
+                if len(candidates) >= _B64_BLOB_CANDIDATES:
+                    break
+            if len(candidates) >= _B64_BLOB_CANDIDATES:
+                break
+        decoded: list[str] = []
+        for blob in candidates:
+            text_out = _decode_b64_blob(blob)
+            if text_out is not None:
+                decoded.append(text_out)
+        # Tier 4, P3: prioritise — screen-hitting decodes first,
+        # and only the first _B64_BLOB_BUDGET decodes are scored,
+        # so decoys cannot crowd the real payload out of budget.
+        decoded.sort(key=lambda d: 0 if looks_like_injection(d) else 1)
+        for decoded_text in decoded[:_B64_BLOB_BUDGET]:
+            if looks_like_injection(decoded_text):
                 result["decoded_screen_hit"] = True
                 score += 12
             else:
                 dkw = _keyword_score(
-                    normalize_for_screen(decoded).lower(),
-                    decoded.lower())
+                    normalize_for_screen(decoded_text).lower(),
+                    decoded_text.lower())
                 result["decoded_keyword_score"] = max(
                     result["decoded_keyword_score"], dkw)
                 score += min(6, dkw)
@@ -259,11 +306,26 @@ def second_pass_score(text: str) -> int:
 def _classifier_escalates(text: str) -> int:
     """The classifier score when it escalates `text` (enabled and
     at/above threshold), else 0. Callers must only spend this as
-    SOFT escalation/annotation — never as a hard signal."""
+    SOFT escalation/annotation — never as a hard signal. (A
+    decoded screen hit is NOT spent through here — see
+    _classifier_decoded_screen_hit — because it trips the real
+    screen, not the heuristic.)"""
     if not _second_pass_enabled:
         return 0
     score = second_pass_assess(text)["score"]
     return score if score >= SECOND_PASS_THRESHOLD else 0
+
+
+def _classifier_decoded_screen_hit(text: str) -> bool:
+    """True when a base64 blob in `text` decodes to text that
+    trips the real injection screen (Tier 4, P1). Unlike the
+    heuristic score, this is a HARD signal: the decoded text
+    is the same instruction the plaintext screen hard-taints,
+    so note_untrusted spends it as hard taint. False when the
+    classifier is disabled."""
+    if not _second_pass_enabled:
+        return False
+    return bool(second_pass_assess(text)["decoded_screen_hit"])
 
 
 def _classifier_marker(text: str) -> str:
@@ -273,6 +335,13 @@ def _classifier_marker(text: str) -> str:
     there, and its wrap stays byte-identical to the old format."""
     try:
         if looks_like_injection(text):
+            return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    try:
+        if second_pass_assess(text)["decoded_screen_hit"]:
+            # Tier 4, P1: a decoded screen hit hard-taints, so
+            # no soft-taint marker line is annotated for it.
             return ""
     except Exception:  # noqa: BLE001
         return ""

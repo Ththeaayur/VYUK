@@ -390,12 +390,12 @@ def diagnose_microphone(vyuk_state, os_state, device):
             "Open Windows privacy settings → Microphone → turn "
             "on 'Let desktop apps access your microphone'. That "
             "switch is shared by every desktop app, not just VYUK.")
-    if os_s == UNKNOWN:
-        return (
-            "Windows' microphone state couldn't be read — "
-            "unknown, not a denial.",
-            "Open Windows privacy settings → Microphone and "
-            "check the switches there.")
+    # Tier 4: check the device BEFORE the unknown-OS branch — the
+    # old order reported "couldn't be read" even when the device
+    # probe already said "absent", swallowing the actionable
+    # "no microphone is connected/enabled" diagnosis (the -9996
+    # case). Denials above still win: a stored denial is the
+    # headline whatever the device says.
     if dev == "absent":
         detail_text = (detail or "not usable").strip()
         if detail_text.startswith("Default microphone is "):
@@ -409,6 +409,12 @@ def diagnose_microphone(vyuk_state, os_state, device):
             "Windows both allow it; there is just no working "
             "device (the -9996 case)."
             % detail_text)
+    if os_s == UNKNOWN:
+        return (
+            "Windows' microphone state couldn't be read — "
+            "unknown, not a denial.",
+            "Open Windows privacy settings → Microphone and "
+            "check the switches there.")
     if dev == "present":
         return (
             "Microphone should work — VYUK on, Windows on, "

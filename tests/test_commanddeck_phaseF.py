@@ -859,7 +859,10 @@ class TestCapturePaths(_BusCase):
         grant = ac_guard.grant_session("phaseF-test", "screen")
         grant.opted_in = True
         grant.indicator_on = True
-        started = ac_guard.start_capture(grant, "test")
+        # Tier 4: "test" is no longer an allowed purpose — an
+        # unknown purpose is refused. The mode under test is the
+        # screen mode, so that is the purpose.
+        started = ac_guard.start_capture(grant, "screen")
         self.assertTrue(started["capturing"])
         self.assertTrue(ov.is_excluded_from_capture())
         stopped = ac_guard.stop_capture(grant)

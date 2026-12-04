@@ -272,7 +272,15 @@ def _get_store() -> ReceiptStore | None:
         try:
             _default_store = ReceiptStore()
         except Exception as exc:  # noqa: BLE001 — never break a call
-            _log_once(f"receipt store unavailable: {exc}")
+            # Tier 4: a construction failure used to set
+            # _store_disabled with no _note_failure(), so the
+            # funnel's fail-closed guard/attempt counters never
+            # saw it and non-read tools dispatched with no
+            # unknown-outcome guard. Note BOTH blinded kinds
+            # before disabling: the guard lookup and the
+            # dispatch-point attempt record.
+            _note_failure("guard", exc)
+            _note_failure("attempt", exc)
             _store_disabled = True
             return None
     return _default_store
@@ -460,9 +468,12 @@ def receipt_outcome_for_result(result: Any, *,
     is empty — a failed act never records an empty summary when
     the cause is known (R2, 2026-11-20). A "success" status is
     refined by the act's own verdict: an explicit Outcome.failed
-    verdict -> "failed" (an unverified one stays an honest
-    success, B13 — the world was not re-read, so the act is not
-    a failure); a dict payload whose own verdict is failure
+    verdict -> "failed"; an explicitly UNVERIFIED one (verifier
+    ran, could not verify — outcome_kind anything but "failed")
+    -> "unknown", so the guard keeps blocking a re-run until the
+    state is verified (Tier 4: the old B13 reading recorded it
+    "succeeded", releasing the guard on a possibly-unlanded
+    effect); a dict payload whose own verdict is failure
     (``ok`` False — e.g. a ``cdp-click-failed`` click, a
     ``needs-observation`` pick-first, a route-death pause) ->
     "failed" with the reason named (R2); a JSON-string carrying
@@ -535,6 +546,14 @@ def receipt_outcome_for_result(result: Any, *,
         # (the Q1 rule's own principle).
         if verified is False and result.get("outcome_kind") == "failed":
             return "failed", summary
+        if verified is False:
+            # Tier 4: a verifier that ran and could NOT verify is
+            # not a success — the old B13 reading recorded it
+            # "succeeded", resolving the attempt and releasing
+            # the guard, so a possibly-unlanded effect could be
+            # duplicated with no guard. "unknown" keeps guarding
+            # until the state is verified.
+            return "unknown", summary
         return "succeeded", "" if is_read else summary
     if payload_dict is not None:
         # The act's own verdict, not the dispatch: ok False

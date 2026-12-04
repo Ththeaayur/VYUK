@@ -78,10 +78,18 @@ FEATURE_CARD_PRIVATE = (
 # L-31: the sidebar privacy card and the Settings privacy
 # promise (the same sentence in both places). Memory is stored
 # locally; the qualification is the part the old line hid.
+# Tier 4: the mic sentence is qualified — with wake-word
+# listening enabled the mic is on continuously in the background
+# (core/voice/wake_word.py background listener), listening
+# BEFORE the user talks to VYUK. Wake is opt-in (off until the
+# owner enables it), so the old unconditional sentence was true
+# in the default configuration but false in a real configured
+# state.
 PRIVACY_PROMISE = (
     "Memory is stored on this device. In a cloud turn, the facts "
     "she needs to answer go to the cloud brain with your words. "
-    "The mic is off until you talk to VYUK."
+    "With wake-word listening off, the mic is off until you talk "
+    "to VYUK."
 )
 
 # L-31 + L-32: the Settings "Your world" card. Calendar and
@@ -98,11 +106,17 @@ PRIVACY_PROMISE = (
 # your own project (Advanced below), mail reading works — the
 # Advanced section says that, so the main card is the $0 truth
 # and the exception is labelled.
+# Tier 4: the delete sentence is narrowed to what is true —
+# the old "She can never delete anything" was false even inside
+# the Google scope it sits in (cancel_calendar_event deletes
+# calendar events), let alone product-wide (file delete,
+# empty_recycle_bin, clean_temp_files all exist). Gmail scope is
+# send-only, so "your mail" is the true bound.
 WORLD_CARD = (
     "Connect your Google account so VYUK knows your day — lectures, "
     "deadlines and calendar. She reads your calendar, and she can "
     "send an email or add an event only after you approve "
-    "it — " + APPROVAL_ROUTE + ". She can never delete anything. "
+    "it — " + APPROVAL_ROUTE + ". She can never delete your mail. "
     "Mail reading isn't part of the free product: she can't read "
     "or search your mail. Connect Google below signs you in once "
     "with VYUK's own Google app — no codes to paste. Sign-in "

@@ -75,13 +75,18 @@ log = logging.getLogger("nova.confirm_gate")
 # the shortcut — it is the fatigue the button exists for,
 # and the standing grant is narrower than the screen scope
 # (one kind, not one app, and it never frees Tier-2 tools).
-# EXCEPTION, browser_type ONLY (conversion-pass Phase 0 hard
-# line): taint of ANY kind — hard OR soft — defeats the
-# browser_type shortcut, always ask. The existing kinds keep
-# hard-taint-only defeat. A content-prompted browser_type
-# auto-approval would be exactly the injection hole the gate
-# exists to close, so a stored browser_type entry shortcuts
-# ONLY a direct, untainted user request.
+# EXCEPTION, browser_type AND the coordinate-only kinds (Tier 4
+# fix): taint of ANY kind — hard OR soft — defeats the
+# browser_type, mouse_control and cursor_control shortcuts, always
+# ask. The other kinds keep hard-taint-only defeat. A
+# content-prompted browser_type auto-approval would be exactly the
+# injection hole the gate exists to close, so a stored browser_type
+# entry shortcuts ONLY a direct, untainted user request — and the
+# coordinate-only kinds carry no name/text for a D-18 backstop, so
+# soft taint alone must defeat them too: otherwise a soft-tainted
+# plan could click any coordinates (Delete / Send / Pay) with no
+# popup. The old "icon-only residual" acceptance for mouse/cursor
+# is superseded by this defeat.
 # Any failure to decide (unreadable store, unimportable
 # gate module, unknown taint state) means ASK, never skip.
 #
@@ -94,13 +99,14 @@ log = logging.getLogger("nova.confirm_gate")
 # backstop for the three click kinds — a click whose
 # name/text matches a D-18 word still asks, whatever the
 # picker declared — the H11 shell-foreground check for the
-# type kinds, any-taint defeat for browser_type) or takes
+# type kinds, any-taint defeat for browser_type and for the
+# coordinate-only mouse/cursor kinds) or takes
 # coordinates only (mouse_control / cursor_control: no name
-# to check, the icon-only residual the plan accepts —
-# covering_call documents the same). A kind that is safe in
-# general and dangerous in one argument is not a safe kind:
-# the three click kinds keep the button ONLY because the
-# shortcut checks the argument.
+# to check, so the shortcut for them is defeated by taint
+# of ANY kind — coordinates carry no label for a backstop).
+# A kind that is safe in general and dangerous in one
+# argument is not a safe kind: the three click kinds keep
+# the button ONLY because the shortcut checks the argument.
 # ---------------------------------------------------------------------------
 
 _ALLOWLIST_FILE = "confirm_allowlist.json"
@@ -376,8 +382,10 @@ def kind_args_check(tool_name: str) -> str:
     needs none: "d18" (click kinds — name/text backstop),
     "shell-foreground" (type kinds — H11), "any-taint"
     (browser_type), "coordinates-only" (mouse/cursor —
-    coordinates only, no name to check; the accepted
-    icon-only residual). "" for a kind that is not
+    coordinates only, no name to check; the shortcut for
+    these kinds is defeated by taint of ANY kind — see
+    _allowlist_shortcut_applies — because coordinates carry
+    no label for a backstop). "" for a kind that is not
     allowlistable at all."""
     if not _in_allowlistable_base(tool_name):
         return ""
@@ -424,7 +432,8 @@ def passes_safe_shape(tool_name: str) -> bool:
          coordinates only; a kind with neither is out;
       7. taint defeat — per-call, in the shortcut itself
          (hard taint defeats every kind, any taint defeats
-         browser_type), not a property of the kind.
+         browser_type and the coordinate-only
+         mouse_control/cursor_control), not a property of the kind.
     False on any failure."""
     if not _in_allowlistable_base(tool_name):
         return False
@@ -488,8 +497,18 @@ def allow_kind(tool_name: str, how: str = "confirm dialog") -> bool:
     # F-F402 reversal: re-granting a paused kind resumes it —
     # the pause lifts, and the resume is receipted (the grant
     # receipt above only fires when the kind is newly added).
+    # A failed pause-clear write reports False: the grant is
+    # stored but still paused, so claiming success would be a
+    # lie — the user re-grants (or resumes in Settings) and
+    # the next call retries the clear.
     if tool_name in _load_paused():
-        _save_paused(_load_paused() - {tool_name})
+        paused = _load_paused()
+        paused.discard(tool_name)
+        if not _save_paused(paused):
+            log.warning("confirm_gate allowlist resume failed for "
+                        "%s — pause-clear write failed; grant stored "
+                        "but still paused", tool_name)
+            return False
         _record_grant_receipt(
             f"kind:{tool_name}", "resumed", how,
             undo=lambda: pause_allowlist(tool_name, how="Activity"))
@@ -525,9 +544,18 @@ def revoke_kind(tool_name: str, how: str = "Settings") -> bool:
         return False
     # F-F402 reversal: a revoked kind holds no pause either —
     # the paused entry goes with the grant, so a later re-grant
-    # starts unpaused.
+    # starts unpaused. A failed pause-clear write is logged, not
+    # swallowed: the revoke itself already succeeded (the kind is
+    # out of the store), so it still reports True — the orphan
+    # paused entry is invisible (list_paused_allowlisted only
+    # lists stored kinds) and self-heals on the next re-grant.
     if tool_name in _load_paused():
-        _save_paused(_load_paused() - {tool_name})
+        paused = _load_paused()
+        paused.discard(tool_name)
+        if not _save_paused(paused):
+            log.warning("confirm_gate allowlist revoke for %s left "
+                        "an orphan paused entry — pause-clear write "
+                        "failed", tool_name)
     if had:
         _record_grant_receipt(
             f"kind:{tool_name}", "revoked", how,
@@ -555,7 +583,9 @@ def list_allowlisted() -> list:
 def _allowlist_shortcut_applies(tool_name: str, args=None) -> bool:
     """The full shortcut predicate for request_confirmation:
     allowlistable + stored + no hard taint (any taint for
-    browser_type) + no shell foreground for type kinds + no
+    browser_type and the coordinate-only mouse_control /
+    cursor_control, whose coordinates carry no label for a
+    D-18 backstop) + no shell foreground for type kinds + no
     provenance lock + no D-18 word in a click kind's
     name/text args. Any undecidable input means False (ask).
 
@@ -578,11 +608,17 @@ def _allowlist_shortcut_applies(tool_name: str, args=None) -> bool:
         from . import injection as _inj
 
         # Conversion-pass Phase 0 hard line, browser_type
-        # ONLY: taint of ANY kind defeats the shortcut — a
-        # content-prompted browser_type must always ask, even
-        # under soft (provenance-only) taint. The existing
-        # kinds keep hard-taint-only defeat below.
-        if _inj.tainted() and tool_name == "browser_type":
+        # ONLY for the typing case: taint of ANY kind defeats
+        # the browser_type shortcut — a content-prompted
+        # browser_type must always ask, even under soft
+        # (provenance-only) taint. The coordinate-only kinds
+        # (mouse_control / cursor_control) share the any-taint
+        # defeat (Tier 4 fix): their coordinates carry no
+        # name/text for a D-18 backstop, so a soft-tainted plan
+        # could otherwise click any coordinates with no popup.
+        # The remaining kinds keep hard-taint-only defeat below.
+        if _inj.tainted() and tool_name in (
+                "browser_type", "mouse_control", "cursor_control"):
             return False
         if _inj.tainted() and _inj.taint_kind() == "hard":
             return False

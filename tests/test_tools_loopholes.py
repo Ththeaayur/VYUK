@@ -167,6 +167,18 @@ class TestDispatchOutcome(unittest.TestCase):
         super().setUp()
         _tools_gate.set_session_provenance("user")
         ops_mod.set_store({})
+        # Tier 4: an isolated receipt store per test. An
+        # unverified outcome is now recorded "unknown", which
+        # keeps guarding — so a shared default store made this
+        # class fail on the SECOND pytest run (the identical
+        # re-run was refused by the guard) while passing on the
+        # first. A temp store keeps each leg hermetic.
+        from core import tool_receipts as _receipts_mod
+
+        self._receipts_mod = _receipts_mod
+        self._receipts_tmp = tempfile.TemporaryDirectory()
+        self._receipts_mod.install_store(
+            Path(self._receipts_tmp.name) / "tool_receipts.jsonl")
         self._bp = mock.patch.object(
             registry_mod, "_budget_check", lambda name, is_read: None)
         self._bp2 = mock.patch.object(
@@ -179,6 +191,8 @@ class TestDispatchOutcome(unittest.TestCase):
         self._bp2.stop()
         self._bp.stop()
         ops_mod.reset_store()
+        self._receipts_mod.reset_default()
+        self._receipts_tmp.cleanup()
         super().tearDown()
 
     def test_verified_outcome_carries_keys(self):

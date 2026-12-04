@@ -36,6 +36,21 @@ _HEADER = (
 )
 _FOOTER = "[End of untrusted {source} content]"
 
+_MAX_SOURCE_CHARS = 80
+
+
+def _sanitise_source(source: str) -> str:
+    """The source label as it may appear in the header/footer
+    (Tier 4, E2): newlines, brackets and control characters are
+    stripped — a source from configuration (e.g. an MCP server
+    name) must not be able to smuggle a fake footer into the
+    envelope — and the label is truncated."""
+    text = "".join(
+        ch for ch in str(source or "untrusted content")
+        if ch not in "[]\n\r" and (ch.isprintable() or ch == " "))
+    text = " ".join(text.split())
+    return text[:_MAX_SOURCE_CHARS] or "untrusted content"
+
 
 def wrap_untrusted(source: str, text: str) -> str:
     """Wraps external content in the untrusted envelope and notes it
@@ -46,19 +61,25 @@ def wrap_untrusted(source: str, text: str) -> str:
     content are escaped before composing — a content-embedded
     "[Untrusted …" header or "[End of untrusted …" footer (the
     producer controls neither, an attacker may control both) gets
-    a zero-width space after the bracket phrase, so it can no
-    longer masquerade as the real header/footer. The REAL header
-    and footer are composed from the escaped text and are never
-    escaped themselves. The taint screen still runs over the
+    a VISIBLE break after the bracket phrase ("[ Untrusted",
+    "[ End of untrusted"), so it can no longer masquerade as the
+    real header/footer. Tier 4, E1: the old zero-width-space
+    escape was invisible, and the model reads through zero-width
+    characters, so an embedded footer still closed the envelope
+    in the model's reading. The REAL header and footer are
+    composed from the escaped text and are never escaped
+    themselves. The source label is sanitised (E2) before it is
+    interpolated. The taint screen still runs over the
     ORIGINAL text (note_untrusted is called before escaping;
     the H12 normaliser strips U+200B for screening anyway, but
     the screen's contract is the original bytes)."""
     text = text or ""
     if not text.strip():
         return text
+    source = _sanitise_source(source)
     note_untrusted(source, text)
-    escaped = text.replace("[Untrusted", "[Untrusted\u200b").replace(
-        "[End of untrusted", "[End of untrusted\u200b")
+    escaped = text.replace("[Untrusted", "[ Untrusted").replace(
+        "[End of untrusted", "[ End of untrusted")
     marker = _classifier_marker(text)
     if marker:
         return (f"{_HEADER.format(source=source)}\n{marker}\n{escaped}\n"

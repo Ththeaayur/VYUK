@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 
 from .. import store_base
 
@@ -47,6 +48,19 @@ SAGA_FILENAME = "rl_sagas.sqlite3"
 def _apply_pragmas(con: sqlite3.Connection) -> None:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=FULL")
+
+
+def _ensure_ledger_schema(con: sqlite3.Connection) -> None:
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS effects ("
+        "key TEXT PRIMARY KEY, outcome TEXT NOT NULL)")
+    # Claim-before-dispatch tombstones (Tier 4 H4): a key claimed
+    # here means an effect is in flight; a crash between the effect
+    # and its record still leaves a key, so a later replay skips it
+    # instead of double-acting.
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS effect_claims ("
+        "key TEXT PRIMARY KEY, claimed_at REAL NOT NULL)")
 
 
 class EffectLedger:
@@ -67,9 +81,7 @@ class EffectLedger:
         con = sqlite3.connect(self.db_path)
         try:
             _apply_pragmas(con)
-            con.execute(
-                "CREATE TABLE IF NOT EXISTS effects ("
-                "key TEXT PRIMARY KEY, outcome TEXT NOT NULL)")
+            _ensure_ledger_schema(con)
             con.commit()
         finally:
             con.close()
@@ -77,7 +89,31 @@ class EffectLedger:
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.db_path)
         _apply_pragmas(con)
+        _ensure_ledger_schema(con)
         return con
+
+    def claim_effect(self, key: str) -> dict:
+        """Atomically claim a key BEFORE dispatch (Tier 4 H4).
+
+        Returns {"claimed": True} on first claim, {"claimed": False}
+        when the key was already recorded or already claimed. The
+        claim is an INSERT-or-fail, so two concurrent claimants
+        cannot both win, and a crash between effect and record
+        still leaves a key behind.
+        """
+        if self.get_effect(key) is not None:
+            return {"claimed": False, "reason": "already-recorded"}
+        con = self._connect()
+        try:
+            cur = con.execute(
+                "INSERT OR IGNORE INTO effect_claims (key, claimed_at) "
+                "VALUES (?, ?)", (str(key), time.time()))
+            con.commit()
+            if cur.rowcount == 1:
+                return {"claimed": True}
+            return {"claimed": False, "reason": "already-claimed"}
+        finally:
+            con.close()
 
     def record_effect(self, key: str, outcome: dict) -> dict:
         """Record an effect, or return the original if the key exists.
@@ -95,6 +131,9 @@ class EffectLedger:
             cur = con.execute(
                 "INSERT OR IGNORE INTO effects (key, outcome) "
                 "VALUES (?, ?)", (key, blob))
+            # The outcome now stands for the key; the in-flight
+            # claim (if any) is spent.
+            con.execute("DELETE FROM effect_claims WHERE key = ?", (key,))
             con.commit()
             if cur.rowcount == 1:
                 return {"recorded": True, "outcome": outcome}
@@ -160,10 +199,12 @@ class CompensationRegistry:
 
     def register(self, tool_class: str, undo_action: str,
                  requires: dict | None = None,
-                 reversible: bool = True) -> None:
+                 reversible: bool = True, overwrite: bool = False) -> None:
         """Register a compensation spec. Non-reversible classes are
         refused outright: a saga must never promise to undo what it
-        cannot undo."""
+        cannot undo. Re-registering an existing class is refused
+        (Tier 4 L6) unless ``overwrite=True`` — a silent replace
+        could swap in a wrong undo action with no warning."""
         if not reversible:
             raise ValueError(
                 "refusing non-reversible class in the compensation "
@@ -175,6 +216,14 @@ class CompensationRegistry:
                             ) from exc
         con = self._connect()
         try:
+            if not overwrite:
+                row = con.execute(
+                    "SELECT tool_class FROM saga_specs WHERE tool_class = ?",
+                    (tool_class,)).fetchone()
+                if row is not None:
+                    raise ValueError(
+                        "compensation spec already registered for %s — "
+                        "pass overwrite=True to replace it" % tool_class)
             con.execute(
                 "INSERT OR REPLACE INTO saga_specs "
                 "(tool_class, undo_action, requires) VALUES (?, ?, ?)",
@@ -208,7 +257,18 @@ class CompensationRegistry:
                  "requires": json.loads(r[2])} for r in rows]
 
 
-def replay(entries, funnel, is_failsafe_tripped) -> dict:
+def _default_key(entry) -> str | None:
+    """Idempotency key for a replay entry, or None when it has none."""
+    if isinstance(entry, dict):
+        for field in ("idempotency_key", "key", "id"):
+            value = entry.get(field)
+            if value is not None:
+                return str(value)
+    return None
+
+
+def replay(entries, funnel, is_failsafe_tripped, ledger=None,
+           key_fn=None) -> dict:
     """FENCE module: replay entries through the injected funnel.
 
     Every entry is routed through ``funnel(entry)`` individually, and
@@ -218,17 +278,70 @@ def replay(entries, funnel, is_failsafe_tripped) -> dict:
     failed step, never a crash of the replay. There is no workflow
     loop, no scheduler, and no engine in this function: the funnel
     owns execution, this function only routes and gates (Fence 2,
-    INV-5). Callers that need durability across a crash pair this
-    with the effect ledger: check the key before dispatch, record
-    after, so a replayed entry returns its original outcome instead of
-    acting twice.
+    INV-5).
+
+    Exactly-once (Tier 4 H3/H4): when ``ledger`` (an
+    :class:`EffectLedger`) is given, an entry's idempotency key is
+    checked before dispatch and recorded after it. An already
+    recorded key is skipped and returns its original outcome; a
+    key claimed by an in-flight effect is skipped too, so a crash
+    between effect and record can never double-act. An entry with
+    no key is refused, never dispatched blind. Without a ledger
+    the old behaviour stands (callers that need durability across
+    a crash must pass one).
     """
+    def _tripped() -> bool:
+        try:
+            return bool(is_failsafe_tripped())
+        except Exception:  # noqa: BLE001 — broken probe: fail closed
+            return True
+
+    extract = key_fn or _default_key
     dispatched = []
     for entry in entries:
-        if is_failsafe_tripped():
+        if _tripped():
             return {"dispatched": dispatched, "stopped": True,
                     "reason": "failsafe-tripped",
                     "dispatched_count": len(dispatched)}
+        if ledger is not None:
+            key = extract(entry)
+            if key is None:
+                dispatched.append({"entry": entry, "ok": False,
+                                   "skipped": True,
+                                   "reason": "no-idempotency-key"})
+                continue
+            prior = ledger.get_effect(key)
+            if prior is not None:
+                dispatched.append({
+                    "entry": entry,
+                    "ok": bool(prior.get("ok", True))
+                    if isinstance(prior, dict) else True,
+                    "skipped": True, "outcome": prior,
+                    "reason": "already-recorded"})
+                continue
+            claim = ledger.claim_effect(key)
+            if not claim.get("claimed"):
+                dispatched.append({"entry": entry, "ok": False,
+                                   "skipped": True,
+                                   "reason": "already-claimed"})
+                continue
+            try:
+                ok = bool(funnel(entry))
+                error = None
+            except Exception as exc:  # noqa: BLE001 — funnel failure
+                ok = False
+                error = str(exc)
+            outcome = {"ok": ok}
+            if error is not None:
+                outcome["error"] = error
+            try:
+                ledger.record_effect(key, outcome)
+            except Exception as exc:  # noqa: BLE001 — claim still stands
+                dispatched.append({"entry": entry, "ok": ok,
+                                   "record_failed": str(exc)})
+                continue
+            dispatched.append({"entry": entry, "ok": ok})
+            continue
         try:
             ok = bool(funnel(entry))
         except Exception:  # noqa: BLE001 — funnel failure is a step

@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import builtins
 import os
+import threading
 import time
 
 PROBE_VERDICTS = ("ok", "portal", "weak", "offline")
@@ -171,7 +172,13 @@ class Breaker:
         return self.state == "open"
 
     def record_success(self) -> str:
-        if self.state in ("half-open", "open"):
+        # Tier 4 M2: only a half-open trial (or an already-closed
+        # breaker) may close it. A success recorded while OPEN is a
+        # no-op — it must not bypass the reset_after_s cooldown and
+        # the single half-open trial.
+        if self.state == "open":
+            return self.state
+        if self.state == "half-open":
             self.state = "closed"
         self._failures = 0
         self._opened_at = None
@@ -205,10 +212,11 @@ class LocalTierProbe:
     ``demote_after``, the tier demotes to "lite" AUTOMATICALLY — the
     dead local tier never blocks the cloud/lite chain; the caller
     routes around it. A healthy probe promotes back to "local".
-    ``timeout_s`` bounds a real probe call; the fake probes in tests
-    return immediately, so it is honoured by contract, not enforced
-    here (enforcing it would need a thread per probe — out of scope
-    for a library rule, and a thread-per-probe is not smuggled in).
+    ``timeout_s`` bounds a real probe call: the probe runs on a
+    daemon thread and the caller waits at most ``timeout_s`` for it
+    (Tier 4 L3 — a hanging probe used to block the caller
+    indefinitely). A probe that times out counts as a fault, exactly
+    like a raising probe.
     """
 
     def __init__(self, probe, demote_after: int = 2,
@@ -220,13 +228,25 @@ class LocalTierProbe:
         self.fail_streak = 0
 
     def probe(self) -> str:
-        """One probe. Returns the tier to use: "local" or "lite"."""
-        try:
-            result = self._probe()
+        """One probe, bounded by ``timeout_s``. Returns the tier to
+        use: "local" or "lite"."""
+        box = {}
+
+        def _run():
+            try:
+                box["result"] = self._probe()
+            except Exception:  # noqa: BLE001 — a probe fault is a fault
+                box["error"] = True
+
+        worker = threading.Thread(target=_run, daemon=True)
+        worker.start()
+        worker.join(timeout=max(0.0, float(self.timeout_s)))
+        if worker.is_alive() or "error" in box:
+            ok = False
+        else:
+            result = box.get("result")
             ok = result.get("ok") if isinstance(result, dict) else bool(
                 result)
-        except Exception:  # noqa: BLE001 — a probe fault is a fault
-            ok = False
         if ok:
             self.fail_streak = 0
             self.tier = "local"
@@ -262,14 +282,20 @@ def _ast_retry_report(source: str) -> tuple:
       traversal, list appends in two branches) are not retried actions,
       so they are excluded. This deliberately does NOT detect
       attribute-call retries (``self.attempt()`` twice); the tree's
-      known layer uses a bare-name executor, which is caught.
+      known layer uses a bare-name executor, which is caught — and
+      the blind spot is recorded in :func:`audit_retry_layers`'
+      output (Tier 4 L5) instead of widening detection and
+      false-positiving on e.g. a retry-named function that logs
+      twice.
     - a retry-library import (tenacity / backoff / stamina / pybreaker).
     A layer CALL is any call to a function whose name contains "retry"
     (e.g. a call site of ``reflect_and_retry``). Stacks are computed
     from defs, not calls: a def that calls another layer def.
+    Returns (layer_defs, layer_calls, def_calls) where layer_defs
+    maps a layer function name to its definition line.
     """
     tree = ast.parse(source)
-    decorated = set()
+    decorated = {}
     layer_calls = []
     def_calls = {}
     for node in ast.walk(tree):
@@ -287,7 +313,7 @@ def _ast_retry_report(source: str) -> tuple:
             for dec in node.decorator_list:
                 text = ast.unparse(dec) if hasattr(ast, "unparse") else ""
                 if "retry" in text.lower():
-                    decorated.add(node.name)
+                    decorated[node.name] = node.lineno
         if isinstance(node, ast.Call):
             func = node.func
             called = ""
@@ -323,26 +349,31 @@ def _ast_retry_report(source: str) -> tuple:
             def_calls[node.name] = set(called_names)
             if ("retry" in node.name.lower()
                     and any(len(lines) >= 2 for lines in sites.values())):
-                decorated.add(node.name)
-    layer_defs = set(decorated)
+                decorated[node.name] = node.lineno
+    layer_defs = decorated
     return layer_defs, layer_calls, def_calls
 
 
 def audit_retry_layers(source_roots) -> dict:
     """Audit source trees for retry layers and stacking.
 
-    Returns {"files_scanned", "layers", "stacks"}. A layer is a
-    function definition that performs a retry (retry decorator, a
-    retry-named function re-invoking the same bare-name callable at two
-    distinct lines, or a retry-library import). A STACK is a layer
-    definition that calls another layer definition — two retry layers
-    on one call path, which the track treats as a defect. The audit
-    reports; it never fixes. New Resilience modules must contribute
-    zero layer defs and zero stacks (their own audit plumbing is meta,
-    not a retry layer).
+    Returns {"files_scanned", "layers", "stacks", "skipped_files",
+    "blind_spots"}. A layer is a function definition that performs a
+    retry (retry decorator, a retry-named function re-invoking the same
+    bare-name callable at two distinct lines, or a retry-library
+    import). A STACK is a layer definition that calls another layer
+    definition — two retry layers on one call path, which the track
+    treats as a defect. The audit reports; it never fixes. New
+    Resilience modules must contribute zero layer defs and zero stacks
+    (their own audit plumbing is meta, not a retry layer). Files that
+    could not be read or parsed are listed in "skipped_files", never
+    silently counted as scanned (Tier 4 L4); layer defs carry their
+    real definition line. "blind_spots" records what this audit
+    deliberately does not detect (Tier 4 L5).
     """
     layers = []
     stacks = []
+    skipped_files = []
     scanned = 0
     for root in source_roots:
         for directory, _dirs, files in os.walk(root):
@@ -355,22 +386,32 @@ def audit_retry_layers(source_roots) -> dict:
                 try:
                     with open(path, encoding="utf-8") as handle:
                         source = handle.read()
-                except (OSError, UnicodeDecodeError):
+                except (OSError, UnicodeDecodeError) as exc:
+                    skipped_files.append({"file": path,
+                                          "reason": str(exc)})
                     continue
-                scanned += 1
                 try:
                     layer_defs, layer_calls, def_calls = _ast_retry_report(
                         source)
-                except SyntaxError:
+                except SyntaxError as exc:
+                    skipped_files.append({"file": path,
+                                          "reason": "unparseable: %s" % exc})
                     continue
+                scanned += 1
                 for entry in layer_calls:
                     layers.append({"file": path, **entry})
-                for name in sorted(layer_defs):
+                for name, lineno in sorted(layer_defs.items()):
                     layers.append({"file": path, "kind": "retry-layer-def",
-                                   "name": name, "line": 0})
+                                   "name": name, "line": lineno})
                 for caller, calls in def_calls.items():
                     for callee in sorted(calls):
                         if callee in layer_defs and callee != caller:
                             stacks.append({"file": path, "caller": caller,
                                            "callee": callee})
-    return {"files_scanned": scanned, "layers": layers, "stacks": stacks}
+    return {"files_scanned": scanned, "layers": layers, "stacks": stacks,
+            "skipped_files": skipped_files,
+            "blind_spots": [
+                "attribute-call retries are not detected: a "
+                "retry-named function re-invoking the same attribute "
+                "call (e.g. self.attempt() twice) is invisible to "
+                "this audit"]}

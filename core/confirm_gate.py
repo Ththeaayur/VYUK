@@ -257,21 +257,30 @@ def pending_request():
 
     Returns (request_id, tool_name, summary, expires_at) with
     expires_at as epoch seconds (time.time() based). Expired
-    entries are pruned on the way past.
+    entries are pruned on the way past — expired means expired
+    whether resolved or not, so an unresolved expired entry is
+    never returned as live (the waiter still holds its own
+    reference to the entry dict, so pruning the registry cannot
+    lose a boundary-instant answer). When more than one live
+    request is pending the answer is ambiguous — a spoken "yes"
+    could not know which popup the user means — so None is
+    returned and the voice path resolves nothing; the on-screen
+    popups still answer themselves.
     """
     import time as _time
 
     now = _time.time()
     with _pending_lock:
         for rid in list(_pending):
-            if _pending[rid]["expires_at"] <= now \
-                    and _pending[rid].get("resolved"):
+            if _pending[rid]["expires_at"] <= now:
                 _pending.pop(rid, None)
-        for rid, entry in _pending.items():
-            if not entry.get("resolved"):
-                return (rid, entry["tool_name"], entry["summary"],
-                        entry["expires_at"])
-    return None
+        live = [(rid, entry) for rid, entry in _pending.items()
+                if not entry.get("resolved")]
+        if len(live) != 1:
+            return None
+        rid, entry = live[0]
+        return (rid, entry["tool_name"], entry["summary"],
+                entry["expires_at"])
 
 
 def resolve_pending(request_id, approved, via: str = "voice") -> bool:
@@ -341,7 +350,8 @@ def resolve_pending(request_id, approved, via: str = "voice") -> bool:
 # whose subject/body differed only after the summary's 30-char
 # clip, so the second sent with no second approval. The key is now
 # a canonical digest of the FULL validated arguments + tool +
-# handler identity, and sensitive operations never batch at all.
+# handler identity + taint source(s), and sensitive operations never
+# batch at all.
 # ---------------------------------------------------------------------------
 
 _BATCH_WINDOW_S = 10.0
@@ -625,9 +635,14 @@ def request_confirmation(tool_name: str, args: dict | None = None,
         # afresh, even if an identical ask was just approved. For the
         # remaining batchable repeats the key is a canonical digest
         # of the FULL validated arguments + tool + handler identity
-        # — never the display summary, which clips non-critical
-        # fields at 30 chars and drops over budget (two different
-        # emails sharing a clipped prefix shared a key before).
+        # + taint source(s) — never the display summary, which clips
+        # non-critical fields at 30 chars and drops over budget (two
+        # different emails sharing a clipped prefix shared a key
+        # before). The taint source is part of the replay identity:
+        # an approval granted for an ask prompted by source A must
+        # not replay for an identical ask prompted by source B
+        # inside the window — the provenance the popup warned about
+        # is part of what the human approved.
         # The batch key carries the HANDLER's identity: a decision
         # replays only for the same human-facing handler that made
         # it — a freshly registered handler is always asked afresh.
@@ -640,7 +655,9 @@ def request_confirmation(tool_name: str, args: dict | None = None,
             batch_key = None
         else:
             batch_key = (tool_name, _canonical_args_digest(args),
-                         id(handler))
+                         id(handler),
+                         tuple(sorted(str(s) for s in tsources))
+                         if tsources else (str(tsource),))
             # F-F403: capture the revocation generation with the
             # key — a revoke of this kind landing after this
             # point must stop this ask's decision from seeding

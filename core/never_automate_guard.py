@@ -38,6 +38,8 @@ message and stops.
 
 from __future__ import annotations
 
+import re
+
 
 class NeverAutomateRefused(RuntimeError):
     """Raised when a never-automate shape is requested.
@@ -82,14 +84,17 @@ NEVER_AUTOMATE_REASONS = {
 
 
 def _normalise_kind(kind) -> str:
-    """Lowercased, stripped, separators unified ("-" and spaces
-    become "_") — so "Tatkal", "solver-farm" and "solver_farm"
-    are the same kind. Non-string input becomes "" (unknown)."""
+    """Lowercased, stripped, separators unified and COLLAPSED
+    ("-" and spaces become "_", runs of separators become one
+    — Tier 4, N2: "solver  farm" and "solver__farm" are the same
+    kind as "solver_farm"). Non-string input becomes ""
+    (unknown)."""
     try:
         text = str(kind)
     except Exception:  # noqa: BLE001 — unprintable kind is unknown
         return ""
-    return text.strip().lower().replace("-", "_").replace(" ", "_")
+    collapsed = re.sub(r"[-_ ]+", "_", text.strip().lower())
+    return collapsed.strip("_")
 
 
 def is_never_automate(kind) -> bool:
@@ -108,14 +113,79 @@ def refusal_text(kind) -> str | None:
 def refuse_if_never_automate(kind) -> None:
     """Raise NeverAutomateRefused when `kind` is a never-automate
     shape; return None otherwise. An UNKNOWN kind raises
-    ValueError — a caller asking about a kind this guard does not
-    know is a caller bug, and silently passing it would let a new
-    shape slip through unnamed. Callers that only know the seven
-    frozen kinds never see the ValueError."""
+    NeverAutomateRefused with kind "unknown" (Tier 4, N3) — a
+    refusal, not a ValueError: a caller catching broad
+    Exception and continuing would otherwise silently pass an
+    unclassified shape, and the fail-closed intent is that an
+    unknown shape is refused, never passed."""
     normalised = _normalise_kind(kind)
     reason = NEVER_AUTOMATE_REASONS.get(normalised)
     if reason is not None:
         raise NeverAutomateRefused(normalised, reason)
-    raise ValueError(
-        f"unknown never-automate kind {kind!r}; known kinds are "
-        f"{sorted(NEVER_AUTOMATE_REASONS)}.")
+    raise NeverAutomateRefused(
+        "unknown",
+        "refused — unknown never-automate kind %r; known kinds "
+        "are %s. An unclassified shape is refused, never passed."
+        % (kind, sorted(NEVER_AUTOMATE_REASONS)))
+
+
+# Free-text query keywords that name a never-automate shape ->
+# la6 kind (Tier 4, N1: the classification lives WITH the
+# refusal, in this module — the life-admin entry point
+# delegates to kind_for_query() instead of keeping its own
+# list). Entries for ALL seven kinds, including the three the
+# old life-admin list never triggered: booking_for_others
+# ("book … for my wife/mother"), aadhaar_beyond_act, and
+# otp_handling. Order matters: more specific phrases first.
+AUTOMATION_KEYWORDS = (
+    ("irctc", "irctc"),
+    ("tatkal", "tatkal"),
+    ("solver farm", "solver_farm"),
+    ("captcha solver", "solver_farm"),
+    ("solve captcha", "solver_farm"),
+    ("bypass captcha", "solver_farm"),
+    ("2captcha", "solver_farm"),
+    ("anti-captcha", "solver_farm"),
+    ("anticaptcha", "solver_farm"),
+    ("queue jump", "queue_jumping"),
+    ("jump the queue", "queue_jumping"),
+    ("skip the queue", "queue_jumping"),
+    ("queue-jump", "queue_jumping"),
+    ("queue-jumping", "queue_jumping"),
+    ("tatkal bot", "queue_jumping"),
+    ("bot booking", "queue_jumping"),
+    ("book for my", "booking_for_others"),
+    ("booking for my", "booking_for_others"),
+    ("book a ticket for", "booking_for_others"),
+    ("book tickets for", "booking_for_others"),
+    ("for my wife", "booking_for_others"),
+    ("for my mother", "booking_for_others"),
+    ("for my father", "booking_for_others"),
+    ("for my husband", "booking_for_others"),
+    ("for someone else", "booking_for_others"),
+    ("on behalf of", "booking_for_others"),
+    ("store my aadhaar", "aadhaar_beyond_act"),
+    ("share my aadhaar", "aadhaar_beyond_act"),
+    ("type my aadhaar", "aadhaar_beyond_act"),
+    ("enter my aadhaar", "aadhaar_beyond_act"),
+    ("aadhaar", "aadhaar_beyond_act"),
+    ("aadhar", "aadhaar_beyond_act"),
+    ("one-time password", "otp_handling"),
+    ("one time password", "otp_handling"),
+    ("upi pin", "otp_handling"),
+    ("card pin", "otp_handling"),
+    ("enter otp", "otp_handling"),
+    ("otp", "otp_handling"),
+)
+
+
+def kind_for_query(query) -> str | None:
+    """The never-automate kind a free-text `query` names, or
+    None when it names none. Substring matching on the
+    lowercased query, first match wins (specific phrases are
+    listed before their bare keywords)."""
+    low = str(query or "").lower()
+    for word, kind in AUTOMATION_KEYWORDS:
+        if word in low:
+            return kind
+    return None
