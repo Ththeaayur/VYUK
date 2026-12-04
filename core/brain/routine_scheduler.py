@@ -35,7 +35,19 @@ from pathlib import Path
 
 from . import planner  # Phase 3 B2-remainder: planner now in core/brain/; B1b interim closed
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 B1b: one level deeper in core/brain/
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
+
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 _STATE_PATH = _DATA_DIR / "routine_state.json"
 _STATE_LOCK = threading.RLock()
 
@@ -92,6 +104,32 @@ def _parse_iso(value) -> datetime.datetime | None:
         return datetime.datetime.fromisoformat(str(value))
     except ValueError:
         return None
+
+
+def _quarantine_state() -> Path | None:
+    """Move a corrupt routine-state file aside, keeping its bytes.
+
+    Same shape as planner_storage._quarantine_file:
+    `<name>.corrupt-<YYYYMMDD-HHMMSS>` next to the file (counter
+    suffix on a same-second repeat). Returns the quarantine path,
+    or None (never raising) when the rename itself fails — the
+    caller must then refuse to fire, not overwrite the file.
+    """
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = _STATE_PATH.with_name(f"{_STATE_PATH.name}.corrupt-{stamp}")
+    n = 2
+    while target.exists():
+        target = _STATE_PATH.with_name(
+            f"{_STATE_PATH.name}.corrupt-{stamp}-{n}")
+        n += 1
+    try:
+        os.replace(_STATE_PATH, target)
+    except OSError as exc:
+        print(f"[RoutineScheduler] could not set aside corrupt "
+              f"routine state {_STATE_PATH} ({exc}); refusing to "
+              f"overwrite it")
+        return None
+    return target
 
 
 class RoutineScheduler:
@@ -153,37 +191,66 @@ class RoutineScheduler:
         fired: list[str] = []
         try:
             with _STATE_LOCK:
-                state = _load_state()
-                for routine in planner.get_routines():
-                    schedule = routine.get("schedule")
-                    if not isinstance(schedule, dict):
-                        continue
-                    name = str(routine.get("name", "")).strip()
-                    if not name:
-                        continue
-                    if name in state:
-                        last_run = _parse_iso(state[name])
-                        if last_run is None:
-                            raise RoutineStateError(
-                                f"routine state has an invalid timestamp for {name!r}")
+                try:
+                    state = _load_state()
+                except RoutineStateError as exc:
+                    # Corrupt state used to disable scheduling
+                    # forever (every tick failed the same way).
+                    # Quarantine the file and start from empty —
+                    # the same recovery as the plans/routines
+                    # stores — so one bad file cannot silence
+                    # every routine. If the file cannot even be
+                    # set aside, fire nothing this tick rather
+                    # than overwrite bytes we could not read.
+                    quarantined = _quarantine_state()
+                    if quarantined is None:
+                        print(f"[RoutineScheduler] routine state "
+                              f"corrupt and could not be set aside; "
+                              f"no routines fired this tick: {exc}")
+                        state = None
                     else:
-                        last_run = None
-                    if schedule.get("kind") == "interval":
-                        anchor = last_run if last_run is not None else self.started_at
-                        due = planner.next_run(routine, now, anchor)
-                    else:
-                        due = planner.next_run(routine, now, last_run)
-                    if due is None or due > now:
-                        continue
-                    # Record BEFORE firing: if on_fire crashes the process,
-                    # this slot still counts as fired and won't repeat.
-                    state[name] = now.isoformat(timespec="seconds")
-                    _save_state(state)
-                    fired.append(name)
-                    try:
-                        self._on_fire(routine)
-                    except Exception as e:  # noqa: BLE001
-                        print(f"[RoutineScheduler] on_fire for routine '{name}' failed: {e}")
+                        print(f"[RoutineScheduler] corrupt routine "
+                              f"state set aside as {quarantined}; "
+                              f"starting from empty state")
+                        state = {}
+                if state is not None:
+                    for routine in planner.get_routines():
+                        schedule = routine.get("schedule")
+                        if not isinstance(schedule, dict):
+                            continue
+                        name = str(routine.get("name", "")).strip()
+                        if not name:
+                            continue
+                        if name in state:
+                            last_run = _parse_iso(state[name])
+                            if last_run is None:
+                                # One bad timestamp must not block
+                                # every other routine this tick:
+                                # skip just this routine (its old
+                                # entry is kept) and carry on.
+                                print(f"[RoutineScheduler] routine "
+                                      f"state has an invalid timestamp "
+                                      f"for {name!r}; skipping it this "
+                                      f"tick")
+                                continue
+                        else:
+                            last_run = None
+                        if schedule.get("kind") == "interval":
+                            anchor = last_run if last_run is not None else self.started_at
+                            due = planner.next_run(routine, now, anchor)
+                        else:
+                            due = planner.next_run(routine, now, last_run)
+                        if due is None or due > now:
+                            continue
+                        # Record BEFORE firing: if on_fire crashes the process,
+                        # this slot still counts as fired and won't repeat.
+                        state[name] = now.isoformat(timespec="seconds")
+                        _save_state(state)
+                        fired.append(name)
+                        try:
+                            self._on_fire(routine)
+                        except Exception as e:  # noqa: BLE001
+                            print(f"[RoutineScheduler] on_fire for routine '{name}' failed: {e}")
         except (OSError, RoutineStateError) as e:
             print(f"[RoutineScheduler] routine state unavailable; no further routines fired: {e}")
         # Conversion pass (Wave 7, PF-22): the daily-alarm tick

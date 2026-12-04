@@ -7,9 +7,10 @@ depend on (_conditional_fields_valid -> _normalise_on_fail /
 _normalise_when -> _json_args — the closure travels with the family so
 this module's out-edges to the planner facade are ZERO).
 
-_DATA_DIR derivation is identical by construction: this file sits in
-core/brain/ exactly like planner.py, so parent.parent.parent / "data"
-resolves to the same directory (B24 updater pattern).
+_DATA_DIR derivation follows core/config.py's DATA_DIR (Mac
+Phase 1: frozen builds use the platform app-data dir, never the
+bundle); the tree-relative path below is only the fallback when
+config cannot be imported (bare script / alternate package name).
 """
 
 import datetime
@@ -21,7 +22,19 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 B2-remainder: one level deeper in core/brain/
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
+
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 _PLANS_PATH = _DATA_DIR / "plans.json"
 _ROUTINES_PATH = _DATA_DIR / "routines.json"
 

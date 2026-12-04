@@ -132,6 +132,11 @@ _SCHEDULE_HINT = (
     "'interval 2h', or 'once YYYY-MM-DD HH:MM' (e.g. 'once 2026-10-25 07:30')."
 )
 
+#: Longest interval a schedule may carry: 1 year (525,600 minutes).
+#: Without a cap, "interval 999999999h" overflows datetime in
+#: next_run() and crashes the scheduler tick.
+_MAX_INTERVAL_MINUTES = 525600
+
 
 
 def _parse_hhmm(text: str) -> str:
@@ -175,6 +180,10 @@ def parse_schedule(text) -> dict | None:
         minutes = amount * 60 if match.group(2).startswith("h") else amount
         if minutes <= 0:
             raise ValueError(f"An interval must be at least 1 minute. {_SCHEDULE_HINT}")
+        if minutes > _MAX_INTERVAL_MINUTES:
+            raise ValueError(
+                f"An interval must be at most 1 year "
+                f"({_MAX_INTERVAL_MINUTES} minutes). {_SCHEDULE_HINT}")
         return {"kind": "interval", "minutes": minutes}
     if head == "once":
         try:
@@ -249,7 +258,13 @@ def next_run(routine: dict, now: datetime.datetime,
         if minutes <= 0:
             return None
         anchor = last_run if last_run is not None else now
-        return anchor + datetime.timedelta(minutes=minutes)
+        try:
+            return anchor + datetime.timedelta(minutes=minutes)
+        except OverflowError:
+            # A hand-edited stored routine with a huge interval
+            # overflows the date range: it never fires, instead
+            # of crashing the scheduler tick.
+            return None
     if kind == "once":
         try:
             moment = datetime.datetime.strptime(str(sched.get("at", "")), "%Y-%m-%d %H:%M")

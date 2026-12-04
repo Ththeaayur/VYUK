@@ -224,15 +224,18 @@ class Turn:
 
 
 def compact_session(turns: list[Turn], config: CompactionConfig,
-                    summarise: Any) -> dict:
+                    summarise: Any, enabled: bool | None = None) -> dict:
     """Summarise-and-restart a session. GATED: refuses while the flag
     is off (returns ``{"enabled": False}`` and the session untouched).
     ``summarise`` is an injected callable (turns -> summary text);
     this module never calls a brain to summarise. Tool-output
     clearing drops old ``role == "tool"`` turns beyond keep_turns;
     the summary preserves the dropped turns' gist, per the caller.
-    """
-    if not COMPACTION_ENABLED:
+    ``enabled`` overrides the process-wide gate for this call only
+    (the eval harness passes True so it never has to flip the
+    global — a concurrent compact_session on another thread must
+    never see the gate open without a passing eval)."""
+    if not (COMPACTION_ENABLED if enabled is None else enabled):
         return {"enabled": False, "turns": turns,
                 "detail": "compaction gated: enable only after a "
                           "passing session-replay eval"}
@@ -266,14 +269,11 @@ def evaluate_compaction(session: list[Turn], config: CompactionConfig,
     checks: dict[str, bool] = {}
     over = estimate_tokens("\n".join(t.text for t in session)) \
         > config.threshold_tokens
-    # Run the compaction logic with the gate bypassed for eval only.
-    global COMPACTION_ENABLED
-    saved = COMPACTION_ENABLED
-    COMPACTION_ENABLED = True
-    try:
-        result = compact_session(session, config, summarise)
-    finally:
-        COMPACTION_ENABLED = saved
+    # Run the compaction logic with the gate bypassed for eval only
+    # (passed as a parameter — the global flag is never flipped,
+    # so a concurrent compact_session on another thread cannot see
+    # the gate open without a passing eval).
+    result = compact_session(session, config, summarise, enabled=True)
     compacted = result["turns"]
     checks["shorter_when_over_threshold"] = (
         not over or estimate_tokens("\n".join(t.text for t in compacted))
@@ -289,10 +289,19 @@ def evaluate_compaction(session: list[Turn], config: CompactionConfig,
         checks["old_tool_outputs_cleared"] = True
     # Dropped turns are exactly the session head above keep_turns —
     # the same slice compact_session summarised (tool-output clearing
-    # only affects the kept tail, never the summary input).
-    dropped = (session[:len(session) - config.keep_turns]
-               if result.get("compacted") and config.keep_turns > 0
-               else session if result.get("compacted") else [])
+    # only affects the kept tail, never the summary input). The slice
+    # is computed from the kept tail's length, never from
+    # len(session) - keep_turns directly: when keep_turns exceeds
+    # the session length the whole session is kept and nothing was
+    # dropped, while the direct slice would go negative and disagree
+    # with compact_session (spurious eval failure).
+    if result.get("compacted") and config.keep_turns > 0:
+        keep = session[-config.keep_turns:]
+        dropped = session[:len(session) - len(keep)]
+    elif result.get("compacted"):
+        dropped = session
+    else:
+        dropped = []
     checks["summarise_deterministic"] = (
         summarise(dropped) == result.get("summary")
         if result.get("compacted") else True)

@@ -38,6 +38,7 @@ still reads 5.62.0 until the coordinator assembles the wave):
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 
 VERSION = "5.63.0"
@@ -47,6 +48,7 @@ __all__ = [
     "TaughtStep",
     "TaughtSequence",
     "ReplayResult",
+    "live_chain",
     "record",
     "verify_result",
     "substitute",
@@ -379,3 +381,244 @@ def replay(sequence, executor, inputs, available_tools=None):
     return ReplayResult(status="completed",
                         steps_completed=len(sequence.steps),
                         reason="", step_results=results)
+
+
+# ---------------------------------------------------------------------------
+# Live-built chains (Phase 9b, plan §4g).
+#
+# ``replay()`` runs a FIXED recorded sequence. A game turn cannot be
+# recorded in advance — the next step depends on what the last
+# observe step SAW — so the chain is built live, one step at a
+# time, by a STEP BUILDER the caller supplies. ``live_chain()``
+# reuses replay()'s semantics exactly (same verify-before-next,
+# same halt-on-failure, same ReplayResult evidence) with a
+# different input: a builder instead of a fixed sequence.
+#
+# A step is DATA, never a callable smuggled into the chain:
+#   {"tool": <name>, "args": {...}, "verify": {...},
+#    "store_as": <state key>}          — an effectful step: run
+#       through the injected executor (the funnel), verified
+#       before the next step is built.
+#   {"read": <name>, "args": {...}, "verify": {...},
+#    "store_as": <state key>}          — a read-only step: resolved
+#       by name through the DRIVER-owned ``reads`` table (reads
+#       have no effect, so they need no funnel gate; the capture
+#       guard runs first inside the read itself).
+#   {"halt": "<plain-words reason>"}  — the builder's way of
+#       refusing to build a next step (no provably-safe move, an
+#       ambiguous board): the chain halts with that reason and no
+#       step runs. A guess is never built as a step.
+#   None                              — the builder ends the chain
+#       cleanly (status "completed").
+# An optional "detail" string on a step is carried into the
+# step result, so the transcript can say what the step did in
+# words ("clicked (512, 384); cell (3,4) covered -> 2").
+#
+# ``builder(state)`` is called before EVERY step and sees the
+# state updated from every verified step's ``store_as`` result —
+# that is how state passes between steps. A step that fails its
+# verification, a builder that raises, a ``stop_check()`` trip,
+# or the ``max_steps`` safety bound halts the chain: no later
+# step runs, and the ReplayResult carries the reason and the
+# per-step evidence (attempted vs verified, with per-step ms).
+# ---------------------------------------------------------------------------
+
+def live_chain(builder, executor, state, *, reads=None,
+               available_tools=None, stop_check=None, max_steps=100):
+    """Run a live-built chain through the injected executor.
+
+    ``builder(state)`` returns the next step dict (or None to end
+    the chain cleanly, or ``{"halt": reason}`` to refuse the next
+    step). Each step is verified with ``verify_result`` BEFORE the
+    next step is built. A failed step, a builder-raised error, a
+    ``stop_check()`` trip, or the step bound halts the chain with
+    a ``ReplayResult`` (status "halted", steps_completed, reason,
+    step_results) — no later step runs. A step naming a tool
+    outside ``available_tools`` (when given) is refused before
+    anything runs. The executor is the ONLY path to an effect;
+    reads resolve through the driver's ``reads`` table, never as
+    callables. Game-agnostic: any later multi-tool chain reuses
+    this runner with its own builder and reads.
+    """
+    if not callable(builder):
+        raise ValueError("live_chain needs a step-builder callable")
+    if not callable(executor):
+        raise ValueError("live_chain needs an injected executor callable")
+    if not isinstance(state, dict):
+        raise ValueError("live_chain needs the chain state as a dict")
+    reads = reads or {}
+    if not isinstance(reads, dict):
+        raise ValueError("live_chain reads must be a table of named reads")
+    try:
+        max_steps = int(max_steps)
+    except (TypeError, ValueError):
+        raise ValueError("live_chain max_steps must be an integer")
+    if max_steps < 1:
+        raise ValueError("live_chain max_steps must be at least 1")
+    known_tools = None if available_tools is None else set(available_tools)
+    results = []
+    steps = 0
+    while True:
+        if stop_check is not None:
+            try:
+                stopped = bool(stop_check())
+            except Exception as exc:  # noqa: BLE001 — a broken
+                # stop check fails closed: the chain halts rather
+                # than run on without a working stop.
+                return ReplayResult(
+                    status="halted", steps_completed=steps,
+                    reason=(
+                        "the chain's stop check failed "
+                        f"({exc}) — the chain halted rather than "
+                        "run on without a working stop"),
+                    step_results=results)
+            if stopped:
+                return ReplayResult(
+                    status="halted", steps_completed=steps,
+                    reason="stopped by the user — no further step ran",
+                    step_results=results)
+        if steps >= max_steps:
+            return ReplayResult(
+                status="halted", steps_completed=steps,
+                reason=(
+                    f"the chain hit its {max_steps}-step safety "
+                    "bound — no later step ran"),
+                step_results=results)
+        try:
+            step = builder(state)
+        except Exception as exc:  # noqa: BLE001 — any builder
+            # failure halts, exactly like a failed step.
+            return ReplayResult(
+                status="halted", steps_completed=steps,
+                reason=(
+                    "the chain could not build its next step "
+                    f"({exc}) — no later step ran"),
+                step_results=results)
+        if step is None:
+            return ReplayResult(status="completed",
+                                steps_completed=steps,
+                                reason="", step_results=results)
+        if not isinstance(step, dict):
+            return ReplayResult(
+                status="halted", steps_completed=steps,
+                reason=(
+                    "the chain built a step that is not a step "
+                    "record — no later step ran"),
+                step_results=results)
+        if "halt" in step:
+            return ReplayResult(
+                status="halted", steps_completed=steps,
+                reason=str(step.get("halt") or "the chain halted"),
+                step_results=results)
+        steps += 1
+        args = step.get("args") or {}
+        if not isinstance(args, dict):
+            return ReplayResult(
+                status="halted", steps_completed=steps - 1,
+                reason=(
+                    f"the chain stopped at step {steps}: the step's "
+                    "arguments are not a dict — no later step ran"),
+                step_results=results)
+        verify = step.get("verify") or {"kind": "ok"}
+        if "tool" in step:
+            kind = "tool"
+            name = step["tool"]
+            if not isinstance(name, str) or not name:
+                return ReplayResult(
+                    status="halted", steps_completed=steps - 1,
+                    reason=(
+                        f"the chain stopped at step {steps}: the "
+                        "step names no tool — no later step ran"),
+                    step_results=results)
+            if known_tools is not None and name not in known_tools:
+                return ReplayResult(
+                    status="refused", steps_completed=steps - 1,
+                    reason=(
+                        "the chain refused: step "
+                        f"{steps} names tool {name!r}, which is not "
+                        "an existing tool this chain may use — "
+                        "chains run only through existing tools"),
+                    step_results=results)
+            started = time.monotonic()
+            try:
+                outcome = executor(name, args)
+            except Exception as exc:  # noqa: BLE001 — any
+                # executor failure halts, exactly like replay().
+                return ReplayResult(
+                    status="halted", steps_completed=steps - 1,
+                    reason=(
+                        f"the chain stopped at step {steps} "
+                        f"({name}): the step raised an error "
+                        f"({exc}) — no later step ran"),
+                    step_results=results)
+            ms = (time.monotonic() - started) * 1000.0
+        elif "read" in step:
+            kind = "read"
+            name = step["read"]
+            if not isinstance(name, str) or not name:
+                return ReplayResult(
+                    status="halted", steps_completed=steps - 1,
+                    reason=(
+                        f"the chain stopped at step {steps}: the "
+                        "step names no read — no later step ran"),
+                    step_results=results)
+            if name not in reads:
+                return ReplayResult(
+                    status="halted", steps_completed=steps - 1,
+                    reason=(
+                        f"the chain stopped at step {steps}: the "
+                        f"read table has no read named {name!r} — "
+                        "no later step ran"),
+                    step_results=results)
+            started = time.monotonic()
+            try:
+                outcome = reads[name](args)
+            except Exception as exc:  # noqa: BLE001 — a read that
+                # raises is a failed read, not a crash.
+                return ReplayResult(
+                    status="halted", steps_completed=steps - 1,
+                    reason=(
+                        f"the chain stopped at step {steps} "
+                        f"(read {name}): the read raised an error "
+                        f"({exc}) — no later step ran"),
+                    step_results=results)
+            ms = (time.monotonic() - started) * 1000.0
+        else:
+            return ReplayResult(
+                status="halted", steps_completed=steps - 1,
+                reason=(
+                    f"the chain stopped at step {steps}: the step "
+                    "names neither a tool nor a read — no later "
+                    "step ran"),
+                step_results=results)
+        passed, why = verify_result(verify, outcome)
+        entry = {"step": steps, "kind": kind, "name": name,
+                 "verified": passed, "reason": why,
+                 "ms": round(ms, 1)}
+        detail = step.get("detail")
+        if isinstance(detail, str) and detail:
+            entry["detail"] = detail
+        results.append(entry)
+        # The step's result lands in state whether or not it
+        # verified: verification gates whether the chain
+        # CONTINUES, not whether the driver can see what
+        # happened. A failed step's output is the next
+        # iteration's fix input (the §4f loop: the driver reads
+        # the failed run's text from state to build the fix) —
+        # dropping it left the driver with a halt reason but no
+        # failure text. For the game chain this changes nothing
+        # load-bearing: a failed observe stores its
+        # ``board_ok False`` outcome under "observe", which the
+        # summary reads as "the board could not be read", and
+        # the driver never decides from a stored failed board
+        # (the chain halted before any decide step).
+        store_as = step.get("store_as")
+        if isinstance(store_as, str) and store_as:
+            state[store_as] = outcome
+        if not passed:
+            return ReplayResult(
+                status="halted", steps_completed=steps - 1,
+                reason=(
+                    f"the chain stopped at step {steps} ({name}): "
+                    f"{why} — no later step ran"),
+                step_results=results)

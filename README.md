@@ -2,7 +2,7 @@
 
 # VYUK — Stop clicking. Start talking.
 
-**Virtual, yet Universally Knowledgeable.** One voice that runs your whole computer — apps, browser, files, clicks. No API key to fetch, no VYUK account, nothing to learn.
+**Virtual, yet Universally Knowledgeable.** One voice that runs your whole computer — apps, browser, files, clicks. The on-device brain needs no key and no account — it works with nothing to set up.
 
 In active development. Public beta coming soon. Windows-only.
 
@@ -11,7 +11,7 @@ In active development. Public beta coming soon. Windows-only.
 - **Control** — your whole desktop by voice. Open apps, drive your real Chrome, click anywhere on screen, type, manage windows and files.
 - **Remember** — it learns what you teach it and keeps it on your machine: facts, a day journal, and your documents, linked in a knowledge graph.
 - **Speak** — nine languages at native grade. It answers in the language you speak: English (US + UK), Hindi, Japanese, Mandarin, Spanish, French, Italian, Portuguese.
-- **Work for you** — email and calendar through Google, multi-step plans, routines, reminders, and a morning briefing.
+- **Work for you** — calendar through Google, email sending with your approval, multi-step plans, routines, reminders, and a morning briefing. (Mail reading isn't part of the free product — see PRIVACY.md.)
 - **Ask first** — sending, deleting, and spending wait for your yes. Every tool call is written to a tamper-proof ledger.
 
 770+ tools. One voice.
@@ -29,7 +29,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-On first run, sign in with Google (Continue with Google). That's it — no key to paste, no account to create.
+On first run, the on-device brain works with nothing to set up — no key to paste, no account to create. The cloud brain signs in with Google (Continue with Google) in the release build; from a source checkout that sign-in isn't set up yet. Gmail and Calendar connect through your own Google Cloud project for now (Settings → Your world → Advanced); one-tap sign-in is coming.
 
 VYUK can think on your PC (offline pack, picked in Settings) or in the cloud. Your memory stays on your device either way.
 

@@ -36,6 +36,26 @@ const ALARM_PERIOD_MINUTES = 1;
 let port = null;          // chrome.runtime.Port | null
 let cache = null;         // rebuilt from the handshake on every reconnect
 let goalActive = false;
+let helloWaiters = [];    // resolvers waiting for the hello round-trip
+
+// Tier 5 C-M16: goal-start replies ok:true only after the hello
+// handshake has round-tripped (the host answered with its id).
+// A caller that waits on the reply gets a real "VYUK is there",
+// not a "the worker exists". There is deliberately NO timer
+// here: this worker never uses setTimeout/setInterval (they die
+// with the service worker — pinned by
+// test_click_anywhere.TestExtensionFiles). The wait resolves
+// when the hello lands; the POPUP bounds the wait (10 s) and
+// shows the failure. A hello that never comes leaves a waiter
+// that dies with the worker.
+function waitForHello() {
+  if (cache && cache.hostId) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    helloWaiters.push(resolve);
+  });
+}
 
 function log(...args) {
   console.log('[vyuk-bridge]', ...args);
@@ -79,6 +99,24 @@ function onHostMessage(message) {
   if (message.kind === 'hello') {
     cache = { hostId: message.host_id, dpiAwareness: message.dpi_awareness };
     log('handshake ok, dpi:', cache.dpiAwareness);
+    // Tier 5 C-M16: wake anyone waiting on the handshake.
+    const waiters = helloWaiters;
+    helloWaiters = [];
+    waiters.forEach((resolve) => { try { resolve(true); } catch (err) { /* gone */ } });
+    return;
+  }
+  // Tier 5 C-H9: goal-start/goal-end arrive over the native
+  // port from the host (Python queues them when a browser goal
+  // begins/ends) — the old onHostMessage ignored them, so the
+  // wake alarm was only ever created by the popup path and a
+  // goal started from VYUK never armed the worker.
+  if (message.kind === 'goal-start') {
+    goalActive = true;
+    createWake();
+    return;
+  }
+  if (message.kind === 'goal-end') {
+    clearWake('goal ended (host)');
     return;
   }
   if (message.kind === 'goal-status') {
@@ -107,17 +145,211 @@ function onHostMessage(message) {
     log('host error:', message.error);
     return;
   }
-  // Command kinds (observe, ...) arrive as native messages from the
-  // host; dispatch them to the page via scripting (see dispatch()).
-  if (message.kind === 'observe' || message.kind === 'command') {
+  // Command kinds (observe, act, ...) arrive as native messages
+  // from the host; dispatch them to the page via scripting
+  // (see dispatch()).
+  if (message.kind === 'observe' || message.kind === 'command' ||
+      message.kind === 'act') {
     dispatch(message);
   }
 }
 
-async function dispatch(command) {
+function postActResult(commandId, result) {
+  const p = ensurePort();
+  if (p) {
+    p.postMessage({
+      v: 1,
+      kind: 'act-result',
+      command_id: commandId || null,
+      result: result,
+    });
+  }
+}
+
+function actResultError(commandId, error, extra) {
+  postActResult(commandId, Object.assign(
+    { ok: false, error: error }, extra || {}));
+}
+
+async function activeTab() {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs && tabs[0] ? tabs[0] : null;
+}
+
+function originOf(url) {
+  try {
+    return new URL(url || '').origin;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Per-site permission gate (Phase 3, optional_host_permissions):
+// a page act needs the origin granted — activeTab alone covers
+// the tab in front of the user at invocation, not a background
+// tab or a navigation. When the origin is not granted yet, ask
+// the browser for it in context; a denial answers
+// needs_permission, which VYUK surfaces as the plain-words
+// per-site ask instead of acting. chrome://, extension pages
+// and other non-http(s) tabs can never be granted — refuse.
+async function ensureSitePermission(tab) {
+  const origin = originOf(tab && tab.url);
+  // Tier 5 C-L12: the protocol check used to call
+  // new URL(tab.url) unguarded — a tab with no url (or a
+  // non-string one) threw out of the gate instead of refusing.
+  let protocol = '';
+  try {
+    protocol = new URL((tab && tab.url) || '').protocol;
+  } catch (err) {
+    protocol = '';
+  }
+  if (!origin || !/^https?:$/.test(protocol)) {
+    return { ok: false, error: 'that page is not a web page VYUK can work on' };
+  }
+  const pattern = origin + '/*';
+  let has = false;
+  try {
+    has = await chrome.permissions.contains({ origins: [pattern] });
+  } catch (err) {
+    has = false;
+  }
+  if (has) {
+    return { ok: true, origin: origin };
+  }
+  let granted = false;
+  try {
+    granted = await chrome.permissions.request({ origins: [pattern] });
+  } catch (err) {
+    granted = false;
+  }
+  if (!granted) {
+    return { ok: false, error: 'site permission needed', needs_permission: origin };
+  }
+  return { ok: true, origin: origin };
+}
+
+async function dispatchAct(command) {
+  const commandId = command.command_id || null;
+  let tab = null;
+  // Tier 5 C-M4: the target may be a string (request-permission
+  // sends a host) — the tab then rides top-level as
+  // command.tabId, which the old code never read.
   const target = command.target || {};
-  if (!target.tabId) {
-    log('observe command without a tabId — refusing');
+  const targetTabId = (target && typeof target === 'object'
+    ? target.tabId : null) || command.tabId || null;
+  if (targetTabId) {
+    try {
+      tab = await chrome.tabs.get(targetTabId);
+    } catch (err) {
+      tab = null;
+    }
+  }
+  if (!tab) {
+    tab = await activeTab();
+  }
+  if (!tab || !tab.id) {
+    actResultError(commandId, 'no browser tab to act on — open a page first');
+    return;
+  }
+  const action = String(command.action || '').trim().toLowerCase();
+  try {
+    if (action === 'navigate') {
+      const url = String(command.url || '').trim();
+      if (!url) {
+        actResultError(commandId, 'a navigate needs a URL to go to');
+        return;
+      }
+      const gate = await ensureSitePermission({ url: url });
+      if (!gate.ok) {
+        actResultError(commandId, gate.error,
+          gate.needs_permission ? { needs_permission: gate.needs_permission } : {});
+        return;
+      }
+      await chrome.tabs.update(tab.id, { url: url });
+      postActResult(commandId,
+        { ok: true, status: 'navigated', report: 'Opened ' + url + '.' });
+      return;
+    }
+    if (action === 'request-permission') {
+      const origin = originOf('https://' + String(command.target || ''));
+      if (!origin) {
+        actResultError(commandId, 'that site could not be read');
+        return;
+      }
+      let granted = false;
+      try {
+        granted = await chrome.permissions.request(
+          { origins: [origin + '/*'] });
+      } catch (err) {
+        granted = false;
+      }
+      postActResult(commandId, granted
+        ? { ok: true, status: 'read', report: 'Allowed on ' + origin + '.' }
+        : { ok: false, error: 'site permission needed', needs_permission: origin });
+      return;
+    }
+    // Page acts (click / type / read / press / scroll): the
+    // permission gate runs first, then act.js resolves the
+    // element in the page itself.
+    const gate = await ensureSitePermission(tab);
+    if (!gate.ok) {
+      actResultError(commandId, gate.error,
+        gate.needs_permission ? { needs_permission: gate.needs_permission } : {});
+      return;
+    }
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (descriptor) => {
+        window.__vyukAct = descriptor;
+      },
+      args: [command],
+    });
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['act.js'],
+    });
+    const result = (results && results[0] && results[0].result) || null;
+    if (!result || typeof result !== 'object') {
+      actResultError(commandId, 'the page act answered oddly — nothing was done');
+      return;
+    }
+    postActResult(commandId, result);
+  } catch (err) {
+    actResultError(commandId,
+      err && err.message ? err.message : String(err));
+  }
+}
+
+async function dispatch(command) {
+  // Phase 3: act commands go to the page-act path; observe
+  // commands keep the existing observation path below.
+  if (command.kind === 'act') {
+    await dispatchAct(command);
+    return;
+  }
+  // Tier 5 C-H8: an observe without a tabId used to be refused
+  // outright — but the Python side sends an observe with no
+  // pinned tab on the first look, so the first look always
+  // failed. Fall back to the active tab, and record its id in
+  // the posted observation so the Python side can pin it.
+  const target = command.target || {};
+  let tabId = (target && typeof target === 'object' ? target.tabId : null)
+    || command.tabId || null;
+  if (!tabId) {
+    const tab = await activeTab();
+    tabId = tab && tab.id ? tab.id : null;
+  }
+  if (!tabId) {
+    log('observe command with no tab and no active tab — refusing');
+    const p0 = ensurePort();
+    if (p0) {
+      p0.postMessage({
+        v: 1,
+        kind: 'observation',
+        observation_pass_id: command.observation_pass_id || null,
+        error: 'no browser tab to observe — open a page first',
+      });
+    }
     return;
   }
   // The pass id and the denylist ride in as page globals before the
@@ -129,7 +361,7 @@ async function dispatch(command) {
   const passId = command.observation_pass_id || null;
   try {
     await chrome.scripting.executeScript({
-      target: { tabId: target.tabId, allFrames: true },
+      target: { tabId: tabId, allFrames: true },
       func: (origins, pid) => {
         window.__vyukDeniedOrigins = origins;
         if (pid) {
@@ -139,7 +371,7 @@ async function dispatch(command) {
       args: [deniedOrigins, passId],
     });
     const results = await chrome.scripting.executeScript({
-      target: { tabId: target.tabId, allFrames: true },
+      target: { tabId: tabId, allFrames: true },
       files: ['observe.js'],
     });
     const observations = (results || []).map((r) => r.result).filter(Boolean);
@@ -149,6 +381,7 @@ async function dispatch(command) {
         v: 1,
         kind: 'observation',
         observation_pass_id: command.observation_pass_id || null,
+        tabId: tabId,
         observations,
       });
     }
@@ -160,6 +393,7 @@ async function dispatch(command) {
         v: 1,
         kind: 'observation',
         observation_pass_id: command.observation_pass_id || null,
+        tabId: tabId,
         error: err && err.message ? err.message : String(err),
       });
     }
@@ -193,7 +427,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     goalActive = true;
     createWake();
     ensurePort();
-    sendResponse({ v: 1, ok: true });
+    // Tier 5 C-M16: reply ok:true only after the hello
+    // handshake has round-tripped — the host answered with its
+    // id. Before this the reply went out immediately, so a
+    // caller heard "connected" while the native port was still
+    // dialling (or dead). The popup bounds the wait (10 s);
+    // a hello that never lands leaves the reply unanswered
+    // until the worker dies, and the popup shows the failure.
+    waitForHello().then((ok) => {
+      sendResponse({
+        v: 1,
+        ok: ok,
+      });
+    });
     return true;
   }
   if (message.kind === 'goal-end') {

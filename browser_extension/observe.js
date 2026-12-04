@@ -30,6 +30,12 @@
   'use strict';
 
   var ELEMENT_TEXT_CAP = 1024;
+  // Tier 5 C-M9: cap the elements per frame — a page with
+  // thousands of controls used to produce an unbounded
+  // observation (the host truncates at 2000/frame, but the
+  // walk itself should stop earlier). The frame record carries
+  // element_total + elements_truncated so the cap is visible.
+  var ELEMENT_CAP_PER_FRAME = 500;
 
   function mintPassId() {
     var bytes = new Uint8Array(8);
@@ -140,20 +146,120 @@
     return boxes;
   }
 
-  function collectElements(doc) {
+  // Tier 5 C-L15: an element is only observable when it is
+  // visible — zero-size rects and display:none subtrees used
+  // to be listed with a box, and the click path then acted on
+  // an element the user cannot see. Fixed-position elements
+  // have no offsetParent, so they are judged by rect + style.
+  function isVisible(el) {
+    if (!el || !el.getBoundingClientRect) {
+      return false;
+    }
+    var rect = el.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return false;
+    }
+    var cs = null;
+    try {
+      cs = window.getComputedStyle(el);
+    } catch (err) {
+      cs = null;
+    }
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {
+      return false;
+    }
+    if (cs && cs.position === 'fixed') {
+      return true;
+    }
+    return el.offsetParent !== null;
+  }
+
+  // Stable element refs (Phase 3, extension-first): each element
+  // in one observation gets a short ref ('el-<depth>-<index>'),
+  // valid for that observation pass only, plus the CSS path that
+  // re-resolves it (act.js tries the ref map, then the path, then
+  // name/role/text). The map lives on window.__vyukRefs in this
+  // extension's isolated world, so a later act injection from the
+  // same extension reads it back; the path is the fallback when
+  // the worker restarted between observe and act (state lives in
+  // VYUK, never in the worker — the ref itself is re-resolved,
+  // never trusted blindly).
+  function cssPath(el) {
+    var parts = [];
+    var node = el;
+    // Tier 5 C-L16: the path is built bottom-up and stops at 6
+    // levels — on a deeply nested page that truncated path is
+    // NOT unique (it matches every same-shaped subtree), and
+    // act.js used to treat it as a stable anchor. Report the
+    // truncation: the element record carries
+    // selector_truncated, and act.js refuses a truncated
+    // selector as a sole resolver (ref + name still apply).
+    while (node && node.nodeType === 1 && parts.length < 6) {
+      var tag = node.tagName.toLowerCase();
+      var parent = node.parentElement;
+      if (parent) {
+        var siblings = parent.children;
+        var sameTag = 0;
+        var index = 0;
+        for (var i = 0; i < siblings.length; i++) {
+          if (siblings[i].tagName === node.tagName) {
+            sameTag++;
+            if (siblings[i] === node) {
+              index = sameTag;
+            }
+          }
+        }
+        parts.unshift(tag + ':nth-of-type(' + index + ')');
+      } else {
+        parts.unshift(tag);
+      }
+      node = parent;
+    }
+    var truncated = !!(node && node.nodeType === 1);
+    return { path: parts.join(' > '), truncated: truncated };
+  }
+
+  function collectElements(doc, depth) {
     var out = [];
     var candidates = doc.querySelectorAll(
       'a, button, input, textarea, select, [role="button"], [role="link"], ' +
       '[role="textbox"], [role="checkbox"], [role="radio"], [role="menuitem"], ' +
       '[onclick], summary, details');
+    var total = candidates.length;
+    var hiddenSkipped = 0;
     for (var i = 0; i < candidates.length; i++) {
+      if (out.length >= ELEMENT_CAP_PER_FRAME) {
+        break;
+      }
       var el = candidates[i];
+      // Tier 5 C-L15: hidden elements are not observable.
+      if (!isVisible(el)) {
+        hiddenSkipped += 1;
+        continue;
+      }
       var excluded = isExcluded(el);
       var labelled = truncateText(
         el.getAttribute('aria-label') ||
         el.getAttribute('title') ||
         (el.innerText || '').trim().slice(0, 200));
+      var ref = 'el-' + depth + '-' + i;
+      var path = cssPath(el);
+      var selector = path.path;
+      try {
+        window.__vyukRefs = window.__vyukRefs || {};
+        window.__vyukRefs[ref] = {
+          selector: selector,
+          selector_truncated: path.truncated,
+          name: labelled.text,
+          role: el.getAttribute('role') || el.tagName.toLowerCase(),
+        };
+      } catch (err) {
+        // The map is a convenience: the path below still resolves.
+      }
       out.push({
+        ref: ref,
+        selector: selector,
+        selector_truncated: path.truncated,
         tag: el.tagName.toLowerCase(),
         role: el.getAttribute('role') || el.tagName.toLowerCase(),
         name: labelled.text,
@@ -166,7 +272,12 @@
         text_boxes: excluded ? [] : textSubBoxes(el),
       });
     }
-    return out;
+    return {
+      elements: out,
+      element_total: total,
+      elements_truncated: total > out.length + hiddenSkipped,
+      hidden_skipped: hiddenSkipped,
+    };
   }
 
   function walkFrame(win, depth) {
@@ -205,6 +316,7 @@
         frames.push({ origin: 'cross-origin', nested: 'unwalkable', depth: depth + 1 });
       }
     }
+    var collected = collectElements(doc, depth);
     return {
       origin: origin,
       depth: depth,
@@ -216,7 +328,10 @@
       url: (function () {
         try { return win.location.href; } catch (err) { return ''; }
       })(),
-      elements: collectElements(doc),
+      elements: collected.elements,
+      element_total: collected.element_total,
+      elements_truncated: collected.elements_truncated,
+      hidden_skipped: collected.hidden_skipped,
       frames: frames,
     };
   }

@@ -12,11 +12,136 @@
 # release_model(), never by attribute name).
 
 import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+from typing import Any, Callable
 from ..config import config  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 from ..provider_identity import Engine  # GAPS-22 (B-V3): engine identity
 from .brain_helpers import _bump_epoch  # INTENTIONAL (brain split B5): helper moved out, imported where used
 from .engine_health import can_serve_configured  # GAPS-22 (B-V10): can_serve
 from .engine_session import check_session_conforms  # GAPS-22 (B-V4): _bind check
+
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+except Exception:  # noqa: BLE001 — zoneinfo/tzdata missing
+    _ZoneInfo = None  # type: ignore[assignment]
+
+# Commercial Phase 4 (2026-12-03): mid-session quota fallback.
+# The plain-words sentence the user hears when the free cloud
+# allowance runs out. It names the reset (midnight Pacific —
+# Google's free-tier day boundary) and the consequence
+# (on-device brain until then), and it is the SAME sentence in
+# the FALLBACK status, the GUI's friendly fallback line, and
+# the _fallback_reason the Settings truth line reads — one
+# sentence, never three paraphrases that can drift.
+QUOTA_FALLBACK_MESSAGE = (
+    "the free cloud allowance is used up; on-device brain "
+    "until it resets at midnight Pacific")
+
+# Status-text markers for a quota / rate-limit refusal. This
+# mirrors the markers the GUI already keys on
+# (gui/window_widgets_helpers._is_fatal_error /
+# _friendly_error: "live_quota", "quota", "429",
+# "resource_exhausted", "rate limit") and the classifier in
+# core/voice/live_client_error_cost._is_quota_error, so the
+# proxy, the GUI, and the diagnostic can never disagree about
+# what counts as quota. Kept as a string list because the
+# proxy only ever sees status STRINGS, never the exception
+# _is_quota_error takes.
+_QUOTA_STATUS_MARKERS = (
+    "live_quota", "quota", "429", "resource_exhausted",
+    "resource exhausted", "rate limit", "rate_limit",
+    "ratelimit", "too many requests",
+)
+
+# File holding the Pacific date the cloud quota last ran out
+# on, so a restart the same day does not retry the cloud
+# only to hit the same 429 again. One JSON object:
+# {"day": "YYYY-MM-DD"}. A stale date is inert (the start()
+# gate compares it to today); a missing or corrupt file reads
+# as "never blocked". Never leaves the machine.
+QUOTA_STATE_FILENAME = "cloud_quota_blocked.json"
+
+
+def _pacific_today(now: datetime | None = None) -> str:
+    """Today's date on Google's free-tier clock
+    (America/Los_Angeles), as "YYYY-MM-DD". ``now`` is the
+    seam tests use to pin a date; production passes None.
+    Without zoneinfo/tzdata this falls back to fixed UTC-8
+    (PST) — wrong by an hour at the PDT boundary, never by
+    a day except in that hour, and documented as such."""
+    moment = now
+    if moment is None:
+        if _ZoneInfo is not None:
+            try:
+                moment = datetime.now(_ZoneInfo("America/Los_Angeles"))
+            except Exception:  # noqa: BLE001 — tzdata missing
+                moment = None
+        if moment is None:
+            moment = datetime.now(timezone(timedelta(hours=-8)))
+    return moment.date().isoformat()
+
+
+def _is_quota_status(status: str) -> bool:
+    """True when a status string is a quota / rate-limit
+    refusal (see _QUOTA_STATUS_MARKERS). Pure string match —
+    the proxy never sees the exception behind the status."""
+    low = (status or "").lower()
+    return any(marker in low for marker in _QUOTA_STATUS_MARKERS)
+
+
+def _quota_state_path() -> Path | None:
+    """Default path of the quota-blocked-day file, or None
+    when the data dir cannot be read (the in-memory flag
+    still works for this process). Lazy + guarded: importing
+    this module must never touch the tree."""
+    try:
+        from ..config import DATA_DIR as _data_dir
+
+        return Path(_data_dir) / QUOTA_STATE_FILENAME
+    except Exception:  # noqa: BLE001 — no path, memory only
+        return None
+
+
+def _read_quota_blocked_day(
+        state_path: str | Path | None = None) -> str | None:
+    """The Pacific date the cloud quota last ran out on, or
+    None when no block is recorded. A missing file, a corrupt
+    file, or a wrong-shaped value all read as None — a block
+    must never be inferred from unreadable state. Never
+    raises. ``state_path`` None means the default path;
+    tests pass a tmp path."""
+    try:
+        path = Path(state_path) if state_path is not None \
+            else _quota_state_path()
+        if path is None or not path.exists():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        day = raw.get("day") if isinstance(raw, dict) else None
+        if isinstance(day, str) and len(day) == 10 \
+                and day[4] == "-" and day[7] == "-":
+            return day
+        return None
+    except Exception:  # noqa: BLE001 — unreadable state = no block
+        return None
+
+
+def _write_quota_blocked_day(
+        day: str, state_path: str | Path | None = None) -> bool:
+    """Persist a quota-blocked Pacific date. Returns False
+    when the write failed (the in-memory flag still covers
+    this process). Never raises."""
+    try:
+        path = Path(state_path) if state_path is not None \
+            else _quota_state_path()
+        if path is None:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"day": day}), encoding="utf-8")
+        return True
+    except Exception:  # noqa: BLE001 — persistence is best-effort
+        return False
 
 
 class BrainSessionCoreMixin:
@@ -71,12 +196,52 @@ class BrainSessionCoreMixin:
         self._fallback_reason: str | None = None
         self._frozen_override: bool = False
 
+        # Commercial Phase 4 (2026-12-03): mid-session quota
+        # state. _quota_exhausted is set the moment a cloud
+        # inner emits a quota-classified status; _quota_exhausted_day
+        # is the Pacific date it happened on (the reset boundary);
+        # _quota_fallback_done latches so one quota drop falls
+        # back exactly once per start; _quota_blocked_start marks
+        # a start that skipped the cloud entirely because the
+        # quota already ran out today. _quota_state_path is None
+        # for the default file, or an injected path (tests).
+        # _quota_exhausted / _quota_fallback_done reset on every
+        # start(); _quota_exhausted_day deliberately does NOT —
+        # it is the cross-start memory that makes "retry cloud
+        # on the next day's first turn" true.
+        self._quota_exhausted: bool = False
+        self._quota_exhausted_day: str | None = None
+        self._quota_fallback_done: bool = False
+        self._quota_blocked_start: bool = False
+        self._quota_state_path: str | Path | None = None
+
     @property
     def is_connected(self) -> bool:
         """Delegates to the active inner session; False before start()."""
         if self._inner is None:
             return False
         return bool(self._inner.is_connected)
+
+    def has_native_frame_vision(self) -> bool:
+        """Public seam for the GUI frame sink (Tier 2 Group B):
+        True when the active session can take an image frame
+        natively — a Gemini engine, or an inner session that
+        declares native_frame_vision (the Groq brain). The GUI
+        used to read the private _engine/_inner attributes for
+        this; the determination lives here now, beside the
+        engine identity it depends on."""
+        # GAPS-22 (B-V3): a Gemini session is identified by its
+        # engine attribute, never by its class name. (Engine is
+        # a str enum, so "gemini" matches Engine.GEMINI.)
+        inner = self._inner
+        engine = str(self._engine or "").lower()
+        native_vision = engine == "gemini" or (
+            inner is not None
+            and getattr(inner, "engine", None) == "gemini")
+        if not native_vision and inner is not None and bool(
+                getattr(inner, "native_frame_vision", False)):
+            native_vision = True
+        return native_vision
 
     @property
     def client(self):
@@ -169,20 +334,50 @@ class BrainSessionCoreMixin:
             return _local_summarise
         return None
 
+    def _emit_status(self, status: str) -> None:
+        """Deliver a status to the GUI callback. A raising listener
+        must never propagate into an inner session's notify path
+        or a fallback decision — the status is best-effort, and
+        every other callback-adjacent call in these mixins is
+        already guarded the same way."""
+        if self.on_status_change is None:
+            return
+        try:
+            self.on_status_change(status)
+        except Exception:  # noqa: BLE001 — a broken listener never breaks the brain
+            pass
+
     def _forward_status(self, status: str):
         """Trampoline for inner-session statuses (v5.17).
 
         Records the status for the fallback decision and notes
-        whether the inner session is connected at forward time — a
-        cloud session that connected and later drops is the GUI's
-        auto-reconnect problem, never a fallback case — then hands
-        the status to the GUI callback unchanged."""
+        whether the inner session is connected at forward time.
+
+        Commercial Phase 4: a quota-classified status from a
+        CLOUD inner is also recorded as quota exhaustion
+        (the Pacific date, in memory and on disk). The old
+        rule still stands for every other drop — a cloud
+        session that connected and later drops on a network
+        error or an auth error is the GUI's auto-reconnect
+        problem, never a fallback case — but a quota drop is
+        the exception: retrying a server-side limit burns the
+        auto-reconnect episode against it, so it falls back
+        to local instead (see _quota_fallback_warranted).
+        A quota-looking status from the LOCAL inner (after a
+        fallback) is not exhaustion — the local brain has no
+        cloud allowance to run out of."""
         self._last_status = status
         inner = self._inner
         if inner is not None and bool(getattr(inner, "is_connected", False)):
             self._saw_connected = True
-        if self.on_status_change is not None:
-            self.on_status_change(status)
+        if self._engine in (Engine.GEMINI, Engine.GROQ) \
+                and _is_quota_status(status) \
+                and not self._quota_exhausted:
+            self._quota_exhausted = True
+            self._quota_exhausted_day = _pacific_today()
+            _write_quota_blocked_day(
+                self._quota_exhausted_day, self._quota_state_path)
+        self._emit_status(status)
 
     def _bind(self, inner):
         """Applies the proxy's callbacks to an inner session: the
@@ -293,6 +488,51 @@ class BrainSessionCoreMixin:
             return False
         return True
 
+    def _quota_fallback_warranted(self) -> bool:
+        """Commercial Phase 4: the quota exception to the v5.17
+        rule. A mid-session quota drop IS fallback-eligible even
+        though the cloud DID connect during this start — the
+        _saw_connected bar is deliberately not consulted here.
+        Everything else still gates it: no stop requested, this
+        start has not already fallen back on quota, quota
+        exhaustion was actually recorded (a quota-classified
+        status from the cloud inner), the proxy is still on a
+        cloud engine, and the inner no longer reports connected
+        (a quota refusal on a single turn while the session
+        stays live is not a drop — the session keeps running).
+        A non-quota drop (network, auth, model) never passes
+        this predicate, so the old behaviour for those drops is
+        unchanged: they stay the GUI's auto-reconnect problem."""
+        if self._stop_requested:
+            return False
+        if self._quota_fallback_done:
+            return False
+        if not self._quota_exhausted:
+            return False
+        if self._engine is Engine.LOCAL:
+            return False
+        inner = self._inner
+        if inner is not None and bool(getattr(inner, "is_connected", False)):
+            return False
+        return True
+
+    def _cloud_quota_blocked_today(self) -> bool:
+        """True when the cloud quota already ran out today
+        (Pacific date) — so this start must not attempt the
+        cloud at all, and must retry it on the next day's
+        first turn instead. The persisted file wins over the
+        in-memory date (it survives a restart); the in-memory
+        date covers a write that failed. Never raises."""
+        try:
+            blocked = _read_quota_blocked_day(self._quota_state_path)
+            if blocked is None:
+                blocked = self._quota_exhausted_day
+            if blocked is None:
+                return False
+            return blocked == _pacific_today()
+        except Exception:  # noqa: BLE001 — unreadable state: retry
+            return False
+
     @staticmethod
     def _preload_local_session(session) -> None:
         """The preload-only step of the B2 warm standby (sync —
@@ -385,29 +625,57 @@ class BrainSessionCoreMixin:
         still reports connected all suppress it — and the local
         session started here is never itself fallback-eligible.
 
+        Commercial Phase 4: the quota exception — a
+        quota-classified mid-session drop fires this too, even
+        though the cloud connected (see
+        _quota_fallback_warranted). The reason is then the
+        plain-words quota sentence, not the raw error, and the
+        fallback latches for this start so one drop falls back
+        exactly once. A quota drop never auto-reconnects: the
+        GUI already treats quota as fatal for reconnect
+        (_is_fatal_error), and this is the brain side of the
+        same rule — switch to local, say so plainly, and do
+        not retry the cloud until the next day's first turn
+        (the blocked-day gate in start()).
+
         v5.44 (B2): `prepared` is the warm-standby session when
         one was pre-loaded during the cloud connect — it is
         started as-is (model already resident, so the switch is
         instant); without one, the session is built fresh, the
         pre-B2 behaviour."""
-        if not self._fallback_warranted():
+        quota = self._quota_fallback_warranted()
+        if not quota and not self._fallback_warranted():
             return
-        last = self._last_status or ""
-        if last.startswith("ERROR:"):
-            reason = last[len("ERROR:"):].strip()[:200]
-        elif last == "MISSING_API_KEY":
-            reason = last
+        if quota:
+            reason = QUOTA_FALLBACK_MESSAGE
+            self._quota_fallback_done = True
+            # The blocked day is normally recorded already by
+            # _forward_status when the quota status arrived;
+            # make sure it is persisted even when the flag was
+            # set by a caller that bypassed the trampoline.
+            if self._quota_exhausted_day is not None:
+                _write_quota_blocked_day(
+                    self._quota_exhausted_day, self._quota_state_path)
+            else:
+                self._quota_exhausted_day = _pacific_today()
+                _write_quota_blocked_day(
+                    self._quota_exhausted_day, self._quota_state_path)
         else:
-            reason = ""
-        if not reason:
-            reason = "the cloud brain didn't connect"
+            last = self._last_status or ""
+            if last.startswith("ERROR:"):
+                reason = last[len("ERROR:"):].strip()[:200]
+            elif last == "MISSING_API_KEY":
+                reason = last
+            else:
+                reason = ""
+            if not reason:
+                reason = "the cloud brain didn't connect"
         # Phase 1 (C03): record the switch durably on the proxy,
         # not just in the transient FALLBACK status string — the
         # GUI truth line and provider_status() read this, so the
         # requested-vs-effective gap survives past the notice.
         self._fallback_reason = reason
-        if self.on_status_change is not None:
-            self.on_status_change(f"FALLBACK: {reason}")
+        self._emit_status(f"FALLBACK: {reason}")
         local_inner = prepared if prepared is not None \
             else self._build_local_inner()
         self._engine = Engine.LOCAL
@@ -417,7 +685,13 @@ class BrainSessionCoreMixin:
         # last status is readable afterwards (the cloud's is saved
         # in `reason` above).
         self._last_status = None
-        await local_inner.start(audio_manager)
+        try:
+            await local_inner.start(audio_manager)
+        except Exception as exc:  # noqa: BLE001 — a raising local fallback emits the both-failed error, never propagates
+            self._emit_status(
+                f"ERROR: The cloud brain didn't connect ({reason}); "
+                f"the on-device fallback didn't either ({exc}).")
+            return
         # v5.26: when BOTH brains fail, say so — both of them. The
         # local session has already emitted its own ERROR (that is
         # what the GUI is showing), but on its own it reads as if
@@ -434,12 +708,11 @@ class BrainSessionCoreMixin:
         local_last = self._last_status or ""
         if local_last.startswith("ERROR:"):
             local_reason = local_last[len("ERROR:"):].strip()[:200]
-            if self.on_status_change is not None:
-                self.on_status_change(
-                    f"ERROR: The cloud brain didn't connect ({reason}); "
-                    f"the on-device fallback didn't either "
-                    f"({local_reason})."
-                )
+            self._emit_status(
+                f"ERROR: The cloud brain didn't connect ({reason}); "
+                f"the on-device fallback didn't either "
+                f"({local_reason})."
+            )
 
     async def start(self, audio_manager):
         """Picks the engine FRESH from config.brain_engine and runs it."""
@@ -447,6 +720,12 @@ class BrainSessionCoreMixin:
         self._stop_requested = False
         self._saw_connected = False
         self._last_status = None
+        # Commercial Phase 4: per-start quota state resets here;
+        # _quota_exhausted_day deliberately does NOT (it is the
+        # cross-start memory behind the blocked-day gate below).
+        self._quota_exhausted = False
+        self._quota_fallback_done = False
+        self._quota_blocked_start = False
         # Phase 1 (C03/C09): provider identity comes from the one
         # explicit resolver now, and the request is recorded BEFORE
         # any override below can change it — so provider_status()
@@ -504,6 +783,24 @@ class BrainSessionCoreMixin:
             if _health is not None and not _health["ok"]:
                 self._fallback_reason = _health["reason"]
                 engine = Engine.LOCAL
+        # Commercial Phase 4: the cloud quota already ran out
+        # today — do not attempt the cloud at all. The session
+        # goes straight to local with the quota reason, and the
+        # cloud is retried on the next day's first turn, when
+        # _cloud_quota_blocked_today() reads False again. A
+        # frozen brain or a failed pre-flight above already
+        # forced local, so this only ever diverts a cloud start.
+        # Never raises: an unreadable block state reads as
+        # "not blocked" and the cloud is attempted.
+        if engine is not Engine.LOCAL:
+            try:
+                _blocked = self._cloud_quota_blocked_today()
+            except Exception:  # noqa: BLE001 — gate is advisory
+                _blocked = False
+            if _blocked:
+                self._quota_blocked_start = True
+                self._fallback_reason = QUOTA_FALLBACK_MESSAGE
+                engine = Engine.LOCAL
         if engine is Engine.LOCAL:
             inner = self._build_local_inner()
             self._engine = Engine.LOCAL
@@ -530,7 +827,17 @@ class BrainSessionCoreMixin:
         # failure never breaks the primary start; the pair is simply
         # None and the second-opinion check stays OFF.
         self._start_companion()
-        if self._engine in (Engine.GEMINI, Engine.GROQ):
+        if self._quota_blocked_start:
+            # Commercial Phase 4: this start skipped the cloud
+            # because the quota ran out today — announce it the
+            # same way _maybe_fallback_to_local does (FALLBACK
+            # status, before the local session starts, so the
+            # GUI posts the plain-words notice and the Settings
+            # truth line reads fallback-active), then run local.
+            self._emit_status(
+                f"FALLBACK: {QUOTA_FALLBACK_MESSAGE}")
+            await inner.start(audio_manager)
+        elif self._engine in (Engine.GEMINI, Engine.GROQ):
             # v5.44 (B2): the cloud start runs with the warm
             # standby alongside; the fallback decision (and the
             # prepared session, if any) is handled inside.

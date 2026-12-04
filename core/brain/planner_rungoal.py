@@ -1246,6 +1246,19 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
                                  f"{_progress_summary()}")
                             return _end("failed", (verdict, greason),
                                         "goal check not-met")
+                        if verdict == "unverifiable" and strict_completion:
+                            # M-25 (strict completion), same as the
+                            # main loop: an unverifiable check never
+                            # completes the goal.
+                            _say(f"Goal NOT complete: the goal "
+                                 f"{goal_text!r} could not be verified "
+                                 f"({greason or 'no check available'}); "
+                                 f"strict completion refuses to complete "
+                                 f"on an unverifiable check. "
+                                 f"{_progress_summary()}")
+                            return _end("failed", (verdict, greason),
+                                        "goal check unverifiable under "
+                                        "strict completion")
                         _say(f"Goal complete: {retry_action.get('done')}")
                         _say(f"Goal finished: {len(completed)} action(s) "
                              f"completed in {steps_used} executed action(s).")
@@ -1270,6 +1283,13 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
                             retry_action = r_action
                             r_tool, r_args, r_expect, _r_words = \
                                 _parse_goal_action(retry_action)
+                    # M-25 (Batch 1), same as the main loop: a
+                    # retry-picked click_anywhere step latches
+                    # strict completion + pause-on-denial for the
+                    # rest of this goal run.
+                    if r_tool == "click_anywhere":
+                        strict_completion = True
+                        pause_on_denial = True
                     cur_action, cur_tool, cur_args, cur_expect = \
                         retry_action, r_tool, r_args, r_expect
                     # B17: the retry is a picked action, not the

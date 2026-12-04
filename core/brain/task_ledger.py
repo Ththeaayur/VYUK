@@ -987,7 +987,18 @@ class TaskLedger:
             drop_ids = {r["task_id"] for r in terminal[:overflow]}
             keep = [r for r in records if r["task_id"] not in drop_ids]
             if len(keep) > _MAX_RECORDS:
-                keep = keep[-_MAX_RECORDS:]
+                # Fallback: the terminal drop above could not cover
+                # the overflow (too few terminal records). Never
+                # drop a running/paused record to fit the cap —
+                # keep every non-terminal record and fill the rest
+                # of the cap with the newest terminal records.
+                non_terminal = [r for r in keep if str(
+                    r.get("state", "")) not in _TERMINAL_STATES]
+                terminal = [r for r in keep if str(
+                    r.get("state", "")) in _TERMINAL_STATES]
+                terminal.sort(key=lambda r: str(r.get("updated_at", "")))
+                room = _MAX_RECORDS - len(non_terminal)
+                keep = non_terminal + (terminal[-room:] if room > 0 else [])
             records = keep
             self._records = {r["task_id"]: r for r in records}
         payload = {"version": SCHEMA_VERSION, "tasks": records}
@@ -1764,8 +1775,18 @@ def remaining_all_reads(remaining_steps) -> bool:
         tool = str(tool or "")
         if not tool:
             return False
+        # The read classification is arg-dependent (e.g. the read
+        # action of an action-dispatched tool): pass the step's
+        # stored args, never an empty dict, or an effectful step
+        # could be misjudged as a pure read and auto-resumed.
+        if isinstance(step, dict):
+            args = step.get("args") or {}
+        else:
+            args = getattr(step, "args", None) or {}
+        if not isinstance(args, dict):
+            args = {}
         try:
-            if not _is_read_class(tool, {}):
+            if not _is_read_class(tool, args):
                 return False
             if _is_egress_read(tool):
                 return False

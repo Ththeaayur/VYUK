@@ -207,6 +207,20 @@ async def _verify_async(verify_expect, expect_text, before_snap, after_snap,
 
 
 
+def _expect_strikes(step: dict) -> int:
+    """A step's expect-strike count as an int.
+
+    A hand-edited stored step can carry a non-integer value
+    (``expect_strikes: "abc"``); that reads as 0 here instead of
+    raising ValueError mid-run and leaving the step stuck
+    "running". The count is rewritten as an int the next time
+    a verdict is recorded."""
+    try:
+        return int(step.get("expect_strikes") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _record_expect_verdict(step: dict, verdict: str, reason: str) -> None:
     """Persist one expect verdict on a plan step (v5.49, item 31):
     last verdict + reason, an append-only history, and the
@@ -221,7 +235,7 @@ def _record_expect_verdict(step: dict, verdict: str, reason: str) -> None:
         step["expect_history"] = history
     history.append({"verdict": verdict, "reason": reason, "at": _now()})
     if verdict == "not-met":
-        step["expect_strikes"] = int(step.get("expect_strikes") or 0) + 1
+        step["expect_strikes"] = _expect_strikes(step) + 1
     elif verdict == "met":
         step["expect_strikes"] = 0
 
@@ -641,7 +655,7 @@ def plan_progress(plan_id: str) -> dict:
             "expect": _expect_text(step),
             "expect_verdict": step.get("expect_verdict"),
             "expect_reason": step.get("expect_reason"),
-            "expect_strikes": int(step.get("expect_strikes") or 0),
+            "expect_strikes": _expect_strikes(step),
         })
     total = len(steps_out)
     return {
@@ -804,11 +818,18 @@ def _drive_plan_sync(plan_id, pick, emit, verify_expect) -> str:
     box: dict = {}
 
     def _target():
-        box["result"] = asyncio.run(_main())
+        try:
+            box["result"] = asyncio.run(_main())
+        except BaseException as exc:  # noqa: BLE001 — re-raised below, never swallowed
+            box["error"] = exc
 
     worker = threading.Thread(target=_target, daemon=True)
     worker.start()
     worker.join()
+    if "error" in box:
+        # The worker died: surface its real error, not a
+        # misleading KeyError for the missing "result".
+        raise box["error"]
     return box["result"]
 
 

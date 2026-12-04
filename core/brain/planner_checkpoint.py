@@ -23,6 +23,7 @@ from .planner_plans import (
     _eval_when,
     _execute_tool,
     _execution_succeeded,
+    _expect_strikes,
     _expect_text,
     _failure_reason,
     _find_plan,
@@ -219,6 +220,7 @@ def observe_tool_execution(name: str, result, args=None) -> list[str]:
         plans, _damaged = _load_plans()
         announcements: list[str] = []
         changed = False
+        marked: list[dict] = []
         for plan in plans:
             for idx, step in enumerate(plan.get("steps", [])):
                 if step.get("status") != "pending":
@@ -234,6 +236,7 @@ def observe_tool_execution(name: str, result, args=None) -> list[str]:
                 step["verification"] = (
                     f"auto-completed: {name} succeeded "
                     f"({_short(str(result.get('result') or ''), 100)})")
+                marked.append(step)
                 changed = True
                 done, total = _progress(plan)
                 announcements.append(
@@ -241,7 +244,14 @@ def observe_tool_execution(name: str, result, args=None) -> list[str]:
                     f"(\"{step.get('text')}\") — {name} ran and succeeded "
                     f"({done}/{total} done).")
         if changed:
-            _save_list(_PLANS_PATH, plans)
+            if not _save_list(_PLANS_PATH, plans):
+                # Persist failed: roll back the in-memory marks
+                # so the caller never announces steps done that
+                # a resume would re-run (possibly non-idempotent).
+                for step in marked:
+                    step["status"] = "pending"
+                    step.pop("verification", None)
+                return []
         return announcements
     except Exception:  # noqa: BLE001
         return []
@@ -296,6 +306,17 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                 emit(line)
             except Exception:  # noqa: BLE001 — transcript is a nicety
                 pass
+
+    def _persist() -> bool:
+        """Persist the plan store. A failed persist is said out
+        loud instead of silently continuing as if the progress
+        were durable — a step announced done but never written
+        would re-run on resume (possibly non-idempotent)."""
+        if _save_list(_PLANS_PATH, plans):
+            return True
+        _say("  ! Could not persist plan progress — the step may "
+             "re-run on resume.")
+        return False
 
     plans, damaged = _load_plans()
     plan = _find_plan(plans, plan_id)
@@ -371,7 +392,7 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                 if decision == "skip":
                     step["status"] = "skipped"
                     step["verification"] = f"skipped: {why}"
-                    _save_list(_PLANS_PATH, plans)
+                    _persist()
                     _say(f"  – {label} — skipped: {why}")
                     return idx + 1
                 if isinstance(decision, dict):
@@ -381,11 +402,11 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                         _say(f"Plan stopped at step {idx + 1} of {len(steps)}. Steps after it did not run.")
                         return None
                     step["status"] = "pending"
-                    _save_list(_PLANS_PATH, plans)
+                    _persist()
                     _say(f"  ↪ {label} — {why}; jumping to step {decision['goto']}")
                     return decision["goto"] - 1
                 step["status"] = "pending"
-                _save_list(_PLANS_PATH, plans)
+                _persist()
                 _say(f"  ✗ {label} — halted: {why}")
                 _say(f"Plan stopped at step {idx + 1} of {len(steps)}. Steps after it did not run.")
                 return None
@@ -445,7 +466,7 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
             # this step (see _RESUMABLE_STATUSES / plan_progress).
             step["status"] = "running"
             step["attempt_started"] = _now()
-            _save_list(_PLANS_PATH, plans)
+            _persist()
             next_idx = None
             while True:
                 before_snap = _probe_snapshot() if expect_text else None
@@ -460,7 +481,7 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                     reason = _failure_reason(result)
                     if on_fail is not None:
                         step["verification"] = f"failed: {reason}"
-                        _save_list(_PLANS_PATH, plans)
+                        _persist()
                         nxt = _follow_on_fail(on_fail, reason)
                         if nxt is None:
                             return "\n".join(lines)
@@ -468,7 +489,7 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                         break
                     step["verification"] = f"halted: {reason}"
                     step["status"] = "pending"
-                    _save_list(_PLANS_PATH, plans)
+                    _persist()
                     _say(f"  ✗ {label} [{tool}] — halted: {reason} {elapsed}")
                     _say(f"Plan stopped at step {idx + 1} of {len(steps)}. "
                          "Steps after it did not run.")
@@ -477,7 +498,7 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                 if not passed:
                     if on_fail is not None:
                         step["verification"] = f"check failed: {reason}"
-                        _save_list(_PLANS_PATH, plans)
+                        _persist()
                         nxt = _follow_on_fail(on_fail, f"result check failed ({reason})")
                         if nxt is None:
                             return "\n".join(lines)
@@ -485,7 +506,7 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                         break
                     step["verification"] = f"check failed: {reason}"
                     step["status"] = "pending"
-                    _save_list(_PLANS_PATH, plans)
+                    _persist()
                     _say(f"  ✗ {label} [{tool}] — halted: result check failed "
                          f"({reason}) {elapsed}")
                     _say(f"Plan stopped at step {idx + 1} of {len(steps)}. "
@@ -501,10 +522,10 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                         verify_expect, expect_text, before_snap, after_snap, result)
                     _record_expect_verdict(step, verdict, vreason)
                     if verdict == "not-met":
-                        strikes = int(step.get("expect_strikes") or 0)
+                        strikes = _expect_strikes(step)
                         step["verification"] = (
                             f"verification not-met (strike {strikes}/{_EXPECT_STRIKE_LIMIT}): {vreason}")
-                        _save_list(_PLANS_PATH, plans)
+                        _persist()
                         if strikes < _EXPECT_STRIKE_LIMIT:
                             _say(f"  ↻ {label} [{tool}] — verification not met "
                                  f"(strike {strikes}/{_EXPECT_STRIKE_LIMIT}): {vreason} — retrying {elapsed}")
@@ -517,7 +538,7 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                             next_idx = nxt
                             break
                         step["status"] = "pending"
-                        _save_list(_PLANS_PATH, plans)
+                        _persist()
                         _say(f"  ✗ {label} [{tool}] — halted: verification not met "
                              f"three times (three-strikes): the step's expect was "
                              f"\"{expect_text}\" — {vreason} {elapsed}")
@@ -533,7 +554,18 @@ async def run_plan(plan_id: str, pick_tool=None, emit=None, verify_expect=None) 
                     step["verification"] = _short(result_text, 200)
                 step["status"] = "done"
                 done_count += 1
-                _save_list(_PLANS_PATH, plans)
+                if not _persist():
+                    # The step ran but its completion was never
+                    # written: halt here instead of reporting
+                    # success — continuing would execute further
+                    # steps while persistence is broken, and a
+                    # resume would re-run this (possibly
+                    # non-idempotent) step.
+                    _say(f"  ✗ {label} [{tool}] — halted: plan "
+                         f"progress could not be persisted.")
+                    _say(f"Plan stopped at step {idx + 1} of {len(steps)}. "
+                         f"Steps after it did not run.")
+                    return "\n".join(lines)
                 _say(f"  ✓ {label} [{tool}] — {_short(result_text)} {elapsed}")
                 next_idx = idx + 1
                 break

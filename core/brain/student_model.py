@@ -227,6 +227,14 @@ def _record_from_json(skill_id: str, value) -> dict:
         except (TypeError, ValueError):
             pass
     record["p"] = _clamp(record["p"], P_FLOOR, P_CEIL)
+    # A hand-edited/corrupt row can carry any float for the other
+    # parameters (e.g. guess 5.0, slip 2.0); unclamped, every later
+    # BKT update for the skill is silently distorted. Clamp them
+    # at load, as p already is — guess/slip to their fit bounds.
+    record["prior"] = _clamp(record["prior"], P_FLOOR, P_CEIL)
+    record["learn"] = _clamp(record["learn"], 0.0, 1.0)
+    record["guess"] = _clamp(record["guess"], GUESS_MIN, GUESS_MAX)
+    record["slip"] = _clamp(record["slip"], SLIP_MIN, SLIP_MAX)
     for key in ("evidence", "correct", "wrong", "transfers",
                 "high_p_total", "high_p_wrong", "low_p_total",
                 "low_p_right"):

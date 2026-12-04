@@ -346,6 +346,20 @@ class CourseRegistry:
     def __init__(self):
         self._entries: dict[str, dict] = {}
         self._extractions: dict[str, dict] = {}
+        # File stamps (mtime_ns, size) per registered file, kept
+        # OUT of the public entry dicts: a re-registration or an
+        # extraction against a changed file re-extracts instead
+        # of verifying against stale text.
+        self._stamps: dict[str, tuple] = {}
+
+    @staticmethod
+    def _stamp(path: str):
+        """(mtime_ns, size) for a file, or None when unreadable."""
+        try:
+            stat = Path(path).stat()
+            return (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            return None
 
     def register(self, path, lecture: str) -> dict:
         """Register one supplied file. Returns the entry (a dict).
@@ -377,6 +391,24 @@ class CourseRegistry:
                         "reason": f"{target.name} is already registered "
                                   f"under "
                                   f"{self._entries[key]['lecture']!r}"}
+            # Same file, same lecture: idempotent — unless the file
+            # changed since registration, in which case re-extract
+            # so the entry (and the cached extraction) never
+            # verifies against stale text.
+            stamp = self._stamp(key)
+            if stamp is not None and stamp != self._stamps.get(key):
+                extracted = extract_file(target)
+                self._entries[key] = {
+                    "ok": True, "file": key, "lecture": lecture.strip(),
+                    "pages": (len(extracted["pages"])
+                              if extracted["ok"] else None),
+                    "reason": ("" if extracted["ok"]
+                               else extracted["reason"])}
+                self._stamps[key] = stamp
+                if extracted["ok"]:
+                    self._extractions[key] = extracted
+                else:
+                    self._extractions.pop(key, None)
             return dict(self._entries[key])
         if not target.is_file():
             return {"ok": False, "file": key, "lecture": lecture.strip(),
@@ -388,6 +420,7 @@ class CourseRegistry:
                  "reason": ("" if extracted["ok"]
                             else extracted["reason"])}
         self._entries[key] = entry
+        self._stamps[key] = self._stamp(key)
         if extracted["ok"]:
             self._extractions[key] = extracted
         return dict(entry)
@@ -430,10 +463,16 @@ class CourseRegistry:
                     "reason": f"not in the supplied course files: "
                               f"{Path(key).name} (register it first)"}
         if key in self._extractions:
-            return self._extractions[key]
+            # Freshness check: a file edited after registration
+            # must not keep verifying against stale text — a
+            # passage removed from the file would still "ground".
+            stamp = self._stamp(key)
+            if stamp is not None and stamp == self._stamps.get(key):
+                return self._extractions[key]
         extracted = extract_file(key)
         if extracted["ok"]:
             self._extractions[key] = extracted
+            self._stamps[key] = self._stamp(key)
         return extracted
 
     def to_data(self) -> list:
@@ -479,7 +518,6 @@ def ground_bite(bite, source, registry: CourseRegistry) -> object:
     job, run before the bite is taught. A bite whose source fails
     the check is "not grounded", never shown with a citation.
     """
-    from core.brain.lesson_planner import Bite  # local: no import cycle
     from dataclasses import replace as _replace
 
     if isinstance(source, dict):

@@ -334,6 +334,12 @@ class CheckSession:
                 raise ValueError(
                     f"check loop needs a bite with a usable "
                     f"{field!r}")
+        if not callable(getattr(model, "record_graded", None)):
+            raise ValueError(
+                "check loop needs a model with a callable "
+                "'record_graded' (mastery is written only through "
+                "it — a None model would raise AttributeError on "
+                "the first graded answer)")
         self.bite = bite
         self.model = model
         self._judge = judge

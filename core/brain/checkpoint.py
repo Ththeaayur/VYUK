@@ -95,6 +95,21 @@ _REDACTED_KEYS = (
 _REDACTED_VALUE = "[REDACTED]"
 
 
+def _latest_records(records: list["CheckpointRecord"]) -> list["CheckpointRecord"]:
+    """One record per step: the latest write wins.
+
+    ``CheckpointStore`` is append-only, so a step can carry several
+    records (e.g. ``pending_approval`` then ``skipped`` after a human
+    denies it). Gate decisions must look at the latest record per
+    step, or a stale ``pending_approval``/``unknown`` record would
+    keep answering for a step that was already decided.
+    """
+    latest: dict[int, CheckpointRecord] = {}
+    for record in records:
+        latest[record.step_index] = record
+    return [latest[index] for index in sorted(latest)]
+
+
 class CheckpointRefusal(Exception):
     """A checkpoint write was refused (secret-shaped argument)."""
 
@@ -339,14 +354,17 @@ class CheckpointRun:
             self.records = records
             done = {r.step_index for r in records
                     if r.status == STATUS_COMPLETED}
-            unknown = [r for r in records if r.status == STATUS_UNKNOWN]
+            skipped = {r.step_index for r in records
+                       if r.status == STATUS_SKIPPED}
+            latest = _latest_records(records)
+            unknown = [r for r in latest if r.status == STATUS_UNKNOWN]
             if unknown:
                 return {"state": "needs_human_unknown",
                         "step_index": unknown[0].step_index,
                         "gap": report.get("gap", ""),
                         "detail": "step outcome unknown (crashed mid-tool); "
                                   "human must choose re-run, skip, or abort"}
-            paused = [r for r in records
+            paused = [r for r in latest
                       if r.status == STATUS_PENDING_APPROVAL]
             if paused:
                 self._paused_index = paused[0].step_index
@@ -360,10 +378,14 @@ class CheckpointRun:
                 self.repair_budget = last.get("repair_budget",
                                               self.repair_budget)
                 self.legs = list(records[-1].legs)
-            start = (max(done) + 1) if done else 0
+            # A human-denied step is never re-executed: the resume
+            # start moves past completed AND skipped steps.
+            start = (max(done | skipped) + 1) if (done or skipped) else 0
         else:
-            done, start = set(), 0
+            done, skipped, start = set(), set(), 0
         for index in range(start, len(self.plan)):
+            if index in skipped:
+                continue
             step = self.plan[index]
             if step.get("confirm"):
                 # Pausing consumes no step budget: the step has not
@@ -417,7 +439,17 @@ class CheckpointRun:
                               "epoch is void on resume"}
         records, _ = self.store.load(self.run_id)
         self.records = records
-        unknown = [r for r in records if r.status == STATUS_UNKNOWN]
+        # Budgets continue from the last checkpoint, never reset
+        # (same as run(resume=True)): a resumed run gets the same
+        # counters, not a fresh allowance.
+        if records:
+            last = records[-1].budgets
+            self.step_budget = last.get("step_budget", self.step_budget)
+            self.repair_budget = last.get("repair_budget",
+                                          self.repair_budget)
+            self.legs = list(records[-1].legs)
+        latest = _latest_records(records)
+        unknown = [r for r in latest if r.status == STATUS_UNKNOWN]
         if unknown:
             idx = unknown[0].step_index
             if unknown_decision == "abort":
@@ -435,7 +467,7 @@ class CheckpointRun:
                 return self._continue_from(idx)
             return {"state": "needs_human_unknown", "step_index": idx,
                     "detail": "choose rerun, skip, or abort"}
-        paused = [r for r in records
+        paused = [r for r in latest
                   if r.status == STATUS_PENDING_APPROVAL]
         if not paused:
             return {"state": "not_paused"}
@@ -462,12 +494,22 @@ class CheckpointRun:
         # Rebuild the run state from the checkpoint, then run forward.
         done = {r.step_index for r in self.records
                 if r.status == STATUS_COMPLETED}
+        skipped = {r.step_index for r in self.records
+                   if r.status == STATUS_SKIPPED}
         if self.records:
             last = self.records[-1]
             self.legs = list(last.legs)
         for step_index in range(index, len(self.plan)):
-            if step_index in done:
+            if step_index in done or step_index in skipped:
                 continue
+            step = self.plan[step_index]
+            # A later gated step pauses for its own approval — an
+            # approval for ``index`` does not cover steps after it.
+            # (``index`` itself was just approved, so it runs.)
+            if step_index != index and step.get("confirm"):
+                self._record(step_index, STATUS_PENDING_APPROVAL)
+                self._paused_index = step_index
+                return {"state": "paused", "step_index": step_index}
             if self.step_budget <= 0:
                 return {"state": "budget_exhausted",
                         "step_index": step_index}
@@ -482,9 +524,18 @@ class CheckpointRun:
     def _continue_after(self, index: int) -> dict:
         done = {r.step_index for r in self.records
                 if r.status == STATUS_COMPLETED}
+        skipped = {r.step_index for r in self.records
+                   if r.status == STATUS_SKIPPED}
         for step_index in range(index + 1, len(self.plan)):
-            if step_index in done:
+            if step_index in done or step_index in skipped:
                 continue
+            step = self.plan[step_index]
+            # A gated step after a denial still needs its own
+            # approval — it must pause, not run ungated.
+            if step.get("confirm"):
+                self._record(step_index, STATUS_PENDING_APPROVAL)
+                self._paused_index = step_index
+                return {"state": "paused", "step_index": step_index}
             if self.step_budget <= 0:
                 return {"state": "budget_exhausted",
                         "step_index": step_index}
