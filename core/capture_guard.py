@@ -507,15 +507,28 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
             _mic_denied = True
             _mic_never = False
         if _mic_denied:
+            # Mac Phase 2: on macOS the refusal names the exact
+            # Settings path — the generic "in Settings" is not
+            # enough for a stranger on a Mac. The helper returns
+            # None off macOS, so Windows text is byte-identical.
+            _settings = "Settings"
+            try:
+                from . import macos_permissions as _mp
+
+                if _mp.mic_denied_hint() is not None:
+                    _settings = ("System Settings → Privacy & Security "
+                                 "→ Microphone → VYUK")
+            except Exception:  # noqa: BLE001 — a helper fault
+                pass           # never changes the refusal
             if _mic_never:
                 return False, (
                     "Microphone has never been granted, so nothing "
                     "was captured. To use it, switch microphone on "
-                    "in Settings.")
+                    f"in {_settings}.")
             return False, (
                 "Microphone is switched off in Settings, so nothing "
                 "was captured. To use it again, switch microphone "
-                "back on in Settings.")
+                f"back on in {_settings}.")
     if kind == "screenshot_save":
         # PF-18 batch 4: durable screen denial refuses at the guard
         # too, mirroring camera/mic — but ONLY for the save path,

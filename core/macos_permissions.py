@@ -165,3 +165,57 @@ def permission_inventory(platform=None):
             "why": why, "state": state, "detail": detail,
         })
     return items
+
+
+# Mac Phase 2 — the microphone-denied sentence, in one place.
+#
+# The plan requires a denied mic to refuse with the EXACT Settings
+# path on macOS ("System Settings → Privacy & Security →
+# Microphone → VYUK"). The in-app grants store already refuses
+# input; what it never named is where to fix it — and the GUI's
+# OS-denied hint was Windows-only ("Windows has the microphone
+# off for desktop apps…"). Both call sites (capture_guard's mic
+# refusal, the GUI deaf-watch hint) read this helper so the
+# sentence cannot drift between them. Non-macOS returns None
+# and callers keep their existing wording — Windows text is
+# byte-identical.
+_MIC_DENIED_HINT_DARWIN = (
+    "macOS has the microphone off for VYUK, so nothing you say "
+    "is heard — open System Settings → Privacy & Security → "
+    "Microphone and turn on VYUK.")
+
+# PortAudio / sounddevice wordings that mean the OS refused the
+# mic (permission), as opposed to a busy/unplugged/wrong device.
+# Matched case-insensitively against the open error.
+_MIC_PERMISSION_MARKERS = (
+    "permission",
+    "denied",
+    "not permitted",
+    "not authorised",
+    "not authorized",
+    "restricted",
+)
+
+
+def mic_denied_hint(platform=None) -> str | None:
+    """The microphone-denied sentence for `platform`, or None
+    when the platform has no Mac-specific sentence (callers keep
+    their existing wording). `platform` is a test seam (None =
+    sys.platform), following permission_inventory()."""
+    plat = _effective_platform(platform)
+    if plat != "darwin":
+        return None
+    return _MIC_DENIED_HINT_DARWIN
+
+
+def mic_error_is_permission_denial(error) -> bool:
+    """True when a mic open error reads like an OS permission
+    denial rather than a busy/unplugged/wrong device. Never
+    raises; a non-string error is not a denial."""
+    try:
+        text = str(error or "").strip().lower()
+    except Exception:  # noqa: BLE001 — an unreadable error is not a denial
+        return False
+    if not text:
+        return False
+    return any(marker in text for marker in _MIC_PERMISSION_MARKERS)

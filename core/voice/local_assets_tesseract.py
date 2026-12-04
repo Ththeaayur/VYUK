@@ -1,6 +1,7 @@
 """Tesseract OCR engine family of core/voice/local_assets.py (skills split, batch 2)."""
 import os
 import shutil
+import sys
 from pathlib import Path
 from ..config import DATA_DIR, config  # Phase 3 V2: config stays flat
 # INTENTIONAL: batch-2 cross-module import (moved family reads local_assets_model).
@@ -9,9 +10,48 @@ from .local_assets_model import (
 )
 
 
+def _darwin_homebrew_prefixes() -> tuple[Path, ...]:
+    """Homebrew install prefixes on macOS (Mac Phase 2). The
+    Apple Silicon prefix is /opt/homebrew, the Intel prefix
+    /usr/local — both are checked because a universal2 .app runs
+    on either chip. A separate function (not an inline constant)
+    so tests can patch it. Finder-launched GUI apps do not
+    inherit shell PATH, so a Homebrew tesseract is invisible
+    to shutil.which() on macOS — these candidates are the fix."""
+    return (Path("/opt/homebrew"), Path("/usr/local"))
+
+
+def _is_executable_tesseract(candidate: Path) -> bool:
+    """True only when `candidate` exists AND is executable. A
+    non-executable tesseract copy (a staged binary that lost its
+    exec bit, a directory named 'tesseract') must never shadow a
+    working copy further down the resolution order — callers
+    check existence separately to print the note."""
+    try:
+        return candidate.is_file() and os.access(candidate, os.X_OK)
+    except (OSError, ValueError):  # noqa: BLE001 — an unreadable
+        return False               # path is not a usable binary
+
+
 def tesseract_path() -> Path | None:
     """The RESOLVED Tesseract binary, or None when no OCR
-    engine exists on this machine."""
+    engine exists on this machine.
+
+    Mac Phase 2 (D-MAC-8: bundle the binary — path resolution
+    + contract here, Phase 7 staging). Staging contract (Phase
+    7 must satisfy this for the frozen .app, on BOTH chips —
+    one universal2 .app): a `tesseract` binary, executable bit
+    preserved, at `assets/ocr/tesseract` inside the bundle
+    (found via _bundled_child → bundled_assets_dir()'s darwin
+    candidates), plus the `assets/ocr/tessdata/` traineddata
+    files that already ship in-repo. A missing binary is NOT
+    an error — OCR returns None and the caller runs text-only.
+    Until the binary is staged, a Homebrew tesseract or a PATH
+    tesseract is used instead.
+    Order: bundled → DATA_DIR/ocr → Homebrew (darwin only) →
+    PATH. Candidates that exist but are NOT executable are
+    skipped with a console note — a stale non-executable copy
+    must never shadow a working one further down the list."""
     bases = []
     bundled = _bundled_child("ocr")
     if bundled is not None:
@@ -20,8 +60,17 @@ def tesseract_path() -> Path | None:
     for base in bases:
         for name in ("tesseract.exe", "tesseract"):
             cand = base / name
-            if cand.exists():
+            if _is_executable_tesseract(cand):
                 return cand
+            if cand.exists():
+                print(f"[OCR] Ignoring non-executable tesseract: {cand}")
+    if sys.platform == "darwin":
+        for prefix in _darwin_homebrew_prefixes():
+            cand = prefix / "bin" / "tesseract"
+            if _is_executable_tesseract(cand):
+                return cand
+            if cand.exists():
+                print(f"[OCR] Ignoring non-executable Homebrew tesseract: {cand}")
     found = shutil.which("tesseract")
     return Path(found) if found else None
 

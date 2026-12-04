@@ -56,9 +56,30 @@ def bundled_assets_dir() -> Path | None:
         if candidate.is_dir():
             return candidate
     if getattr(sys, "frozen", False):
-        candidate = Path(sys.executable).resolve().parent / "assets"
+        exe_dir = Path(sys.executable).resolve().parent
+        # Mac Phase 2 (D-MAC-8): the frozen .app layout is not the
+        # Windows layout. On Windows the spec relayouts assets to
+        # <exe_dir>/assets; on macOS the .app bundle puts the
+        # executable at Contents/MacOS/vyuk, and PyInstaller datas
+        # land in Contents/Resources/ (or _internal/ beside the
+        # executable, depending on the Mac spec's relayout — Phase
+        # 7). Try the Windows layout first (a relayout Mac build
+        # may use it too), then the .app candidates, first existing
+        # directory wins. Non-darwin behaviour is unchanged: the
+        # darwin candidates are only tried on darwin. Finding
+        # nothing here falls through to the package-root check
+        # below, exactly as before.
+        candidate = exe_dir / "assets"
         if candidate.is_dir():
             return candidate
+        if sys.platform == "darwin":
+            for mac_candidate in (
+                    exe_dir / "_internal" / "assets",
+                    exe_dir.parent / "Resources" / "assets",
+                    exe_dir.parent / "Resources" / "_internal" / "assets",
+            ):
+                if mac_candidate.is_dir():
+                    return mac_candidate
     package_root = _package_root()
     if package_root is not None:
         for base in (package_root, package_root.parent):

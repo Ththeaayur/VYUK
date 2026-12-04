@@ -386,6 +386,41 @@ class LocalLiveSessionVoicesMixin:
         finally:
             engine.stop()
 
+    # Mac Phase 2 (D-MAC-7/8): the macOS rung of the same chain —
+    # NSSpeech through pyttsx3, the mirror of _speak_sapi. pyttsx3
+    # is already a hard dependency and its darwin driver IS
+    # NSSpeech; the explicit driver name keeps a misconfigured
+    # install from silently speaking through another driver, and
+    # the darwin gate keeps this rung off Windows (where SAPI
+    # owns it) and off Linux (where there is no system voice).
+    # SAPI missing on Mac is expected, never an error — this rung
+    # is what is reported instead.
+    async def _speak_nsspeech(self, text: str) -> bool:
+        if sys.platform != "darwin":
+            return False
+        try:
+            import pyttsx3  # noqa: F401 — presence check
+        except ImportError:
+            return False
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(None, self._nsspeech_speak, text)
+        except Exception:  # noqa: BLE001 — a failed NSSpeech
+            # engine is a missing rung, never a broken reply
+            return False
+        return True
+
+    @staticmethod
+    def _nsspeech_speak(text: str):
+        import pyttsx3
+
+        engine = pyttsx3.init("nsspeech")
+        try:
+            engine.say(text)
+            engine.runAndWait()
+        finally:
+            engine.stop()
+
     @property
     def voice_ready(self) -> bool:
         """Phase 1 (C05): the STT/voice-readiness signal, distinct

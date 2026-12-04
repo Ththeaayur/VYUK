@@ -50,6 +50,27 @@ def _auth_detail(exc: Exception) -> str:
     this returns it whole. The 2000-char cap is only a guard
     against a giant traceback landing in a QLabel; a real
     Google refusal is far shorter, and the cap is high enough
-    that no real refusal is ever cut."""
+    that no real refusal is ever cut.
+
+    Mac Phase 2: a Testing-mode refusal is NAMED, not just
+    quoted. When Google refuses because the app has not
+    finished verification (a non-test account hitting an app
+    still in Testing — the OAuth error is access_denied, "This
+    app isn't verified" / "has not completed the Google
+    verification process"), the raw text alone reads as a
+    generic denial. The sentence below names the state — the
+    same state on macOS and Windows, never a Mac-specific
+    error — so the user knows it is the verification wait,
+    not their account. Other errors pass through unchanged."""
     text = str(exc).strip() or type(exc).__name__
+    lowered = text.lower()
+    if ("access_denied" in lowered
+            or "completed the google verification" in lowered
+            or "app isn't verified" in lowered
+            or "app is not verified" in lowered
+            or "unverified app" in lowered):
+        return (
+            text[:2000] + " — VYUK is still waiting for Google "
+            "verification (the app is in Testing), so only test "
+            "accounts can sign in right now.")
     return text[:2000]

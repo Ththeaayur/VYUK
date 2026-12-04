@@ -25,11 +25,15 @@ written against):
     element is False; an unreadable role is None (UNKNOWN,
     never False) — _password_verdict implements exactly that
     for element dicts / role-carrying objects.
-  * Screenshot — the real-OS hook tries PIL ImageGrab (which
-    uses the native grab on macOS); Screen Recording denial
-    detection (CGPreflightScreenCaptureAccess) is NOT wired,
-    so a wallpaper-only capture cannot yet be detected —
-    UNPROVEN, stated here rather than hidden.
+  * Screenshot — REFUSED in Mac Phase 2 (was: the real-OS hook
+    tried PIL ImageGrab): a denied Screen Recording grant yields
+    a wallpaper-only image on modern macOS, and denial detection
+    (CGPreflightScreenCaptureAccess) is NOT wired until Phase 3
+    — so a PIL grab could ship a desktop-background "capture"
+    as if it were the screen. Until Phase 3 wires the
+    ScreenCaptureKit grab + denial detection, _os_grab returns
+    (False, None) and capture_screen raises the honest
+    unavailable sentence. No wallpaper frame ever ships.
 
 All OS-specific imports are lazy and guarded: this module
 imports cleanly on Linux and Windows.
@@ -103,12 +107,13 @@ class MacBackend(SeamedBackend):
         return False, None
 
     def _os_grab(self, full_screen: bool = False):
-        try:
-            from PIL import ImageGrab
-
-            rect = None if full_screen else self.foreground_window_rect()
-            if rect is not None:
-                return True, ImageGrab.grab(bbox=rect)
-            return True, ImageGrab.grab()
-        except Exception:  # noqa: BLE001
-            return False, None
+        """Mac Phase 2: capture REFUSES until Phase 3 wires the
+        real grab. A PIL ImageGrab here would run on a real Mac
+        — but with Screen Recording denied it returns the
+        wallpaper, and denial detection is not wired yet, so the
+        grab could silently ship a background as the screen.
+        (False, None) throughout — capture_screen raises the
+        honest unavailable sentence, and take_screenshot phrases
+        it. Phase 3 replaces this with the ScreenCaptureKit grab
+        + CGPreflightScreenCaptureAccess denial detection."""
+        return False, None
