@@ -33,6 +33,10 @@ This suite pins the batch so it can never regress silently:
   effectful 386 / confirm-gated 170 / grouped 774 / closed 773 /
   already-verified 320 / §2c rows 386 / labels 699 / desktop
   offered 76 / assistant 73 / capture_vision 12 / info_lookup 33.
+- Census (Phase 9b): 775 tools / params 2134 / read 388 /
+  effectful 387 / confirm-gated 171 / grouped 775 / closed 774 /
+  already-verified 321 / §2c rows 387 / labels 700 / desktop
+  offered 76 / assistant 73 / utilities 114 (effectful 31).
 
 Stdlib unittest only. Nothing here writes the live tree's data/
 or .env: the live data/ snapshot taken at import is restored in
@@ -371,17 +375,17 @@ class CensusTests(unittest.TestCase):
         params = sum(
             len((d.get("parameters") or {}).get("properties") or {})
             for d in decls)
-        self.assertEqual(len(decls), 774)
-        self.assertEqual(params, 2128)
+        self.assertEqual(len(decls), 775)
+        self.assertEqual(params, 2134)
         self.assertEqual(len([d for d in decls
                               if d["name"] in tc._READ_ONLY_TOOLS]),
                          388)
         self.assertEqual(len([d for d in decls
                               if d["name"] not in tc._READ_ONLY_TOOLS]),
-                         386)
+                         387)
         self.assertEqual(len([d for d in decls
                               if d["name"] in tc._CONFIRM_GATE_TOOLS]),
-                         170)
+                         171)
         totals = {
             "read": len([d for d in decls
                          if d["name"] in tc._READ_ONLY_TOOLS]),
@@ -389,7 +393,7 @@ class CensusTests(unittest.TestCase):
                             if d["name"] in tc._CONFIRM_GATE_TOOLS]),
         }
         totals["free"] = len(decls) - totals["read"] - totals["confirm"]
-        self.assertEqual(totals, {"read": 388, "confirm": 170,
+        self.assertEqual(totals, {"read": 388, "confirm": 171,
                                   "free": 216})
 
     def test_grouped_closed_labels_verified(self):
@@ -397,29 +401,29 @@ class CensusTests(unittest.TestCase):
         import core.tool_labels as labels  # noqa: E402
         from core.catalogue_groups_data import GROUP_MEMBERS  # noqa: E402
         grouped = sum(len(v) for v in GROUP_MEMBERS.values())
-        self.assertEqual(grouped, 774)
+        self.assertEqual(grouped, 775)
         self.assertEqual(snap.GROUP_MEMBERS, GROUP_MEMBERS)
         decls = tools.get_declarations()
         closed = sum(
             1 for d in decls
             if (d.get("parameters") or {}).get(
                 "additionalProperties") is False)
-        self.assertEqual(closed, 773)
-        self.assertEqual(len(labels.TOOL_FRIENDLY_NAMES), 699)
+        self.assertEqual(closed, 774)
+        self.assertEqual(len(labels.TOOL_FRIENDLY_NAMES), 700)
 
     def test_already_verified_and_family(self):
         doc = (_TREE / "TOOLS_LOOPHOLES_AUDIT.md").read_text(
             encoding="utf-8")
         totals = __import__("json").loads(re.search(
             r"AUDIT-TOTALS:\s*(\{[^}]*\})", doc).group(1))
-        self.assertEqual(totals["already_verified_in_handler"], 320)
-        self.assertEqual(totals["total"], 774)
+        self.assertEqual(totals["already_verified_in_handler"], 321)
+        self.assertEqual(totals["total"], 775)
         self.assertEqual(totals["read"], 388)
         counts = __import__("json").loads(re.search(
             r"AUDIT-COUNTS:\s*(\{[^}]*\})", doc).group(1))
         self.assertEqual(counts["capture_vision"], 12)
         self.assertEqual(counts["info_lookup"], 33)
-        self.assertEqual(sum(counts.values()), 774)
+        self.assertEqual(sum(counts.values()), 775)
 
     def test_profiles_unchanged(self):
         from core.funnel import tool_profiles as profiles  # noqa: E402
@@ -433,6 +437,7 @@ class CensusTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("| capture_vision | 12 | 7 |", doc)
         self.assertIn("| info_lookup | 33 | 3 |", doc)
+        self.assertIn("| utilities | 114 | 31 |", doc)
 
 
 class Section2cTests(unittest.TestCase):
@@ -447,14 +452,18 @@ class Section2cTests(unittest.TestCase):
         cls.doc = doc
 
     def test_section_2c_rows_unchanged(self):
-        # Both new tools are reads — the result IS the evidence —
-        # so no §2c row is added (the search_documents precedent).
-        self.assertEqual(len(self.rows_2c), 386)
-        self.assertEqual(len(set(self.rows_2c)), 386)
+        # Phase 9b adds one effectful tool, play_game, so one
+        # §2c row is added (A7-coordinator, the run_plan
+        # precedent) — the Phase 3 reads added none.
+        self.assertEqual(len(self.rows_2c), 387)
+        self.assertEqual(len(set(self.rows_2c)), 387)
 
     def test_new_tools_have_no_section_2c_row(self):
         self.assertNotIn("ask_screen", self.rows_2c)
         self.assertNotIn("ask_about_file", self.rows_2c)
+
+    def test_play_game_row_present(self):
+        self.assertIn("play_game", self.rows_2c)
 
 
 if __name__ == "__main__":

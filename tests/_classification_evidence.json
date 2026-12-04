@@ -1847,6 +1847,10 @@
     "basis": "PROGRAMME RECORD ONLY, NEVER ENFORCEMENT: validate a lifecycle / rollout / governance record (kind, name, state, note). Handler core.phase5_tools.plat_tools_record_handler.",
     "class": "read"
   },
+  "play_game": {
+    "basis": "Play a game on screen by voice \u2014 VYUK plays Microsoft Minesweeper (Classic, Beginner) in its own window, one verified move at a time, while you watch. Handler core.skills_games.play_game.",
+    "class": "confirm"
+  },
   "play_music": {
     "basis": "Play music \u2014 starts actual playback. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_play_music.",
     "class": "free"

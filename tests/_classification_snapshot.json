@@ -2309,6 +2309,11 @@
     "free": null,
     "read": true
   },
+  "play_game": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "play_music": {
     "confirm": false,
     "free": "window/display session state",
