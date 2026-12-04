@@ -537,9 +537,9 @@ class ToolHandlersCommandUrlMixin:
             # Loophole batch 3 (L-30, #11): refuse BEFORE saving
             # — and before the "already remembered" reply, which
             # would echo a stored secret's value back. The store's
-            # own guard would raise too; the check here is what
-            # makes the refusal a plain-words handler error
-            # instead of a bare store error.
+            # own guard would refuse (False) too; the check here
+            # is what makes the refusal a plain-words handler
+            # error instead of a bare store error.
             raise RuntimeError(
                 "I can't remember that — it looks like a password, "
                 "token or other secret, and secrets are never "
@@ -615,8 +615,8 @@ class ToolHandlersCommandUrlMixin:
             # RAISED, not returned: the funnel maps any handler string
             # to status success, so a returned failure sentence would
             # still report success. Raising surfaces it as a funnel
-            # handler_error, the same honest shape a raising store
-            # already produces.
+            # handler_error, the honest shape for a refused store
+            # write (save_fact returns False — it does not raise).
             raise RuntimeError(
                 "I tried to save that to memory, but the write did not "
                 "land — nothing was stored. Please try again, and if it "

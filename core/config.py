@@ -20,6 +20,8 @@ load would not remove the need, only move it to every caller.
 """
 
 import os
+import shutil
+import sys
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -53,7 +55,48 @@ from core.config_spec import (
 
 # Base paths
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
+
+
+def _data_dir() -> Path:
+    """Where user data lives (A5). Source runs keep the tree's
+    data/ — tests patch PROJECT_ROOT and the behaviour is
+    unchanged there. A FROZEN build must NOT keep tokens and
+    the memory DB under <install>/_internal/data/: a reinstall
+    (or an uninstall that wipes the install dir) silently wipes
+    the user's sign-in and memory. Frozen: %LOCALAPPDATA%/VYUK/
+    data, falling back to %APPDATA%/VYUK/data, then to the
+    tree's data/. On first frozen start, existing files are
+    copied over (never moved, never overwritten) so an
+    upgrading install keeps its sign-in and memory. Follow-up
+    (not this change): the .iss uninstall should also clean
+    %LOCALAPPDATA%\\VYUK when the user chooses to delete data."""
+    if not getattr(sys, "frozen", False):
+        return PROJECT_ROOT / "data"
+    for env_key in ("LOCALAPPDATA", "APPDATA"):
+        base = os.environ.get(env_key, "").strip()
+        if base:
+            target = Path(base) / "VYUK" / "data"
+            break
+    else:
+        target = PROJECT_ROOT / "data"
+    legacy = PROJECT_ROOT / "data"
+    if legacy != target and legacy.is_dir():
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            for item in legacy.iterdir():
+                dest = target / item.name
+                if dest.exists():
+                    continue
+                if item.is_dir():
+                    shutil.copytree(item, dest)
+                else:
+                    shutil.copy2(item, dest)
+        except Exception:  # noqa: BLE001 — migration is best-effort
+            pass
+    return target
+
+
+DATA_DIR = _data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "assistant.db"
 

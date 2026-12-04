@@ -69,23 +69,32 @@ def lookup_retraction_dated(doi, csv_text):
     if not needle:
         return {"doi": doi, "retracted": None,
                 "basis": "no DOI given", "warn": False}
+    # B-M9: scan ALL matching rows — a retraction-nature match
+    # wins over any other match, so a Correction row listed
+    # before a Retraction row for the same DOI can no longer
+    # hide the retraction.
+    first_other = None
     for record in parse_retraction_csv(csv_text):
-        if record["doi"] == needle:
-            if "retract" in record["nature"].lower():
-                return {"doi": doi, "retracted": True,
-                        "basis": "local Retraction Watch CSV "
-                                 "(field-exact DOI match)",
-                        "warn": True,
-                        "retraction_date": record["retraction_date"],
-                        "nature": record["nature"],
-                        "reason": record["reason"],
-                        "notice": "https://retractionwatch.com/"}
-            nature = record["nature"] or "non-retraction notice"
-            return {"doi": doi, "retracted": False,
-                    "basis": "local Retraction Watch CSV match "
-                             f"is a {nature}, not a retraction",
-                    "warn": False,
-                    "nature": record["nature"]}
+        if record["doi"] != needle:
+            continue
+        if "retract" in record["nature"].lower():
+            return {"doi": doi, "retracted": True,
+                    "basis": "local Retraction Watch CSV "
+                             "(field-exact DOI match)",
+                    "warn": True,
+                    "retraction_date": record["retraction_date"],
+                    "nature": record["nature"],
+                    "reason": record["reason"],
+                    "notice": "https://retractionwatch.com/"}
+        if first_other is None:
+            first_other = record
+    if first_other is not None:
+        nature = first_other["nature"] or "non-retraction notice"
+        return {"doi": doi, "retracted": False,
+                "basis": "local Retraction Watch CSV match "
+                         f"is a {nature}, not a retraction",
+                "warn": False,
+                "nature": first_other["nature"]}
     return {"doi": doi, "retracted": False,
             "basis": "local Retraction Watch CSV (no field-exact "
                      "match)",

@@ -682,13 +682,16 @@ class LearnGuardTests(unittest.TestCase):
         self.assertEqual(row.get("value"), "Mumbai")
         self.assertEqual(row.get("source"), "learned:text")
 
-    def test_save_fact_raises_for_credential_in_user_category(self):
-        with self.assertRaises(ValueError):
-            self.store.save_fact("general", "wifi_password", "hunter2")
+    def test_save_fact_refuses_credential_in_user_category(self):
+        # Tier 6 A-1: the credential refusal is a False return
+        # now, not a raise — the bool contract is un-split, so
+        # `if save_fact(...)` callers get False, not an exception.
+        self.assertFalse(self.store.save_fact(
+            "general", "wifi_password", "hunter2"))
         self.assertIsNone(self.store.get_fact("general", "wifi_password"))
-        with self.assertRaises(ValueError):
-            self.store.save_fact("preferences", "my_token",
-                                 "sk-proj-abcdefghij1234567890")
+        self.assertFalse(self.store.save_fact(
+            "preferences", "my_token",
+            "sk-proj-abcdefghij1234567890"))
         self.assertIsNone(self.store.get_fact("preferences", "my_token"))
 
     def test_save_fact_allows_skill_category_with_credential_word(self):

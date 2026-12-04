@@ -503,11 +503,13 @@ class MemoryReadTests(unittest.TestCase):
             store = MemoryStore(db_path=db)
             # Loophole batch 3 (L-30, #11): a credential-shaped
             # user fact is REFUSED at save time now — it never
-            # lands in the store. The read path must still hide a
-            # legacy credential row (written before the guard, or
-            # by another path), so one is inserted directly.
-            with self.assertRaises(ValueError):
-                store.save_fact("general", "wifi_password", "hunter2")
+            # lands in the store. Tier 6 A-1: the refusal returns
+            # False instead of raising. The read path must still
+            # hide a legacy credential row (written before the
+            # guard, or by another path), so one is inserted
+            # directly.
+            self.assertFalse(
+                store.save_fact("general", "wifi_password", "hunter2"))
             conn = sqlite3.connect(str(db))
             conn.execute(
                 "INSERT INTO facts (category, key, value, source) "

@@ -248,7 +248,14 @@ def get_embedder():
     if _embedder_singleton is not None:
         return _embedder_singleton
     if _embedder_failed:
-        return None
+        # Tier 6 A-13: the failure latch is not permanent — if
+        # the model files have appeared since the failed probe,
+        # recovery happens in-process instead of waiting for a
+        # restart.
+        if embedding_model_ready():
+            _embedder_failed = False
+        else:
+            return None
     try:
         if not embedding_model_ready():
             _embedder_failed = True

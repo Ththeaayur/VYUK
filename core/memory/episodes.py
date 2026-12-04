@@ -104,10 +104,16 @@ def record(kind: str, text: str, when=None) -> bool:
         if not dropped:
             return False
 
-    memory_store._execute(
-        "INSERT INTO episodes (date, ts, kind, text) VALUES (?, ?, ?, ?)",
+    inserted = memory_store._execute(
+        "INSERT OR IGNORE INTO episodes (date, ts, kind, text) "
+        "VALUES (?, ?, ?, ?)",
         (date_str, ts, kind, clean))
-    return True
+    # Tier 6 A-17: the UNIQUE(date, kind, text) index (created
+    # in MemoryStore._init_db) makes the dupe check above
+    # race-proof — a concurrent record() that landed first makes
+    # this insert a no-op (rowcount 0) instead of a duplicate
+    # row, so the duplicate returns False here too.
+    return bool(inserted)
 
 
 def day(when=None) -> list[dict]:

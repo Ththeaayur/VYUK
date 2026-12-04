@@ -31,8 +31,15 @@ from .memory import SOURCE_LABELS, looks_like_credential
 __all__ = ["read_memory"]
 
 
-def _read_facts(db_path, limit: int) -> tuple[list[dict], int]:
-    """(visible facts, hidden credential-like count)."""
+def _read_facts(db_path, limit: int) -> tuple[list[dict], int, bool]:
+    """(visible facts, hidden credential-like count, db_unreadable).
+
+    B-L10: the hidden count comes from a SEPARATE query over
+    the whole facts table — the old code counted only within
+    the first `limit` rows, so credential-like rows past the
+    page were never counted and consumed visible slots. A DB
+    that cannot be read reports db_unreadable=True instead of
+    reading as identically-empty."""
     facts: list[dict] = []
     hidden = 0
     try:
@@ -55,16 +62,30 @@ def _read_facts(db_path, limit: int) -> tuple[list[dict], int]:
                     " ORDER BY category, key LIMIT ?",
                     (limit,)).fetchall()
                 has_source = False
+            try:
+                all_rows = conn.execute(
+                    "SELECT key, value FROM facts").fetchall()
+            except sqlite3.OperationalError:
+                all_rows = rows
+            hidden = sum(
+                1 for row in all_rows
+                if looks_like_credential(
+                    str(row["key"] or ""), str(row["value"] or "")))
         finally:
             conn.close()
-    except Exception:  # noqa: BLE001 — no DB / no table: the
-        return [], 0  # read stands empty, never raises
+    except sqlite3.OperationalError as exc:
+        # A missing facts table is an empty store, not an
+        # unreadable DB (fresh/legacy DBs may lack the table).
+        if "no such table" in str(exc):
+            return [], 0, False
+        return [], 0, True
+    except Exception:  # noqa: BLE001 — no DB / corrupt: the
+        return [], 0, True  # read stands empty, never raises
     for row in rows:
         record = dict(row)
         key = str(record.get("key") or "")
         value = str(record.get("value") or "")
         if looks_like_credential(key, value):
-            hidden += 1
             continue
         source = str(record.get("source") or "unknown") \
             if has_source else "unknown"
@@ -78,10 +99,13 @@ def _read_facts(db_path, limit: int) -> tuple[list[dict], int]:
                 source, SOURCE_LABELS["unknown"]),
             "updated_at": str(record.get("updated_at") or ""),
         })
-    return facts, hidden
+    return facts, hidden, False
 
 
-def _read_episodes(db_path, limit: int) -> list[dict]:
+def _read_episodes(db_path, limit: int) -> tuple[list[dict], bool]:
+    """(episodes, db_unreadable). A missing episodes table is
+    normal (fresh DB) and is NOT unreadable; any other read
+    failure is."""
     try:
         conn = sqlite3.connect(
             sqlite_file_uri(db_path, "mode=ro"), uri=True)
@@ -93,29 +117,40 @@ def _read_episodes(db_path, limit: int) -> list[dict]:
                 (limit,)).fetchall()
         finally:
             conn.close()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return [], False
+        return [], True
     except Exception:  # noqa: BLE001 — no episodes table yet:
-        return []  # the read stands without them
+        return [], True  # the read stands without them
     return [{
         "id": row["id"],
         "date": str(row["date"] or ""),
         "ts": str(row["ts"] or ""),
         "kind": str(row["kind"] or ""),
         "text": str(row["text"] or ""),
-    } for row in rows]
+    } for row in rows], False
 
 
 def read_memory(db_path=None, limit=100) -> dict:
-    """{"facts", "episodes", "excluded"}: everything VYUK
-    remembers, with each fact's source. `limit` caps facts and
-    episodes each. `excluded` is the count of credential-like
-    facts hidden from the read (never their keys or values)."""
+    """{"facts", "episodes", "excluded", "db_unreadable"}:
+    everything VYUK remembers, with each fact's source.
+    `limit` caps facts and episodes each. `excluded` is the
+    count of credential-like facts hidden from the read (never
+    their keys or values). `db_unreadable` is True when the DB
+    could not be read at all (missing/corrupt) — an empty read
+    from a broken DB is now distinguishable from a genuinely
+    empty store."""
     try:
         count = int(limit)
     except (TypeError, ValueError):
         count = 100
     if count <= 0:
-        return {"facts": [], "episodes": [], "excluded": 0}
+        return {"facts": [], "episodes": [], "excluded": 0,
+                "db_unreadable": False}
     path = str(db_path) if db_path is not None else str(DB_PATH)
-    facts, hidden = _read_facts(path, count)
-    episodes = _read_episodes(path, count)
-    return {"facts": facts, "episodes": episodes, "excluded": hidden}
+    facts, hidden, facts_unreadable = _read_facts(path, count)
+    episodes, episodes_unreadable = _read_episodes(path, count)
+    return {"facts": facts, "episodes": episodes, "excluded": hidden,
+            "db_unreadable": bool(facts_unreadable
+                                  or episodes_unreadable)}

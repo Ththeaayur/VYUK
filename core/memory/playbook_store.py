@@ -69,6 +69,10 @@ is re-runnable and no user data is destroyed by the merge.
 A corrupt or unsupported single-store file degrades to EMPTY
 with a note and is left untouched (no legacy import there:
 a corrupt file is evidence, not an invitation to guess).
+A corrupt/unsupported file is quarantined to a
+<name>.corrupt-<timestamp> copy on load, and a file whose
+format version is NEWER than supported is never overwritten
+by a save (B-M2).
 
 Persistence rules, inherited from both predecessors:
 * A corrupted, missing, or malformed file fails to an EMPTY
@@ -115,8 +119,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
+import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 _FORMAT_VERSION = 2
@@ -132,6 +139,18 @@ def _normalise(text):
     return re.sub(r"\s+", " ", text.strip().casefold())
 
 
+def _fallback_data_dir() -> Path:
+    """B-L1: when the DATA_DIR import fails, fall back to the
+    per-user app-data dir (%LOCALAPPDATA%/VYUK/data on Windows)
+    — never to a tree-relative data/ path, which in a frozen
+    build lands next to the exe (likely read-only / wrong) and
+    makes playbooks silently "disappear"."""
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return Path(local_app_data) / "VYUK" / "data"
+    return Path.home() / "AppData" / "Local" / "VYUK" / "data"
+
+
 def default_playbook_path() -> Path:
     """The store file in the app's data directory."""
     try:
@@ -139,7 +158,7 @@ def default_playbook_path() -> Path:
 
         return Path(_DATA_DIR) / _DEFAULT_FILENAME
     except Exception:  # noqa: BLE001 — config import must not break the store
-        return Path(__file__).resolve().parent.parent.parent / "data" / _DEFAULT_FILENAME  # Phase 3 M1b: module moved one level deeper (core/memory/); store stays at tree-root data/
+        return _fallback_data_dir() / _DEFAULT_FILENAME
 
 
 def legacy_finance_path() -> Path:
@@ -149,7 +168,26 @@ def legacy_finance_path() -> Path:
 
         return Path(_DATA_DIR) / _LEGACY_FILENAME
     except Exception:  # noqa: BLE001 — config import must not break the store
-        return Path(__file__).resolve().parent.parent.parent / "data" / _LEGACY_FILENAME  # Phase 3 M1b: module moved one level deeper (core/memory/); store stays at tree-root data/
+        return _fallback_data_dir() / _LEGACY_FILENAME
+
+
+def _quarantine_file(path: Path) -> Path | None:
+    """B-M2: copy a corrupt/unsupported store file aside to
+    <name>.corrupt-<timestamp> (never delete, never overwrite
+    an earlier quarantine) before any save can replace it.
+    Returns the quarantine path, or None when the copy failed."""
+    try:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        dest = path.with_name(f"{path.name}.corrupt-{stamp}")
+        counter = 1
+        while dest.exists():
+            counter += 1
+            dest = path.with_name(
+                f"{path.name}.corrupt-{stamp}-{counter}")
+        shutil.copy2(str(path), str(dest))
+        return dest
+    except OSError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -181,6 +219,10 @@ class PlaybookStore:
         self.last_save_error: str | None = None
         self.last_load_notes: list[str] = []
         self._saving_suppressed = False
+        # B-L2: whole-file rewrites race without a lock (last
+        # os.replace wins, the other writer's entries vanish).
+        # RLock: load() calls add(), add() calls _save_quietly().
+        self._lock = threading.RLock()
 
     # -- goal namespace (J9, verbatim rules) --
 
@@ -212,6 +254,10 @@ class PlaybookStore:
         B17: ``failure`` records a failure lesson (an unproven
         entry naming what failed). A struck proof_job_id is
         stored unproven, never re-trusted on the same evidence.
+
+        B-M1: an unproven add NEVER overwrites a proven entry —
+        the proven entry (steps + proof_job_id) is kept and the
+        failure note is attached to it instead.
         """
         if not name or not steps:
             result = {"added": False, "reason": "name and steps are required"}
@@ -232,8 +278,23 @@ class PlaybookStore:
                               proof_job_id="" if struck else proof_job_id,
                               proven=bool(proof_job_id) and not struck,
                               failure=str(failure or ""))
-        self._goal_entries[name] = entry
-        saved = self._save_quietly()
+        with self._lock:
+            existing = self._goal_entries.get(name)
+            if (existing is not None and existing.proven
+                    and not entry.proven):
+                self._goal_entries[name] = PlaybookEntry(
+                    name=existing.name, steps=existing.steps,
+                    proof_job_id=existing.proof_job_id, proven=True,
+                    failure=str(failure or existing.failure or ""))
+                saved = self._save_quietly()
+                return dict(
+                    {"added": True, "proven": True,
+                     "reason": ("kept proven entry: an unproven add "
+                                "never overwrites proof; failure note "
+                                "attached")},
+                    persisted=saved)
+            self._goal_entries[name] = entry
+            saved = self._save_quietly()
         if struck:
             reason = (f"stored unproven: proof {proof_job_id!r} was struck "
                       f"for {name!r} — never trusted again on that evidence")
@@ -251,11 +312,12 @@ class PlaybookStore:
         # B17: a struck proof never re-proves, not even by hand.
         if self._is_struck(name, proof_job_id):
             return False
-        self._goal_entries[name] = PlaybookEntry(
-            name=entry.name, steps=entry.steps,
-            proof_job_id=proof_job_id, proven=True,
-            failure=entry.failure)
-        self._save_quietly()
+        with self._lock:
+            self._goal_entries[name] = PlaybookEntry(
+                name=entry.name, steps=entry.steps,
+                proof_job_id=proof_job_id, proven=True,
+                failure=entry.failure)
+            self._save_quietly()
         return True
 
     @property
@@ -284,14 +346,15 @@ class PlaybookStore:
                     "reason": f"no playbook entry {name!r}",
                     "persisted": False}
         old_proof = entry.proof_job_id
-        if old_proof and not self._is_struck(name, old_proof):
-            self._struck.append({"name": name, "proof_job_id": old_proof,
-                                 "reason": str(reason or "")})
-        self._goal_entries[name] = PlaybookEntry(
-            name=entry.name, steps=entry.steps,
-            proof_job_id="", proven=False,
-            failure=str(reason or entry.failure or ""))
-        saved = self._save_quietly()
+        with self._lock:
+            if old_proof and not self._is_struck(name, old_proof):
+                self._struck.append({"name": name, "proof_job_id": old_proof,
+                                     "reason": str(reason or "")})
+            self._goal_entries[name] = PlaybookEntry(
+                name=entry.name, steps=entry.steps,
+                proof_job_id="", proven=False,
+                failure=str(reason or entry.failure or ""))
+            saved = self._save_quietly()
         return {"struck": True, "proof_job_id": old_proof,
                 "reason": "", "persisted": saved}
 
@@ -309,11 +372,12 @@ class PlaybookStore:
         entry = self._goal_entries.get(name)
         if entry is None or not str(reason or "").strip():
             return False
-        self._goal_entries[name] = PlaybookEntry(
-            name=entry.name, steps=entry.steps,
-            proof_job_id=entry.proof_job_id, proven=entry.proven,
-            failure=str(reason))
-        self._save_quietly()
+        with self._lock:
+            self._goal_entries[name] = PlaybookEntry(
+                name=entry.name, steps=entry.steps,
+                proof_job_id=entry.proof_job_id, proven=entry.proven,
+                failure=str(reason))
+            self._save_quietly()
         return True
 
     def reuse(self, name: str) -> dict:
@@ -350,13 +414,14 @@ class PlaybookStore:
         """Add a bullet; returns its positional id. Duplicates merge."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("bullet text must be a non-empty string")
-        existing = self._bullet_position(text)
-        if existing is not None:
-            return existing
-        self._bullets.append({
-            "text": text.strip(), "source": source,
-            "helpful": 0, "harmful": 0})
-        return len(self._bullets)
+        with self._lock:
+            existing = self._bullet_position(text)
+            if existing is not None:
+                return existing
+            self._bullets.append({
+                "text": text.strip(), "source": source,
+                "helpful": 0, "harmful": 0})
+            return len(self._bullets)
 
     def _bullet_at(self, bullet_id):
         index = int(bullet_id) - 1
@@ -365,10 +430,12 @@ class PlaybookStore:
         return self._bullets[index]
 
     def helpful(self, bullet_id):
-        self._bullet_at(bullet_id)["helpful"] += 1
+        with self._lock:
+            self._bullet_at(bullet_id)["helpful"] += 1
 
     def harmful(self, bullet_id):
-        self._bullet_at(bullet_id)["harmful"] += 1
+        with self._lock:
+            self._bullet_at(bullet_id)["harmful"] += 1
 
     def delete_bullet(self, bullet_id):
         """Delete a bullet by positional id (False when absent)."""
@@ -376,10 +443,11 @@ class PlaybookStore:
             index = int(bullet_id) - 1
         except (TypeError, ValueError):
             return False
-        if index < 0 or index >= len(self._bullets):
-            return False
-        del self._bullets[index]
-        return True
+        with self._lock:
+            if index < 0 or index >= len(self._bullets):
+                return False
+            del self._bullets[index]
+            return True
 
     def list_bullets(self):
         """Human-readable bullets, best first by net score."""
@@ -437,15 +505,17 @@ class PlaybookStore:
     def _save_quietly(self) -> bool:
         if self._saving_suppressed:
             return True
-        try:
-            return save_playbook(self, self._path)["saved"]
-        except Exception as exc:  # noqa: BLE001 — save failure must not break add
-            self.last_save_error = str(exc)
-            return False
+        with self._lock:
+            try:
+                return save_playbook(self, self._path)["saved"]
+            except Exception as exc:  # noqa: BLE001 — save failure must not break add
+                self.last_save_error = str(exc)
+                return False
 
     def save(self) -> dict:
         """Atomically write the whole store; returns {saved, reason}."""
-        result = save_playbook(self, self._path)
+        with self._lock:
+            result = save_playbook(self, self._path)
         if not result["saved"]:
             self.last_save_error = result["reason"]
         return result
@@ -463,17 +533,18 @@ class PlaybookStore:
         self.last_load_notes = notes
         self._saving_suppressed = True
         try:
-            for name in book.names():
-                entry = book._goal_entries[name]
-                self.add(name, list(entry.steps),
-                         proof_job_id=entry.proof_job_id,
-                         failure=entry.failure)
-            for bullet in book._bullets:
-                if self._bullet_position(bullet["text"]) is None:
-                    self._bullets.append(dict(bullet))
-            # B17: struck pairs travel with the load, so a
-            # struck proof stays struck after a restart.
-            self._struck = [dict(s) for s in book._struck]
+            with self._lock:
+                for name in book.names():
+                    entry = book._goal_entries[name]
+                    self.add(name, list(entry.steps),
+                             proof_job_id=entry.proof_job_id,
+                             failure=entry.failure)
+                for bullet in book._bullets:
+                    if self._bullet_position(bullet["text"]) is None:
+                        self._bullets.append(dict(bullet))
+                # B17: struck pairs travel with the load, so a
+                # struck proof stays struck after a restart.
+                self._struck = [dict(s) for s in book._struck]
         finally:
             self._saving_suppressed = False
         return notes
@@ -536,11 +607,32 @@ def load_playbook(path=None) -> tuple[list[str], PlaybookStore]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001 — corrupt file degrades, never crashes
-        return [f"persisted playbook file is unreadable ({exc}); "
-                f"starting empty; file left untouched at {path}"], book
+        # B-M2: quarantine a copy aside BEFORE any later save can
+        # replace the corrupt file; the original is left untouched.
+        quarantined = _quarantine_file(path)
+        note = (f"persisted playbook file is unreadable ({exc}); "
+                f"starting empty; file left untouched at {path}")
+        if quarantined is not None:
+            note += f"; quarantined copy at {quarantined}"
+        return [note], book
     if not isinstance(raw, dict) or raw.get("version") not in (1, _FORMAT_VERSION):
-        return ["persisted playbook file has an unsupported format; "
-                "starting empty; file left untouched"], book
+        quarantined = _quarantine_file(path)
+        version = raw.get("version") if isinstance(raw, dict) else None
+        try:
+            newer = int(version) > _FORMAT_VERSION
+        except (TypeError, ValueError):
+            newer = False
+        if newer:
+            note = (f"persisted playbook file is version {version}, "
+                    f"newer than supported ({_FORMAT_VERSION}); "
+                    "starting empty; file left untouched and never "
+                    "overwritten by a save")
+        else:
+            note = ("persisted playbook file has an unsupported format; "
+                    "starting empty; file left untouched")
+        if quarantined is not None:
+            note += f"; quarantined copy at {quarantined}"
+        return [note], book
     entries = raw.get("entries")
     if not isinstance(entries, dict):
         return ["persisted playbook file has no entries mapping; "
@@ -594,9 +686,26 @@ def load_playbook(path=None) -> tuple[list[str], PlaybookStore]:
 
 
 def save_playbook(store, path=None) -> dict:
-    """Atomically write a store to file; returns {saved, reason}."""
+    """Atomically write a store to file; returns {saved, reason}.
+
+    B-M2: refuses to overwrite a file whose format version is
+    newer than supported — a newer build's file is never wiped
+    by an older build's save."""
     path = Path(path) if path is not None else default_playbook_path()
     try:
+        if path.exists():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+                if (isinstance(existing, dict)
+                        and int(existing.get("version")) > _FORMAT_VERSION):
+                    return {"saved": False,
+                            "reason": (
+                                "refusing to overwrite a playbook file "
+                                f"of newer format version "
+                                f"{existing.get('version')} (supported: "
+                                f"{_FORMAT_VERSION})")}
+            except (ValueError, TypeError, OSError):
+                pass
         entries = {}
         for name in store.names():
             entry = store._goal_entries[name]

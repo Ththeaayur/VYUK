@@ -78,16 +78,16 @@ def looks_like_credential(key, value) -> bool:
     miss it, since "_" is a word character.
 
     Loophole batch 3 (L-30, #11): this is now a REFUSAL test,
-    not a warning — MemoryStore.save_fact raises for user-fact
-    categories, and the learn path refuses before saving — so a
-    third shape is covered: a value whose KEY is innocent but
-    which carries a secret-shaped token ("my api key is
-    sk-proj-…" — the extractor yields key "my_api", value "key
-    is sk-proj-…", which neither the key words nor the value
-    regex catch). Each whitespace-separated token of the value
-    is tested with the confirm gate's secret-shape test
-    (_looks_like_secret: known key prefixes, long base64/hex
-    runs, high-entropy tokens)."""
+    not a warning — MemoryStore.save_fact returns False for
+    user-fact categories, and the learn path refuses before
+    saving — so a third shape is covered: a value whose KEY is
+    innocent but which carries a secret-shaped token ("my api
+    key is sk-proj-…" — the extractor yields key "my_api",
+    value "key is sk-proj-…", which neither the key words nor
+    the value regex catch). Each whitespace-separated token of
+    the value is tested with the confirm gate's secret-shape
+    test (_looks_like_secret: known key prefixes, long
+    base64/hex runs, high-entropy tokens)."""
     tokens = re.split(r"[^a-z0-9]+", str(key or "").lower())
     if any(t in _CREDENTIAL_KEY_WORDS for t in tokens):
         return True
@@ -166,7 +166,11 @@ class MemoryCountUnavailableError(RuntimeError):
 class MemoryStore:
     def __init__(self, db_path=DB_PATH):
         self.db_path = str(db_path)
-        self._lock = threading.Lock()
+        # Tier 6 A-8: an RLock, not a Lock — the corruption
+        # recovery path (save_fact / _execute ->
+        # _recover_from_corruption -> _init_db) re-enters the
+        # lock on the same thread while a write is in flight.
+        self._lock = threading.RLock()
         # Round-3 C3-F2: a corrupt DB must never kill the import.
         # Set by _init_db's guard below; healthy stores stay False.
         self.corrupt_db_detected = False
@@ -176,6 +180,12 @@ class MemoryStore:
         self._quarantine_move_error = None
         self._store_unusable = False
         self._repair_result = None
+        self._init_error = None
+        # Tier 6 A-4: set when the facts-table migration in
+        # _init_db fails. Reads keep working (legacy fallback),
+        # but save_fact refuses loudly; see migration_notice().
+        self._migration_failed = False
+        self._migration_error = None
         try:
             self._init_db()
         except sqlite3.DatabaseError as exc:
@@ -186,21 +196,37 @@ class MemoryStore:
             # unwritable file must NEVER be quarantined: only a
             # file sqlite itself calls corrupt is moved aside.
             # Anything else re-raises exactly as before.
-            message = str(exc).lower()
-            if ("not a database" not in message
-                    and "malformed" not in message):
+            if not self._is_corruption(exc):
                 raise
             self.corrupt_db_detected = True
             self.corruption_error = str(exc)
             if self._quarantine_corrupt_db():
                 # Fresh, empty store on the same path; the original
                 # bytes live in the quarantine file for repair.
-                self._init_db()
+                # Tier 6 A-2: this second _init_db() is guarded
+                # like the first — if the fresh store cannot be
+                # created (read-only dir, disk full, I/O error)
+                # the import still succeeds and the store reports
+                # itself unusable instead of raising.
+                try:
+                    self._init_db()
+                except sqlite3.DatabaseError as init_exc:
+                    self._store_unusable = True
+                    self._init_error = str(init_exc)
             else:
                 # The corrupt file could not be moved aside, so no
                 # fresh store can be created either. Import still
                 # succeeds; every operation raises the named error.
                 self._store_unusable = True
+
+    @staticmethod
+    def _is_corruption(exc) -> bool:
+        """True when sqlite itself calls the file corrupt — the
+        only case that may be quarantined (a locked or
+        read-only DB must never be moved aside)."""
+        message = str(exc).lower()
+        return ("not a database" in message
+                or "malformed" in message)
 
     def _quarantine_corrupt_db(self) -> bool:
         """Move the corrupt file aside, never delete it. Returns
@@ -303,6 +329,22 @@ class MemoryStore:
             "remembered facts from it? (Choosing No starts fresh — "
             "your old file stays kept either way.)")
 
+    def migration_notice(self) -> str:
+        """Plain-words startup notice for a failed facts-table
+        migration (Tier 6 A-4). Empty on a healthy store —
+        callers check _migration_failed first. Reads keep
+        working via the legacy fallback; writes refuse loudly
+        until the store is repaired."""
+        if not self._migration_failed:
+            return ""
+        return (
+            "Your memory file "
+            f"({self.db_path}) could not be updated to the latest "
+            "format, so new facts cannot be saved right now — "
+            "reading what is already remembered still works. "
+            f"The error was: {self._migration_error}. Nothing "
+            "was deleted; restart VYUK to try the update again.")
+
     def repair_notice(self, result: dict) -> str:
         """Plain-words outcome of repair_from_quarantine."""
         if result.get("nothing_to_repair"):
@@ -354,10 +396,14 @@ class MemoryStore:
         # episodes page). A garbage file fails every table and
         # reports readable False — that is a result, not an error.
         tables = {}
+        # Tier 6 A-5: extra fact columns present in the quarantine
+        # table (pin + timestamps) are carried into the merge
+        # below when the live table has them too.
+        fact_extra_cols: list[str] = []
         try:
             conn = sqlite3.connect(
                 sqlite_file_uri(self.quarantine_path, "mode=ro"),
-                uri=True)
+                uri=True, timeout=30)
             conn.row_factory = sqlite3.Row
             try:
                 for name, sql in (
@@ -377,9 +423,15 @@ class MemoryStore:
                                     "PRAGMA table_info(facts)").fetchall()}
                             source = ("source" if "source" in fact_columns
                                       else "'unknown'")
+                            fact_extra_cols = [
+                                c for c in ("user_pinned",
+                                            "created_at", "updated_at")
+                                if c in fact_columns]
+                            extra = "".join(
+                                f", {c}" for c in fact_extra_cols)
                             sql = (
                                 "SELECT category, key, value, "
-                                f"{source} AS source FROM facts")
+                                f"{source} AS source{extra} FROM facts")
                         tables[name] = [dict(r) for r in
                                         conn.execute(sql)]
                     except sqlite3.Error:
@@ -401,18 +453,31 @@ class MemoryStore:
             if self._repair_result is not None:
                 return dict(self._repair_result)
             conn = sqlite3.connect(
-                str(self.db_path), check_same_thread=False)
+                str(self.db_path), check_same_thread=False, timeout=30)
             try:
                 with conn:
+                    live_cols = {r[1] for r in conn.execute(
+                        "PRAGMA table_info(facts)")}
+                    keep = [c for c in fact_extra_cols
+                            if c in live_cols]
+                    fact_cols = ["category", "key", "value",
+                                 "source"] + keep
+                    marks = ", ".join("?" for _ in fact_cols)
                     for row in tables.get("facts") or []:
+                        values = [row.get("category") or "general",
+                                  row.get("key") or "",
+                                  row.get("value") or "",
+                                  row.get("source") or "unknown"]
+                        for col in keep:
+                            if col == "user_pinned":
+                                values.append(
+                                    1 if row.get(col) else 0)
+                            else:
+                                values.append(row.get(col))
                         landed = conn.execute(
                             "INSERT OR IGNORE INTO facts "
-                            "(category, key, value, source) "
-                            "VALUES (?, ?, ?, ?)",
-                            (row.get("category") or "general",
-                             row.get("key") or "",
-                             row.get("value") or "",
-                             row.get("source") or "unknown"))
+                            f"({', '.join(fact_cols)}) "
+                            f"VALUES ({marks})", values)
                         result["facts_recovered"] += (
                             1 if landed.rowcount else 0)
                     for row in tables.get("episodes") or []:
@@ -464,6 +529,53 @@ class MemoryStore:
         return True
 
     def _execute(self, query: str, params: tuple = (), fetch: bool = False, fetch_one: bool = False):
+        """One statement on its own connection, under the store
+        lock. Tier 6 A-8: corruption surfacing later (not just
+        at startup) is routed through the same quarantine flow
+        as __init__ — the corrupt file is renamed aside (never
+        deleted), a fresh store is started, and the statement is
+        retried once on it. Any other DatabaseError (locked,
+        read-only, missing column) re-raises unchanged, so the
+        legacy-table fallback in _read_facts still works."""
+        try:
+            return self._execute_once(query, params, fetch, fetch_one)
+        except sqlite3.DatabaseError as exc:
+            if not self._is_corruption(exc):
+                raise
+            if not self._recover_from_corruption(exc):
+                raise MemoryStoreUnavailableError(
+                    "Memory is unavailable: the memory file "
+                    f"({self.db_path}) was damaged and could not be "
+                    "moved aside, so no fresh memory could be "
+                    "created. "
+                    f"The error was: {self.corruption_error}")
+            return self._execute_once(query, params, fetch, fetch_one)
+
+    def _recover_from_corruption(self, exc) -> bool:
+        """Quarantine a DB found corrupt after startup and start
+        a fresh store on the same path (the __init__ flow,
+        reused). Returns True when a fresh store is ready.
+        Never deletes: the original bytes live in the
+        quarantine file for repair."""
+        self.corrupt_db_detected = True
+        self.corruption_error = str(exc)
+        quarantined = self._quarantine_corrupt_db()
+        if not quarantined and Path(self.db_path).exists():
+            # The move itself failed and the file is still there
+            # — no fresh store can be created on this path.
+            self._store_unusable = True
+            return False
+        # If the file is already gone, another thread quarantined
+        # it first; a fresh store can still be created below.
+        try:
+            self._init_db()
+        except sqlite3.DatabaseError as init_exc:
+            self._store_unusable = True
+            self._init_error = str(init_exc)
+            return False
+        return True
+
+    def _execute_once(self, query: str, params: tuple = (), fetch: bool = False, fetch_one: bool = False):
         if self._store_unusable:
             raise MemoryStoreUnavailableError(
                 "Memory is unavailable: the memory file "
@@ -471,7 +583,8 @@ class MemoryStore:
                 "moved aside, so no fresh memory could be created. "
                 f"The error was: {self.corruption_error}")
         with self._lock:
-            conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            conn = sqlite3.connect(self.db_path, check_same_thread=False,
+                                   timeout=30)
             conn.row_factory = sqlite3.Row
             try:
                 cursor = conn.cursor()
@@ -488,10 +601,20 @@ class MemoryStore:
 
     def _init_db(self):
         with self._lock:
-            conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            # Tier 6 A-4: a fresh _init_db retries the migration,
+            # so a previous failure clears unless it fails again.
+            self._migration_failed = False
+            self._migration_error = None
+            conn = sqlite3.connect(self.db_path, check_same_thread=False,
+                                   timeout=30)
             conn.row_factory = sqlite3.Row
             try:
                 cur = conn.cursor()
+                # Tier 6 A-3: WAL + a 30 s busy timeout, so a
+                # second instance (or a locked DB at startup)
+                # waits instead of failing after 5 s.
+                cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA busy_timeout=30000")
                 # Facts table for persistent user attributes and preferences
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS facts (
@@ -516,8 +639,17 @@ class MemoryStore:
                         cur.execute(
                             "ALTER TABLE facts ADD COLUMN user_pinned INTEGER "
                             "NOT NULL DEFAULT 0")
-                except Exception:  # noqa: BLE001 — a store that cannot
-                    pass  # migrate still reads/writes facts
+                except Exception as exc:  # noqa: BLE001 — Tier 6 A-4:
+                    # a store that cannot migrate still READS via
+                    # the _read_facts legacy fallback, but the
+                    # failure is now RECORDED (flag + startup
+                    # notice via migration_notice()) and save_fact
+                    # refuses loudly, instead of every write
+                    # failing later with "no column named source".
+                    self._migration_failed = True
+                    self._migration_error = str(exc)
+                    print(f"[Memory] facts migration failed for "
+                          f"{self.db_path}: {exc}")
                 # Conversation logs
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS conversation_logs (
@@ -540,6 +672,28 @@ class MemoryStore:
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_episodes_date ON episodes(date)
                 """)
+                # Tier 6 A-17: (date, kind, text) must be unique
+                # so concurrent record() calls cannot insert the
+                # same episode twice; record() uses INSERT OR
+                # IGNORE against it. Legacy duplicates are
+                # deduped first (keep the oldest row) so the
+                # index creation cannot fail on an old DB; if it
+                # still fails the index is best-effort and the
+                # dupe check in record() still guards the
+                # normal path.
+                try:
+                    cur.execute("""
+                        DELETE FROM episodes WHERE id NOT IN (
+                            SELECT MIN(id) FROM episodes
+                            GROUP BY date, kind, text)
+                    """)
+                    cur.execute("""
+                        CREATE UNIQUE INDEX IF NOT EXISTS
+                            idx_episodes_unique
+                        ON episodes(date, kind, text)
+                    """)
+                except sqlite3.Error:
+                    pass
                 conn.commit()
             finally:
                 conn.close()
@@ -578,9 +732,20 @@ class MemoryStore:
     def save_fact(self, category: str, key: str, value: str,
                   source: str = "user") -> bool:
         """Returns True ONLY when a read-back proves the row landed.
-        _execute raising still propagates (callers surface it as a
-        handler_error — that shape is already honest). A write that
-        neither raises nor lands returns False instead of True.
+
+        Refusals return False, never raise: a credential-shaped
+        value in a user-fact category (Tier 6 A-1 — the old
+        ValueError split the bool contract, so every `if
+        save_fact(...)` caller got an exception instead of
+        False) and an empty key or value after stripping (Tier 6
+        A-6) both return False and write nothing. The one raise
+        is a failed facts-table migration (Tier 6 A-4):
+        save_fact raises RuntimeError on the first write attempt
+        after a failed migration instead of failing per-write
+        with "no column named source"; check
+        `migration_notice()` / `_migration_failed` for the cause.
+        A store that could not be opened at all raises
+        MemoryStoreUnavailableError via _execute, as before.
         `source` records WHY the fact is remembered (GAPS-27, M-V6):
         "user" (the user said it — the default), "correction",
         "learned", "unknown", "learned:voice" (spoken) or
@@ -588,35 +753,79 @@ class MemoryStore:
 
         Loophole batch 3 (L-30, #11): a fact in a USER-fact
         category (learned / general / preferences) that looks
-        like a credential is REFUSED here — ValueError, plain
-        words — and nothing is written. The guard is the last
-        line of defence for every writer (learn path, funnel
-        tool, GUI): a password taught by voice, typed, or
-        pasted can never land in the plain-text store. Skill
-        categories are untouched (a flashcard whose front says
-        "password" is content, not a credential) — only the
-        user's own fact categories are guarded."""
+        like a credential is REFUSED here — False, plain words
+        in the caller's hands — and nothing is written. The
+        guard is the last line of defence for every writer
+        (learn path, funnel tool, GUI): a password taught by
+        voice, typed, or pasted can never land in the plain-text
+        store. Skill categories are untouched (a flashcard whose
+        front says "password" is content, not a credential) —
+        only the user's own fact categories are guarded. The
+        upsert and its verifying read-back run on ONE connection
+        under ONE lock hold (Tier 6 A-7), so a concurrent
+        overwrite of the same (category, key) cannot yield a
+        spurious False."""
+        if self._store_unusable:
+            raise MemoryStoreUnavailableError(
+                "Memory is unavailable: the memory file "
+                f"({self.db_path}) was damaged and could not be "
+                "moved aside, so no fresh memory could be created. "
+                f"The error was: {self.corruption_error}")
+        if self._migration_failed:
+            raise RuntimeError(
+                "Memory cannot save right now: the memory file's "
+                f"migration failed ({self._migration_error}). "
+                "Reading what is already remembered still works; "
+                "restart VYUK to try the migration again.")
         category = category.strip().lower()
         key = key.strip()
         value = value.strip()
         source = _clean_source(source)
+        if not key or not value:
+            return False
         if category in USER_FACT_CATEGORIES and looks_like_credential(
                 key, value):
-            raise ValueError(
-                "I can't remember that — it looks like a password, "
-                "token or other secret, and secrets are never "
-                "stored as facts. Say it a different way, or keep "
-                "it in your password manager.")
-        self._execute("""
-            INSERT INTO facts (category, key, value, source, updated_at)
-            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(category, key) DO UPDATE SET
-                value=excluded.value,
-                source=excluded.source,
-                updated_at=CURRENT_TIMESTAMP
-        """, (category, key, value, source))
-        landed = self.get_fact(category, key)
-        return landed is not None and str(landed.get("value", "")) == value
+            return False
+        try:
+            return self._save_fact_once(category, key, value, source)
+        except sqlite3.DatabaseError as exc:
+            # Tier 6 A-8: corruption surfacing on this write
+            # takes the same quarantine path as _execute.
+            if not self._is_corruption(exc):
+                raise
+            if not self._recover_from_corruption(exc):
+                raise MemoryStoreUnavailableError(
+                    "Memory is unavailable: the memory file "
+                    f"({self.db_path}) was damaged and could not be "
+                    "moved aside, so no fresh memory could be "
+                    "created. "
+                    f"The error was: {self.corruption_error}")
+            return self._save_fact_once(category, key, value, source)
+
+    def _save_fact_once(self, category, key, value, source) -> bool:
+        """The upsert + verifying read-back on ONE connection
+        under ONE lock hold (Tier 6 A-7)."""
+        with self._lock:
+            conn = sqlite3.connect(self.db_path, check_same_thread=False,
+                                   timeout=30)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("""
+                    INSERT INTO facts (category, key, value, source, updated_at)
+                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(category, key) DO UPDATE SET
+                        value=excluded.value,
+                        source=excluded.source,
+                        updated_at=CURRENT_TIMESTAMP
+                """, (category, key, value, source))
+                conn.commit()
+                row = conn.execute(
+                    "SELECT value FROM facts "
+                    "WHERE category = ? AND key = ?",
+                    (category, key)).fetchone()
+                return row is not None and str(row["value"]) == value
+            finally:
+                conn.close()
 
     def get_fact(self, category: str, key: str) -> dict[str, Any] | None:
         """One fact by its (category, key) identity — the same
