@@ -184,7 +184,7 @@ def build_graph(facts: list) -> GraphData:
     for cat in groups:
         groups[cat].sort(
             key=lambda f: (str(f.get("updated_at") or ""),
-                           f.get("id") or 0),
+                           str(f.get("id") or "")),
             reverse=True)
 
     # Caps: per-category first, then the global fact budget sheds
@@ -196,7 +196,8 @@ def build_graph(facts: list) -> GraphData:
         overflow[cat] = len(rows) - len(kept[cat])
     total = sum(len(rows) for rows in kept.values())
     if total > MAX_FACTS:
-        flat = [(str(f.get("updated_at") or ""), f.get("id") or 0, cat, f)
+        flat = [(str(f.get("updated_at") or ""), str(f.get("id") or ""),
+                 cat, f)
                 for cat, rows in kept.items() for f in rows]
         flat.sort(key=lambda t: (t[0], t[1]))  # oldest first
         shed = {id(f) for _ts, _fid, _c, f in flat[: total - MAX_FACTS]}
@@ -214,6 +215,9 @@ def build_graph(facts: list) -> GraphData:
         category_parts.update(p for p in _WORD_RE.findall(cat) if p)
 
     hubs: dict[str, GraphNode] = {}
+    # Id-less facts used to collide as "fact:None" in by_id and
+    # edges; synthesise a unique id per such fact instead.
+    _noid = 0
     for cat in sorted(kept):
         hub = GraphNode(id=f"hub:{cat}", kind="hub",
                         label=category_label(cat), category=cat,
@@ -226,7 +230,11 @@ def build_graph(facts: list) -> GraphData:
             key = str(fact.get("key") or "").strip()
             value = str(fact.get("value") or "").strip()
             label = key if key else value[:24]
-            node = GraphNode(id=f"fact:{fact.get('id')}", kind="fact",
+            fid = fact.get("id")
+            if fid is None or (isinstance(fid, str) and not fid.strip()):
+                fid = f"noid-{_noid}"
+                _noid += 1
+            node = GraphNode(id=f"fact:{fid}", kind="fact",
                              label=label, category=cat,
                              fact_id=fact.get("id"), fact=fact)
             data.nodes.append(node)

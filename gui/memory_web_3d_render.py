@@ -63,6 +63,22 @@ class _MemoryWeb3DRenderMixin:
 
     if True:  # the render methods below are the mixin's body
 
+        def _note_gl_failure(self, error: str) -> None:
+            """Record a GL failure and tell the container once, so
+            it can fall back to the 2D canvas. Emitted at most
+            once per widget lifetime (paintGL returns early once
+            ``_gl_failed`` is set)."""
+            already_failed = self._gl_failed
+            self._gl_failed = True
+            self._gl_error = error
+            if not already_failed:
+                signal = getattr(self, "gl_failed", None)
+                if signal is not None:
+                    try:
+                        signal.emit(error)
+                    except Exception:  # noqa: BLE001 — never fail a paint
+                        pass
+
         def _build_gl_data(self, point_scale: float = 1.0):
             """Flatten the visible graph into vertex arrays: lines
             (7 floats/vertex) and point impostors (9 floats/vertex),
@@ -233,8 +249,7 @@ class _MemoryWeb3DRenderMixin:
                 # A paint failure must never take the app down with
                 # an unended painter — flag it and let the container
                 # fall back to the 2D canvas instead.
-                self._gl_failed = True
-                self._gl_error = f"paint: {exc}"
+                self._note_gl_failure(f"paint: {exc}")
             finally:
                 painter.end()
             if self._gl_failed:
@@ -250,8 +265,7 @@ class _MemoryWeb3DRenderMixin:
             try:
                 self._paint_overlay(overlay)
             except Exception as exc:  # noqa: BLE001
-                self._gl_failed = True
-                self._gl_error = f"overlay: {exc}"
+                self._note_gl_failure(f"overlay: {exc}")
             finally:
                 overlay.end()
 
@@ -282,7 +296,9 @@ class _MemoryWeb3DRenderMixin:
             for node in data.nodes:
                 if node.id not in active:
                     continue
-                p = self._pos[node.id]
+                p = self._pos.get(node.id)
+                if p is None:
+                    continue
                 result = self._project(p[0], p[1], p[2], mvp, view)
                 if result is not None:
                     projected[node.id] = result

@@ -332,6 +332,19 @@ class DurationStrip(QWidget):
             seg_w = max(int(width * seg.seconds / total), 1)
             painter.fillRect(x, 4, seg_w, self.height() - 8,
                              QColor(seg.color))
+            # D-14: the label + share the docstring promises —
+            # drawn centred on the bar, only when the bar is wide
+            # enough to hold the text (a narrow bar stays a bare
+            # bar rather than painting a clipped word).
+            share = seg.seconds / total
+            text = f"{seg.label} {share:.0%}".strip()
+            if text and seg_w > 8:
+                advance = painter.fontMetrics().horizontalAdvance(text)
+                if advance <= seg_w - 8:
+                    painter.setPen(QPen(QColor(
+                        getattr(self, "_text_muted", TEXT_MUTED))))
+                    painter.drawText(x, 4, seg_w, self.height() - 8,
+                                     Qt.AlignCenter, text)
             x += seg_w
 
 
@@ -435,6 +448,12 @@ class OverviewPanel(QWidget):
     def add_activity(self, event: ActivityEvent) -> None:
         item = QListWidgetItem(f"{event.time_label} · {event.kind} · {event.text}")
         self.activity_list.addItem(item)
+        # D-15: cap the list — a long session grew it without bound.
+        while self.activity_list.count() > 200:
+            old = self.activity_list.takeItem(0)
+            if old is None:
+                break
+            del old
 
     def activity_count(self) -> int:
         return self.activity_list.count()

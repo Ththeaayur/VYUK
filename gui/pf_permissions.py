@@ -339,8 +339,13 @@ def permissions_model(probe_results=None, platform_probe=None,
         device = {"device": "unknown"}
     entries = []
     for permission_id, title, used_for in PERMISSION_DEFS:
-        if permission_id in probes:
-            state, source = probes[permission_id]
+        # D-20: validate the probe shape — a malformed probe value
+        # (not a 2-tuple) used to raise ValueError out of
+        # PermissionsWidget.__init__ and break the Settings page
+        # build. A bad probe falls back to the store state.
+        probe = probes.get(permission_id) if isinstance(probes, dict) else None
+        if isinstance(probe, (tuple, list)) and len(probe) == 2:
+            state, source = probe
         else:
             try:
                 state = pg.get_state(permission_id)
@@ -463,19 +468,24 @@ def apply_permission_changes(entries, desired, how="Settings"):
                 # leaves the line without Undo, never breaks
                 # the Apply.
                 undo_id = ""
-                try:
-                    import uuid as _uuid
+                # D-21: Undo is registered only when the old state
+                # is granted/denied — restoring PERMISSION_UNKNOWN
+                # is not a state the store ever writes on the apply
+                # path, so an undo-from-unknown could fail silently.
+                if old in (PERMISSION_GRANTED, PERMISSION_DENIED):
+                    try:
+                        import uuid as _uuid
 
-                    undo_id = ("always_allow_revoke:"
-                               f"permission:{pid}:"
-                               f"{_uuid.uuid4().hex[:8]}")
-                    rf.register_undo(
-                        undo_id,
-                        (lambda p=pid, s=old: pg.set_permission_state(
-                            p, s, via="settings", how="Activity")),
-                        kind="setting")
-                except Exception:  # noqa: BLE001 — line without Undo
-                    undo_id = ""
+                        undo_id = ("always_allow_revoke:"
+                                   f"permission:{pid}:"
+                                   f"{_uuid.uuid4().hex[:8]}")
+                        rf.register_undo(
+                            undo_id,
+                            (lambda p=pid, s=old: pg.set_permission_state(
+                                p, s, via="settings", how="Activity")),
+                            kind="setting")
+                    except Exception:  # noqa: BLE001 — line without Undo
+                        undo_id = ""
                 rf.log_activity_human(
                     f"{_PERMISSION_TITLES.get(pid, pid)}: "
                     f"{_state_word(old)} → {_state_word(new)} "

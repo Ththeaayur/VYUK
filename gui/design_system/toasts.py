@@ -8,7 +8,7 @@ reduced-motion callers).
 """
 
 from PySide6.QtCore import QPropertyAnimation, Qt, QTimer
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from ..style import AMBER, LINE_STRONG, SURFACE_1, TEXT
 from .motion import TOAST_MS
@@ -36,9 +36,15 @@ class HudToast(QWidget):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(TOAST_MS)
-        self._timer.timeout.connect(self.hide)
+        self._timer.timeout.connect(self._dismiss)
         self._animate = animate
         self._animation = None
+
+    def _dismiss(self) -> None:
+        """Auto-dismiss: hide, then delete — hidden toasts used to
+        be retained by their parent forever (one leak per toast)."""
+        self.hide()
+        self.deleteLater()
 
     def set_theme(self, resolved: dict) -> None:
         """Rebuild the toast sheet from a resolved theme (Phase 0).
@@ -78,6 +84,14 @@ class HudToast(QWidget):
         if parent is not None:
             corner = parent.mapToGlobal(parent.rect().topRight())
             self.move(corner.x() - self.sizeHint().width() - 12, corner.y() + 12)
+        else:
+            # No parent: fall back to the primary screen's
+            # available geometry instead of the screen origin.
+            screen = QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                self.move(avail.right() - self.sizeHint().width() - 12,
+                          avail.top() + 12)
         self.show()
         if self._animate:
             start = self.pos()

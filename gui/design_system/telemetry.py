@@ -30,7 +30,28 @@ class TelemetryPanel(QWidget):
 
     def add_metric(self, name, value, unit="", source="", trend=None,
                    updated_at=None):
-        """Add one metric row. Empty source forces NOT MEASURED."""
+        """Add one metric row. Empty source forces NOT MEASURED.
+        Re-adding an existing name reuses its row (the old widgets
+        used to be orphaned in the layout while _cells was
+        overwritten). A None value renders as "—", never "None"
+        (and with no unit suffix — there is no measurement to
+        unit)."""
+        value_is_none = value is None
+        if value_is_none:
+            value = "—"
+        if name in self._cells:
+            cells = self._cells[name]
+            shown_value = value if source else "NOT MEASURED"
+            shown_source = source if source else "NOT MEASURED"
+            stamp = updated_at or QTime.currentTime().toString("hh:mm")
+            cells["value"].setText(
+                shown_value if value_is_none
+                else f"{shown_value} {unit}".strip())
+            cells["trend"].setText(
+                _TREND_GLYPHS.get(trend, "") if trend else "")
+            cells["source"].setText(shown_source)
+            cells["updated"].setText(stamp)
+            return cells
         row = self._rows
         self._rows += 1
         shown_value = value if source else "NOT MEASURED"
@@ -39,7 +60,8 @@ class TelemetryPanel(QWidget):
         trend_text = _TREND_GLYPHS.get(trend, "") if trend else ""
         cells = {
             "name": QLabel(name),
-            "value": QLabel(f"{shown_value} {unit}".strip()),
+            "value": QLabel(shown_value if value_is_none
+                            else f"{shown_value} {unit}".strip()),
             "trend": QLabel(trend_text),
             "source": QLabel(shown_source),
             "updated": QLabel(stamp),

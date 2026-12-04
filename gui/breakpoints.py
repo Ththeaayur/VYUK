@@ -120,17 +120,28 @@ def chat_target(avail: int, target: int, width: int) -> int:
     floor (avail 520 = 640 - 64 rail - 56 margins)."""
     floor = chat_floor_for(width)
     stage_floor = stage_floor_for(width)
-    return max(floor, min(target, avail - stage_floor))
+    avail = max(0, avail)
+    clamped = max(floor, min(target, avail - stage_floor))
+    # Never wider than the available space: with a tiny avail
+    # (smaller than floor + stage floor) the floor alone would
+    # overrun it, so the avail itself is the ceiling.
+    return min(clamped, avail)
 
 
 def default_window_size(avail_w: int, avail_h: int) -> tuple[int, int]:
     """Initial window size for an available geometry: the frozen
     default, pulled inside the work area with a 40 px margin.
-    Never floored here — Qt's minimum-size enforcement clamps a
-    below-minimum default up to WINDOW_MINIMUM, which still fits
-    both measured compact work areas."""
-    return (min(DEFAULT_SIZE[0], avail_w - DEFAULT_MARGIN),
-            min(DEFAULT_SIZE[1], avail_h - DEFAULT_MARGIN))
+    Floored at the window minimum when the work area can hold it
+    (Qt's minimum-size enforcement used to be the only clamp, and
+    a tiny avail could drive the size negative); on a pathological
+    work area the floor is the work area itself, never below 1."""
+    w = min(DEFAULT_SIZE[0], avail_w - DEFAULT_MARGIN)
+    h = min(DEFAULT_SIZE[1], avail_h - DEFAULT_MARGIN)
+    w = max(w, min(WINDOW_MINIMUM[0],
+                   max(avail_w - DEFAULT_MARGIN, 1)))
+    h = max(h, min(WINDOW_MINIMUM[1],
+                   max(avail_h - DEFAULT_MARGIN, 1)))
+    return (w, h)
 
 
 # ---------------------------------------------------------------- UI P1 §5
@@ -143,6 +154,27 @@ def default_window_size(avail_w: int, avail_h: int) -> tuple[int, int]:
 # the old §5. Tier boundaries are the midpoints between the
 # table's window widths, so a resize to exactly 1280 / 1920 /
 # 1024 / 900 / 640 lands on its own tier.
+#
+# Wide-chat revision (2026-12-02, branch home-chat-wide — NOT
+# yet verified on real Windows, do NOT merge to main until the
+# owner has seen it render): the 1920 and 1280 rows are
+# re-balanced so the chat is wide, like the owner's screenshot 2.
+# Measured from the two screenshots (both ~1911 px wide):
+# screenshot 1 (current) has a ~300 px chat and its Ask bar
+# clipped at the right edge; screenshot 2 (wanted) has a ~618 px
+# chat, Briefing ending at ~1290 px, and the Ask bar fully
+# inside. Option A (centre-expanding only) failed here because
+# the old rows summed exactly to the window width, so the centre
+# could only gain ~0-8 px. The new rows fund the wide chat from
+# the stage instead of the orb: the orb is unchanged (19.5%),
+# the centre stays wide enough for it (600 at 1920, 348 at
+# 1280 — orb 374 / 250 px, rings 1.22x = 456 / 305 px), the
+# rail keeps its telemetry (280 / 200 px) and the right column
+# keeps the Briefing (180 / 150 px, as in screenshot 2).
+# The per-tier TOTALS are unchanged, so between-tier behaviour
+# is no worse than before: sidebar + stage + chat + 12 px
+# splitter handle = 1912 at 1920 (220 + 1060 + 620 + 12) and
+# 1280 at 1280 (170 + 698 + 400 + 12).
 ORB_DIAMETER_FRACTION = 0.195
 
 # (window width, sidebar, chat, rail, centre, right); rail None
@@ -151,8 +183,8 @@ ORB_DIAMETER_FRACTION = 0.195
 # column of the orientation switch. Widths are the §5 table,
 # verbatim.
 _HUD_TIERS: tuple[tuple[int, int, int, int | None, int, int], ...] = (
-    (1920, 255, 345, 335, 740, 225),
-    (1280, 170, 230, 224, 494, 150),
+    (1920, 220, 620, 280, 600, 180),
+    (1280, 170, 400, 200, 348, 150),
     (1024, 200, 400, None, 260, 164),
     (900, 64, 400, None, 272, 164),
     (640, 64, 400, None, 176, 0),

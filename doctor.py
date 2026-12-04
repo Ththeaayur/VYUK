@@ -31,7 +31,7 @@ _counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
 # Fix round (F-P4-02, parent ruling 2026-11-26): per-check
 # outcomes — each check contributes exactly one outcome, its
 # worst verdict (FAIL > WARN > PASS). The hero counts CHECKS
-# (37), not verdict lines (68): _counts above is the verdict
+# (38), not verdict lines (68): _counts above is the verdict
 # tally the CLI SUMMARY prints; _check_outcomes is the
 # per-check tally the CHECK_SUMMARY line prints.
 _CHECK_SEVERITY = {"PASS": 0, "WARN": 1, "FAIL": 2}
@@ -73,6 +73,7 @@ _CHECK_CATEGORIES = {
     "check_brain": "model/provider",
     "check_config": "model/provider",
     "check_gemini_key_tier": "model/provider",
+    "check_oauth_codes": "model/provider",
     "check_piper_voice": "model/provider",
     # runtime — the running app and its capabilities.
     "check_process_load": "runtime",
@@ -90,6 +91,7 @@ _CHECK_CATEGORIES = {
     "check_microphone": "runtime",
     "check_mic_drops": "runtime",
     "check_platform_backend": "runtime",
+    "check_macos_permissions": "permissions",
     "check_learning": "runtime",
     # recovery — state the app can rebuild or lose.
     "check_state_files": "recovery",
@@ -102,6 +104,22 @@ _CHECK_CATEGORIES = {
 # report() can print the finding's category marker. None
 # outside a run.
 _CURRENT_CHECK_NAME = None
+
+
+# Mac Phase 1 (2026-12-04): the doctor runs on macOS too, and no
+# check may FAIL merely for being on the wrong OS. Checks that
+# branch on the OS take an optional `platform` argument (None =
+# sys.platform, the live run) so tests can exercise the darwin
+# branches hermetically without patching sys.platform globally
+# (which breaks stdlib imports such as urllib/_scproxy). main()
+# and the Doctor page call every check with no arguments, so the
+# live behaviour is unchanged.
+def _effective_platform(platform=None):
+    return platform if platform is not None else sys.platform
+
+
+def _is_darwin(platform=None):
+    return _effective_platform(platform) == "darwin"
 
 
 # UI Phase 4 (D-P4-16, R-P4-A): the ONLY packages a Doctor
@@ -125,9 +143,9 @@ _PIP_REPAIR_SPECS = {
     # absent from requirements.txt/lock (see
     # test_dependencies_declared.py, test_gaps30.py). A
     # repair must never install an undeclared package, so a
-    # "Dependency: dotenv" FAIL gets no repair and the card
-    # says why. (The _DEPS row below still FAILs on a missing
-    # dotenv — pre-existing, flagged for a parent ruling.)
+    # "Dependency: dotenv" WARN gets no repair and the card
+    # says why. (The _DEPS row below is WARN-only, not FAIL:
+    # dotenv is optional — the product never imports it.)
     "psutil": "psutil>=5.9.0",
     "pyperclip": "pyperclip>=1.8.2",
     "cv2": "opencv-python-headless>=4.9.0",
@@ -197,8 +215,19 @@ def report(status, label, detail="", fix=""):
             _emit(f"       category: {_cat}")
 
 
-def check_python():
+def check_python(platform=None):
     v = sys.version_info
+    if _is_darwin(platform):
+        # Mac Phase 1: the Mac plan pins Python 3.12, so on macOS
+        # a non-3.12 interpreter is a FAIL with the version found
+        # — never a claim that any Python works.
+        if (v.major, v.minor) == (3, 12):
+            report("PASS", f"Python version — running {v.major}.{v.minor}.{v.micro} (macOS pin: Python 3.12)")
+        else:
+            report("FAIL", f"Python version — running {v.major}.{v.minor}.{v.micro}",
+                   "the macOS build pins Python 3.12 — this interpreter is not 3.12",
+                   "install Python 3.12 and re-run")
+        return
     if v >= (3, 10):
         report("PASS", f"Python version — running {v.major}.{v.minor}.{v.micro}")
     else:
@@ -213,7 +242,12 @@ def check_layout():
                "doctor.py belongs in the main VYUK folder, next to the core, gui, plugins and data folders — re-extract the package")  # v5.51 (X-1): plain words
     else:
         report("PASS", "Package layout", "core/, gui/, plugins/, data/ all present")
-    if ROOT.name != "voice_assistant":
+    if getattr(sys, "frozen", False):
+        # Frozen installs live in {userpf}\VYUK (installer/vyuk.iss
+        # DefaultDirName) and never depend on the folder name, so
+        # the name is not a finding there.
+        report("PASS", "Folder name", "frozen install — the folder name does not matter")
+    elif ROOT.name != "voice_assistant":
         report("WARN", "Folder name", f"this folder is named '{ROOT.name}', not 'voice_assistant'",
                "rename the folder to voice_assistant — VYUK's parts refer to each other by that name, so it won't start under any other name")  # v5.51 (X-1): no exception names in verdicts
     else:
@@ -286,7 +320,7 @@ _DEPS = [
     ("google.genai", "google-genai>=2.0.0", True), ("PySide6", "PySide6>=6.6.0", True),
     ("sounddevice", "sounddevice>=0.5.0", True), ("numpy", "numpy>=1.26.0", True),
     ("PIL", "pillow>=10.0.0", True), ("websockets", "websockets>=13.0", True),
-    ("dotenv", "python-dotenv>=1.0.0", True), ("psutil", "psutil>=5.9.0", True),
+    ("dotenv", "python-dotenv>=1.0.0", False), ("psutil", "psutil>=5.9.0", True),
     ("pyperclip", "pyperclip>=1.8.2", True),
     ("cv2", "opencv-python-headless>=4.9.0", False),
     ("pytesseract", "pytesseract (+ the Tesseract binary)", False),
@@ -332,19 +366,37 @@ def _register_package():
         sys.modules["voice_assistant"] = pkg
 
 
-def _classify_import_error(exc):
+# Windows-only imports: a module that fails on macOS only
+# because one of these is absent is not applicable there, never
+# broken (Mac Phase 1).
+_WINDOWS_ONLY_IMPORTS = ("win32", "winreg", "pywinauto", "comtypes")
+
+
+def _classify_import_error(exc, platform=None):
     """'WARN' when the failure is environmental (missing third-party dep —
     already reported by check_deps — or no display/Qt platform), else 'FAIL'
-    (the module's own code is broken)."""
+    (the module's own code is broken). Mac Phase 1: on darwin a
+    failure caused only by a missing Windows-only import (win32*,
+    winreg, pywinauto, comtypes, or a ctypes.windll reference) is
+    WARN — the module is not applicable on macOS, not broken.
+    Windows behaviour is unchanged."""
     if isinstance(exc, ModuleNotFoundError) and (exc.name or "").split(".")[0] in _THIRD_PARTY_TOP:
         return "WARN"
+    if _is_darwin(platform):
+        if isinstance(exc, ModuleNotFoundError):
+            top = (exc.name or "").split(".")[0]
+            if top in _WINDOWS_ONLY_IMPORTS or top.startswith("win32"):
+                return "WARN"
+        text = f"{type(exc).__name__}: {exc}".lower()
+        if "windll" in text:
+            return "WARN"
     text = f"{type(exc).__name__}: {exc}".lower()
     if any(k in text for k in ("platform plugin", "no display", "display", "libgl", "egl", "xcb", "qt.qpa")):
         return "WARN"
     return "FAIL"
 
 
-def check_module_imports():
+def check_module_imports(platform=None):
     _register_package()
     ok = 0
     for mod in _MODULES:
@@ -352,7 +404,7 @@ def check_module_imports():
             importlib.import_module(f"voice_assistant.{mod}")
             ok += 1
         except Exception as e:  # noqa: BLE001 — the doctor must never crash
-            report(_classify_import_error(e), f"Import: {mod}", f"{type(e).__name__}: {e}",
+            report(_classify_import_error(e, platform), f"Import: {mod}", f"{type(e).__name__}: {e}",
                    f"open {mod.replace('.', '/')}.py — if a dependency is named, fix that in the dependency check first")
     if ok:
         report("PASS", "Module imports", f"{ok}/{len(_MODULES)} modules imported cleanly")
@@ -882,6 +934,55 @@ def check_gemini_key_tier():
            "paid-tier) — nothing to change inside VYUK")
 
 
+def check_oauth_codes():
+    """The Gemini OAuth codes (commercial Phase 0, 2026-12-02):
+    "Continue with Google" was dead in every build because
+    nothing ever injected VYUK's own client codes — the sign-in
+    returned _NO_CODES before a browser opened. The codes live
+    on the BUILD machine and ride into a frozen release as
+    _internal/vyuk_oauth_codes.json (core/packaged_oauth.py);
+    a source checkout reads them from env/.env instead. PASS =
+    codes present (bundled or env). A frozen build without them
+    is FAIL — it ships a dead sign-in button, and only a rebuild
+    with the codes fixes it. A source run without them is WARN —
+    normal for a dev box, and the fix names the build step."""
+    _register_package()
+    try:
+        packaged = importlib.import_module(
+            "voice_assistant.core.packaged_oauth")
+    except Exception as e:  # noqa: BLE001
+        report("FAIL", "Google sign-in codes",
+               "core/packaged_oauth.py could not be imported "
+               f"({type(e).__name__}: {e})",
+               "open core/packaged_oauth.py — it must import cleanly "
+               "with no google libraries installed (stdlib only)")
+        return
+    try:
+        status, detail = packaged.oauth_codes_status()
+    except Exception as e:  # noqa: BLE001 — a broken check is a verdict
+        report("FAIL", "Google sign-in codes",
+               f"the codes check itself could not run ({type(e).__name__}: {e})",
+               "open core/packaged_oauth.py — oauth_codes_status() "
+               "must answer without the google libraries installed")
+        return
+    if status in ("bundled", "env"):
+        report("PASS", "Google sign-in codes", detail)
+        return
+    if getattr(sys, "frozen", False):
+        report("FAIL", "Google sign-in codes", detail,
+               "rebuild on the build machine with "
+               "GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET set "
+               "from its secret store and VYUK_REQUIRE_OAUTH_CODES=1 — "
+               "installer/check_oauth_codes.py --require checks this "
+               "before the freeze")
+        return
+    report("WARN", "Google sign-in codes", detail,
+           "source run — 'Continue with Google' is unavailable in "
+           "this build; the release build injects the codes at "
+           "freeze time (see installer/WINDOWS_BUILD_CHECKLIST.md, "
+           "Phase 0 addendum)")
+
+
 def check_data():
     data_dir = ROOT / "data"
     try:
@@ -1193,10 +1294,10 @@ def check_write_proof():
     after delivery; this check is the lab leg only."""
     try:
         _register_package()
-        from core import write_proof as _wp
+        from voice_assistant.core import write_proof as _wp
     except Exception as exc:  # noqa: BLE001 — unimportable: FAIL
         report("FAIL", "Write proof",
-               "could not import core.write_proof "
+               "could not import voice_assistant.core.write_proof "
                f"({type(exc).__name__}: {exc})",
                "repair the import, then re-run the doctor")
         return
@@ -1218,7 +1319,15 @@ def check_write_proof():
                "until this passes")
 
 
-def check_presence():
+def check_presence(platform=None):
+    if _is_darwin(platform):
+        # Mac Phase 1: auto-start lives in the Windows Run key,
+        # which does not exist on macOS — not applicable here,
+        # never a failure. The macOS LaunchAgent wiring lands in
+        # a later phase.
+        report("PASS", "Presence",
+               "auto-start not applicable on macOS — the Windows Run-key check does not apply here, and the macOS LaunchAgent wiring lands in a later phase")
+        return
     try:
         _register_package()
         presence = importlib.import_module("voice_assistant.core.presence")
@@ -1231,7 +1340,7 @@ def check_presence():
     report("PASS", "Presence", f"auto-start {label}")
 
 
-def check_watchers():
+def check_watchers(platform=None):
     """The Watchers engine (core/watchers.py, v2.3): can it import, is
     psutil there for the battery/disk/drive probes, and does this
     machine even have a battery to watch?"""
@@ -1295,7 +1404,10 @@ def check_watchers():
             # least once: on Windows the ctypes/ConsentStore-backed
             # probes (privacy, idle, clipboard, fullscreen). The
             # engine's probe key for idle is "idle_seconds".
-            if sys.platform.startswith("win"):
+            # Mac Phase 1: this block is Windows-only — on macOS
+            # (or Linux) there is no Windows probe set to miss,
+            # so it is skipped, never failed.
+            if _effective_platform(platform).startswith("win"):
                 _expected = ("privacy", "idle_seconds",
                              "clipboard", "fullscreen")
                 # Accept the "idle" alias if a health surface uses it.
@@ -1515,7 +1627,7 @@ def _cdp_port_reachable(port: int = _CDP_PORT) -> bool:
         return False
 
 
-def _find_chrome_binary():
+def _find_chrome_binary(platform=None):
     """A Chrome/Chromium executable path, or None. PATH first, then the
     per-platform install locations. Never launches anything."""
     for name in ("google-chrome", "google-chrome-stable", "chromium",
@@ -1524,14 +1636,15 @@ def _find_chrome_binary():
         if found:
             return found
     candidates = []
-    if sys.platform.startswith("win"):
+    plat = _effective_platform(platform)
+    if plat.startswith("win"):
         for base in (os.environ.get("ProgramFiles", ""),
                      os.environ.get("ProgramFiles(x86)", ""),
                      os.environ.get("LOCALAPPDATA", "")):
             if base:
                 candidates.append(
                     Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
-    elif sys.platform == "darwin":
+    elif plat == "darwin":
         candidates.append(
             Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
     else:
@@ -1545,7 +1658,7 @@ def _find_chrome_binary():
     return None
 
 
-def check_real_chrome():
+def check_real_chrome(platform=None):
     """Your own Chrome over CDP (v5.70+): the bundled-Chromium download
     was deleted in v5.70 — nothing here downloads a browser any more —
     and browser tools attach to the user's real Chrome over its debug
@@ -1561,7 +1674,7 @@ def check_real_chrome():
         report("PASS", "Real Chrome (CDP)",
                "your Chrome answered on its debug port (localhost:9222) — browser tools can attach")
         return
-    found = _find_chrome_binary()
+    found = _find_chrome_binary(platform)
     if found:
         report("WARN", "Real Chrome (CDP)",
                "Chrome found but its debug port is not open",
@@ -1727,7 +1840,7 @@ def _probe_input_peak(sd, index, seconds=1.2):
     return peak, ("; ".join(notes) or None)
 
 
-def check_microphone():
+def check_microphone(platform=None):
     """The microphone (v5.37): the app used to trust a raw saved
     device index and never noticed a stream that opens but
     delivers digital silence — the field report behind this
@@ -1769,7 +1882,7 @@ def check_microphone():
     mode = "auto"
     pick_idx = pick_name = None
     try:
-        from core.config_spec import qsettings_get
+        from voice_assistant.core.config_spec import qsettings_get
 
         mode = str(qsettings_get("audio/input_mode") or "auto")
         pick_idx = qsettings_get("audio/input_device")
@@ -1828,9 +1941,10 @@ def check_microphone():
     # prompted 3-second test that never opens her stream. That
     # separates the "three silences" (app-side vs named Windows
     # cause vs hardware/driver) instead of leaving the generic
-    # line above as the last word. Off Windows (or with the
-    # probes unavailable) this block adds nothing.
-    if peak < 0.01:
+    # line above as the last word. Mac Phase 1: this block is
+    # Windows-only (the probes read the Windows mic-privacy
+    # state) — off Windows it is skipped, never failed.
+    if peak < 0.01 and _effective_platform(platform).startswith("win"):
         try:
             mic_doc = importlib.import_module(
                 "voice_assistant.core.voice.mic_doctor")
@@ -1993,11 +2107,13 @@ def check_mic_drops(audio=None):
 
 def check_world():
     """Your world (core/google_services.py, v2.4; write tools v5.2):
-    Google Calendar + Gmail — read, plus send/create behind the
-    in-app confirm popup. An unconnected Google account is a normal state,
-    never a FAIL — this check only FAILs if the module itself is
-    broken. PASS = connected; WARN = not connected yet, or the Google
-    libraries aren't installed.
+    Google Calendar (read + create) and Gmail (send only — mail
+    reading is NOT part of the free product: no gmail.readonly
+    scope) — behind the in-app confirm popup. An unconnected
+    Google account is a normal state, never a FAIL — this check
+    only FAILs if the module itself is broken. PASS = connected;
+    WARN = not connected yet, or the Google libraries aren't
+    installed.
 
     v5.57.1 (item 4) audit note: every segment below is already
     guarded (import, find_spec loop, is_connected), so no line
@@ -2029,7 +2145,12 @@ def check_world():
                "open core/google_services.py — is_connected() reads data/google_token.json and must never raise")
         return
     if connected and not missing:
-        report("PASS", "Your world", "Google connected — VYUK can read your calendar and mail, and send or add events only with your approval")
+        # D3: the old sentence said VYUK can "read your calendar
+        # and mail" — mail reading is NOT in the free product
+        # (no gmail.readonly scope, deliberately). Calendar read
+        # + send mail + add events is what a connected account
+        # actually grants.
+        report("PASS", "Your world", "Google connected — VYUK can read your calendar, send mail and add events, only with your approval")
     elif connected and missing:
         report("WARN", "Your world", f"a Google token is saved, but the Google libraries are not installed ({', '.join(missing)}) — calendar/mail tools can't run until they're installed",
                "pip install -r requirements.txt  (adds google-api-python-client + google-auth-oauthlib)")
@@ -2037,18 +2158,30 @@ def check_world():
         report("WARN", "Your world", f"Google libraries not installed ({', '.join(missing)}) — the calendar/mail tools stay unavailable until they're installed",
                "pip install -r requirements.txt  (adds google-api-python-client + google-auth-oauthlib)")
     else:
+        # D3: the old fix told the user to "paste your Google
+        # Cloud client ID/secret" — Phase 0 removed the BYOK
+        # paste-key UI, so there is nowhere to paste them. The
+        # release build signs in with VYUK's own codes.
         report("WARN", "Your world", "Google not connected yet (optional) — calendar and mail tools will say how to connect",
-               "open Settings → Your world, paste your Google Cloud client ID/secret, and press Connect Google")
+               "open Settings → Your world and press Connect Google")
 
 
-def check_secrets_storage():
+def check_secrets_storage(platform=None):
     """Secrets at rest (v5.47, programme item 14): which
     core/secrets_store backend protects the Google token file and
     the secret .env keys on THIS machine. PASS for a real backend
     (keyring / DPAPI / machine key); WARN — in plain words — when
     the backend is "none-plaintext": there is no way to protect
     the secrets here, and the user should know they sit on disk
-    readable rather than be told a comforting fiction."""
+    readable rather than be told a comforting fiction.
+
+    S2: the verdict also reports the backend ACTUALLY stored in
+    the envelopes (token files + .env secret values), not just
+    the backend protect_bytes would choose now — the two can
+    differ (a token saved on a machine with keyring, read back
+    on one without), and a stored none-plaintext envelope means
+    a secret is STILL on disk readable even though the current
+    backend is fine."""
     _register_package()
     try:
         store = importlib.import_module(
@@ -2059,18 +2192,68 @@ def check_secrets_storage():
                f"could not load core.secrets_store ({type(e).__name__}: {e})",
                "open core/secrets_store.py — the Google token and the .env API keys are protected through it")
         return
+    # S2: the backends actually stored, best-effort — a file
+    # that is absent or unreadable simply contributes nothing.
+    stored: set[str] = set()
+    for _name in ("google_token.json", "gemini_token.json"):
+        try:
+            _raw = (ROOT / "data" / _name).read_text(encoding="utf-8")
+            _b = store.envelope_backend(_raw)
+            if _b:
+                stored.add(_b)
+        except OSError:
+            pass  # absent/unreadable token file — nothing stored
+    try:
+        _env = ROOT / ".env"
+        if _env.is_file():
+            for _line in _env.read_text(
+                    encoding="utf-8").splitlines():
+                _line = _line.strip()
+                if not _line or _line.startswith("#") or "=" not in _line:
+                    continue
+                _value = _line.split("=", 1)[1]
+                _b = store.envelope_backend(_value)
+                if _b:
+                    stored.add(_b)
+    except OSError:
+        pass  # unreadable .env — stored detail is best-effort
     if backend == "none-plaintext":
+        # Mac Phase 1: the Windows DPAPI mention does not apply
+        # on macOS — the fix names the machine-key file only
+        # there. Windows wording below is byte-identical to
+        # before.
+        if _is_darwin(platform):
+            fix = ("make the app folder writable (the machine-key "
+                   "file .vyuk_secret_key lives beside .env) — "
+                   "see core/secrets_store.py")
+        else:
+            fix = ("make the app folder writable (the machine-key "
+                   "file .vyuk_secret_key lives beside .env), or "
+                   "run on Windows (DPAPI) — see "
+                   "core/secrets_store.py")
         report("WARN", "Secrets at rest",
                "WARNING: no protection backend is available on this "
                "machine, so secrets are stored in PLAINTEXT — the "
                "Google token (data/google_token.json) and the API "
                "keys in .env can be read by anyone who can read those "
                "files",
-               "make the app folder writable (the machine-key file .vyuk_secret_key lives beside .env), or run on Windows (DPAPI) — see core/secrets_store.py")
+               fix)
+    elif "none-plaintext" in stored:
+        report("WARN", "Secrets at rest",
+               f"secrets backend now: {backend} — but some stored "
+               "secrets are still PLAINTEXT envelopes (written "
+               "before a backend was available), so they can be "
+               "read by anyone who can read those files",
+               "re-save the affected secrets (reconnect Google, or "
+               "re-enter the key in Settings) so they are stored "
+               "protected")
     else:
-        report("PASS", "Secrets at rest",
-               f"secrets backend: {backend} — the Google token and "
-               f"the secret .env keys are stored protected")
+        detail = (f"secrets backend: {backend} — the Google token and "
+                  "the secret .env keys are stored protected")
+        if stored:
+            detail += (" (stored envelopes use: "
+                       + ", ".join(sorted(stored)) + ")")
+        report("PASS", "Secrets at rest", detail)
 
 
 def data_egress_lines():
@@ -2247,6 +2430,53 @@ def check_platform_backend():
                "an unrecognised backend is serving — check core/platform/__init__.py's registry")
 
 
+def check_macos_permissions(platform=None):
+    """macOS TCC grants (Mac Phase 1, 2026-12-04): the
+    Accessibility / Screen Recording / Microphone grants VYUK
+    needs on first launch, as reported by
+    core/macos_permissions.permission_inventory() — observed,
+    never requested (requesting comes in Phase 3/6). This check
+    NEVER FAILs: a grant that is denied or unknown is WARN (the
+    user has not granted it yet, or it cannot be probed without
+    prompting), and on Windows/Linux the whole check reports
+    not-applicable. One line per grant, so the report lists all
+    three."""
+    plat = _effective_platform(platform)
+    if plat != "darwin":
+        report("PASS", "macOS permissions (TCC)",
+               f"not applicable on {plat} — Accessibility / Screen "
+               f"Recording / Microphone grants exist only on macOS")
+        return
+    _register_package()
+    try:
+        perms = importlib.import_module(
+            "voice_assistant.core.macos_permissions")
+        items = perms.permission_inventory(platform=plat)
+    except Exception as e:  # noqa: BLE001 — an unreportable inventory is a warning, never a failure
+        report("WARN", "macOS permissions (TCC)",
+               f"the permission inventory could not run "
+               f"({type(e).__name__}: {e}) — first-launch grants "
+               f"are unreported, not denied",
+               "open core/macos_permissions.py — "
+               "permission_inventory() must answer without "
+               "prompting for any grant")
+        return
+    for item in items:
+        label = f"TCC grant — {item.get('label', '?')}"
+        detail = item.get("detail", "")
+        state = item.get("state")
+        if state == "granted":
+            report("PASS", label, detail)
+        elif state == "denied":
+            report("WARN", label, detail,
+                   "grant it in System Settings → Privacy & "
+                   "Security, or let VYUK ask on first use")
+        else:
+            report("WARN", label, detail,
+                   "the grant state could not be read without "
+                   "prompting — VYUK asks on first use")
+
+
 def check_failure_clusters():
     """Failure clusters mined from the live audit log (wiring item 6,
     trace mining): read-only diagnostics. Clusters are REPORTED, never
@@ -2286,6 +2516,7 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_module_imports, check_tool_registry, check_pack_registrations,
            check_brain,
            check_memory_profile, check_config, check_gemini_key_tier,
+           check_oauth_codes,  # Phase 0: bundled Gemini sign-in codes
            check_cloud_doors,  # Fix 5: REST + Live doors, one probe
            check_data, check_presence,
            check_watchers, check_tool_payload, check_tool_router,
@@ -2298,6 +2529,7 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_secrets_storage, check_data_egress,
            check_integrity,  # v5.47 (programme item 10)
            check_platform_backend,  # v5.50 (programme items 41/42)
+           check_macos_permissions,  # Mac Phase 1: TCC grant inventory
            check_learning, check_assets, check_state_files,
            check_receipt_store,  # doctor receipt-store health
            check_write_proof,  # click-anywhere Batch 0: the write proof
@@ -2313,11 +2545,12 @@ def main() -> int:
     _make_output_encoding_safe()
     # UI Phase 4 (D-P4-18): selected runs — `--only a,b` runs
     # the checks in those categories (comma-separated, one of
-    # the six in _CATEGORIES); `--check <name>` runs one check
-    # by function name (the Doctor page's repair verification).
+    # the six in _CATEGORIES); `--check <name>` runs the named
+    # check(s) by function name — repeatable (the Doctor page's
+    # repair verification passes one flag per check).
     # No flag means every check, as before.
     _only = None
-    _only_check = None
+    _only_checks = []
     _args = list(sys.argv[1:])
     _i = 0
     while _i < len(_args):
@@ -2326,16 +2559,29 @@ def main() -> int:
                      if c.strip()]
             _i += 2
         elif _args[_i] == "--check" and _i + 1 < len(_args):
-            _only_check = _args[_i + 1]
+            # D-10 (Tier 2): repeatable — the Doctor worker passes
+            # one --check per check in a multi-check verification.
+            _only_checks.append(_args[_i + 1])
             _i += 2
         else:
             _i += 1
-    if _only_check:
+    if _only_checks:
         _run_checks = [c for c in _CHECKS
-                       if c.__name__ == _only_check]
+                       if c.__name__ in _only_checks]
+        if not _run_checks:
+            print(f"error: --check matched no check: "
+                  f"{', '.join(_only_checks)} — valid check names: "
+                  f"{', '.join(c.__name__ for c in _CHECKS)}",
+                  file=sys.stderr)
+            return 2
     elif _only:
         _run_checks = [c for c in _CHECKS
                        if _CHECK_CATEGORIES.get(c.__name__) in _only]
+        if not _run_checks:
+            print(f"error: --only matched no checks: "
+                  f"{', '.join(_only)} — valid categories: "
+                  f"{', '.join(_CATEGORIES)}", file=sys.stderr)
+            return 2
     else:
         _run_checks = list(_CHECKS)
     print(f"VYUK doctor — checking the package at {ROOT}\n")

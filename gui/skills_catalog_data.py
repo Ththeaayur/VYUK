@@ -26,7 +26,10 @@ import re
 
 from PySide6.QtCore import Qt
 
-from core.gui_facade import catalogue_groups_data
+try:
+    from voice_assistant.core.gui_facade import catalogue_groups_data
+except ImportError:  # tree without the package shim
+    from core.gui_facade import catalogue_groups_data
 
 GROUP_MEMBERS = catalogue_groups_data.GROUP_MEMBERS
 GROUP_ORDER = catalogue_groups_data.GROUP_ORDER

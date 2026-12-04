@@ -16,7 +16,6 @@ travels with structured_value_for, the function it registers.
 No `from __future__ import annotations` in the old file, so none here.
 """
 
-import hashlib
 import sys
 import threading
 from pathlib import Path
@@ -59,13 +58,28 @@ def _probe_file_sniffer(name):
     NAME (resolved inside ~/Downloads). Returns the sniff dict,
     or None on any failure — the notice then just offers to open
     the file without a verdict. Lazy import, like the timeline
-    reader: importing watchers must not pull in the package."""
+    reader: importing watchers must not pull in the package.
+    Tier 4: the name is containment-checked first — a `..`
+    component or a separator used to escape ~/Downloads and
+    have sniff_file() read/hash up to 16 MiB of an arbitrary
+    file. The only caller passes real filenames from a directory
+    listing, so this is defence in depth."""
     try:
+        raw = str(name)
+        if not raw or "/" in raw or "\\" in raw or ".." in raw:
+            return None
+        downloads = Path.home() / "Downloads"
+        target = downloads / raw
+        try:
+            if target.resolve().parent != downloads.resolve():
+                return None
+        except Exception:  # noqa: BLE001 — unresolvable: refuse
+            return None
         try:
             from .senses import sniff_file
         except Exception:  # noqa: BLE001 — not imported as a package
             from voice_assistant.core.senses import sniff_file
-        return sniff_file(Path.home() / "Downloads" / str(name))
+        return sniff_file(target)
     except Exception:  # noqa: BLE001
         return None
 
@@ -103,13 +117,33 @@ def _probe_ambient_frame():
     """N12: ONE webcam frame via the existing vision path, as
     (image_bytes, mime) or bare bytes; None when no camera. The
     caller reduces it to a brightness number and drops it — the
-    frame is never stored or transmitted."""
+    frame is never stored or transmitted.
+
+    Tier 4: the frame is routed through
+    capture_guard.ensure_capture_allowed("camera") with the
+    capture-indicator notes — it used to bypass per-session
+    opt-in and the indicator entirely (only the denylist
+    backstop inside capture_webcam() applied). A refused gate
+    (denylisted foreground, durable denial, unconfirmed ask)
+    yields None, so the watcher simply skips the tick."""
     try:
         try:
-            from .desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/
+            from . import capture_guard
         except Exception:  # noqa: BLE001 — not imported as a package
-            from voice_assistant.core.desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/
-        return vision_manager.capture_webcam()
+            from voice_assistant.core import capture_guard
+        allowed, _reason = capture_guard.ensure_capture_allowed(
+            "camera")
+        if not allowed:
+            return None
+        capture_guard.note_capture_started("camera")
+        try:
+            try:
+                from .desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/
+            except Exception:  # noqa: BLE001 — not imported as a package
+                from voice_assistant.core.desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/
+            return vision_manager.capture_webcam()
+        finally:
+            capture_guard.note_capture_ended("camera")
     except Exception:  # noqa: BLE001
         return None
 
@@ -164,8 +198,15 @@ def _probe_drives():
 def _probe_clipboard():
     """Fingerprint of the clipboard TEXT (Windows only), or None.
 
-    Returns (category, length, sha1_first12) — NEVER the text
-    itself. Category is "link" when the stripped text starts with
+    Returns (category, length) — NEVER the text itself, and
+    (Tier 4) no hash of it either: the old third element was a
+    48-bit truncated SHA-1, brute-forceable in trivial time for
+    low-entropy clipboard contents (a 6-digit OTP, a PIN, a
+    short password — even a full SHA-1 of a 6-digit OTP is
+    brute-forceable), so the "never the text itself" promise
+    leaked the secret anyway. Change detection compares the
+    (category, length) pair, which is all the watcher needs.
+    Category is "link" when the stripped text starts with
     http:// or https://, "path" when it names a file/folder that
     exists, else "text". The clipboard is opened and closed inside
     this call and every API step is guarded; any failure (another
@@ -208,9 +249,7 @@ def _probe_clipboard():
             category = "path"
         else:
             category = "text"
-        digest = hashlib.sha1(
-            text.encode("utf-8", "replace")).hexdigest()[:12]
-        return (category, len(text), digest)
+        return (category, len(text))
     except Exception:  # noqa: BLE001 — a broken probe disables its watcher
         return None
 
@@ -342,18 +381,27 @@ def current_privacy_state() -> dict:
             "active": cached}
 
 
-def current_mic_users() -> list:
+def current_mic_users() -> list | None:
     """App names currently holding the microphone, per the last
-    successful privacy probe ([] when none — or when no probe
-    has succeeded yet; current_privacy_state()["active"] tells
-    the two apart). Never probes, never raises."""
-    return current_privacy_state()["mic_users"]
+    successful privacy probe. None when no probe has succeeded
+    yet (state unknown — Tier 4: this used to collapse "never
+    probed" into [], indistinguishable from "nobody holds the
+    mic"); [] only when a probe succeeded and found nobody.
+    Never probes, never raises."""
+    state = current_privacy_state()
+    if state["active"] is None:
+        return None
+    return state["mic_users"]
 
 
-def current_camera_users() -> list:
+def current_camera_users() -> list | None:
     """App names currently using the camera, per the last
-    successful privacy probe. Never probes, never raises."""
-    return current_privacy_state()["camera_users"]
+    successful privacy probe. None when no probe has succeeded
+    yet (see current_mic_users). Never probes, never raises."""
+    state = current_privacy_state()
+    if state["active"] is None:
+        return None
+    return state["camera_users"]
 
 
 # ---------------------------------------------------------------------------

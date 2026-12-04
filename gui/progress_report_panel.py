@@ -31,6 +31,69 @@ from PySide6.QtWidgets import (
 )
 
 
+def _is_valid_report(report) -> bool:
+    """True when a report dict has every field show_report reads,
+    in the shape it reads it (D-24). Anything else is a bad report:
+    the panel clears instead of raising in the slot — the caller
+    promises "a bad report is a no-op"."""
+    if not isinstance(report, dict) or not report.get("ok"):
+        return False
+    totals = report.get("totals")
+    if not isinstance(totals, dict):
+        return False
+    if not all(k in totals for k in
+               ("skills", "mastered", "evidence", "correct", "wrong",
+                "transfers")):
+        return False
+    speed = report.get("learning_speed")
+    if not isinstance(speed, dict):
+        return False
+    if not all(k in speed for k in
+               ("span_days", "evidence_per_day", "transfers_per_day",
+                "span_start", "span_end")):
+        return False
+    skills = report.get("skills")
+    if not isinstance(skills, list):
+        return False
+    for skill in skills:
+        if not isinstance(skill, dict):
+            return False
+        if not all(k in skill for k in
+                   ("skill_id", "mastered", "p", "evidence",
+                    "transfers")):
+            return False
+    if not isinstance(report.get("due_now"), list):
+        return False
+    if not isinstance(report.get("due_24h"), list):
+        return False
+    weakest = report.get("weakest")
+    if not isinstance(weakest, list):
+        return False
+    for w in weakest:
+        if not isinstance(w, dict):
+            return False
+        if "skill_id" not in w:
+            return False
+        if not isinstance(w.get("p"), (int, float)):
+            return False
+    misc = report.get("misconceptions")
+    if not isinstance(misc, dict):
+        return False
+    named = misc.get("named")
+    unclassified = misc.get("unclassified")
+    if not isinstance(named, list) or not isinstance(unclassified, list):
+        return False
+    for e in named:
+        if not isinstance(e, dict) or "name" not in e:
+            return False
+    for g in unclassified:
+        if not isinstance(g, dict):
+            return False
+        if "skill" not in g or "count" not in g:
+            return False
+    return True
+
+
 class ProgressReportPanel(QWidget):
     """Renders an assembled progress report dict, nothing else."""
 
@@ -85,7 +148,7 @@ class ProgressReportPanel(QWidget):
     # -- the report ----------------------------------------------------
     def show_report(self, report):
         """Render an assembled report dict. Hidden until shown."""
-        if not isinstance(report, dict) or not report.get("ok"):
+        if not _is_valid_report(report):
             self.clear()
             return
         self._report = report

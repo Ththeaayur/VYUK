@@ -282,6 +282,17 @@ class MemoryWeb2DCanvas(QWidget):
         super().resizeEvent(event)
         self._rebuild_constellation()
 
+    def showEvent(self, event):  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        # Resume the settle timer if the web was still settling
+        # when it went off-page (_on_tick stops it while hidden).
+        if not self._settled and not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event):  # noqa: N802 (Qt naming)
+        super().hideEvent(event)
+        self._timer.stop()
+
     def set_facts(self, facts: list):
         """Rebuild the web from store rows, keeping every surviving
         node at (or near) its current spot, then re-settle briefly."""
@@ -381,7 +392,10 @@ class MemoryWeb2DCanvas(QWidget):
 
     def _on_tick(self):
         if not self.isVisible():
-            return  # paused while off-page; resumes on return
+            # Paused while off-page: stop the 16 ms timer instead
+            # of letting it fire forever; showEvent restarts it.
+            self._timer.stop()
+            return
         if self._settled:
             self._timer.stop()
             return
@@ -511,7 +525,13 @@ class MemoryWeb2DCanvas(QWidget):
     def set_time_cutoff(self, cutoff):
         """E27: hide facts dated after this epoch (None = all
         time). Undated facts always stay visible."""
-        wanted = None if cutoff is None else float(cutoff)
+        if cutoff is None:
+            wanted = None
+        else:
+            try:
+                wanted = float(cutoff)
+            except (TypeError, ValueError):
+                return  # ignore a non-numeric cutoff
         if wanted != self._time_cutoff:
             self._time_cutoff = wanted
             self._restart_settle(warm=True)

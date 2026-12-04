@@ -741,22 +741,26 @@ class DoctorPage(QWidget):
 
     def _on_ext_approve(self):
         """Approve button: confirm first, then human approval."""
-        harness = self._shared_harness()
+        # D-05: the harness lookup lives inside the action lambda,
+        # so it runs inside _ext_action's try (as _refresh_ext_status
+        # already does) — a broken import reports on the card
+        # instead of raising out of the button slot.
         self._ext_action(
             "Approve",
-            lambda name: harness.approve(name, approved=True, human=True))
+            lambda name: self._shared_harness().approve(
+                name, approved=True, human=True))
 
     def _on_ext_enable(self):
         """Enable button: confirm first; refuses unless approved."""
-        harness = self._shared_harness()
-        self._ext_action("Enable", harness.enable)
+        self._ext_action(
+            "Enable",
+            lambda name: self._shared_harness().enable(name))
 
     def _on_ext_revoke(self):
         """Revoke button: confirm first; revocation is terminal."""
-        harness = self._shared_harness()
         self._ext_action(
             "Revoke",
-            lambda name: harness.revoke(
+            lambda name: self._shared_harness().revoke(
                 name, reason="revoked from Doctor page"))
 
     def _refresh_resilience_status(self):
@@ -1104,6 +1108,13 @@ class DoctorPage(QWidget):
         self._worker = None
 
     def _on_done(self, payload: dict):
+        # D-07: a malformed worker payload never leaves the hero
+        # stuck on "Checking…" — a non-dict payload reads as a
+        # failed run with its own honest line.
+        if not isinstance(payload, dict):
+            payload = {"ok": False,
+                       "error": "the Doctor run returned a "
+                                "malformed result"}
         # v5.57.1 (item 1): clear the worker reference the moment
         # the run is done — finished→deleteLater will delete the
         # C++ object, and run() must never touch the stale
@@ -1130,12 +1141,16 @@ class DoctorPage(QWidget):
         # Fix round (F-P4-02, parent ruling 2026-11-26): the hero
         # counts CHECKS — one outcome per check, the worst verdict
         # that check produced — so the three numbers sum to the
-        # number of checks run (37 for a full run). The worker
+        # number of checks run (39 for a full run). The worker
         # carries them as "check_counts"; a payload without them
         # (an old cached result) falls back to the verdict counts.
-        _hero = payload.get("check_counts") or payload["counts"]
-        n_pass, n_warn, n_fail = (_hero["PASS"], _hero["WARN"],
-                                  _hero["FAIL"])
+        _hero = (payload.get("check_counts")
+                 or payload.get("counts") or {})
+        if not isinstance(_hero, dict):
+            _hero = {}
+        n_pass = _hero.get("PASS", 0)
+        n_warn = _hero.get("WARN", 0)
+        n_fail = _hero.get("FAIL", 0)
         self.hero_counts.setText(
             f"{n_pass} checks passed · {n_warn} warnings · "
             f"{n_fail} failures")
@@ -1171,7 +1186,9 @@ class DoctorPage(QWidget):
             pass
         self.hero_last.setText(f"Last run: {stamp}")
         self._last_report_text = str(payload.get("text") or "")
-        findings = payload["findings"]
+        findings = payload.get("findings")
+        if not isinstance(findings, list):
+            findings = []
         # M-58 confirm popup (click-anywhere Batch 0, Plan 9 §7.2):
         # the write proof asks him to confirm the RESULT in the
         # dialog — this runs on the GUI thread (_on_done is a slot),
@@ -1267,7 +1284,10 @@ class DoctorPage(QWidget):
         try:
             from voice_assistant import doctor as _doctor
         except ImportError:  # running un-packaged, next to doctor.py
-            import doctor as _doctor
+            try:
+                import doctor as _doctor
+            except ImportError:  # D-04: a missing import reads as
+                return {}  # no repair, never a crash out of _repair_for.
         return dict(getattr(_doctor, "_PIP_REPAIR_SPECS", {}) or {})
 
     def _repair_for(self, finding: dict):
@@ -1288,6 +1308,12 @@ class DoctorPage(QWidget):
             spec = self._pip_repair_specs().get(import_name)
             if spec is None:
                 return None
+            if getattr(sys, "frozen", False):
+                # D-06: the frozen exe has no pip — sys.executable
+                # is VYUK.exe, so the repair button would always
+                # fail. No repair is offered; _no_repair_reason
+                # says so (see the Dependency branch there).
+                return None
             optional = status == "WARN"
             return {
                 "kind": "pip",
@@ -1302,25 +1328,15 @@ class DoctorPage(QWidget):
                                  else "check_brain"),
                 "verify_label": label,
             }
-        # Unwritable data dir — only when the cause is known
-        # (a permission error naming the folder).
+        # Unwritable data dir — D-06: dropped, no automatic
+        # repair. The old chmod repair (os.chmod 0o755) reported
+        # success but changes no Windows ACL, so a
+        # permission-denied data dir was reported fixed when it
+        # was not. No real ACL repair exists in the tree (the only
+        # icacls mention is a denylisted command in
+        # core/desktop/control_shell.py), so there is no repair to
+        # offer — _no_repair_reason says to fix the folder by hand.
         if label == "Data directory":
-            if ("Permission denied" in detail or "Errno 13" in detail
-                    or "[WinError 5]" in detail):
-                path = detail.split(" is not writable", 1)[0].strip()
-                if not path:
-                    return None
-                return {
-                    "kind": "chmod",
-                    "verb": "Fix folder permissions",
-                    "path": path,
-                    "scope": (f"Makes VYUK's own data folder ({path}) "
-                              "writable again (owner write on the "
-                              "folder). Nothing outside VYUK's data "
-                              "folder is touched."),
-                    "verify_check": "check_data",
-                    "verify_label": label,
-                }
             return None
         # Missing model/voice pack — the existing background
         # download (the same path Connect uses), never a second
@@ -1375,7 +1391,7 @@ class DoctorPage(QWidget):
         "API key": "needs your key — a repair never touches credentials.",
         "Cloud doors (REST + Live)": "needs a network or account look — nothing on this machine to install or fix.",
         "Gemini key tier": "lives in your Google AI Studio project's billing — VYUK can't read it from here.",
-        "Data directory": "the check doesn't say why the folder is unwritable — only a known permission cause can be fixed automatically.",
+        "Data directory": "the folder permissions need a manual Windows ACL fix (right-click the folder → Properties → Security) — there is no automatic repair: os.chmod changes no Windows ACL.",
         "Tool receipt store": "the store is missing, not corrupt — run a tool once and it comes back on its own.",
         "Write proof": "the proof ran and the write failed — fix the cause (see Data directory) and re-run.",
         "Your world": "needs you to connect Google in Settings — a repair can't sign you in.",
@@ -1421,6 +1437,15 @@ class DoctorPage(QWidget):
         # A fix naming a package outside the declared set (R-P4-A).
         if (label.startswith("Dependency: ")
                 or label.startswith("Local brain dependency: ")):
+            if getattr(sys, "frozen", False):
+                # D-06: in the frozen app the repair is refused
+                # for a different reason — no pip — and only when
+                # the package IS in the declared set.
+                import_name = label.split(": ", 1)[1].strip()
+                if self._pip_repair_specs().get(import_name) is not None:
+                    return ("the frozen app has no pip to install "
+                            "it with — this one needs the next "
+                            "installer build, or a dev checkout.")
             return ("the fix names a package outside VYUK's declared "
                     "dependency set — a repair never installs an "
                     "undeclared package.")
@@ -1548,8 +1573,29 @@ class DoctorPage(QWidget):
             step_action = None
         if step_action is not None:
             btn = QPushButton(step_action[0])
-            btn.clicked.connect(step_action[1])
+            # D-08: a nav click never raises out of the slot — a
+            # window without the target method reports the failure
+            # on the card instead. (The guard lives here, where
+            # the button is wired: _next_step's lambdas have no
+            # widget in scope to report on.)
+            nav_label = QLabel("")
+            nav_label.setObjectName("muted")
+            nav_label.setWordWrap(True)
+            nav_label.hide()
+
+            def _on_nav_clicked(_checked=False,
+                                action=step_action[1],
+                                label=nav_label):
+                try:
+                    action()
+                except Exception as exc:  # noqa: BLE001 — report,
+                    label.setText(  # never raise.
+                        f"Couldn't open that page: {exc}")
+                    label.show()
+
+            btn.clicked.connect(_on_nav_clicked)
             row_layout.addWidget(btn)
+            row_layout.addWidget(nav_label)
         return row
 
     def _on_repair_clicked(self, finding, spec, result_label, button):
@@ -1630,20 +1676,10 @@ class DoctorPage(QWidget):
             return {"ok": False,
                     "evidence": f"pip install {spec['spec']} failed"
                     + (f": {tail[-1][:160]}" if tail else "")}
-        if kind == "chmod":
-            path = self._data_dir_repair_path(spec)
-            if path is None:
-                return {"ok": False,
-                        "evidence": "the folder in the finding "
-                                    "could not be resolved"}
-            try:
-                os.chmod(path, 0o755)
-            except Exception as exc:  # noqa: BLE001
-                return {"ok": False,
-                        "evidence": f"could not change permissions "
-                                    f"on {path}: {exc}"}
-            return {"ok": True,
-                    "evidence": f"Set {path} writable (owner write)"}
+        # D-06: no chmod branch — _repair_for never returns a
+        # chmod repair anymore (os.chmod is a no-op for Windows
+        # ACLs); a stale spec falls through to "unknown repair
+        # kind" below instead of reporting a false success.
         if kind == "receipt":
             return self._run_receipt_repair()
         return {"ok": False, "evidence": "unknown repair kind"}

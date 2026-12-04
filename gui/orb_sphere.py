@@ -323,7 +323,10 @@ def paint_mesh_sphere(painter, cx: float, cy: float, radius: float,
     # lattice (yaw around Y, pitch around X — the project_points
     # math, without its far-to-near sort, so the edge pairing
     # survives). Depth is 0.0 at the far pole, 1.0 at the near.
-    radius = sphere_swell_radius(state.swell)
+    # NOTE: ``radius`` is the pixel radius; keep it intact and
+    # apply the swell factor exactly once, inside _project.
+    swell = sphere_swell_radius(state.swell)
+    pixel_radius = radius
     cy_, sy_ = math.cos(state.yaw), math.sin(state.yaw)
     cp, sp = math.cos(state.pitch), math.sin(state.pitch)
 
@@ -333,7 +336,8 @@ def paint_mesh_sphere(painter, cx: float, cy: float, radius: float,
         z1 = -x * sy_ + z * cy_
         y2 = y * cp - z1 * sp
         z2 = y * sp + z1 * cp
-        return (x1 * radius, y2 * radius, (z2 + 1.0) / 2.0)
+        return (x1 * pixel_radius * swell, y2 * pixel_radius * swell,
+                (z2 + 1.0) / 2.0)
 
     # Bucket edges by mean depth (far first, near last).
     buckets: dict[int, list] = {}
@@ -342,8 +346,8 @@ def paint_mesh_sphere(painter, cx: float, cy: float, radius: float,
         depth = (a[2] + b[2]) / 2.0
         band = 0 if depth >= 0.66 else 1 if depth >= 0.33 else 2
         buckets.setdefault(band, []).append(
-            QLineF(cx + a[0] * radius, cy + a[1] * radius,
-                   cx + b[0] * radius, cy + b[1] * radius))
+            QLineF(cx + a[0], cy + a[1],
+                   cx + b[0], cy + b[1]))
     # Far band first (drawn under), near band last (on top).
     alphas = (28, 58, 110)
     bases = (mid, mid, highlight)

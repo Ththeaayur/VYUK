@@ -64,6 +64,20 @@ def run_first_run_self_tests() -> list[tuple[str, bool, str]]:
     except Exception:  # noqa: BLE001 — a broken probe is a FAULT
         results.append(("Python", False, "Could not read the version"))
     try:
+        # D-27: import config first — its import creates DATA_DIR
+        # (core/config.py: DATA_DIR.mkdir), so a fresh interpreter
+        # without a prior config import no longer spuriously FAULTs
+        # on the missing data/ folder. Frozen case, verified in
+        # code: the frozen layout ships no data/ datas entry
+        # (installer/vyuk.spec), but the frozen app imports config
+        # at startup before any self-test runs, and PROJECT_ROOT
+        # (core/config.py) is the same bundle root this check
+        # reads — so DATA_DIR exists there too.
+        try:
+            from voice_assistant.core.gui_facade import config as _cfg
+        except Exception:  # noqa: BLE001 — lab without the package
+            from core.gui_facade import config as _cfg
+        _ = _cfg  # the import itself is the fix (mkdir side effect).
         from pathlib import Path as _Path
 
         root = _Path(__file__).resolve().parent.parent

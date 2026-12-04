@@ -32,14 +32,19 @@ consolation after a failed Connect tap. The restart button
 appears only after the user presses "Restart Chrome instead",
 having read the warning; the restart happens only on that
 explicit press, on Windows only, never silently.
-CDP-only (parent ruling D5): the page says plainly that VYUK
-drives Chrome directly for now and the browser add-on comes
-later; nothing here installs the extension, and
-browser_extension/manifest.json is untouched. Field-check #45:
-the page also names the path this machine takes
-(browser_enable.browser_connect_path, re-read whenever the
-page appears) instead of describing all three paths
-conditionally.
+Extension-first (commercial Phase 3): the tap tries the
+browser add-on first — VYUK registers the native host, starts
+the channel, and opens the store page for the detected browser;
+the user adds the add-on to the browser they already use and
+taps "Check again". CDP direct-drive stays as the advanced
+fallback ("Connect Chrome directly instead"), never the
+default: it is the path with the separate profile, the restart
+and the toggle left on, and its copy says so where it appears.
+Field-check #45: the page also names the path this machine
+takes (browser_enable.browser_connect_path, re-read whenever
+the page appears) instead of describing all three paths
+conditionally — when the extension is live the path line names
+that instead.
 
 The widget writes nothing on construction — a page that is
 merely shown grants nothing. Every write happens on the
@@ -123,11 +128,11 @@ class BrowserConnectWidget(QWidget):
         layout.addWidget(body)
         # Field-check #45: the path line names the path THIS
         # machine takes (computed, not conditional). The direct
-        # line stays: it states CDP-only-first (D5) in all paths.
-        # Build 5 (§9.1 step 0): the honest-cost line is shown
-        # below the path line when the path line does not already
-        # state the cost — the "unknown" path only (see
-        # _refresh_path_line).
+        # line stays: it states the add-on is how VYUK works in
+        # the browser (Phase 3). Build 5 (§9.1 step 0): the
+        # honest-cost line is shown below the path line when the
+        # path line does not already state the cost — the
+        # "unknown" path only (see _refresh_path_line).
         self.path_label = QLabel("")
         self.path_label.setObjectName("muted")
         self.path_label.setWordWrap(True)
@@ -222,6 +227,20 @@ class BrowserConnectWidget(QWidget):
         self.btn_chrome_action.setVisible(False)
         layout.addWidget(self.btn_chrome_action)
 
+        # Phase 3: the CDP fallback, shown only while the
+        # extension is awaiting the add-on — never the default.
+        # It runs the old direct-drive flow (separate profile,
+        # restart, toggle left on) for users who choose it.
+        self.btn_cdp_fallback = QPushButton(
+            "Connect Chrome directly instead (advanced)")
+        self.btn_cdp_fallback.setObjectName("chipBtn")
+        self.btn_cdp_fallback.setAccessibleName(
+            "Connect Chrome directly instead")
+        self.btn_cdp_fallback.clicked.connect(
+            self._on_cdp_fallback_clicked)
+        self.btn_cdp_fallback.setVisible(False)
+        layout.addWidget(self.btn_cdp_fallback)
+
         layout.addStretch()
         self.connect_result.connect(self._on_connect_result)
         # No probe at construction: the path line fills on first
@@ -235,13 +254,44 @@ class BrowserConnectWidget(QWidget):
         """Re-read this machine's browser path into the path
         line (field-check #45). Read-only probe; any failure
         keeps the previous line, never blanks it, never raises.
-        Build 5 (§9.1 step 0): when the path is "unknown" the
-        path line names no cost, so the honest-cost line is
-        shown below it — the user never taps blind. Every other
-        path either states its cost in its own line (launch,
+        Phase 3: the extension state is read first — a live
+        add-on names itself, and a channel that is up without
+        a handshake names the store step. Only when no channel
+        is up at all does the CDP path line apply. Build 5
+        (§9.1 step 0): when the path is "unknown" the path line
+        names no cost, so the honest-cost line is shown below
+        it — the user never taps blind. Every other path either
+        states its cost in its own line (launch,
         toggle_or_restart) or pays none (direct, attached), so
         the cost line stays empty there and the cost is never
         stated twice."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                extension_route as _route)
+        except Exception:  # noqa: BLE001 — no route: CDP only
+            _route = None
+        if _route is not None:
+            try:
+                available, _reason = _route.extension_probe()
+            except Exception:  # noqa: BLE001 — probe failed: CDP
+                available = False
+            if available:
+                self.path_label.setText(
+                    "Connected — VYUK can see your browser.")
+                self.cost_label.setText("")
+                self.toggle_block.setVisible(False)
+                return
+            try:
+                channel = _route.get_channel()
+            except Exception:  # noqa: BLE001 — no channel: CDP
+                channel = None
+            if channel is not None and channel.server is not None:
+                self.path_label.setText(
+                    "VYUK is ready — add the VYUK add-on in your "
+                    "browser, then tap Check again.")
+                self.cost_label.setText("")
+                self.toggle_block.setVisible(False)
+                return
         try:
             result = _be.browser_connect_path()
         except Exception:  # noqa: BLE001 — a failed probe keeps the line
@@ -282,6 +332,12 @@ class BrowserConnectWidget(QWidget):
         self.btn_chrome_action.setEnabled(not busy)
         self.btn_check_again.setEnabled(not busy)
         self.btn_open_inspect.setEnabled(not busy)
+        self.btn_cdp_fallback.setEnabled(not busy)
+        # D-02: "Restart Chrome instead" is also busy-guarded — a
+        # tap mid-connect overwrote _chrome_pending to "restart"
+        # while a connect was in flight, and the result handler
+        # then cleared it, so the restart offer vanished.
+        self.btn_restart_instead.setEnabled(not busy)
         if status:
             self.status_label.setText(status)
 
@@ -301,6 +357,59 @@ class BrowserConnectWidget(QWidget):
             self._emit_result(result)
 
         threading.Thread(target=run, daemon=True).start()
+
+    def _connect_extension_flow(self) -> dict:
+        """The extension-first connect (Phase 3). Flips the
+        browser permission (the same Settings-only write path
+        as the CDP flow), wires the host + channel + probe, and
+        opens the store page for the detected browser. Returns
+        {"state": "attached"} when the add-on has already
+        handshaken, {"state": "extension-awaiting"} when VYUK
+        is ready and the user still has to add the add-on, or
+        {"state": "extension-unavailable"} when the channel
+        itself would not start — the caller then falls back to
+        the CDP flow. A failed permission flip stops the flow
+        with its own honest message, exactly as _connect_flow."""
+        try:
+            record = _pfp.apply_permission_changes(
+                [], {"browser": "granted"})
+        except Exception as exc:  # noqa: BLE001 — a failed flip says so
+            return {"state": "failed",
+                    "message": ("Couldn't switch the browser on in "
+                                f"Settings ({exc}) — try Settings → "
+                                "Permissions.")}
+        if "browser" in (record.get("failed") or {}):
+            return {"state": "failed",
+                    "message": ("Couldn't switch the browser on in "
+                                "Settings — try Settings → "
+                                "Permissions.")}
+        try:
+            from voice_assistant.core.gui_facade import (
+                extension_route as _route)
+        except Exception:  # noqa: BLE001 — no route: unavailable
+            return {"state": "extension-unavailable",
+                    "message": ("Couldn't start the browser link "
+                                "(the extension route is unavailable).")}
+        status = _route.ensure_browser_extension()
+        if not status.get("channel_started"):
+            return {"state": "extension-unavailable",
+                    "message": ("Couldn't start the browser link "
+                                f"({status.get('channel_message', '')}).")}
+        available, _reason = _route.extension_probe()
+        if available:
+            return {"state": "attached",
+                    "message": "Attached to your browser. "
+                               "The add-on is connected."}
+        browser = _route.detect_browser() or "chrome"
+        url = _route.store_url(browser)
+        try:
+            QDesktopServices.openUrl(QUrl(url))
+        except Exception:  # noqa: BLE001 — a failed open is not fatal
+            pass
+        return {"state": "extension-awaiting",
+                "message": ("VYUK is ready — add the VYUK add-on in "
+                            f"your {browser}, then tap Check again. "
+                            "The store page is open in your browser.")}
 
     def _connect_flow(self) -> dict:
         """The three steps behind one tap. Returns the enable
@@ -333,6 +442,29 @@ class BrowserConnectWidget(QWidget):
                     "message": f"Couldn't enable browser control ({exc})."}
 
     def _on_connect_clicked(self) -> None:
+        """One tap, extension-first (Phase 3): the add-on flow
+        runs first; only when the channel itself would not start
+        does the tap fall back to the CDP direct-drive flow.
+        The fallback is the user's second chance, not a silent
+        downgrade — the awaiting state names it by its button."""
+        if self._busy:
+            return
+        self._hide_actions()
+        self._set_busy(True, "Connecting to your browser…")
+
+        def run():
+            result = self._connect_extension_flow()
+            if result.get("state") == "extension-unavailable":
+                result = self._connect_flow()
+            return result
+
+        self._run_in_thread(run)
+
+    def _on_cdp_fallback_clicked(self) -> None:
+        """The user chooses the CDP direct-drive fallback
+        explicitly ("Connect Chrome directly instead"). Runs
+        the old three-step flow; its own states (separate
+        profile, restart, toggle) render as before."""
         if self._busy:
             return
         self._hide_actions()
@@ -359,15 +491,34 @@ class BrowserConnectWidget(QWidget):
         self.not_now_requested.emit()
 
     def _on_check_again(self) -> None:
-        """Re-run the enable flow after the chrome://inspect
-        toggle — the permission and the opt-in are already on,
+        """Re-check after the user added the add-on (or flipped
+        the chrome://inspect toggle on the CDP path). The
+        extension probe runs first: a live add-on connects
+        here, no CDP attach needed. Otherwise the enable flow
+        re-runs — the permission and the opt-in are already on,
         so this is just the probe + attach."""
         if self._busy:
             return
         self._hide_actions()
         self._set_busy(True, "Checking again…")
-        self._run_in_thread(
-            lambda: dict(_be.enable_browser_control()))
+
+        def run():
+            try:
+                from voice_assistant.core.gui_facade import (
+                    extension_route as _route)
+            except Exception:  # noqa: BLE001 — no route: CDP only
+                return dict(_be.enable_browser_control())
+            try:
+                available, _reason = _route.extension_probe()
+            except Exception:  # noqa: BLE001 — probe failed: CDP
+                available = False
+            if available:
+                return {"state": "attached",
+                        "message": "Attached to your browser. "
+                                   "The add-on is connected."}
+            return dict(_be.enable_browser_control())
+
+        self._run_in_thread(run)
 
     def _on_open_inspect(self) -> None:
         try:
@@ -391,6 +542,31 @@ class BrowserConnectWidget(QWidget):
         if self._busy:
             return
         pending = self._chrome_pending
+        if pending == "extension-check":
+            # "Check again" after the store step: re-probe the
+            # extension; a live add-on connects, otherwise the
+            # awaiting state renders again with the same buttons.
+            self._hide_actions()
+            self._set_busy(True, "Checking again…")
+
+            def run_check():
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        extension_route as _route)
+                except Exception:  # noqa: BLE001 — no route: CDP only
+                    return self._connect_extension_flow()
+                try:
+                    available, _reason = _route.extension_probe()
+                except Exception:  # noqa: BLE001 — probe failed
+                    available = False
+                if available:
+                    return {"state": "attached",
+                            "message": "Attached to your browser. "
+                                       "The add-on is connected."}
+                return self._connect_extension_flow()
+
+            self._run_in_thread(run_check)
+            return
         if pending == "retry":
             # "Try again" after a failure state: re-run the whole
             # one-tap flow (permission + opt-in + enable), so a
@@ -427,6 +603,7 @@ class BrowserConnectWidget(QWidget):
         self.toggle_block.setVisible(False)
         self.restart_warning.setVisible(False)
         self.btn_chrome_action.setVisible(False)
+        self.btn_cdp_fallback.setVisible(False)
         self._chrome_pending = None
 
     def _on_connect_result(self, payload: str) -> None:
@@ -444,7 +621,9 @@ class BrowserConnectWidget(QWidget):
             detail = message
             if detail.startswith("Attached to your Chrome."):
                 detail = detail[len("Attached to your Chrome."):].strip()
-            status = "Connected — VYUK can see your Chrome."
+            if detail.startswith("Attached to your browser."):
+                detail = detail[len("Attached to your browser."):].strip()
+            status = "Connected — VYUK can see your browser."
             if detail:
                 status = f"{status}\n{detail}"
             self.status_label.setText(status)
@@ -459,6 +638,18 @@ class BrowserConnectWidget(QWidget):
                 _sv.clear_browser_offer()
             except Exception:  # noqa: BLE001 — the clear never breaks it
                 pass
+            return
+        if state == "extension-awaiting":
+            # Phase 3: VYUK is ready, the user still has to add
+            # the add-on in the store. "Check again" re-probes
+            # the extension; the CDP fallback stays visible as
+            # the user's explicit second choice.
+            self.status_label.setText(message)
+            self._chrome_pending = "extension-check"
+            self.btn_chrome_action.setText("Check again")
+            self.btn_chrome_action.setAccessibleName("Check again")
+            self.btn_chrome_action.setVisible(True)
+            self.btn_cdp_fallback.setVisible(True)
             return
         if state == "needs_launch":
             self.status_label.setText(message)
@@ -503,3 +694,9 @@ class BrowserConnectWidget(QWidget):
         """Run the three connect steps synchronously (tests only):
         the same flow the tap runs, without the thread."""
         return self._connect_flow()
+
+    def run_connect_extension_for_tests(self) -> dict:
+        """Run the extension-first connect synchronously (tests
+        only): the same flow the tap runs first, without the
+        thread. Does NOT fall back to CDP — the caller decides."""
+        return self._connect_extension_flow()

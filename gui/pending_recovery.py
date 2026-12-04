@@ -72,6 +72,22 @@ def _as_str(value) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _safe_int(value, default=0) -> int:
+    """Coerce a ledger number, or ``default`` when it is not one.
+
+    D-18: one malformed ledger record (a non-numeric steps_used /
+    completed / resume_count / budget_windows_used) used to raise
+    ValueError out of recovery_offer_line() into
+    startup_recovery_check()'s blanket try/except -> [], so EVERY
+    interrupted task/goal silently got no offer at startup. A bad
+    number now reads as its default; the record is still offered.
+    """
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return default
+
+
 def _cap(text: str, limit: int = _MAX_LINE) -> str:
     text = str(text or "")
     return text if len(text) <= limit else text[:limit] + "…"
@@ -185,10 +201,11 @@ def recovery_offer_line(kind: str, summary: dict) -> str:
         title = (_as_str(summary.get("goal_text", "")).strip()
                  or _as_str(summary.get("title", "")).strip()
                  or "Untitled goal")
-        steps_used = int(summary.get("steps_used", 0) or 0)
-        windows = int(summary.get("budget_windows_used", 1) or 1)
+        steps_used = _safe_int(summary.get("steps_used", 0))
+        windows = _safe_int(summary.get("budget_windows_used", 1),
+                            default=1)
         where = f"{steps_used} step(s) in, budget window {windows}"
-        resume_count = int(summary.get("resume_count", 0) or 0)
+        resume_count = _safe_int(summary.get("resume_count", 0))
         if resume_count:
             where += f", resumed {resume_count} time(s) before"
         spent = spend_line(summary.get("spend") or {},
@@ -198,7 +215,7 @@ def recovery_offer_line(kind: str, summary: dict) -> str:
                  or _as_str(summary.get("classification", "")).strip()
                  or _as_str(summary.get("task_id", "")).strip()
                  or "Untitled task")
-        completed = int(summary.get("completed", 0) or 0)
+        completed = _safe_int(summary.get("completed", 0))
         remaining = summary.get("remaining_labels") or []
         total = completed + len(remaining)
         where = f"{completed} of {total} step(s) done"
@@ -284,30 +301,36 @@ def interrupted_recoverable(task_summaries, goal_summaries) -> list:
     for summary in task_summaries or []:
         if not is_recoverable_task(summary):
             continue
-        title = (_as_str(summary.get("title", "")).strip()
-                 or _as_str(summary.get("classification", "")).strip()
-                 or _as_str(summary.get("task_id", "")).strip())
-        offers.append({
-            "kind": "task",
-            "id": str(summary.get("task_id", "")),
-            "title": title or "Untitled task",
-            "line": recovery_offer_line("task", summary),
-            "summary": dict(summary),
-        })
+        try:
+            title = (_as_str(summary.get("title", "")).strip()
+                     or _as_str(summary.get("classification", "")).strip()
+                     or _as_str(summary.get("task_id", "")).strip())
+            offers.append({
+                "kind": "task",
+                "id": str(summary.get("task_id", "")),
+                "title": title or "Untitled task",
+                "line": recovery_offer_line("task", summary),
+                "summary": dict(summary),
+            })
+        except Exception:  # noqa: BLE001 — D-18: one malformed
+            continue  # record is skipped, never all of them.
     for summary in goal_summaries or []:
         if not is_recoverable_goal(summary):
             continue
-        goal_id = (_as_str(summary.get("goal_id", "")).strip()
-                   or _as_str(summary.get("task_id", "")).strip())
-        title = (_as_str(summary.get("goal_text", "")).strip()
-                 or _as_str(summary.get("title", "")).strip())
-        offers.append({
-            "kind": "goal",
-            "id": goal_id,
-            "title": title or "Untitled goal",
-            "line": recovery_offer_line("goal", summary),
-            "summary": dict(summary),
-        })
+        try:
+            goal_id = (_as_str(summary.get("goal_id", "")).strip()
+                       or _as_str(summary.get("task_id", "")).strip())
+            title = (_as_str(summary.get("goal_text", "")).strip()
+                     or _as_str(summary.get("title", "")).strip())
+            offers.append({
+                "kind": "goal",
+                "id": goal_id,
+                "title": title or "Untitled goal",
+                "line": recovery_offer_line("goal", summary),
+                "summary": dict(summary),
+            })
+        except Exception:  # noqa: BLE001 — D-18: one malformed
+            continue  # record is skipped, never all of them.
     offers.sort(key=lambda o: str(
         (o.get("summary") or {}).get("updated_at", "")), reverse=True)
     return offers
@@ -518,15 +541,17 @@ def resume_recovery_offer(offer, *, live_coordinator=None, ledger=None,
     """Resume one recovery offer, worker-safe (no Qt).
 
     Task — live first, mirroring resolve_pending_answer:
-    when the live coordinator holds the paused task it is
-    the truth (a live-held task in any other state means
-    a stale offer, which resumes nothing); otherwise the
-    rebuild path: a fresh coordinator bound to the ledger
-    resumes the interrupted record
-    (``resume_ledger_task`` — completed steps are never
-    re-executed, the rebuild index points past them,
-    gated steps re-gate). None only when nothing was
-    found or resumable.
+    when the live coordinator holds the task it is the truth
+    (a live-held task outside INTERRUPTED_STATES means a stale
+    offer, which resumes nothing); otherwise the rebuild path:
+    a fresh coordinator bound to the ledger resumes the
+    interrupted record (``resume_ledger_task`` — completed steps
+    are never re-executed, the rebuild index points past them,
+    gated steps re-gate). A live-held task in running/verifying
+    is not refused by this gate — it reaches resume_task, which
+    itself only resumes paused tasks, so it still resumes
+    nothing (safe no-op). None only when nothing was found or
+    resumable.
 
     Goal — the existing ``resume_goal`` path, with the
     picker supplied by the caller. pick_action is None
@@ -559,7 +584,7 @@ def resume_recovery_offer(offer, *, live_coordinator=None, ledger=None,
         except Exception:  # noqa: BLE001 — a broken live lookup
             return None  # is not a licence to rebuild over it.
         if held is not None:
-            if getattr(held, "state", None) != "paused":
+            if getattr(held, "state", None) not in INTERRUPTED_STATES:
                 return None
             try:
                 return live_coordinator.resume_task(offer_id)
@@ -646,6 +671,8 @@ def review_recovery_queue(window, queue, *, live_coordinator=None,
 
     from PySide6.QtCore import QTimer
 
+    from .pending_poll import show_worker_failure, stop_poll_timer
+
     if not queue:
         if callable(refresh):
             try:
@@ -659,6 +686,7 @@ def review_recovery_queue(window, queue, *, live_coordinator=None,
     except Exception:  # noqa: BLE001 — a broken Review dialog
         outcome = "error"  # decides nothing.
     done = threading.Event()
+    failure = {}
 
     def _work():
         try:
@@ -670,8 +698,8 @@ def review_recovery_queue(window, queue, *, live_coordinator=None,
                 abandon_recovery_offer(
                     offer,
                     live_coordinator=live_coordinator, ledger=ledger)
-        except Exception:  # noqa: BLE001 — the worker never
-            pass  # breaks the GUI; the refresh shows truth.
+        except Exception as exc:  # noqa: BLE001 — S-02: surfaced
+            failure["exc"] = exc  # in _tick, never swallowed.
         finally:
             done.set()
 
@@ -681,10 +709,10 @@ def review_recovery_queue(window, queue, *, live_coordinator=None,
 
     def _tick():
         if done.is_set():
-            try:
-                timer.stop()
-            except Exception:  # noqa: BLE001 — teardown
-                pass  # never raises.
+            stop_poll_timer(timer)
+            if "exc" in failure:
+                show_worker_failure(window, "Review recovery",
+                                    failure["exc"])
             review_recovery_queue(
                 window, queue[1:], live_coordinator=live_coordinator,
                 ledger=ledger, refresh=refresh, poll_ms=poll_ms)

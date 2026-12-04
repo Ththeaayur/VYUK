@@ -150,6 +150,55 @@ class _SelfTestPage(QWidget):
         self._worker = worker
         worker.start()
 
+    def stop(self):
+        """Stop an in-flight run and wait until its thread is
+        finished — the DoctorPage.stop_checks mirror (D-29).
+
+        Closing the page while the worker runs used to abort the
+        process (Qt destroys a running QThread with SIGABRT), so
+        the owner's close path calls this first. Idempotent and
+        never raises. The worker has no stop of its own — the
+        checks are fast, so the bounded wait covers the normal
+        end; terminate() is only the last resort. NOTE: the
+        onboarding dialog owns this page (Group A files) — its
+        closeEvent still needs one line
+        (self._selftest_page.stop()) to call this; this page's own
+        closeEvent below covers a direct close only.
+        """
+        worker = self._worker
+        if worker is None:
+            return
+        try:
+            if not worker.isRunning():
+                self._worker = None
+                return
+        except RuntimeError:  # noqa: BLE001 — stale worker
+            self._worker = None
+            return
+        try:
+            worker.requestInterruption()
+        except Exception:  # noqa: BLE001 — stop must never raise
+            pass
+        try:
+            worker.wait(5000)
+        except Exception:  # noqa: BLE001 — wait must never raise
+            pass
+        try:
+            if worker.isRunning():
+                worker.terminate()
+                worker.wait(1000)
+        except Exception:  # noqa: BLE001 — last resort, never raise
+            pass
+        self._worker = None
+
+    def closeEvent(self, event):  # noqa: N802 — Qt naming
+        """Stop any in-flight run before teardown (see stop())."""
+        try:
+            self.stop()
+        except Exception:  # noqa: BLE001 — close never raises
+            pass
+        super().closeEvent(event)
+
     def _on_done(self, results):
         # Clear the worker reference the moment the run is done
         # (finished→deleteLater will delete the C++ object, and
@@ -163,7 +212,24 @@ class _SelfTestPage(QWidget):
         """Paint rows from a fresh run. A result name without a
         row gets one created, so no result is ever invisible."""
         failed: list[str] = []
-        for name, ok, detail in results:
+        # D-28: validate each row's shape — a malformed check-fn
+        # result renders a FAULT row instead of raising in _on_done
+        # (which left the detail stuck on "Running checks…").
+        if not isinstance(results, (list, tuple)):
+            results = [("Self-test runner", False,
+                        "check results were malformed")]
+        rows = []
+        for row in results:
+            if isinstance(row, (tuple, list)) and len(row) == 3:
+                rows.append((row[0], row[1], row[2]))
+            else:
+                rows.append(("Malformed check result", False,
+                            "check returned a malformed result: "
+                            f"{row!r}"[:200]))
+        for name, ok, detail in rows:
+            name = str(name)
+            ok = bool(ok)
+            detail = str(detail)
             lbl = self._rows.get(name)
             if lbl is None:
                 row = QHBoxLayout()
@@ -194,6 +260,6 @@ class _SelfTestPage(QWidget):
         self._continue_note.setVisible(bool(failed))
         if self._on_done_cb is not None:
             try:
-                self._on_done_cb(list(results))
+                self._on_done_cb(list(rows))
             except Exception:  # noqa: BLE001 — a hook never breaks paint
                 pass

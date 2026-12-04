@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ..style import (
     ACCENT,
+    BG,
     MONO_FONT_STACK,
     SURFACE_3,
     TEXT,
@@ -100,7 +101,7 @@ class SegmentBar(QWidget):
         """
         try:
             light = _luminance(
-                (resolved or {}).get("bg", "#04090E")) > 0.5
+                (resolved or {}).get("bg", BG)) > 0.5
             text = (resolved or {}).get("text", TEXT)
             self._label.setStyleSheet("color: %s;" % text)
             self._bar.set_rest_colour(
@@ -171,11 +172,18 @@ class _BarWidget(QWidget):
         if self._total > 0:
             gap = 2
             width = rect.width()
-            seg = (width - gap * (self._total - 1)) / self._total
-            for index in range(self._total):
+            # Cap the rendered segments: a huge total used to
+            # paint one rect per segment (and seg went negative,
+            # so 1 px bars overlapped). Draw at most one segment
+            # per 3 px of width, scaling the done count so the
+            # filled fraction stays exact.
+            shown = min(self._total, max(1, width // (1 + gap)))
+            done_shown = round(self._done * shown / self._total)
+            seg = (width - gap * (shown - 1)) / shown
+            for index in range(shown):
                 x = int(round(index * (seg + gap)))
                 w = max(1, int(round(seg)))
-                colour = ACCENT if index < self._done else self._rest
+                colour = ACCENT if index < done_shown else self._rest
                 painter.fillRect(x, 0, w, rect.height(), qcolor(colour))
         else:
             painter.fillRect(rect, qcolor(self._rest))

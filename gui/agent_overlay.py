@@ -80,6 +80,9 @@ import time
 # ------------------------------------------------------------------ constants
 #: Cursor-trail fade window (guide §10: "fades over about 400 ms").
 TRAIL_FADE_MS = 400
+# The click pulse ring fades out over this long, then is cleared
+# (it used to be drawn forever once set — nothing ever expired it).
+CLICK_PULSE_MS = 600
 
 #: Windows display-affinity value that excludes a window from capture.
 WDA_EXCLUDEFROMCAPTURE = 0x11
@@ -373,6 +376,9 @@ class OverlayModel:
         now = self._now(now_ms)
         cutoff = now - TRAIL_FADE_MS
         self.trail = [p for p in self.trail if p[2] > cutoff]
+        if self.click_pulse is not None \
+                and now - self.click_pulse[2] >= CLICK_PULSE_MS:
+            self.click_pulse = None
         if self.frame == FRAME_RETURNED and now >= self.returned_until_ms:
             self.frame = FRAME_IDLE if self._hold_count == 0 else FRAME_ACTIVE
 
@@ -415,7 +421,7 @@ except Exception:  # pragma: no cover - headless fallback path
 
 
 if QT_AVAILABLE:
-    from gui.style import ACCENT, AMBER, DANGER, TEXT
+    from .style import ACCENT, AMBER, DANGER, TEXT
 
     class OverlayWindow(QWidget):
         """One per-monitor overlay window: transparent, click-through,
@@ -502,18 +508,29 @@ if QT_AVAILABLE:
                     tag = model.reticle_tag()
                     if tag:
                         painter.drawText(rx - ox, max(0, ry - oy - 4), tag)
-                # Fading cursor trail.
+                # Fading cursor trail. Prune first: trail_alphas()
+                # skips stale points, so without this the zip pairs
+                # the surviving alphas with the wrong (older) dots
+                # and drops the newest points off the end.
+                model.prune()
                 alphas = model.trail_alphas()
                 for (tx, ty, _t), alpha in zip(model.trail, alphas):
                     dot = QColor(cyan)
                     dot.setAlpha(int(255 * alpha))
                     painter.setPen(QPen(dot))
                     painter.drawPoint(tx - ox, ty - oy)
-                # Click pulse.
+                # Click pulse (fades over CLICK_PULSE_MS; prune()
+                # above already cleared an expired one).
                 if model.click_pulse is not None:
-                    px, py, _t = model.click_pulse
+                    px, py, pt = model.click_pulse
+                    pulse_alpha = max(
+                        0.0, 1.0 - (model._now(None) - pt)
+                        / CLICK_PULSE_MS)
                     pen = QPen(cyan)
                     pen.setWidth(2)
+                    pen.setColor(QColor(cyan.red(), cyan.green(),
+                                        cyan.blue(),
+                                        int(255 * pulse_alpha)))
                     painter.setPen(pen)
                     painter.drawEllipse(px - ox - 12, py - oy - 12, 24, 24)
                 # Scan sweep during OCR.

@@ -20,19 +20,19 @@ WIRING_VERSION = "conversion-w8"
 # primary trigger pattern. What remains owed is ONLY live
 # demonstration capture, gated below — not a trigger gap.
 TEACH_LIVE_CAPTURE_GATE = (
-    "Live demonstration capture (watching the user act) is "
-    "GATED, not built: it needs (a) a user-action observer "
-    "(a Windows input + window-event watcher — none exists "
-    "in-tree: input release is SendInput-only, senses "
-    "watchers log timeline notices, perception is snapshots, "
-    "not a continuous event stream), (b) an event-to-funnel-"
-    "tool mapper (none exists), and (c) field validation on "
-    "real Windows. The action journal cannot substitute: its "
+    "Live demonstration capture (Build Phase 6, 2026-12-04, "
+    "UNVERIFIED on Windows): the user-action observer "
+    "(core/teach_observer.WindowsInputObserver — ctypes hooks, "
+    "explicit teach sessions only), the event-to-funnel-tool "
+    "mapper, and field validation on real Windows before save "
+    "are now built in core/teach_observer.py, saving through "
+    "the existing routine store. Until the Windows field check "
+    "passes (a 3-step task performed once, replayed by voice, "
+    "verified per step), spell-out record/replay is the shipped "
+    "teach path. The action journal cannot substitute: its "
     "entries carry an args hash + a sanitized truncated "
     "preview, never raw args, and teach steps need exact args "
-    "plus a verify check — converting would invent both. "
-    "Until the gate clears, spell-out record/replay is the "
-    "shipped teach path."
+    "plus a verify check — converting would invent both."
 )
 
 

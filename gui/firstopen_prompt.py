@@ -80,7 +80,9 @@ class FirstOpenPromptDialog(HudDialog):
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(10)
-        for paragraph in prompt["paragraphs"]:
+        # A-17: a malformed prompt dict must not raise at dialog
+        # build — missing paragraphs render as an empty body.
+        for paragraph in prompt.get("paragraphs") or []:
             label = QLabel(paragraph)
             label.setWordWrap(True)
             body_layout.addWidget(label)
@@ -95,7 +97,11 @@ class FirstOpenPromptDialog(HudDialog):
         scroll.viewport().setAutoFillBackground(False)
         root.addWidget(scroll, stretch=1)
 
-        choices = prompt["choices"]
+        # A-17: as above — a missing / short choices list falls
+        # back to plain Yes / No rather than raising on [0]/[1].
+        choices = list(prompt.get("choices") or [])
+        while len(choices) < 2:
+            choices.append("Yes" if len(choices) == 0 else "No")
         self.btn_yes = QPushButton(choices[0])
         self.btn_no = QPushButton(choices[1])
         # Default is No: No is the default button, and any

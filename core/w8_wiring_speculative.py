@@ -1,6 +1,8 @@
 """w8_wiring part module (skills split B14): w8_wiring_speculative."""
 from __future__ import annotations
 
+from typing import Optional
+
 # Module-level imports travel verbatim with the units that use them.
 from . import speculative
 

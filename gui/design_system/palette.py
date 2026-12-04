@@ -70,7 +70,7 @@ def with_alpha(token_value: str, alpha: int) -> str:
 def qcolor(token_value: str):
     """A real QColor from any token string (hex or rgba).
 
-    QColor(str) does NOT parse the css rgba(r, g, b, a) form in
+    QColor(str) does NOT parse the css rgba form in
     this Qt build — it returns an INVALID colour (isValid False,
     rgb 0,0,0), which paints BLACK. That is why every glass
     HudPanel painted black in both themes (invisible on dark,

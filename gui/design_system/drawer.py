@@ -56,3 +56,8 @@ class ContextDrawer(QWidget):
     def set_pinned(self, pinned):
         """Pin or unpin the rail (updates the toggle with it)."""
         self._pin.setChecked(bool(pinned))
+
+    def set_title(self, title):
+        """Set the rail's title (Tier 2 Group B: callers used to
+        reach the private _title label directly)."""
+        self._title.setText(title)

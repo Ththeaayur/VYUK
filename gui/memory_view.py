@@ -50,9 +50,10 @@ def memory_facts_view(query: str = "", category: str = ALL_CATEGORIES,
     the total fact count, and the shown count.
     """
     store = store if store is not None else _default_store()
-    facts = (store.search_facts(query) if query
-             else store.get_all_facts())
+    # One get_all_facts() result: with no query the shown facts
+    # ARE all facts, so a second call would just re-read the store.
     all_facts = store.get_all_facts()
+    facts = all_facts if not query else store.search_facts(query)
     total = len(all_facts)
     cats = sorted({str(f.get("category") or "general")
                    for f in all_facts})
@@ -115,13 +116,21 @@ def reminders_view(scheduler=None) -> dict:
     """
     scheduler = scheduler if scheduler is not None else _default_scheduler()
     reminders = scheduler.get_all_reminders()
-    upcoming = [r for r in reminders if not r["fired"]]
+    upcoming = [r for r in reminders
+                if isinstance(r, dict) and not r.get("fired")]
     nxt = upcoming[0] if upcoming else None
     if upcoming:
-        next_fire = min(r["fire_at"] for r in upcoming)
-        summary = (f"{len(upcoming)} upcoming · next fires "
-                   f"{next_fire} · {len(reminders) - len(upcoming)} "
-                   f"already spoken")
+        fire_ats = [r.get("fire_at") for r in upcoming
+                    if r.get("fire_at") is not None]
+        next_fire = min(fire_ats) if fire_ats else None
+        if next_fire is not None:
+            summary = (f"{len(upcoming)} upcoming · next fires "
+                       f"{next_fire} · {len(reminders) - len(upcoming)} "
+                       f"already spoken")
+        else:
+            summary = (f"{len(upcoming)} upcoming · "
+                       f"{len(reminders) - len(upcoming)} "
+                       f"already spoken")
     elif reminders:
         summary = (f"Nothing upcoming · {len(reminders)} "
                    f"already spoken this session")

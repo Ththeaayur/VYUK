@@ -3,6 +3,8 @@
 
 from __future__ import annotations  # keep def-time annotation semantics identical to the old module
 
+from typing import Any, Callable
+
 from .w4_wiring_declarations import (  # INTENTIONAL (w4_wiring split B12): bare-name reads of the owed constants travel with the trial functions that read them.
     BROWSER_AGENT_LIVE_TRIALS_OWED,
     CAMOUFOX_DECISION_OWED,

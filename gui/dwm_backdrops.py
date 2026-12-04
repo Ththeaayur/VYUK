@@ -255,6 +255,9 @@ class BackdropResult:
     reason: str = ""
     render_proof: str = RENDER_PROOF
     error: str | None = None
+    # True when some DWM attributes were set before a later one
+    # failed (applied=False then means "not fully applied").
+    partial: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -269,6 +272,7 @@ class BackdropResult:
             "reason": self.reason,
             "render_proof": self.render_proof,
             "error": self.error,
+            "partial": self.partial,
         }
 
 
@@ -289,7 +293,30 @@ def apply_backdrop(target, role: str, *, border_color=None,
     """
     canon = canonical_role(role)
     material = ROLE_MATERIAL[canon]
-    hwnd = _extract_hwnd(target)
+    # Validate EVERYTHING before touching DWM: the border colour
+    # used to be checked only after the backdrop + corner were
+    # already set, so a bad colour left a half-applied backdrop
+    # behind a result that said applied=False.
+    if border_color is not None:
+        if not isinstance(border_color, int) or border_color < 0:
+            raise ValueError(
+                f"border_color must be a COLORREF int, got {border_color!r}"
+            )
+    try:
+        hwnd = _extract_hwnd(target)
+    except (TypeError, ValueError) as exc:
+        return BackdropResult(
+            applied=False,
+            platform=sys.platform,
+            role=canon,
+            material=material,
+            backdrop_value=MATERIAL_VALUE[material],
+            corner=ROLE_CORNER[canon],
+            hwnd=0,
+            trigger=trigger,
+            reason="invalid backdrop target: no DWM attribute was set",
+            error=f"{type(exc).__name__}: {exc}",
+        )
     base = {
         "platform": sys.platform,
         "role": canon,
@@ -317,6 +344,9 @@ def apply_backdrop(target, role: str, *, border_color=None,
             error="ctypes.windll.dwmapi could not be loaded",
             **base,
         )
+    # Track what already landed: a later failure must report
+    # the partial application honestly, not as "nothing applied".
+    applied_steps: list[str] = []
     try:
         import ctypes
 
@@ -338,34 +368,39 @@ def apply_backdrop(target, role: str, *, border_color=None,
                 error=f"HRESULT 0x{hr_backdrop & 0xFFFFFFFF:08X}",
                 **base,
             )
+        applied_steps.append("backdrop")
         hr_corner = _set(DWMWA_WINDOW_CORNER_PREFERENCE,
                          ROLE_CORNER[canon])
         if hr_corner != 0:
             return BackdropResult(
                 applied=False,
-                reason="DwmSetWindowAttribute (corner) failed",
+                partial=True,
+                reason="DwmSetWindowAttribute (corner) failed; "
+                       "the backdrop was already applied",
                 error=f"HRESULT 0x{hr_corner & 0xFFFFFFFF:08X}",
                 **base,
             )
+        applied_steps.append("corner")
         if border_color is not None:
-            if not isinstance(border_color, int) or border_color < 0:
-                raise ValueError(
-                    f"border_color must be a COLORREF int, got {border_color!r}"
-                )
             hr_border = _set(DWMWA_BORDER_COLOR, border_color)
             if hr_border != 0:
                 return BackdropResult(
                     applied=False,
-                    reason="DwmSetWindowAttribute (border) failed",
+                    partial=True,
+                    reason="DwmSetWindowAttribute (border) failed; "
+                           "backdrop + corner were already applied",
                     error=f"HRESULT 0x{hr_border & 0xFFFFFFFF:08X}",
                     **base,
                 )
-    except ValueError:
-        raise
+            applied_steps.append("border")
     except Exception as exc:  # noqa: BLE001 - a failed DWM call is a result
+        partial = bool(applied_steps)
         return BackdropResult(
             applied=False,
-            reason="DWM call raised instead of returning an HRESULT",
+            partial=partial,
+            reason="DWM call raised instead of returning an HRESULT"
+                   + (f"; already applied: {', '.join(applied_steps)}"
+                      if partial else ""),
             error=f"{type(exc).__name__}: {exc}",
             **base,
         )

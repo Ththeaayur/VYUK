@@ -137,7 +137,7 @@ class StatusStrip(QWidget):
         """Recolour the resting state word from a resolved theme.
 
         Look-fix 2 (2026-11-24): the state word's resting sheet is
-        the house NEUTRAL (#7E9AA6, ~2.5:1 on Light), so the
+        the house NEUTRAL token (~2.5:1 on Light), so the
         initial "Offline" word — and any state _set_pill leaves in
         the neutral role — was faint on Light. The word follows
         the theme text_muted; the chips keep their role colours
@@ -146,8 +146,8 @@ class StatusStrip(QWidget):
         change — this only re-resolves the resting sheet, and
         _set_pill substitutes the same muted value when the role
         colour is neutral. Under Cyan the resolved text_muted
-        (#B0C1CD) is a touch brighter than the house NEUTRAL
-        (#7E9AA6) — the word reads the same, marginally clearer.
+        is a touch brighter than the house NEUTRAL token
+        — the word reads the same, marginally clearer.
         """
         try:
             muted = (resolved or {}).get("text_muted", NEUTRAL)

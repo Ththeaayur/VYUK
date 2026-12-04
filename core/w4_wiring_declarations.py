@@ -3,6 +3,8 @@
 
 from __future__ import annotations  # keep def-time annotation semantics identical to the old module
 
+from typing import Any
+
 # ---------------------------------------------------------------------------
 # Item 3 / 4 — action words and READY declaration additions
 # ---------------------------------------------------------------------------

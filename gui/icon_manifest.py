@@ -53,12 +53,16 @@ from __future__ import annotations
 # while core/w9_wiring.py needed it, a core -> GUI import.
 # This module is still the GUI-facing home: it re-exports the
 # moved names through the GUI facade, so existing importers
-# work unchanged. The try/except is the tree's established
-# dual-spelling fallback (shipped `voice_assistant.*` first,
-# lab `core.*` second) so this module keeps working with or
-# without the package shim.
+# work unchanged. Canonical spelling is `core.*` first (Tier 2
+# identity split, test_06/test_07): the facade resolves relative
+# to its own package, so a voice_assistant-first import here
+# loaded a SECOND copy of core/icon_manifest under the
+# voice_assistant.* identity, and the re-exported IconRef (etc.)
+# were not identical to the core.* ones. core-first keeps one
+# identity in the lab and in tests; the voice_assistant.*
+# fallback covers the frozen app, where no top-level core/ exists.
 try:
-    from voice_assistant.core.gui_facade import (
+    from core.gui_facade import (
         FLUENT_WINDOWS_ACTIONS,
         PRIMARY_SYSTEM,
         IconRef,
@@ -69,7 +73,7 @@ try:
         validate_manifest,
     )
 except ImportError:
-    from core.gui_facade import (
+    from voice_assistant.core.gui_facade import (
         FLUENT_WINDOWS_ACTIONS,
         PRIMARY_SYSTEM,
         IconRef,

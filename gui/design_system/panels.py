@@ -33,7 +33,7 @@ from ..style import (
     TEXT_FAINT,
 )
 from .motion import CHAMFER_PX, TICK_PX
-from .palette import lighten, luminance, qcolor, with_alpha
+from .palette import lighten, qcolor, with_alpha
 
 _EDGES = {
     "line": LINE_STRONG,
@@ -47,6 +47,9 @@ _EDGES = {
 def chamfered_path(rect, cut):
     """A rectangle with all four corners cut by ``cut`` pixels."""
     x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    # A cut larger than half the panel's width/height (tiny
+    # panels) self-intersects the path — clamp it.
+    cut = max(0, min(cut, min(w, h) / 2))
     path = QPainterPath()
     path.moveTo(x + cut, y)
     path.lineTo(x + w - cut, y)
@@ -137,10 +140,13 @@ class HudPanel(QFrame):
         pass (it walks every HudPanel); under Cyan the values
         are the house tokens, so nothing changes.
 
-        The top wash (H-28): on Light (bg luminance above one
-        half) it is the theme's ``highlight`` token; on dark it
-        stays the fill lightened. The glass fill is the theme's
-        surface_2 made translucent.
+        The top wash (H-28): a faint tint at the top of each
+        panel — the fill lightened, on every theme. It used to be
+        the theme's ``highlight`` token on Light, but the resolved
+        highlight is now a saturated accent-dark (a text token at
+        4.5:1, Tier 8 0i) that would paint a blue band across the
+        panel top, so the wash is decoupled from the token. The
+        glass fill is the theme's surface_2 made translucent.
         """
         try:
             self._fill = resolved.get("surface_2", SURFACE_2)
@@ -151,12 +157,10 @@ class HudPanel(QFrame):
             if self._eyebrow_label is not None:
                 self._eyebrow_label.setStyleSheet(
                     "color: %s;" % resolved.get("text_faint", TEXT_FAINT))
-            bg = resolved.get("bg")
-            if bg is not None and luminance(bg) > 0.5:
-                self._wash_top = resolved.get("highlight",
-                                              lighten(self._fill, 0.12))
-            else:
-                self._wash_top = lighten(self._fill, 0.12)
+            # Tier 8 0i: the wash is the fill lightened 0.12 on
+            # every theme (the dark-theme formula) — never the
+            # highlight token, which is a contrast token now.
+            self._wash_top = lighten(self._fill, 0.12)
             self._glass_fill = with_alpha(self._fill, 140)
         except Exception:  # noqa: BLE001 — theme never breaks paint
             pass
@@ -212,7 +216,7 @@ class HudPanel(QFrame):
             # room fill). No top wash: the glass IS the treatment.
             fill = self._glass_fill or with_alpha(self._fill, 140)
             # qcolor, not QColor(str): QColor does not parse the
-            # css rgba() form — it returns invalid (black).
+            # css rgba form — it returns invalid (black).
             painter.fillPath(path, QBrush(qcolor(fill)))
             if self._glass_tile is not None:
                 painter.save()

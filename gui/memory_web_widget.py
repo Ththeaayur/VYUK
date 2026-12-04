@@ -194,6 +194,7 @@ class MemoryWebWidget(QWidget):
             return False
         widget.fact_selected.connect(self.fact_selected.emit)
         widget.selection_cleared.connect(self.selection_cleared.emit)
+        widget.gl_failed.connect(self._on_gl_failed)
         self._view3d = widget
         self._stack.addWidget(widget)
         if self._facts:
@@ -206,6 +207,19 @@ class MemoryWebWidget(QWidget):
             widget.set_time_cutoff(self._time_cutoff)
         widget.set_font_scale(getattr(self, "_font_scale", 1.0))
         return True
+
+    def _on_gl_failed(self, error: str = "") -> None:
+        """Late GL failure (after the 450 ms ``_verify_gl`` check):
+        fall back to 2D. Deferred via singleShot so the mode swap
+        never runs re-entrantly inside the failing paintGL."""
+        QTimer.singleShot(0, self._fallback_to_2d)
+
+    def _fallback_to_2d(self) -> None:
+        if self._mode != "3d":
+            return
+        self._gl_unavailable = True
+        self._disable_3d_chip()
+        self._set_mode("2d", persist=True)
 
     def _set_mode(self, mode: str, persist: bool = True):
         if mode == self._mode:
@@ -460,10 +474,14 @@ class MemoryWebWidget(QWidget):
         other = self._canvas if self._active() is self._view3d \
             else self._view3d
         if other is not None and other.selected_node() is not None:
-            # Keep the hidden renderer's state honest without
-            # re-emitting (its signals are not the live ones here).
-            other._selected = None
-            other.update()
+            # Keep the hidden renderer's state honest through its
+            # public API, without re-emitting (its signals are not
+            # the live ones here).
+            other.blockSignals(True)
+            try:
+                other.clear_selection()
+            finally:
+                other.blockSignals(False)
 
     def expand_category(self, category: str):
         self._canvas.expand_category(category)
