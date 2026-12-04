@@ -221,6 +221,27 @@ class BrainSessionCoreMixin:
             return False
         return bool(self._inner.is_connected)
 
+    def has_native_frame_vision(self) -> bool:
+        """Public seam for the GUI frame sink (Tier 2 Group B):
+        True when the active session can take an image frame
+        natively — a Gemini engine, or an inner session that
+        declares native_frame_vision (the Groq brain). The GUI
+        used to read the private _engine/_inner attributes for
+        this; the determination lives here now, beside the
+        engine identity it depends on."""
+        # GAPS-22 (B-V3): a Gemini session is identified by its
+        # engine attribute, never by its class name. (Engine is
+        # a str enum, so "gemini" matches Engine.GEMINI.)
+        inner = self._inner
+        engine = str(self._engine or "").lower()
+        native_vision = engine == "gemini" or (
+            inner is not None
+            and getattr(inner, "engine", None) == "gemini")
+        if not native_vision and inner is not None and bool(
+                getattr(inner, "native_frame_vision", False)):
+            native_vision = True
+        return native_vision
+
     @property
     def client(self):
         """The genai.Client for secondary Gemini tasks (session summary).

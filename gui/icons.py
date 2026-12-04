@@ -71,6 +71,12 @@ _TEMPLATES: dict[str, str] = {
 _cache: dict[tuple[str, str, int], QIcon] = {}
 
 
+class UnknownIconError(KeyError):
+    """make_icon() was asked for a name in neither the bundled
+    manifest nor the template table (previously a bare KeyError
+    with no context)."""
+
+
 def _bundled_svg_path(name: str):
     """Resolve a bundled Phosphor SVG by reading the shipped
     manifest directly (no w9_wiring import).
@@ -142,6 +148,9 @@ def make_icon(name: str, color: str = None, size: int = 20) -> QIcon:
     if color is None:
         from .style import TEXT_MUTED as _DEFAULT_ICON_COLOR
         color = _DEFAULT_ICON_COLOR
+    key = (name, color, size)
+    if key in _cache:
+        return _cache[key]
     # Conversion Wave 9: the v564 icon manifest is consulted first
     # (validated at load inside w9_wiring). With no bundling step
     # installed the manifest is empty and every name resolves to
@@ -151,7 +160,9 @@ def make_icon(name: str, color: str = None, size: int = 20) -> QIcon:
         from voice_assistant.core.gui_facade import w9_wiring as _w9
         _ref = _w9.resolve_icon(name)
         if _ref.available and _ref.path:
-            return _render_bundled_svg(_ref.path, color, size)
+            icon = _render_bundled_svg(_ref.path, color, size)
+            _cache[key] = icon
+            return icon
     except Exception:  # noqa: BLE001 — direct manifest below
         pass
     # The w9_wiring import chain pulls in core.memory, which the
@@ -160,12 +171,15 @@ def make_icon(name: str, color: str = None, size: int = 20) -> QIcon:
     try:
         _direct = _bundled_svg_path(name)
         if _direct is not None and _direct.is_file():
-            return _render_bundled_svg(_direct, color, size)
+            icon = _render_bundled_svg(_direct, color, size)
+            _cache[key] = icon
+            return icon
     except Exception:  # noqa: BLE001 — templates are the fallback
         pass
-    key = (name, color, size)
-    if key in _cache:
-        return _cache[key]
+    if name not in _TEMPLATES:
+        raise UnknownIconError(
+            f"unknown icon {name!r} (not in the bundled manifest "
+            f"or the template table)")
     body = _TEMPLATES[name].replace("{color}", color)
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '

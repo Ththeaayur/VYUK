@@ -174,7 +174,8 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
                         min(560, max(300, _avail.height() - 40)))
         else:
             self.resize(780, 560)
-        load_bundled_fonts()  # v3.0: bundled Inter, as in the main window
+        load_bundled_fonts()  # v3.0: bundled fonts (Sora / Orbitron /
+        # Share Tech Mono — Inter was removed), as in the main window
         self.setStyleSheet(PREMIUM_STYLE)
         self.setModal(True)
 

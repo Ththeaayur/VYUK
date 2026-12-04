@@ -203,7 +203,7 @@ class _MemoryWeb3DCoreMixin:
             auto-rotate) only runs while 3D is on stage."""
             self._active_mode = bool(active)
             if self._active_mode:
-                if not self._settled or True:
+                if not self._settled:
                     self._timer.start()
             else:
                 self._timer.stop()
@@ -606,6 +606,7 @@ class _MemoryWeb3DCoreMixin:
                 self._gl_failed = True
                 self._gl_error = str(exc)
 
+        @property
         def gl_ready(self) -> bool:
             return self._gl_ready and not self._gl_failed
 

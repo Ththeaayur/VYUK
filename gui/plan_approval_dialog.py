@@ -160,6 +160,10 @@ def build_plan_approval_dialog(window, task_title, preview):
     row.addWidget(btn_ask)
     row.addWidget(btn_approve)
     layout.addLayout(row)
+    # D-23: nothing approvable means nothing to approve — the
+    # button stays disabled instead of looking live and then
+    # reading as "ask each time".
+    btn_approve.setEnabled(plan_list is not None)
     # Safe default, mirroring S-1: the "ask each time" button
     # is the default and holds initial focus — Enter asks
     # each time, never approves.

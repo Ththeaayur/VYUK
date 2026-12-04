@@ -24,9 +24,15 @@ def _token_proof() -> dict | None:
     try:
         from . import style as _shipped  # GAPS-15: the proof needs the shipped style, passed in
 
-        _token_proof_cache = _tokens.prove_byte_identity(_shipped)
+        proof = _tokens.prove_byte_identity(_shipped)
     except Exception:  # noqa: BLE001 — proof unavailable, not fatal
-        _token_proof_cache = {}
+        # D-39: a failed proof is NOT memoised — a transient
+        # failure used to pin the "shipped" path forever. The
+        # next call retries instead.
+        return None
+    if not isinstance(proof, dict):
+        return None
+    _token_proof_cache = proof
     return _token_proof_cache
 
 
@@ -79,8 +85,20 @@ def follow_windows_theme(theme_arg, follow_enabled: bool):
     new theme); a named theme is resolved to its shipped dict first
     so no other token moves.
     """
-    detected = _theme_sync.detect_os_theme()
-    accent_info = _theme_sync.detect_windows_accent()
+    # D-40: detection is guarded — an exception used to
+    # propagate to the theme-apply caller (boot/appearance path).
+    try:
+        detected = _theme_sync.detect_os_theme()
+    except Exception:  # noqa: BLE001 — detection unavailable
+        detected = {"available": False}
+    if not isinstance(detected, dict):
+        detected = {"available": False}
+    try:
+        accent_info = _theme_sync.detect_windows_accent()
+    except Exception:  # noqa: BLE001 — accent unavailable
+        accent_info = {}
+    if not isinstance(accent_info, dict):
+        accent_info = {}
     report = {
         "available": bool(detected.get("available")),
         "os_mode": detected.get("mode"),

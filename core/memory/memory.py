@@ -575,6 +575,36 @@ class MemoryStore:
                 row.setdefault("user_pinned", 0)
             return rows
 
+    # -- Episode (day-journal) reads, public for the GUI ------
+    # Tier 2 Group B: the Memory page read the episodes table
+    # through the store's private _execute (raw SQL from the GUI).
+    # These three methods are the same three reads, owned here.
+    def episode_count(self) -> int:
+        """Number of day-journal entries (stat-strip Episodes)."""
+        rows = self._execute(
+            "SELECT COUNT(*) AS n FROM episodes", fetch_one=True)
+        if isinstance(rows, dict):
+            return int(rows.get("n") or 0)
+        return 0
+
+    def episode_days(self, limit: int = 30) -> list:
+        """(date, count) per day, newest first (episodes.days()'s
+        own read)."""
+        rows = self._execute(
+            "SELECT date, COUNT(*) AS count FROM episodes "
+            "GROUP BY date ORDER BY date DESC LIMIT ?",
+            (int(limit),), fetch=True)
+        return list(rows) if isinstance(rows, list) else []
+
+    def episode_entries(self, date_str: str) -> list:
+        """One day's entries, oldest first (episodes.day()'s read,
+        same caps applied at render)."""
+        rows = self._execute(
+            "SELECT id, date, ts, kind, text FROM episodes "
+            "WHERE date = ? ORDER BY id ASC LIMIT 50",
+            (date_str,), fetch=True)
+        return list(rows) if isinstance(rows, list) else []
+
     def save_fact(self, category: str, key: str, value: str,
                   source: str = "user") -> bool:
         """Returns True ONLY when a read-back proves the row landed.

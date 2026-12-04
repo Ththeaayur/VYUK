@@ -1045,7 +1045,10 @@ class PulsePage(QWidget):
             return
         avg = sum(values) / len(values)
         peak = max(values)
-        window_s = _HISTORY_LEN * self._cadence_ms // 1000
+        # D-26: the window is the samples actually recorded, not
+        # 60 — after a hide/show reset fewer than 60 exist, and
+        # labelling it "60 x cadence" overstated the window.
+        window_s = len(values) * self._cadence_ms // 1000
         if key == "net":
             text = (f"avg {format_rate(avg)} · peak {format_rate(peak)}"
                     f" · last {window_s} s")
@@ -1065,7 +1068,13 @@ class PulsePage(QWidget):
             row.set_value(meter.value_text())
             self._update_stats(key)
             return
-        shown = max(0.0, min(100.0, float(value)))
+        try:
+            shown = max(0.0, min(100.0, float(value)))
+        except (TypeError, ValueError):  # D-26: a non-numeric
+            meter.set_reading(None, "—")  # sampler value renders
+            row.set_value(meter.value_text())  # "—", never a crash.
+            self._update_stats(key)
+            return
         meter.set_reading(shown / 100.0, f"{shown:.0f}%")
         row.set_value(meter.value_text())
         self._update_stats(key)
@@ -1080,7 +1089,14 @@ class PulsePage(QWidget):
             row.set_value(meter.value_text())
             self._update_stats("net")
             return
-        rate = max(0.0, float(bps))
+        try:
+            rate = max(0.0, float(bps))
+        except (TypeError, ValueError):  # D-26: a non-numeric
+            row.sub_label.setText("")  # sampler value renders "—".
+            meter.set_reading(None, "—")
+            row.set_value(meter.value_text())
+            self._update_stats("net")
+            return
         # UI Phase 4 (D-P4-04): the ceiling DECAYS — it is the
         # maximum of the current 60-sample window, recomputed per
         # sample, never a lifetime maximum. The window is the
@@ -1172,9 +1188,23 @@ class PulsePage(QWidget):
         except Exception:  # noqa: BLE001
             return ("—", "Couldn't check")
         if engine != "local":
-            key_state = ("key saved" if str(
-                getattr(_cfg, "api_key", "") or "") else "no key saved")
-            return ("Cloud · Gemini Live", f"{key_state} · as of {stamp}")
+            # D-25: the label and the key check follow the SELECTED
+            # provider — a Groq setup used to read "Cloud · Gemini
+            # Live" / "no key saved" despite a valid Groq key.
+            provider = "gemini"
+            try:
+                provider = str(_cfg.selected_provider() or "gemini")
+            except Exception:  # noqa: BLE001 — gemini is the default
+                pass
+            provider = provider.strip().lower()
+            label = ("Cloud · Groq" if provider == "groq"
+                     else "Cloud · Gemini Live")
+            try:
+                key_saved = bool(_cfg.selected_provider_key_present())
+            except Exception:  # noqa: BLE001 — fall back to no key
+                key_saved = False
+            key_state = "key saved" if key_saved else "no key saved"
+            return (label, f"{key_state} · as of {stamp}")
         backend = (getattr(_cfg, "local_backend", "builtin")
                    or "builtin").strip().lower()
         if backend == "ollama":
@@ -1301,7 +1331,11 @@ class PulsePage(QWidget):
             if _private:
                 name = "—"
             cpu = entry.get("cpu_pct")
-            cpu_text = ("—" if cpu is None else f"{float(cpu):.1f}%")
+            try:
+                cpu_text = ("—" if cpu is None
+                            else f"{float(cpu):.1f}%")
+            except (TypeError, ValueError):  # D-26: a non-numeric
+                cpu_text = "—"  # sampler value renders "—".
             rss = entry.get("rss_bytes")
             if rss is None:
                 rss_text = "—"

@@ -12,6 +12,66 @@ import re
 from PySide6.QtCore import QThread, Signal
 
 
+class _TeeStdout:
+    """A write tee: every write goes to the real stdout AND the
+    capture buffer (D-09). The old in-process fallback globally
+    redirected stdout into the buffer for the whole process while
+    checks ran, so concurrent prints from other threads were
+    swallowed into the report buffer and lost from the logs.
+    Teeing keeps the report capture and lets concurrent prints
+    reach the log as well — a stray line may also land in the
+    buffer, but the report parser only reads [PASS|WARN|FAIL] /
+    SUMMARY lines, so it is harmless there."""
+
+    def __init__(self, *streams):
+        self._streams = streams
+
+    def write(self, data):
+        for stream in self._streams:
+            try:
+                stream.write(data)
+            except Exception:  # noqa: BLE001 — a dead stream
+                pass  # never breaks the check run.
+        return len(data)
+
+    def flush(self):
+        for stream in self._streams:
+            try:
+                stream.flush()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class _TeeStdout:
+    """A write tee: every write goes to the real stdout AND the
+    capture buffer (D-09). The old in-process fallback globally
+    redirected stdout into the buffer for the whole process while
+    checks ran, so concurrent prints from other threads were
+    swallowed into the report buffer and lost from the logs.
+    Teeing keeps the report capture and lets concurrent prints
+    reach the log as well — a stray line may also land in the
+    buffer, but the report parser only reads [PASS|WARN|FAIL] /
+    SUMMARY lines, so it is harmless there."""
+
+    def __init__(self, *streams):
+        self._streams = streams
+
+    def write(self, data):
+        for stream in self._streams:
+            try:
+                stream.write(data)
+            except Exception:  # noqa: BLE001 — a dead stream
+                pass  # never breaks the check run.
+        return len(data)
+
+    def flush(self):
+        for stream in self._streams:
+            try:
+                stream.flush()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _parse_report(text: str):
     """Parse doctor.py's printed report into (counts, findings).
 
@@ -157,7 +217,13 @@ class _DoctorWorker(QThread):
         --check for a single-check verification, --only for a
         category selection, nothing for a full run."""
         if self._checks:
-            return ["--check", self._checks[0]]
+            # D-10: pass ALL checks (repeatable --check flags) —
+            # passing only _checks[0] silently dropped the rest of
+            # a multi-check verification.
+            args = []
+            for check in self._checks:
+                args += ["--check", check]
+            return args
         if self._categories:
             return ["--only", ",".join(self._categories)]
         return []
@@ -231,8 +297,10 @@ class _DoctorWorker(QThread):
     def _run_in_process(self, doctor_mod):
         """Fallback: run _CHECKS in this thread, exactly as main()
         does — one check at a time, a broken check reported as FAIL,
-        never a crash. stdout is captured globally (concurrent app
-        prints can leak in); the subprocess path avoids this."""
+        never a crash. stdout is captured through a tee (D-09): the
+        report buffer gets the check output, and concurrent app
+        prints still reach the real stdout instead of being
+        swallowed; the subprocess path avoids this entirely."""
         try:
             checks = list(getattr(doctor_mod, "_CHECKS", []))
             # UI Phase 4 (D-P4-18): the in-process fallback honours
@@ -259,8 +327,13 @@ class _DoctorWorker(QThread):
                 doctor_mod._check_outcomes.clear()
             except Exception:  # noqa: BLE001 — hero falls back
                 pass
+            import sys as _sys
+
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            # D-09: tee, not a global redirect — concurrent prints
+            # from other threads still reach the real stdout.
+            with contextlib.redirect_stdout(
+                    _TeeStdout(_sys.stdout, buf)):
                 for check in checks:
                     # Field-check fix #3 (U7): a stop request ends
                     # the fallback too — a hanging check cannot be

@@ -47,6 +47,9 @@ _EDGES = {
 def chamfered_path(rect, cut):
     """A rectangle with all four corners cut by ``cut`` pixels."""
     x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    # A cut larger than half the panel's width/height (tiny
+    # panels) self-intersects the path — clamp it.
+    cut = max(0, min(cut, min(w, h) / 2))
     path = QPainterPath()
     path.moveTo(x + cut, y)
     path.lineTo(x + w - cut, y)
@@ -212,7 +215,7 @@ class HudPanel(QFrame):
             # room fill). No top wash: the glass IS the treatment.
             fill = self._glass_fill or with_alpha(self._fill, 140)
             # qcolor, not QColor(str): QColor does not parse the
-            # css rgba() form — it returns invalid (black).
+            # css rgba form — it returns invalid (black).
             painter.fillPath(path, QBrush(qcolor(fill)))
             if self._glass_tile is not None:
                 painter.save()

@@ -352,10 +352,21 @@ _EXPORTS = {
     "w9_wiring_lan": (".w9_wiring_lan", None),
     "wake_word_detector": (".voice.wake_word", "wake_word_detector"),
     "watchers": (".watchers", None),
+    # Tier 2 Group D (D-01): the browser extension route, exposed
+    # here so gui/browser_connect_widget.py reaches it only through
+    # the facade (the direct voice_assistant.core.browser / bare
+    # core.browser imports were the one fix-home-merge regression
+    # in test_01_no_gui_imports_core_directly). Relative spelling,
+    # like the other entries: under the voice_assistant.* facade
+    # identity this resolves to voice_assistant.core.browser.
+    # extension_route (the identity main.py uses), under the core.*
+    # facade identity to core.browser.extension_route.
+    "extension_route": (".browser.extension_route", None),
 }
 
 
-__all__ = ['AdvisorySpeakerVerifier', 'AudioManager', 'DATA_DIR', 'DICTATION_BANNER_TEXT', 'DICTATION_ENTER_ANNOUNCEMENT', 'DICTATION_EXIT_ANNOUNCEMENT', 'DictationMode', 'DirectednessGate', 'FLUENT_WINDOWS_ACTIONS', 'INTERRUPTED_STATES', 'IconRef', 'LADDER_LEVELS', 'LANGUAGES', 'LessonPanelState', 'LocalLiveSession', 'ManifestProblem', 'MediaDucking', 'MemoryStore', 'ORB_STYLES', 'PRIMARY_SYSTEM', 'PTT_BUTTON_LABEL', 'PTT_BUTTON_TOOLTIP', 'PushToTalk', 'RoutineScheduler', 'ScreenWatcher', 'TRANSCRIPTION_PROFILES', 'TaskLedger', 'TurnCoordinator', 'VERSION', 'VoiceFailoverGate', 'WatcherEngine', '_KOKORO_VOICE_ROSTER', '_stored_env_file_value', 'action_journal', 'activity_feed', 'always_allow', 'ambient', 'apply_language_session', 'asset_repair', 'audio', 'audio_manager', 'audit', 'backup', 'boot_sequence', 'brain_state', 'browser_enable', 'build_manifest', 'cancel_waking', 'capture_guard', 'catalogue_groups_data', 'changelog', 'chat_thread', 'clipboard_monitor', 'clipboard_notice', 'cloud_diag', 'cloud_text_client', 'config', 'config_module', 'config_spec', 'confirm_gate', 'confirm_gate_scrub', 'confirmation_shape', 'cost_ledger', 'current_profile_name', 'cursor', 'daily_count', 'degradation', 'developer_telemetry_doctor', 'diagnose_downloads', 'discover_plugins', 'document_memory', 'downloads', 'evaluate_spoken_diagnostic_notice', 'explicit_confirmation_prompt', 'failsafe', 'failure_script', 'feedback_report', 'filter_entries', 'first_open_prompt', 'first_run_asks', 'firstopen_surface', 'format_bytes', 'gate_custom_accent', 'gemini_oauth', 'generate_session_summary', 'google_services', 'google_services_calendar', 'google_signin', 'home_assistant_config', 'home_feeds', 'homeassistant', 'hotkey_daemon', 'install_polish', 'integration_harness_tools', 'is_non_success', 'kill_chain', 'last_download_error', 'learning', 'lifecycle', 'live_client', 'live_session', 'local_assets', 'local_assets_kokoro', 'local_assets_piperwake', 'loop_action_entries', 'mark_session_owner_proven', 'mark_session_owner_unproven', 'memory_store', 'migrate_legacy_briefing_records', 'migrate_orb_style', 'migrate_theme_name', 'model_manager', 'money_alerts', 'music_player', 'normalize_verbosity', 'note_image_frame', 'on_this_day', 'os_motion', 'outcome_kind', 'perf', 'permission_grants', 'plan_approval', 'planner', 'planner_plans', 'platform_permission_probe', 'plugin_loader', 'portability', 'power_policy', 'presence', 'privacy', 'privacy_copy', 'private_mode', 'qsettings_contains', 'qsettings_get', 'qsettings_remove', 'qsettings_remove_noted', 'qsettings_set', 'qsettings_set_noted', 'qsettings_store', 'rank_entries', 'read_memory', 'record_family', 'remove_offline_pack', 'resilience_gate', 'resilience_power', 'resolve', 'resolve_provider', 'resume_goal', 'review_inbox', 'routine_templates', 'run_routine', 'save_env_setting', 'save_session_summary', 'scheduled_agents', 'scheduler', 'screen_watch', 'senses', 'senses_log', 'session_epoch', 'service_host', 'set_frame_sink', 'set_preferred_language', 'set_session_provenance', 'session_owner_proof_reason', 'session_owner_proof_status', 'session_owner_proven', 'set_status_strip_sink', 'settings_search', 'settings_voice', 'setup_pieces', 'skill_search', 'skills_admin_schedules', 'skills_money_budget', 'skills_money_helpers', 'skills_notes', 'sound_pools_v564', 'speak_text', 'state_bus', 'storage_report', 'suggestions', 'summarise_text', 'system_audio_active', 'task_coordinator', 'terms', 'theme_sync', 'tokens', 'tool_classification', 'tool_labels', 'tool_receipts', 'toolbox_tokens', 'tools', 'tools_gate', 'undo_completion', 'undo_producers_p1', 'unread_count', 'updater', 'validate_icon_name', 'validate_manifest', 'vision_manager', 'voice_agent', 'voice_confirm_allowed', 'voice_live_session', 'voice_pin', 'voice_text_bridge', 'w7_wiring_daily', 'w10_wiring', 'w8_wiring', 'w9_wiring', 'w9_wiring_lan', 'wake_word_detector', 'watchers', 'wizard_strings']
+__all__ = ['AdvisorySpeakerVerifier', 'AudioManager', 'DATA_DIR', 'DICTATION_BANNER_TEXT', 'DICTATION_ENTER_ANNOUNCEMENT', 'DICTATION_EXIT_ANNOUNCEMENT', 'DictationMode', 'DirectednessGate', 'FLUENT_WINDOWS_ACTIONS', 'INTERRUPTED_STATES', 'IconRef', 'LADDER_LEVELS', 'LANGUAGES', 'LessonPanelState', 'LocalLiveSession', 'ManifestProblem', 'MediaDucking', 'MemoryStore', 'ORB_STYLES', 'PRIMARY_SYSTEM', 'PTT_BUTTON_LABEL', 'PTT_BUTTON_TOOLTIP', 'PushToTalk', 'RoutineScheduler', 'ScreenWatcher', 'TRANSCRIPTION_PROFILES', 'TaskLedger', 'TurnCoordinator', 'VERSION', 'VoiceFailoverGate', 'WatcherEngine', '_KOKORO_VOICE_ROSTER', '_stored_env_file_value', 'action_journal', 'activity_feed', 'always_allow', 'ambient', 'apply_language_session', 'asset_repair', 'audio', 'audio_manager', 'audit', 'backup', 'boot_sequence', 'brain_state', 'browser_control_is_connected',
+ 'browser_control_opted_in', 'browser_enable', 'build_manifest', 'cancel_waking', 'capture_guard', 'catalogue_groups_data', 'changelog', 'chat_thread', 'clipboard_monitor', 'clipboard_notice', 'cloud_diag', 'cloud_text_client', 'config', 'config_module', 'config_spec', 'confirm_gate', 'confirm_gate_scrub', 'confirmation_shape', 'cost_ledger', 'current_profile_name', 'cursor', 'daily_count', 'degradation', 'developer_telemetry_doctor', 'diagnose_downloads', 'discover_plugins', 'document_memory', 'downloads', 'evaluate_spoken_diagnostic_notice', 'explicit_confirmation_prompt', 'extension_route', 'failsafe', 'failure_script', 'feedback_report', 'filter_entries', 'first_open_prompt', 'first_run_asks', 'firstopen_surface', 'format_bytes', 'gate_custom_accent', 'gemini_oauth', 'generate_session_summary', 'google_services', 'google_services_calendar', 'google_signin', 'home_assistant_config', 'home_feeds', 'homeassistant', 'hotkey_daemon', 'install_polish', 'integration_harness_tools', 'is_non_success', 'kill_chain', 'last_download_error', 'learning', 'lifecycle', 'live_client', 'live_session', 'load_event_plans', 'local_assets', 'local_assets_kokoro', 'local_assets_piperwake', 'loop_action_entries', 'mark_session_owner_proven', 'mark_session_owner_unproven', 'memory_store', 'migrate_legacy_briefing_records', 'migrate_orb_style', 'migrate_theme_name', 'model_manager', 'money_alerts', 'music_player', 'normalize_verbosity', 'note_image_frame', 'on_this_day', 'os_motion', 'outcome_kind', 'perf', 'permission_grants', 'plan_approval', 'planner', 'planner_plans', 'platform_permission_probe', 'plugin_loader', 'portability', 'power_policy', 'presence', 'privacy', 'privacy_copy', 'private_mode', 'qsettings_contains', 'qsettings_get', 'qsettings_remove', 'qsettings_remove_noted', 'qsettings_set', 'qsettings_set_noted', 'qsettings_store', 'rank_entries', 'read_memory', 'record_family', 'remove_offline_pack', 'resilience_gate', 'resilience_power', 'resolve', 'resolve_provider', 'resume_goal', 'review_inbox', 'routine_templates', 'run_routine', 'save_env_setting', 'save_routine_records', 'save_session_summary', 'scheduled_agents', 'scheduler', 'screen_watch', 'screen_watch_start_phrases', 'senses', 'senses_log', 'session_epoch', 'service_host', 'set_frame_sink', 'set_preferred_language', 'set_session_provenance', 'session_owner_proof_reason', 'session_owner_proof_status', 'session_owner_proven', 'set_status_strip_sink', 'settings_search', 'settings_voice', 'setup_pieces', 'skill_search', 'skills_admin_schedules', 'skills_money_budget', 'skills_money_helpers', 'skills_notes', 'sound_pools_v564', 'speak_text', 'state_bus', 'storage_report', 'suggestions', 'summarise_text', 'system_audio_active', 'task_coordinator', 'terms', 'theme_sync', 'tokens', 'tool_classification', 'tool_labels', 'tool_receipts', 'toolbox_tokens', 'tools', 'tools_gate', 'undo_completion', 'undo_producers_p1', 'unread_count', 'updater', 'validate_icon_name', 'validate_manifest', 'vision_manager', 'voice_agent', 'voice_confirm_allowed', 'voice_live_session', 'voice_pin', 'voice_text_bridge', 'w7_wiring_daily', 'w10_wiring', 'w8_wiring', 'w9_wiring', 'w9_wiring_lan', 'wake_word_detector', 'watchers', 'wizard_strings']
 
 
 def __getattr__(name):
@@ -384,3 +395,50 @@ def __getattr__(name):
 
 def __dir__():
     return sorted(set(globals()) | set(__all__))
+
+
+# ---------------------------------------------------------------
+# Tier 2 Group B public GUI seams (2026-12-03, debug-tier2-fixes-b).
+# APPEND-ONLY, one delimited block: gui/ must never touch core
+# privates directly, so each function below is the public seam for
+# one private core helper it delegates to. Group D also appends
+# to this file — keep each group's additions in its own block.
+# ---------------------------------------------------------------
+
+def browser_control_opted_in() -> bool:
+    """Public seam for the real-Chrome attach opt-in
+    (core.desktop.browser_enable._opt_in)."""
+    _be = importlib.import_module(".desktop.browser_enable", __package__)
+    return bool(_be._opt_in())
+
+
+def browser_control_is_connected() -> bool:
+    """Public seam for the browser-session connection check
+    (core.desktop.browser_enable._is_connected)."""
+    _be = importlib.import_module(".desktop.browser_enable", __package__)
+    return bool(_be._is_connected())
+
+
+def load_event_plans():
+    """Public seam for the plan store loader
+    (core.brain.planner._load_plans): returns (plans, damaged)."""
+    _planner = importlib.import_module(".brain.planner", __package__)
+    return _planner._load_plans()
+
+
+def save_routine_records(routines) -> bool:
+    """Public seam for the routines store write
+    (core.brain.planner._save_list + _ROUTINES_PATH): writes the
+    routine records back in planner's own atomic, corruption-
+    tolerant format. Returns True when the write landed."""
+    _planner = importlib.import_module(".brain.planner", __package__)
+    return bool(_planner._save_list(_planner._ROUTINES_PATH, routines))
+
+
+def screen_watch_start_phrases():
+    """Public seam for the screen-watch arm phrases
+    (core.desktop.screen_watch._START_PHRASES): the utterances
+    that sound like asking VYUK to start watching — voice can
+    never arm watch mode, so the GUI answers these honestly."""
+    _sw = importlib.import_module(".desktop.screen_watch", __package__)
+    return tuple(_sw._START_PHRASES)

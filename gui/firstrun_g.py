@@ -258,7 +258,7 @@ def setup_incomplete(store=None) -> bool:
     dict store is the test seam."""
     if store is None:
         try:
-            from core.gui_facade import config_spec as _cs
+            from voice_assistant.core.gui_facade import config_spec as _cs
 
             store = {
                 "onboarded": _cs.qsettings_get("onboarded"),

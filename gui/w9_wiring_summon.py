@@ -48,7 +48,10 @@ def handle_summon_dispatch(window, item) -> bool:
     belongs to a live path that gates through core/failsafe itself
     — this window is not an acting surface.
     """
-    from voice_assistant.core.gui_facade import failsafe as _failsafe
+    try:
+        from voice_assistant.core.gui_facade import failsafe as _failsafe
+    except Exception:  # noqa: BLE001 — D-37: an import failure
+        return False  # refuses cleanly instead of raising.
     from . import summon_window as _summon
 
     gate = _summon.dispatch_allowed(_failsafe.tripped())
@@ -74,6 +77,14 @@ def show_summon_window(window):
         window._w9_summon_window = existing
     cursor = QCursor.pos()
     screens = _summon.screens_from_qt(QApplication.screens())
-    result = existing.summon_at((cursor.x(), cursor.y()), screens)
+    try:
+        result = existing.summon_at((cursor.x(), cursor.y()), screens)
+    except RuntimeError:  # noqa: BLE001 — D-38: a deleted C++
+        # object (stale wrapper) rebuilds once instead of raising.
+        existing = _summon.SummonWindow(build_summon_model(), window)
+        existing.dispatch_requested.connect(
+            lambda item: handle_summon_dispatch(window, item))
+        window._w9_summon_window = existing
+        result = existing.summon_at((cursor.x(), cursor.y()), screens)
     window._w9_last_summon_geometry = result
     return existing

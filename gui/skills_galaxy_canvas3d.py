@@ -47,6 +47,7 @@ if _GL_AVAILABLE:
 
         skill_chosen = Signal(str)           # tool name
         selection_cleared = Signal()
+        gl_failed = Signal(str)  # late GL failure: container falls back to 2D
 
         DEFAULT_DISTANCE = 980.0
         MIN_DISTANCE = 260.0
@@ -498,6 +499,20 @@ if _GL_AVAILABLE:
             vbo.release()
             return len(floats)
 
+        def _note_gl_failure(self, error: str) -> None:
+            """Record a GL failure and tell the container once, so
+            it can fall back to the 2D canvas. Emitted at most
+            once per widget lifetime (paintGL returns early once
+            ``_gl_failed`` is set)."""
+            already_failed = self._gl_failed
+            self._gl_failed = True
+            self._gl_error = error
+            if not already_failed:
+                try:
+                    self.gl_failed.emit(error)
+                except Exception:  # noqa: BLE001 — never fail a paint
+                    pass
+
         def paintGL(self):  # noqa: N802 (Qt naming)
             if self._gl_failed or not self._gl_ready:
                 return
@@ -551,8 +566,7 @@ if _GL_AVAILABLE:
                 # A paint failure must never take the app down with
                 # an unended painter — flag it; the container falls
                 # back to the 2D canvas instead.
-                self._gl_failed = True
-                self._gl_error = f"paint: {exc}"
+                self._note_gl_failure(f"paint: {exc}")
             finally:
                 painter.end()
             if self._gl_failed:
@@ -568,8 +582,7 @@ if _GL_AVAILABLE:
             try:
                 self._paint_overlay(overlay)
             except Exception as exc:  # noqa: BLE001
-                self._gl_failed = True
-                self._gl_error = f"overlay: {exc}"
+                self._note_gl_failure(f"overlay: {exc}")
             finally:
                 overlay.end()
 

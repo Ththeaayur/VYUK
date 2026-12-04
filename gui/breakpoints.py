@@ -120,17 +120,28 @@ def chat_target(avail: int, target: int, width: int) -> int:
     floor (avail 520 = 640 - 64 rail - 56 margins)."""
     floor = chat_floor_for(width)
     stage_floor = stage_floor_for(width)
-    return max(floor, min(target, avail - stage_floor))
+    avail = max(0, avail)
+    clamped = max(floor, min(target, avail - stage_floor))
+    # Never wider than the available space: with a tiny avail
+    # (smaller than floor + stage floor) the floor alone would
+    # overrun it, so the avail itself is the ceiling.
+    return min(clamped, avail)
 
 
 def default_window_size(avail_w: int, avail_h: int) -> tuple[int, int]:
     """Initial window size for an available geometry: the frozen
     default, pulled inside the work area with a 40 px margin.
-    Never floored here — Qt's minimum-size enforcement clamps a
-    below-minimum default up to WINDOW_MINIMUM, which still fits
-    both measured compact work areas."""
-    return (min(DEFAULT_SIZE[0], avail_w - DEFAULT_MARGIN),
-            min(DEFAULT_SIZE[1], avail_h - DEFAULT_MARGIN))
+    Floored at the window minimum when the work area can hold it
+    (Qt's minimum-size enforcement used to be the only clamp, and
+    a tiny avail could drive the size negative); on a pathological
+    work area the floor is the work area itself, never below 1."""
+    w = min(DEFAULT_SIZE[0], avail_w - DEFAULT_MARGIN)
+    h = min(DEFAULT_SIZE[1], avail_h - DEFAULT_MARGIN)
+    w = max(w, min(WINDOW_MINIMUM[0],
+                   max(avail_w - DEFAULT_MARGIN, 1)))
+    h = max(h, min(WINDOW_MINIMUM[1],
+                   max(avail_h - DEFAULT_MARGIN, 1)))
+    return (w, h)
 
 
 # ---------------------------------------------------------------- UI P1 §5

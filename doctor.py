@@ -2364,11 +2364,12 @@ def main() -> int:
     _make_output_encoding_safe()
     # UI Phase 4 (D-P4-18): selected runs — `--only a,b` runs
     # the checks in those categories (comma-separated, one of
-    # the six in _CATEGORIES); `--check <name>` runs one check
-    # by function name (the Doctor page's repair verification).
+    # the six in _CATEGORIES); `--check <name>` runs the named
+    # check(s) by function name — repeatable (the Doctor page's
+    # repair verification passes one flag per check).
     # No flag means every check, as before.
     _only = None
-    _only_check = None
+    _only_checks = []
     _args = list(sys.argv[1:])
     _i = 0
     while _i < len(_args):
@@ -2377,13 +2378,15 @@ def main() -> int:
                      if c.strip()]
             _i += 2
         elif _args[_i] == "--check" and _i + 1 < len(_args):
-            _only_check = _args[_i + 1]
+            # D-10 (Tier 2): repeatable — the Doctor worker passes
+            # one --check per check in a multi-check verification.
+            _only_checks.append(_args[_i + 1])
             _i += 2
         else:
             _i += 1
-    if _only_check:
+    if _only_checks:
         _run_checks = [c for c in _CHECKS
-                       if c.__name__ == _only_check]
+                       if c.__name__ in _only_checks]
     elif _only:
         _run_checks = [c for c in _CHECKS
                        if _CHECK_CATEGORIES.get(c.__name__) in _only]

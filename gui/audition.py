@@ -123,8 +123,20 @@ class KenneyAudition:
         # trusted here and never changes behaviour — the veto lives
         # in sound_pools_v564.EARCON_VETO_PENDING, and this player
         # never layers regardless of what any log claims.
-        for entry in log.get("entries", []):
+        # D-36: a malformed licence_log.json (non-dict JSON, a
+        # non-dict entry, a non-list entries) refuses all instead
+        # of raising out of __init__ — the gate is fail-closed.
+        if not isinstance(log, dict):
+            return
+        entries = log.get("entries", [])
+        if not isinstance(entries, list):
+            return
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
             record = entry.get("record", {})
+            if not isinstance(record, dict):
+                continue
             asset = record.get("asset", "")
             if not asset:
                 continue

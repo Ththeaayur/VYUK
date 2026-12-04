@@ -180,6 +180,9 @@ def present_pending_dialog(window, pending, *, timeout_s=None):
             timeout_s = float(confirm_gate.DEFAULT_TIMEOUT_S)
         except Exception:  # noqa: BLE001 — one timeout source
             timeout_s = 60.0
+    # D-16: normalise before the crop read — a non-dict pending
+    # raised AttributeError here instead of denying cleanly.
+    pending = pending if isinstance(pending, dict) else {}
     tool, summary = pending_approval_summary(pending)
     crop = pending.get("stored_crop")
     # C7 dialog crop: pass the crop through ONLY when the record
@@ -258,6 +261,9 @@ def present_pending_dialog_with_cancel(window, pending, *,
             timeout_s = float(confirm_gate.DEFAULT_TIMEOUT_S)
         except Exception:  # noqa: BLE001 — one timeout source
             timeout_s = 60.0
+    # D-16: normalise before the crop read — a non-dict pending
+    # raised AttributeError here instead of denying cleanly.
+    pending = pending if isinstance(pending, dict) else {}
     tool, summary = pending_approval_summary(pending)
     crop = pending.get("stored_crop")
     # C7 dialog crop: same conditional threading as
@@ -356,7 +362,10 @@ def cancel_pending_answer(task_id, *, live_coordinator=None,
     record = ledger.get(task_id)
     if not isinstance(record, dict):
         return None
-    if record.get("state") != "paused":
+    # D-17: a verifying record cancels too — it carries a pending
+    # approval the Review queue offers (P2-02), and refusing it
+    # left the offer live to re-queue forever.
+    if record.get("state") not in ("paused", "verifying"):
         return None
     pend = record.get("pending_approval")
     if not isinstance(pend, dict) or not pend.get("tool"):
@@ -469,6 +478,8 @@ def review_pending_queue(window, queue, *, live_coordinator=None,
 
     from PySide6.QtCore import QTimer
 
+    from .pending_poll import show_worker_failure, stop_poll_timer
+
     if not queue:
         if callable(refresh):
             try:
@@ -483,6 +494,7 @@ def review_pending_queue(window, queue, *, live_coordinator=None,
         outcome = "error"  # decides nothing: neither deny
         # nor cancel is invented for an offer never shown.
     done = threading.Event()
+    failure = {}
 
     def _work():
         try:
@@ -494,8 +506,8 @@ def review_pending_queue(window, queue, *, live_coordinator=None,
                 resolve_pending_answer(
                     task_id, outcome == "allow",
                     live_coordinator=live_coordinator, ledger=ledger)
-        except Exception:  # noqa: BLE001 — the worker never
-            pass  # breaks the GUI; the refresh shows truth.
+        except Exception as exc:  # noqa: BLE001 — S-02: surfaced
+            failure["exc"] = exc  # in _tick, never swallowed.
         finally:
             done.set()
 
@@ -505,10 +517,10 @@ def review_pending_queue(window, queue, *, live_coordinator=None,
 
     def _tick():
         if done.is_set():
-            try:
-                timer.stop()
-            except Exception:  # noqa: BLE001 — teardown
-                pass  # never raises.
+            stop_poll_timer(timer)
+            if "exc" in failure:
+                show_worker_failure(window, "Review approval",
+                                    failure["exc"])
             review_pending_queue(
                 window, queue[1:], live_coordinator=live_coordinator,
                 ledger=ledger, refresh=refresh, poll_ms=poll_ms)

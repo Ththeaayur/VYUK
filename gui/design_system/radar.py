@@ -13,7 +13,7 @@ palette (CommandPalette, Ctrl+K); unifying the two is a
 navigation-phase decision, not a foundation adoption.
 """
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -77,6 +77,10 @@ class CommandRadar(QDialog):
         self._search = QLineEdit()
         self._search.setPlaceholderText("Search commands, pages, settings…")
         self._search.textChanged.connect(self._apply_filter)
+        # Enter while typing in the search field must preview the
+        # selected result: QLineEdit consumes Return itself, so the
+        # dialog's keyPressEvent never sees it.
+        self._search.installEventFilter(self)
         layout.addWidget(self._search)
         chips = QHBoxLayout()
         self._chip_buttons = {}
@@ -140,6 +144,14 @@ class CommandRadar(QDialog):
         row = self._results.currentRow()
         if 0 <= row < len(getattr(self, "_visible", [])):
             self.previewed.emit(self._visible[row]["label"])
+
+    def eventFilter(self, watched, event):  # noqa: N802 (Qt naming)
+        if watched is self._search \
+                and event.type() == QEvent.Type.KeyPress \
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._on_activated(None)
+            return True
+        return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):

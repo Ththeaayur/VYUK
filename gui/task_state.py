@@ -720,10 +720,13 @@ def build_task_row_widget(rendered, parent=None):
 
 def _show_details(parent, title, state, details_text) -> None:
     """Details dialog carrying the full step/receipt detail."""
-    try:
-        from gui.design_system.dialogs import HudDialog
-    except ImportError:
-        from voice_assistant.gui.design_system.dialogs import HudDialog  # type: ignore
+    # S-03: one spelling — relative, like journal_surface's
+    # show_compensate_outcome. It resolves identically under both
+    # the gui.* and voice_assistant.gui.* identities, so the
+    # dialog class never loads twice. (HudDialog is stateless, so
+    # the old dual spelling was benign here — but one spelling is
+    # still the rule.)
+    from .design_system.dialogs import HudDialog
 
     HudDialog.details(
         parent, f"Task details — {title}", f"{title}\n{state}", details_text)

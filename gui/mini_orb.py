@@ -115,11 +115,38 @@ class _AuraMiniCanvas(QWidget):
         ]
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(33)
+        # The 33 ms timer starts on first show, not here: a mini
+        # orb constructed while the main window is up would
+        # otherwise tick forever before ever being shown.
+        self._muted = False
+
+    def showEvent(self, event):  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start(33)
+
+    def hideEvent(self, event):  # noqa: N802 (Qt naming)
+        super().hideEvent(event)
+        self._timer.stop()
 
     # ------------------------------------------------------------------ API
     def set_state(self, state: str):
         self.state = str(state or "").upper()
+
+    def set_muted(self, muted: bool):
+        """Mirror the main visualizer's set_muted(): while muted
+        the mini orb dims and stills and draws its slash badge
+        (the _is("MUTED") branches). A presentation flag only —
+        it never rewrites self.state, so unmuting restores the
+        prior behaviour exactly."""
+        muted = bool(muted)
+        if muted == self._muted:
+            return
+        self._muted = muted
+        self.update()
+
+    def is_muted(self) -> bool:
+        return self._muted
 
     def set_theme(self, theme_name: str):
         if theme_name in THEMES:
@@ -167,6 +194,8 @@ class _AuraMiniCanvas(QWidget):
 
     # ------------------------------------------------------------- internal
     def _is(self, *names) -> bool:
+        if "MUTED" in names and self._muted:
+            return True
         return any(n in self.state for n in names)
 
     def _palette(self):
@@ -193,6 +222,12 @@ class _AuraMiniCanvas(QWidget):
         return hi, mid, edge
 
     def _tick(self):
+        if self._muted:
+            # Muted is stilled, like the main orb: energy eases to
+            # 0 and the breathe/orbit/glass/sphere phases hold.
+            self._energy += (0.0 - self._energy) * SPRING_ENERGY_RELEASE
+            self.update()
+            return
         # Fast attack, graceful release — the main orb's analyser feel.
         k = (SPRING_ENERGY_ATTACK if self._target_energy > self._energy
              else SPRING_ENERGY_RELEASE)  # v5.51 F-3: motion vocabulary
@@ -466,6 +501,21 @@ class MiniOrb(QWidget):
             self.visualizer.set_custom_theme(hi, mid, edge)
         except Exception:  # noqa: BLE001
             pass
+
+    def set_muted(self, muted: bool):
+        """Forward to the canvas (same contract as the main
+        visualizer's set_muted): while muted the mini orb dims,
+        stills, and draws its slash badge."""
+        try:
+            self.visualizer.set_muted(muted)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def is_muted(self) -> bool:
+        try:
+            return bool(self.visualizer.is_muted())
+        except Exception:  # noqa: BLE001
+            return False
 
     def set_orb_style(self, name: str):
         # Aura-only: the canvas normalises any name to Aura.

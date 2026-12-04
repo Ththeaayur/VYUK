@@ -67,10 +67,10 @@ def make_badge(button, accent="#35D6FF", on_accent="#04090E"):
     try:
         from PySide6.QtGui import QFont
 
-        from .style import MONO_FONT_STACK
+        from .style import MONO_FONT_STACK, first_font_family
 
         font = QFont()
-        font.setFamily(MONO_FONT_STACK[0])
+        font.setFamily(first_font_family(MONO_FONT_STACK))
         font.setPointSize(10)
         font.setBold(True)
         badge.setFont(font)

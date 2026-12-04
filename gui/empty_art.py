@@ -16,8 +16,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-_PRIMARY = QColor(124, 140, 255)    # indigo accent
-_SECONDARY = QColor(61, 214, 140)   # green accent, used sparingly
+from .style import ACCENT_2, OK
+
+# Theme tokens, not hardcoded off-palette colours: the primary is
+# the house blue accent, the secondary the house green.
+_PRIMARY = QColor(ACCENT_2)
+_SECONDARY = QColor(OK)
 
 
 class GenerativeArt(QWidget):
@@ -27,7 +31,7 @@ class GenerativeArt(QWidget):
     HEIGHT = 132
     LINK_DISTANCE = 48.0
 
-    def __init__(self, seed: int = 7, parent=None):
+    def __init__(self, *, seed: int = 7, parent=None):
         super().__init__(parent)
         self._seed = int(seed)
         self.setFixedHeight(self.HEIGHT)

@@ -574,10 +574,14 @@ class SkillsCatalogWidget(QWidget):
         set to the CURRENT list height + the shortfall, so a
         later resize recomputes from the new layout instead of
         stacking growth. A whole-row viewport computes zero
-        shortfall, so the steady state is stable; the minimum
-        height is never cleared here (clearing would oscillate:
-        shrink -> straddle -> grow -> shrink). The page lives
-        in a scroll area, so the extra <38 px is absorbed there.
+        shortfall, so the steady state is stable. When no row
+        straddles, the minimum is recomputed from the content
+        (D-33): a filter that leaves fewer rows drops the tall
+        minimum instead of keeping dead space. It is set to the
+        content height, never cleared to 0 (clearing would
+        oscillate: shrink -> straddle -> grow -> shrink). The
+        page lives in a scroll area, so the extra <38 px is
+        absorbed there.
         """
         try:
             lst = self.skills_list
@@ -622,6 +626,16 @@ class SkillsCatalogWidget(QWidget):
                     if shortfall > 0:
                         lst.setMinimumHeight(lst.height() + shortfall)
                     return
+            # D-33: no row straddles — recompute the minimum from
+            # the content so a shorter filtered list drops the tall
+            # minimum instead of keeping dead space. Capped at the
+            # current minimum (this never grows the list); set to
+            # the content height, never 0.
+            content_h = (sum(lst.sizeHintForRow(r)
+                             for r in range(lst.count()))
+                         + 2 * lst.frameWidth())
+            if content_h < lst.minimumHeight():
+                lst.setMinimumHeight(content_h)
         except Exception:  # noqa: BLE001 — layout never breaks
             pass  # the catalogue
 
@@ -656,7 +670,7 @@ class SkillsCatalogWidget(QWidget):
         self._rebuild(text or "")
 
     def _row_chips(self, name: str, group: str, pinned: bool,
-                   connected: bool) -> list[str]:
+                   connected: bool | None) -> list[str]:
         """The state chips for one tool. The chip RULE lives in
         skill_detail.state_chips (one place); the inputs are
         gathered here cheaply — one classification lookup, one
@@ -673,8 +687,13 @@ class SkillsCatalogWidget(QWidget):
             permission = "unclassified"  # means no chips.
         connection = None
         if group == "Your world":
-            connection = ("connected" if connected
-                          else "not_connected")
+            # D-34: tri-state — unknown (a failed connection read)
+            # carries no chip, like skill_detail; only a known
+            # not-connected renders "Needs connection".
+            if connected is True:
+                connection = "connected"
+            elif connected is False:
+                connection = "not_connected"
         chips = state_chips({
             "pinned": pinned,
             "permission": permission,
@@ -736,7 +755,10 @@ class SkillsCatalogWidget(QWidget):
 
             connected = bool(google_services.is_connected())
         except Exception:  # noqa: BLE001 — a failed read is
-            connected = False  # "not connected", never a guess.
+            connected = None  # "unknown", never "not connected":
+            # skill_detail reports a failed read as unknown (no
+            # chip); the catalogue must not claim "Needs
+            # connection" on a read failure (D-34).
         pins = [] if needle else [n for n in self._pins()
                                   if n in by_name]
         pinned_set = set(pins)

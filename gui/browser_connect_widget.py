@@ -266,13 +266,10 @@ class BrowserConnectWidget(QWidget):
         the cost line stays empty there and the cost is never
         stated twice."""
         try:
-            from voice_assistant.core.browser import (
+            from voice_assistant.core.gui_facade import (
                 extension_route as _route)
-        except Exception:  # noqa: BLE001 — dual-import trap
-            try:
-                from core.browser import extension_route as _route
-            except Exception:  # noqa: BLE001 — no route: CDP only
-                _route = None
+        except Exception:  # noqa: BLE001 — no route: CDP only
+            _route = None
         if _route is not None:
             try:
                 available, _reason = _route.extension_probe()
@@ -336,6 +333,11 @@ class BrowserConnectWidget(QWidget):
         self.btn_check_again.setEnabled(not busy)
         self.btn_open_inspect.setEnabled(not busy)
         self.btn_cdp_fallback.setEnabled(not busy)
+        # D-02: "Restart Chrome instead" is also busy-guarded — a
+        # tap mid-connect overwrote _chrome_pending to "restart"
+        # while a connect was in flight, and the result handler
+        # then cleared it, so the restart offer vanished.
+        self.btn_restart_instead.setEnabled(not busy)
         if status:
             self.status_label.setText(status)
 
@@ -382,10 +384,12 @@ class BrowserConnectWidget(QWidget):
                                 "Settings — try Settings → "
                                 "Permissions.")}
         try:
-            from voice_assistant.core.browser import (
+            from voice_assistant.core.gui_facade import (
                 extension_route as _route)
-        except Exception:  # noqa: BLE001 — dual-import trap
-            from core.browser import extension_route as _route
+        except Exception:  # noqa: BLE001 — no route: unavailable
+            return {"state": "extension-unavailable",
+                    "message": ("Couldn't start the browser link "
+                                "(the extension route is unavailable).")}
         status = _route.ensure_browser_extension()
         if not status.get("channel_started"):
             return {"state": "extension-unavailable",
@@ -500,10 +504,10 @@ class BrowserConnectWidget(QWidget):
 
         def run():
             try:
-                from voice_assistant.core.browser import (
+                from voice_assistant.core.gui_facade import (
                     extension_route as _route)
-            except Exception:  # noqa: BLE001 — dual-import trap
-                from core.browser import extension_route as _route
+            except Exception:  # noqa: BLE001 — no route: CDP only
+                return dict(_be.enable_browser_control())
             try:
                 available, _reason = _route.extension_probe()
             except Exception:  # noqa: BLE001 — probe failed: CDP
@@ -547,10 +551,10 @@ class BrowserConnectWidget(QWidget):
 
             def run_check():
                 try:
-                    from voice_assistant.core.browser import (
+                    from voice_assistant.core.gui_facade import (
                         extension_route as _route)
-                except Exception:  # noqa: BLE001 — dual-import trap
-                    from core.browser import extension_route as _route
+                except Exception:  # noqa: BLE001 — no route: CDP only
+                    return self._connect_extension_flow()
                 try:
                     available, _reason = _route.extension_probe()
                 except Exception:  # noqa: BLE001 — probe failed

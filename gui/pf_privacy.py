@@ -85,7 +85,10 @@ def milestone_line(entry):
                         break
                 _ = rest
                 return f"{value}{suffix}"
-        return json.dumps(entry, ensure_ascii=False)
+        try:
+            return json.dumps(entry, ensure_ascii=False)
+        except (TypeError, ValueError):  # D-22: a non-serialisable
+            return str(entry)  # entry still renders, never raises.
     return str(entry)
 
 
@@ -187,7 +190,10 @@ class PrivacyDashboardWidget(QWidget):
                 "press Refresh to try again, or open the "
                 "Doctor from Advanced.")
             return
-        self._facts = list(facts or [])
+        # D-22: non-dict fact items are dropped — item.get(...)
+        # on one used to crash the whole refresh.
+        self._facts = [item for item in (facts or [])
+                       if isinstance(item, dict)]
         categories = sorted({str(item.get("category", ""))
                              for item in self._facts if item.get("category")})
         current = self.category_box.currentText()
@@ -271,6 +277,9 @@ class PrivacyDashboardWidget(QWidget):
                 f"({type(exc).__name__}). Next step: press "
                 "Refresh and try again.")
             return {"deleted": False, "error": type(exc).__name__}
+        # D-22: an api returning None must not raise
+        # AttributeError in the slot — it reads as "not deleted".
+        result = result or {}
         if result.get("deleted"):
             self._show_status(
                 f"Deleted: {category} · {key}. "
@@ -304,6 +313,9 @@ class PrivacyDashboardWidget(QWidget):
                 "Nothing was deleted. Next step: press "
                 "Refresh and try again.")
             return
+        # D-22: an api returning None must not raise
+        # AttributeError in the slot — it reads as "not refused".
+        result = result or {}
         if result.get("refused"):
             self._show_status(
                 f"Wipe refused: {result.get('reason', '')} "
@@ -325,6 +337,9 @@ class PrivacyDashboardWidget(QWidget):
                 f"({type(exc).__name__}). Next step: press "
                 "Refresh, then try the export again.")
             return
+        # D-22: an api returning None must not raise
+        # AttributeError in the slot — it reads as "unavailable".
+        result = result or {}
         if not result.get("available"):
             self.export_view.setVisible(True)
             self.export_view.setText(

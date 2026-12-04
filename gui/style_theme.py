@@ -294,7 +294,10 @@ def _remap_colors(sheet: str, resolved: dict) -> str:
         (_HOUSE_ACCENT_2_HOVER, resolved["accent_2_hover"]),
         (_HOUSE_ACCENT_PRESSED, resolved["accent_pressed"]),
         (_HOUSE_ACCENT_2_PRESSED, resolved["accent_2_pressed"]),
-        (_HOUSE_PALE, resolved["highlight"]),
+        # No (_HOUSE_PALE, resolved["highlight"]) pair: _HOUSE_PALE
+        # is the same spelling as TEXT (#E6FBFF), so the TEXT pair
+        # below overwrote it in the mapping dict anyway — the pair
+        # was dead, and its highlight remap never applied.
         (_HOUSE_DISABLED_A, resolved["disabled_a"]),
         (_HOUSE_DISABLED_B, resolved["disabled_b"]),
         (BG, resolved["bg"]),

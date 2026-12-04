@@ -17,6 +17,7 @@ explicitly. A dialog failure is the caller's No, exactly as before.
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -63,13 +64,14 @@ class HudDialog(QDialog):
                  severity="info", destructive=False):
         super().__init__(parent)
         self.setModal(True)
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(self._minimum_width())
         if title:
             self.setWindowTitle(title)
         self._severity = severity
         self._destructive = destructive
         self._layout = None
         self._buttons = {}
+        self._default_button = None
         self._eyebrow = eyebrow
         self.setStyleSheet(
             "QDialog { background-color: %s; }"
@@ -84,6 +86,11 @@ class HudDialog(QDialog):
             "QDialog QPushButton#hudDefaultBtn { border: 1px solid %s; }"
             "QDialog QPushButton#hudDangerBtn { border: 1px solid %s;"
             " color: %s; }"
+            # A button that is both default AND danger keeps both
+            # stylings (one objectName cannot hold two names, so
+            # the danger half rides on a dynamic property).
+            "QDialog QPushButton#hudDefaultBtn[danger=\"true\"]"
+            " { border: 1px solid %s; color: %s; }"
             "QDialog QPushButton#chipBtn { padding: 8px 14px;"
             " font-size: 12px; }"
             # Phase G: text edits are document surfaces too — a
@@ -95,10 +102,38 @@ class HudDialog(QDialog):
             % (
                 SURFACE_1, TEXT, TEXT_MUTED, SURFACE_2, LINE_STRONG,
                 TEXT, SURFACE_3, PRIMARY_WASH, TEXT_DISABLED,
-                ACCENT, DANGER, DANGER,
+                ACCENT, DANGER, DANGER, DANGER, DANGER,
                 SURFACE_1, TEXT, LINE_STRONG,
             )
         )
+
+    def _minimum_width(self) -> int:
+        """Minimum width, derived from the parent (or screen)
+        instead of a hardcoded 480 px that can overflow a narrow
+        window: 480 when space allows, 90% of the available width
+        otherwise, never below 280."""
+        reference = 0
+        parent = self.parentWidget()
+        if parent is not None:
+            reference = parent.width()
+        if reference <= 0:
+            try:
+                screen = QApplication.primaryScreen()
+            except Exception:  # noqa: BLE001
+                screen = None
+            if screen is not None:
+                reference = screen.availableGeometry().width()
+        if reference <= 0:
+            return 480
+        return max(280, min(480, int(reference * 0.9)))
+
+    def showEvent(self, event):  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        # Focus belongs here, at show time — setFocus() during
+        # construction (or in add_buttons) fires before the
+        # dialog is visible and can be lost.
+        if self._default_button is not None:
+            self._default_button.setFocus()
 
     # ------------------------------------------------------------ content
     def content_layout(self):
@@ -163,9 +198,17 @@ class HudDialog(QDialog):
             if is_default:
                 button.setObjectName("hudDefaultBtn")
                 button.setDefault(True)
-                button.setFocus()
+                # Focus moves to showEvent — focusing during
+                # construction fires before the dialog is visible.
+                self._default_button = button
             if danger:
-                button.setObjectName("hudDangerBtn")
+                if is_default:
+                    # One objectName cannot hold both names: keep
+                    # the default name and carry danger as a
+                    # dynamic property (see the stylesheet rule).
+                    button.setProperty("danger", True)
+                else:
+                    button.setObjectName("hudDangerBtn")
             if role == "accept":
                 button.clicked.connect(self.accept)
             else:

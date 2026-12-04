@@ -55,6 +55,8 @@ from .progress import SegmentBar
 _RING_RADII = (8, 16, 24)
 _RING_RADII_COMPACT = (6, 12, 18)
 _RING_ALPHAS = (220, 160, 110)
+# Trace rows kept, newest last; older rows drop off.
+MAX_TRACE_ROWS = 200
 
 
 class _RingZone(QWidget):
@@ -178,12 +180,12 @@ class MissionRail(QWidget):
         self._empty.setWordWrap(True)
         right.addWidget(self._empty)
         row = QHBoxLayout()
-        stop = QPushButton("Stop")
-        pause = QPushButton("Pause")
-        stop.clicked.connect(self.stop_requested.emit)
-        pause.clicked.connect(self.pause_requested.emit)
-        row.addWidget(stop)
-        row.addWidget(pause)
+        self._stop_btn = QPushButton("Stop")
+        self._pause_btn = QPushButton("Pause")
+        self._stop_btn.clicked.connect(self.stop_requested.emit)
+        self._pause_btn.clicked.connect(self.pause_requested.emit)
+        row.addWidget(self._stop_btn)
+        row.addWidget(self._pause_btn)
         row.addStretch(1)
         right.addLayout(row)
         outer.addLayout(right, 1)
@@ -199,6 +201,10 @@ class MissionRail(QWidget):
         _tokens = self._tokens
         self.destroyed.connect(
             lambda: [_bus.unsubscribe(t) for t in list(_tokens)])
+        # Idle at build: apply the empty state now, so the
+        # Stop/Pause row (and bar/rings/goal) start hidden instead
+        # of staying visible until the first bus event arrives.
+        self._apply_mission(MissionState())
 
     def set_live_count(self, count):
         """Live missions in the same read (the goal line names it)."""
@@ -290,6 +296,10 @@ class MissionRail(QWidget):
         self._bar.setVisible(live)
         self._rings.setVisible(live)
         self._goal.setVisible(live)
+        # The Stop/Pause row is dead weight while idle: clicking
+        # it emits with nothing running, so it hides with the rest.
+        self._stop_btn.setVisible(live)
+        self._pause_btn.setVisible(live)
         for _label in (self._phase, self._target, self._permission,
                        self._step):
             _label.setVisible(live)
@@ -303,7 +313,7 @@ class MissionRail(QWidget):
         if event.m:
             self._step.setText(f"Step {event.n} of {event.m}")
         if event.label:
-            self._step.setText(f"{self._step.text()} — {event.label}".strip(" —"))
+            self._step.setText(f"{self._step.text()} — {event.label}".strip())
 
     def _on_tool(self, event):
         text = event.kind
@@ -359,6 +369,12 @@ class ActionTrace(QWidget):
         label.setWordWrap(True)
         self._layout.addWidget(label)
         self._rows.append(label)
+        # Capped at the last 200 rows: the trace used to grow for
+        # the whole session, one QLabel per bus event.
+        while len(self._rows) > MAX_TRACE_ROWS:
+            oldest = self._rows.pop(0)
+            self._layout.removeWidget(oldest)
+            oldest.deleteLater()
 
     def clear(self):
         """Drop every trace row."""

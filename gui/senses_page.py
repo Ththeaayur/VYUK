@@ -226,7 +226,12 @@ class SensesPage(QWidget):
         self._measuring = False
         self._brightness_busy = False
 
-        self._signals = _SensesSignals()
+        # D-31: parent the signals object to the page — a
+        # worker thread emitting through an unparented signals
+        # object after the page was destroyed targeted a dead
+        # object. (The :500/:514 sites in the findings are the
+        # emit sites; the fix is at this one creation site.)
+        self._signals = _SensesSignals(self)
         self._signals.wifi_ready.connect(self._on_wifi_ready)
         self._signals.quality_ready.connect(self._on_quality_ready)
         self._signals.brightness_ready.connect(self._on_brightness_ready)
@@ -709,6 +714,11 @@ class SensesPage(QWidget):
         buckets: dict[str, dict[int, list[float]]] = {
             "sound": {}, "light": {}}
         for event in events or []:
+            # D-30: a non-dict timeline event used to raise
+            # AttributeError and crash refresh_timeline (called from
+            # showEvent and the Refresh button).
+            if not isinstance(event, dict):
+                continue
             kind = event.get("kind")
             if kind not in buckets:
                 continue

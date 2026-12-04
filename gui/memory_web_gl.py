@@ -32,6 +32,7 @@ if _GL_AVAILABLE:
         canvas (the container swaps the two freely)."""
         fact_selected = Signal(object)       # the store row (dict)
         selection_cleared = Signal()
+        gl_failed = Signal(str)  # late GL failure: container falls back to 2D
         SETTLE_EPSILON = 0.10
         MAX_TICKS = 40
         STEPS_PER_TICK = 12

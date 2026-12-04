@@ -45,7 +45,13 @@ class TimelineSpine(QWidget):
 
     def set_epochs(self, epochs):
         """The timeline's event epochs (seconds since the epoch)."""
-        self._epochs = sorted(float(e) for e in (epochs or []))
+        parsed = []
+        for e in (epochs or []):
+            try:
+                parsed.append(float(e))
+            except (TypeError, ValueError):
+                continue  # skip a non-numeric epoch, never raise
+        self._epochs = sorted(parsed)
         self.update()
 
     def set_now(self, now):

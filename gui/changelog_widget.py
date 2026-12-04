@@ -1,7 +1,7 @@
-"""Wave 10 (v5.65) Leaf 2 — PF-6 changelog presentation (STAGED, unwired).
+"""Wave 10 (v5.65) Leaf 2 — PF-6 changelog presentation (WIRED).
 
 Renders the pending changelog entries from ``core/changelog.py``.
-NOT wired into any live window — the coordinator wires it.
+Wired: shown in the "What's new" dialog (main.py).
 
 Qt degradation: when PySide6 is unavailable (e.g. system-python
 tests), this module still imports cleanly, ``QT_AVAILABLE`` is

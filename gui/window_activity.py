@@ -319,12 +319,16 @@ def perform_undo(action_id):
                 # registered) reports ok False from
                 # execute_undo itself — surfacing ok True for
                 # a call that undid nothing would be a lie.
+                # A verdict is a dict carrying "ok": anything
+                # else is no verdict at all, and no verdict is
+                # never claimed as a success.
                 if isinstance(result, dict) and "ok" in result:
                     return {"ok": bool(result.get("ok")),
                             "action_id": action_id,
                             "executor": name, "result": result}
-                return {"ok": True, "action_id": action_id,
-                        "executor": name, "result": result}
+                return {"ok": False, "action_id": action_id,
+                        "executor": name, "result": result,
+                        "reason": "executor returned no dict verdict"}
         return {"ok": False, "action_id": action_id,
                 "reason": "no_undo_executor"}
     except Exception as exc:  # noqa: BLE001
@@ -477,6 +481,7 @@ def build_activity_dialog(parent=None):
             item = undo_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.setParent(None)
                 widget.deleteLater()
         ids = pending_undo_ids()
         undo_label.setVisible(bool(ids))

@@ -84,7 +84,10 @@ def journal_attention(store_path=None):
               aj.CLASS_UNKNOWN: 0}
     rows = []
     for entry in entries:
-        counts[aj.classify(entry)] += 1
+        # D-11: a class outside the three-key dict used to raise
+        # KeyError and hide every row as "Journal unavailable".
+        _class = aj.classify(entry)
+        counts[_class] = counts.get(_class, 0) + 1
         rows.append(_row_view(entry, aj))
     unknown = [r for r in rows if r["class"] == aj.CLASS_UNKNOWN]
     with_comp = [r for r in rows
@@ -580,6 +583,7 @@ def present_reconcile(window, row, *, store_path=None, refresh=None):
 
     from PySide6.QtCore import QTimer
 
+    from .pending_poll import show_worker_failure, stop_poll_timer
     from voice_assistant.gui.pending_approval import (
         present_pending_dialog)
 
@@ -612,13 +616,14 @@ def present_reconcile(window, row, *, store_path=None, refresh=None):
                 pass  # breaks the reconcile flow.
         return False
     done = threading.Event()
+    failure = {}
 
     def _work():
         try:
             reconcile_entry(entry_id, happened, verification,
                             store_path=store_path)
-        except Exception:  # noqa: BLE001 — the worker never
-            pass  # breaks the GUI; refresh shows truth.
+        except Exception as exc:  # noqa: BLE001 — S-02: surfaced
+            failure["exc"] = exc  # in _tick, never swallowed.
         finally:
             done.set()
 
@@ -628,10 +633,10 @@ def present_reconcile(window, row, *, store_path=None, refresh=None):
 
     def _tick():
         if done.is_set():
-            try:
-                timer.stop()
-            except Exception:  # noqa: BLE001 — teardown never
-                pass  # raises.
+            stop_poll_timer(timer)
+            if "exc" in failure:
+                show_worker_failure(window, "Reconcile journal entry",
+                                    failure["exc"])
             if callable(refresh):
                 try:
                     refresh()
@@ -678,11 +683,11 @@ def show_compensate_outcome(window, result):
     flow — refresh still runs.
     """
     try:
-        try:
-            from gui.design_system.dialogs import HudDialog
-        except ImportError:
-            from voice_assistant.gui.design_system.dialogs import (  # type: ignore
-                HudDialog)
+        # D-13: one spelling — relative, like the rest of this
+        # file's sibling imports. It resolves identically under
+        # both the gui.* and voice_assistant.gui.* identities.
+        from .design_system.dialogs import HudDialog
+
         HudDialog.details(window, "Compensation result",
                           "Compensation result", str(result))
     except Exception:  # noqa: BLE001 — outcome display is a
@@ -754,6 +759,8 @@ def present_compensate(window, row, *, store_path=None, refresh=None,
 
     from PySide6.QtCore import QTimer
 
+    from .pending_poll import stop_poll_timer
+
     done = threading.Event()
     outcome = {}
 
@@ -775,10 +782,7 @@ def present_compensate(window, row, *, store_path=None, refresh=None,
 
     def _tick():
         if done.is_set():
-            try:
-                timer.stop()
-            except Exception:  # noqa: BLE001 — teardown never
-                pass  # raises.
+            stop_poll_timer(timer)
             show_compensate_outcome(window,
                                     outcome.get("text", ""))
             if callable(refresh):

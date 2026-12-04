@@ -68,7 +68,7 @@ def glass_tile(resolved):
     small.fill(Qt.transparent)
     painter = QPainter(small)
     # Look-fix 2 (2026-11-24): QColor() cannot parse the CSS
-    # rgba(...) spelling of the line token — it returns an invalid
+    # rgba spelling of the line token — it returns an invalid
     # colour, which paints as opaque black lines (the Light
     # Activity checkerboard). qcolor() parses the CSS spelling
     # (see gui/design_system/panels.py:214).
@@ -143,10 +143,10 @@ class HudBackdrop(QWidget):
 
     def _render(self):
         size = self.size()
+        if size.width() <= 0 or size.height() <= 0:
+            return QPixmap()
         pixmap = QPixmap(size)
         pixmap.fill(qcolor(self._bg))
-        if size.width() <= 0 or size.height() <= 0:
-            return pixmap
         painter = QPainter(pixmap)
         grid, scanlines, vignette = self.effective_layers()
         line = qcolor(self._line)

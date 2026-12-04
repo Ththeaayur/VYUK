@@ -14,7 +14,7 @@ window's appearance pass (the HudPanel precedent); under Cyan
 the values are the house tokens, so nothing changes.
 """
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -23,12 +23,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..style import ACCENT, LINE_SUBTLE, NEUTRAL, SURFACE_2, TEXT
+from ..style import ACCENT, BG, LINE_SUBTLE, NEUTRAL, SURFACE_2, TEXT
 from .palette import luminance, qcolor
 
 
 class HudSwitch(QAbstractButton):
     """A 34x16 square-knob switch on a 40x40 hit area."""
+
+    # QAbstractButton has no text-changed signal of its own; the
+    # toggle_row label needs one to follow setText().
+    textChanged = Signal(str)
 
     def __init__(self, parent=None, checked=False, text=""):
         super().__init__(parent)
@@ -38,6 +42,11 @@ class HudSwitch(QAbstractButton):
             self.setText(text)
         self.setMinimumSize(40, 40)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def setText(self, text):  # noqa: N802 (Qt naming)
+        if text != self.text():
+            super().setText(text)
+            self.textChanged.emit(text)
         self._track = SURFACE_2
         self._line = LINE_SUBTLE
         self._accent = ACCENT
@@ -63,7 +72,10 @@ class HudSwitch(QAbstractButton):
         try:
             self._track = resolved.get("surface_2", SURFACE_2)
             self._accent = resolved.get("accent", ACCENT)
-            if luminance(resolved.get("bg", "#04090E")) > 0.5:
+            if luminance(resolved.get("bg", BG)) > 0.5:
+                # Pure white (no white token exists — the theme
+                # text on Light is near-black, which would read as
+                # a black square on the blue track).
                 self._knob_on = "#FFFFFF"
             else:
                 self._knob_on = resolved.get("text", TEXT)
@@ -84,12 +96,14 @@ class HudSwitch(QAbstractButton):
         ty = rect.y() + (rect.height() - 16) // 2
         painter.fillRect(tx, ty, 34, 16, qcolor(self._track))
         painter.setPen(qcolor(self._line))
-        painter.drawRect(tx, ty, 34, 16)
+        # drawRect's outline extends one pixel past (x+w, y+h),
+        # so a 34x16 box draws 1 px past the track — use 33x15.
+        painter.drawRect(tx, ty, 33, 15)
         if self.isChecked():
             painter.fillRect(tx, ty, 34, 16, qcolor(self._accent))
             painter.fillRect(tx + 20, ty + 2, 12, 12, qcolor(self._knob_on))
             painter.setPen(qcolor(self._accent))
-            painter.drawRect(tx, ty, 34, 16)
+            painter.drawRect(tx, ty, 33, 15)
         else:
             painter.fillRect(tx + 2, ty + 2, 12, 12, qcolor(self._knob_off))
         if self.hasFocus():
@@ -130,6 +144,9 @@ def toggle_row(switch: HudSwitch) -> QWidget:
     layout.setSpacing(12)
     label = QLabel(switch.text())
     label.setWordWrap(True)
+    # The label follows later text changes (it used to be built
+    # once from text() and then go stale).
+    switch.textChanged.connect(label.setText)
     layout.addWidget(label, stretch=1)
     layout.addWidget(switch)
     switch._hud_toggle_row = row

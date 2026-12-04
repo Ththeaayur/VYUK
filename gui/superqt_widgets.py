@@ -99,8 +99,18 @@ if _QT_AVAILABLE:
             high = max(self.low_slider.value(), self.high_slider.value())
             return (low, high)
 
-        def setValue(self, value: tuple[int, int]) -> None:
-            low, high = value
+        def setValue(self, value) -> None:
+            # A non-2-tuple (None, a scalar, a 3-tuple) used to
+            # raise ValueError on unpack — ignore it, like a
+            # no-op, and keep the previous range.
+            try:
+                low, high = value
+            except (TypeError, ValueError):
+                return
+            try:
+                low, high = int(low), int(high)
+            except (TypeError, ValueError):
+                return
             low = max(self._min, min(low, self._max))
             high = max(self._min, min(high, self._max))
             if low > high:
@@ -143,7 +153,9 @@ if _QT_AVAILABLE:
         """Range slider: superqt QRangeSlider when present, else fallback."""
         if superqt_available()["available"]:
             from superqt import QRangeSlider
-            slider = QRangeSlider(parent)
+            # QRangeSlider takes orientation first — passing the
+            # parent positionally would bind it as the orientation.
+            slider = QRangeSlider(Qt.Orientation.Horizontal, parent)
             slider.setRange(minimum, maximum)
             slider.setValue((minimum, maximum))
             return slider

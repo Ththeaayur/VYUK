@@ -336,6 +336,8 @@ def review_question_queue(window, queue, *, live_coordinator=None,
 
     from PySide6.QtCore import QTimer
 
+    from .pending_poll import show_worker_failure, stop_poll_timer
+
     if not queue:
         if callable(refresh):
             try:
@@ -349,6 +351,7 @@ def review_question_queue(window, queue, *, live_coordinator=None,
     except Exception:  # noqa: BLE001 — a broken Review dialog
         outcome = {"answer": None, "outcome": "error"}  # decides nothing.
     done = threading.Event()
+    failure = {}
 
     def _work():
         try:
@@ -356,8 +359,8 @@ def review_question_queue(window, queue, *, live_coordinator=None,
                 resolve_question_answer(
                     task_id, outcome.get("answer"),
                     live_coordinator=live_coordinator, ledger=ledger)
-        except Exception:  # noqa: BLE001 — the worker never
-            pass  # breaks the GUI; the refresh shows truth.
+        except Exception as exc:  # noqa: BLE001 — S-02: surfaced
+            failure["exc"] = exc  # in _tick, never swallowed.
         finally:
             done.set()
 
@@ -367,10 +370,10 @@ def review_question_queue(window, queue, *, live_coordinator=None,
 
     def _tick():
         if done.is_set():
-            try:
-                timer.stop()
-            except Exception:  # noqa: BLE001 — teardown
-                pass  # never raises.
+            stop_poll_timer(timer)
+            if "exc" in failure:
+                show_worker_failure(window, "Review question",
+                                    failure["exc"])
             review_question_queue(
                 window, queue[1:], live_coordinator=live_coordinator,
                 ledger=ledger, refresh=refresh, poll_ms=poll_ms)
