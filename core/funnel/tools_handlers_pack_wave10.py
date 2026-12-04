@@ -394,6 +394,18 @@ class Wave10PacksMixin:
             handler=self._tool_list_documents,
         )
         self.register(
+            name="ask_about_file",
+            description="Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) — matched passages quoted with their file and location. Say \"ask my files: what's the invoice total?\" or \"search my documents for X\". An unindexed folder is named with how to index it, a scanned image gets the held reason, and no match says so honestly — never an invented answer. Read-only, local-only, free by design: no network, no sign-in, no model call.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "The question about the indexed files"},
+                },
+                "required": ["question"],
+            },
+            handler=self._tool_ask_about_file,
+        )
+        self.register(
             name="forget_documents",
             description="Forget a document or a whole folder of documents: removes its passages from VYUK's document memory and keyword index. Forgetting a folder also drops it from remembered index folders, so a later refresh cannot re-index it. Say 'forget that document' or 'forget my Documents folder'. Confirm-gated.",
             parameters={

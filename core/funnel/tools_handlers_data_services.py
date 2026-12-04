@@ -555,6 +555,29 @@ class ToolHandlersDataServicesMixin:
             {"limit": limit, "offset": offset})
         return json.dumps(result, ensure_ascii=False)
 
+    def _tool_ask_about_file(self, question: str = "") -> str:
+        """ask_about_file (Build Phase 3): answer a question from
+        the files VYUK has already indexed, quoting the matched
+        passage with its file and location — the voice path for
+        the Phase 2 engine (core/file_qa.py).
+
+        The search_documents FTS5/semantic lanes plus the
+        direct-file read leg, grounded by deterministic token
+        overlap. An unindexed folder is named with how to index
+        it; a scanned image gets the HELD reason; no match is
+        "I couldn't find that in your indexed files" — never an
+        invented answer. An empty question asks what to look for.
+
+        Read-only, local-only, free by design. No network, no
+        sign-in, no model call; file content stays on the
+        machine. The search_documents precedent applies: no
+        internal untrusted wrap, no taint-producer entry. Never
+        raises.
+        """
+        from .. import file_qa
+
+        return file_qa.answer_file_question(question or "")
+
     def _tool_forget_documents(self, source: str = "") -> str:
         """Funnel wrapper for w6_wiring forget_documents_tool."""
         from .. import w6_wiring as _w6

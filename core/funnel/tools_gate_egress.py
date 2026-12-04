@@ -107,6 +107,10 @@ _LOCAL_ONLY_READS = frozenset({
     # the local KnowledgeStore (disk-bridged passages) — they
     # MUST sit here for the same reason.
     "search_documents", "list_documents",
+    # Build Phase 3: ask_about_file answers from the same local
+    # store through the Phase 2 engine — it MUST sit here, or
+    # _is_egress_read would misclassify it as egress.
+    "ask_about_file",
     # Research wiring batch: deep_research is provably local
     # (local KnowledgeStore only, no fetcher on its path) — it
     # MUST sit here, or _is_egress_read would misclassify it as
@@ -131,6 +135,11 @@ _LOCAL_ONLY_READS = frozenset({
     "metronome_bpm", "mic_check", "mnemonic_maker", "mood_trend",
     "moon_phase", "morse_translate", "name_generator", "nato_spell",
     "network_adapters", "note_frequency", "ocr_file", "ocr_screen",
+    # Build Phase 3: ask_screen reads only the live screen
+    # through the Phase 1 engine (one frame, local OCR, no
+    # network) — it MUST sit here, or _is_egress_read would
+    # misclassify it as egress.
+    "ask_screen",
     "oven_temp_convert", "overdue_promises", "pantry_check", "passive_voice_check", "password_strength",
     "path_audit", "pdf_info", "power_requests", "presence_report",
     "price_per_unit", "privacy_usage", "qr_decode_image", "quick_math",

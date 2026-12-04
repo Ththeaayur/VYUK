@@ -454,6 +454,40 @@ class ToolHandlersCaptureLaunchMixin:
             lines.append(geo_line)
         return "\n".join(lines)
 
+    def _tool_ask_screen(self, question: str = "") -> str:
+        """ask_screen (Build Phase 3): answer a question about
+        what's on the screen right now, grounded in the screen
+        itself — the voice path for the Phase 1 engine
+        (core/screen_qa.py).
+
+        One frame, local OCR, the active window title and UIA
+        control names, ranked against the question by
+        deterministic token overlap. The answer quotes the screen
+        verbatim, names the window, or says honestly when nothing
+        matches — it never invents an answer. An empty question
+        asks for a description of what's on screen.
+
+        Read-only, local-only, free by design. No Gemini vision
+        call, no screenshot upload, storage, or logging — the
+        frame lives in memory only. Capture-gated by the same
+        guard as screen_look: the engine's default capture runs
+        through vision_manager.capture_screen, so a denylisted
+        (sensitive) window is refused before any frame is taken
+        and sensitive text (Aadhaar/OTP) is refused verbatim. The
+        answer is wrapped as untrusted screen text at this seam
+        (the screen_look precedent), so it is taint-screened like
+        every other screen read. Never raises.
+        """
+        from .. import screen_qa
+
+        answer = screen_qa.answer_screen_question(question or "")
+        try:
+            # Screen text is untrusted content (v5.3 H2) — the
+            # same envelope screen_look puts around its output.
+            return injection.wrap_untrusted("screen text", answer)
+        except Exception:  # noqa: BLE001 — wrapping must never
+            return answer  # break the answer
+
     # --- Tool Implementations ---
     # Characters that are shell syntax, never part of an app name.
     # The v4.4 rewrite launches WITHOUT a shell (list-form Popen /

@@ -447,6 +447,24 @@ class HomeHudMixin:
         mute.clicked.connect(self._on_mute_pill_clicked)
         cluster.addWidget(mute)
         self.home_mute_pill = mute
+        # Build Phase 7 (Hands-free mode): the explicit, deliberate
+        # on-screen switch. Voice can never arm the mode — this
+        # switch's clicked handler is the only entry, and it
+        # passes source="gui-switch" to core/hands_free.enter_mode.
+        # Any failure here must never break Home boot.
+        try:
+            from .hands_free_widget import build_hands_free_switch
+            from voice_assistant.core import hands_free as _hf
+
+            self._hands_free_state = _hf.load_mode()
+            switch = build_hands_free_switch(
+                header, self._on_hands_free_switch_clicked)
+            if switch is not None:
+                switch.setChecked(bool(self._hands_free_state.active))
+                cluster.addWidget(switch)
+                self.home_hands_free_pill = switch
+        except Exception:  # noqa: BLE001 — Hands-free never breaks Home
+            pass
         # Rail overlay toggle (H-05) — only at the narrow tiers.
         rail_toggle = QPushButton("☰ Rail")
         rail_toggle.setObjectName("homeRailToggle")
@@ -477,6 +495,22 @@ class HomeHudMixin:
         hlay.addLayout(cluster)
         stage_layout.addWidget(header)
         self._home_header = header
+        # Build Phase 7 (Hands-free mode): the simplified panel
+        # sits directly under the header, above the columns.
+        # It is hidden until the mode is entered.
+        try:
+            from .hands_free_widget import build_hands_free_panel
+
+            state = getattr(self, "_hands_free_state", None)
+            if state is not None:
+                panel = build_hands_free_panel(
+                    stage, state, self._hands_free_actions())
+                if panel is not None:
+                    stage_layout.addWidget(panel)
+                    self._hands_free_panel = panel
+                    self._apply_hands_free_mode()
+        except Exception:  # noqa: BLE001 — Hands-free never breaks Home
+            pass
         for w in (perm, priv, mute, rail_toggle):
             w.setStyleSheet(
                 "QPushButton { color: %s; background: %s;"
@@ -4071,3 +4105,120 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001
             pass
         self._refresh_home_pills()
+
+    # -- Build Phase 7 (Hands-free mode) ---------------------------
+    def _on_hands_free_switch_clicked(self, checked):
+        """The explicit on-screen switch. The ONLY entry into the
+        mode: ``enter_mode`` with source="gui-switch". Voice can
+        never reach this handler, so voice can never arm the mode.
+        Unchecking (or a voice exit) leaves the mode and restores
+        normal Home. Never raises."""
+        try:
+            from voice_assistant.core import hands_free as _hf
+
+            state = getattr(self, "_hands_free_state", None)
+            if state is None:
+                state = _hf.new_state()
+                self._hands_free_state = state
+            if checked:
+                _hf.enter_mode(state, source="gui-switch")
+            else:
+                _hf.exit_mode(state)
+            _hf.save_mode(state)
+        except Exception:  # noqa: BLE001 — the switch never breaks Home
+            pass
+        self._apply_hands_free_mode()
+
+    def _exit_hands_free_mode(self):
+        """Leave the mode from anywhere (panel Exit button, voice
+        exit via the typed hook): uncheck the switch, drop the
+        pending confirm, restore normal Home. Always works."""
+        try:
+            from voice_assistant.core import hands_free as _hf
+
+            state = getattr(self, "_hands_free_state", None)
+            if state is not None:
+                _hf.exit_mode(state)
+                _hf.save_mode(state)
+            switch = getattr(self, "home_hands_free_pill", None)
+            if switch is not None:
+                switch.setChecked(False)
+        except Exception:  # noqa: BLE001 — exiting always works
+            pass
+        self._apply_hands_free_mode()
+
+    def _apply_hands_free_mode(self):
+        """Show the mode, or restore normal Home.
+
+        Mode on: the badge pill + simplified panel show, the
+        busy Home columns hide, and the wake status line is
+        refreshed (honest when the wake model is missing).
+        Mode off: panel hides, columns show again — normal
+        Home, exactly as before. Never raises."""
+        try:
+            from voice_assistant.core import hands_free as _hf
+
+            state = getattr(self, "_hands_free_state", None)
+            active = bool(state is not None and state.active)
+            panel = getattr(self, "_hands_free_panel", None)
+            if panel is not None:
+                panel.setVisible(active)
+                wake_line = getattr(panel, "_hands_free_wake_line", None)
+                if wake_line is not None and active:
+                    wake_line.setText(_hf.wake_status_line(state))
+            cols = getattr(self, "_home_columns", None)
+            if cols is not None:
+                cols.setVisible(not active)
+        except Exception:  # noqa: BLE001 — applying never breaks Home
+            pass
+
+    def _hands_free_actions(self):
+        """Panel button actions. Every button routes through an
+        EXISTING path only: Speak clicks the existing mic
+        button; Calendar / Messages / Call send the plain
+        request through the existing typed-chat send; Help
+        posts a plain-words system line; Exit leaves the mode.
+        "Call" routes to the existing SIP voice-agent path via
+        the normal turn — no dialer is built here."""
+        def _send(text):
+            try:
+                composer = getattr(self, "input_cmd", None)
+                if composer is not None:
+                    composer.setText(text)
+                send = getattr(self, "_send_typed_message", None)
+                if send is not None:
+                    send()
+            except Exception:  # noqa: BLE001 — actions never raise
+                pass
+
+        def _speak():
+            try:
+                mic = getattr(self, "btn_mic", None)
+                if mic is not None:
+                    mic.click()
+            except Exception:  # noqa: BLE001 — actions never raise
+                pass
+
+        def _help():
+            try:
+                add = getattr(self, "_add_system", None)
+                if add is not None:
+                    add("Hands-free mode is on. Just talk — say "
+                        "\"Hey VYUK\", then say what you want. "
+                        "Before I send, delete, spend, or call "
+                        "anything, I'll read it back and wait for "
+                        "you to say yes. Say \"say that again\" to "
+                        "hear my last answer, \"say it slowly\" to "
+                        "hear it slower, or \"exit hands-free mode\" "
+                        "to go back to the normal screen.")
+            except Exception:  # noqa: BLE001 — actions never raise
+                pass
+
+        return {
+            "speak": _speak,
+            "calendar": lambda: _send("What's on my calendar today?"),
+            "messages": lambda: _send("Show my recent messages."),
+            "call": lambda: _send("Start a call."),
+            "help": _help,
+            "exit": self._exit_hands_free_mode,
+        }

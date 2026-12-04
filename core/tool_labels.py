@@ -61,6 +61,9 @@ TOOL_FRIENDLY_NAMES = {
     "search_documents": "Search my documents",
     "list_documents": "My documents",
     "forget_documents": "Forget documents",
+    # Build Phase 3 — friendly names for the Ask-about-screen/files tools.
+    "ask_screen": "Ask my screen",
+    "ask_about_file": "Ask my files",
     # Research wiring batch — friendly name for the deep-research tool.
     "deep_research": "Deep research",
     "remember_person": "Remember person",

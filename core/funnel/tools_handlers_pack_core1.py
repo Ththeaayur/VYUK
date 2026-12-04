@@ -466,6 +466,12 @@ class CorePacksMixin:
             handler=self._tool_screen_look,
         )
         self.register(
+            name="ask_screen",
+            description="Ask what's on my screen: answer a question about the screen right now from what's actually visible — the active window, its text, and its controls. Say \"what's on my screen?\" for a description, or ask about something specific (\"ask my screen: what's the total?\"). The answer quotes the screen verbatim, or says honestly when nothing matches — never an invented answer. Read-only, local-only, free by design: one frame, local OCR, no vision call, no upload, no storage. A sensitive window is refused before capture.",
+            parameters={"type": "object", "properties": {"question": {"type": "string", "description": "The question about the screen; empty asks for a description of what's on screen"}}, "required": ["question"]},
+            handler=self._tool_ask_screen,
+        )
+        self.register(
             name="get_active_window",
             description="Get the title of the window the user is currently focused on. Windows only. For the controls inside that window use get_window_controls; to switch windows use focus_window_by_text.",
             parameters={"type": "object", "properties": {}, "required": []},

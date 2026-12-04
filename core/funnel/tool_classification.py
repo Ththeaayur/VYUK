@@ -552,6 +552,10 @@ _READ_ONLY_TOOLS = frozenset({
     "list_installed_apps", "list_plans", "list_routines",
     "list_services", "list_startup_programs", "ocr_file",
     "ocr_screen", "public_ip", "read_clipboard",
+    # Build Phase 3: ask_screen answers from the live screen
+    # through the Phase 1 engine (one frame, local OCR) — a
+    # read like ocr_screen, never a state change.
+    "ask_screen",
     "read_file", "read_pdf_text", "recall_day", "recall_memories",
     "recent_files", "registry_read", "search_email", "speed_test",
     "transcribe_audio",  # R7-4 meetily: reads one saved .wav, returns text
@@ -1002,6 +1006,10 @@ _READ_ONLY_TOOLS = frozenset({
     # same local store (disk-bridged passages only) — read-class
     # AND local-only, like knowledge_search.
     "search_documents", "list_documents",
+    # Build Phase 3: ask_about_file answers from the same local
+    # store through the Phase 2 engine — read-class AND
+    # local-only, like search_documents.
+    "ask_about_file",
     # Conversion pass, combined W4/W5 registration (v5.64):
     # curl_cffi_read is an egress read by the same precedent:
     # read-class here, deliberately NOT in _LOCAL_ONLY_READS,
