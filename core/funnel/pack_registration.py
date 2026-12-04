@@ -26,12 +26,19 @@ PACK_REGISTRATION_FAILURES: list[dict] = []
 
 
 def _record_pack_failure(pack: str, module: str, error: Exception,
-                         *, item: str | None = None) -> None:
+                         *, item: str | None = None,
+                         partial: list[str] | None = None) -> None:
     """Record one guarded pack-registration failure (WIR-12).
 
     Never raises: recording must not turn a degraded catalog
     into a crashed registration. Callers keep their loud
     print; this only adds the durable record the doctor reads.
+
+    ``partial`` (Tier 7, M1): the tools the failing pack DID
+    register before it raised, so the record says which tools
+    are present instead of the doctor claiming the whole
+    module is missing. Empty / None means the pack registered
+    nothing before failing.
     """
     try:
         PACK_REGISTRATION_FAILURES.append({
@@ -39,6 +46,22 @@ def _record_pack_failure(pack: str, module: str, error: Exception,
             "module": module,
             "item": item if item is not None else module,
             "error": f"{type(error).__name__}: {error}",
+            "partial": sorted(partial) if partial else [],
         })
     except Exception:  # noqa: BLE001 — recording never fails registration
         pass
+
+
+def _tool_names(registry) -> set[str]:
+    """The tool names a registry holds right now (Tier 7, M1:
+    the before-snapshot for a pack registration)."""
+    try:
+        return set(registry._tools)
+    except Exception:  # noqa: BLE001 — a registry without _tools
+        return set()
+
+
+def _registered_since(registry, before: set[str]) -> list[str]:
+    """Tool names `registry` gained since the `before`
+    snapshot (Tier 7, M1: the partial set of a failed pack)."""
+    return sorted(_tool_names(registry) - set(before))

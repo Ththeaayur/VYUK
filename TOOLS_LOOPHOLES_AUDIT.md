@@ -16,7 +16,7 @@ full 656-by-656 hand read. Counts below add up to 656; the prover
 against the live snapshot.
 
 <!-- AUDIT-COUNTS: {"browser_web": 36, "capture_vision": 11, "clipboard_io": 5, "comms_calendar": 32, "creative_image": 49, "desktop_control": 67, "diagnostics_dev": 69, "files": 60, "info_lookup": 32, "media_audio": 44, "productivity": 152, "system_apps": 90, "travel": 12, "utilities": 113} -->
-<!-- AUDIT-TOTALS: {"total": 772, "read": 386, "effectful": 386, "confirm_gated": 170, "seam_wired": 44, "already_verified_in_handler": 320, "honestly_unverifiable": 22, "next_pass_pool": 0} -->
+<!-- AUDIT-TOTALS: {"total": 772, "read": 386, "effectful": 386, "confirm_gated": 171, "seam_wired": 44, "already_verified_in_handler": 320, "honestly_unverifiable": 22, "next_pass_pool": 0} -->
 
 ## STANDING NOTE — Deep-integrations restraint (RET-4-STANDING-RESTRAINT, 2026-11-15)
 

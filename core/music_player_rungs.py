@@ -498,6 +498,32 @@ def _local_rung(q: str, tried: list):
     return None
 
 
+# Tier 7 (L16): the playback-confirmation markers, defined
+# ONCE here — the rungs embed them in their result strings
+# and playback_status() classifies on them. Callers (the
+# play_music R1b wrap) must classify through playback_status,
+# never by re-typing the substrings, so a wording change in
+# one place cannot silently break the classification in
+# another.
+AUDIO_CONFIRMED_MARKER = "(audio confirmed)"
+PLAYBACK_CONFIRMED_MARKER = "(playback confirmed)"
+UNCONFIRMED_MARKER = "couldn't confirm"
+
+
+def playback_status(result_text: str) -> str:
+    """Structured playback verdict for a play_music result
+    string: "verified" (a rung confirmed audio/playback),
+    "unverified" (a source started but confirmation failed),
+    or "failed" (no source started / anything else)."""
+    text = str(result_text or "")
+    if AUDIO_CONFIRMED_MARKER in text \
+            or PLAYBACK_CONFIRMED_MARKER in text:
+        return "verified"
+    if UNCONFIRMED_MARKER in text:
+        return "unverified"
+    return "failed"
+
+
 def play_music(query: str = "") -> str:
     """Start music. Ladder: YouTube Music -> Spotify app ->
     (Spotify web, through his attached browser — full

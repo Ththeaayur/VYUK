@@ -234,22 +234,31 @@ def tile_windows(layout: str = "grid") -> str:
     chosen = windows[:_MAX_TILE]
     count = len(chosen)
     cells = _cells(area, count, wanted)
-    restored = sum(1 for w in chosen if w.get("minimized"))
     placed = 0
+    restored = 0
     problems = []
     for win, cell in zip(chosen, cells):
         actual = _place_window(win, cell)
-        if actual is not None and _rect_close(actual, cell):
-            placed += 1
-        elif actual is None:
+        if actual is not None:
+            # B-24: a minimised window counts as "restored" only
+            # when its placement actually succeeded — the old code
+            # counted it up front and reported it even when the
+            # move then failed. (_place_window returning a rect
+            # means the restore + move ran; a rect off its tile is
+            # still a restored window, just a misplaced one.)
+            if win.get("minimized"):
+                restored += 1
+            if _rect_close(actual, cell):
+                placed += 1
+            else:
+                problems.append(
+                    f"• '{win['title']}' was moved, but it now sits at "
+                    f"{_rect_text(actual)} — not exactly its tile "
+                    f"({_rect_text(cell)}).")
+        else:
             problems.append(
                 f"• '{win['title']}' couldn't be moved — Windows "
                 "refused it or its new position couldn't be read back.")
-        else:
-            problems.append(
-                f"• '{win['title']}' was moved, but it now sits at "
-                f"{_rect_text(actual)} — not exactly its tile "
-                f"({_rect_text(cell)}).")
     if wanted == "grid":
         cols, rows = _grid_dims(count)
         shape = f"a grid ({cols}×{rows})"
@@ -333,14 +342,27 @@ def _load_focus(path: Path):
 
 def _save_focus(path: Path, record: dict) -> str | None:
     """Write the record (atomically: temp file + os.replace, like
-    routine_scheduler). An error string on failure, else None."""
+    routine_scheduler). An error string on failure, else None.
+    B-20: the temp name is unique (mkstemp, O_EXCL) — the old
+    fixed "<name>.tmp" let two concurrent saves interleave."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
         import os
+        import tempfile
 
-        os.replace(tmp, path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=path.name + ".", suffix=".tmp",
+            dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, indent=2))
+            os.replace(tmp_name, path)
+        except OSError:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return None
     except OSError as e:
         return str(e)
@@ -470,11 +492,10 @@ def _focus_start(minutes) -> str:
 
     awake_result = keep_awake("start", mins)
     awake_ok = awake_result.startswith("Keep-awake is ON")
-    # Step 3: schedule the end — Timer for the restore, the app's
-    # reminder list for the announcement.
+    # Step 3: schedule the end announcement — the app's reminder
+    # list for the announcement (the restore Timer is armed in
+    # step 5, only once the session record exists).
     ends_at = _now() + datetime.timedelta(minutes=mins)
-    global _end_timer
-    _end_timer = _arm_end_timer(mins * 60, _finish_session)
     reminder_label = None
     try:
         from .scheduler import scheduler
@@ -482,9 +503,12 @@ def _focus_start(minutes) -> str:
         reminder_label = scheduler.add_reminder(
             label=_REMINDER_LABEL, fire_at=ends_at,
             message=_END_MESSAGE, repeat=False)
-    except Exception:  # noqa: BLE001 — the restore Timer still stands
+    except Exception:  # noqa: BLE001 — the session still starts
         reminder_label = None
-    # Step 4: record the session.
+    # Step 4: record the session — BEFORE arming the restore
+    # timer (B-31). The old order armed the timer first, so a
+    # failed save left a timer that fired for a session
+    # status/stop could not see.
     record = {
         "started_at": _now().isoformat(timespec="seconds"),
         "ends_at": ends_at.isoformat(timespec="seconds"),
@@ -492,6 +516,33 @@ def _focus_start(minutes) -> str:
         "reminder_label": reminder_label or _REMINDER_LABEL,
     }
     write_error = _save_focus(path, record)
+    if write_error is not None:
+        # Unwind everything engaged so far: cancel the reminder
+        # just created, release keep-awake, switch Focus Assist
+        # back off — the session never started, and nothing is
+        # left running that stop/status cannot see.
+        if reminder_label is not None:
+            try:
+                from .scheduler import scheduler as _sched
+
+                _sched.cancel_reminder(reminder_label)
+            except Exception:  # noqa: BLE001 — best-effort unwind
+                pass
+        try:
+            keep_awake("stop")
+        except Exception:  # noqa: BLE001 — best-effort unwind
+            pass
+        try:
+            set_focus_assist(False)
+        except Exception:  # noqa: BLE001 — best-effort unwind
+            pass
+        return (f"Focus session not started — the session record "
+                f"couldn't be saved ({write_error}), so nothing "
+                "was left running: Focus Assist is off again and "
+                "keep-awake is off. Try again.")
+    # Step 5: arm the restore Timer — only now the session exists.
+    global _end_timer
+    _end_timer = _arm_end_timer(mins * 60, _finish_session)
     lines.append(
         f"Focus session started — {mins} minutes, ending at "
         f"{_fmt_time(ends_at)}. Focus Assist is on, so pop-up "
@@ -514,11 +565,6 @@ def _focus_start(minutes) -> str:
             f"At {_fmt_time(ends_at)} Focus Assist switches back "
             "off (the in-app end reminder couldn't be set, but the "
             "restore timer is armed).")
-    if write_error is not None:
-        lines.append(
-            f"Note: the session record couldn't be saved "
-            f"({write_error}), so status/stop won't see this "
-            "session after a restart of VYUK")
     lines.extend(notes)
     lines.append(
         "If VYUK closes, the timer dies with it — Focus Assist "
@@ -552,11 +598,22 @@ def _focus_status() -> str:
 def _focus_stop() -> str:
     path = _focus_path()
     record, corrupt = _load_focus(path)
-    if record is None and not corrupt:
-        return ("No focus session is active — nothing to stop, "
-                "and Focus Assist was left as it is.")
+    no_record = record is None and not corrupt
     lines = []
-    if corrupt:
+    if no_record:
+        # B-09: the old code returned early here ("nothing to stop,
+        # and Focus Assist was left as it is") — but _focus_status
+        # tells the user to say 'stop the focus session' in exactly
+        # this situation (record present-but-expired / VYUK
+        # restarted, timer dead, Focus Assist still on). So stop
+        # still switches everything off below and reports what
+        # actually changed.
+        lines.append(
+            "No focus session is active — nothing to stop, so there "
+            "was no session to end. Focus Assist and keep-awake are "
+            "still being switched off, in case an earlier session "
+            "left them on after VYUK restarted.")
+    elif corrupt:
         lines.append(
             "The session record was damaged, so I'm treating this "
             "as a stop anyway: everything focus-related is being "
@@ -595,6 +652,16 @@ def _focus_stop() -> str:
     if str(off_result).startswith("Focus Assist is off"):
         lines.append(
             "Focus Assist is off — notifications will show again.")
+    elif no_record:
+        # No record: only report a real failure to switch off, not
+        # a platform refusal — on a non-Windows box there is
+        # nothing to switch off, and the no-record line above
+        # already said so.
+        off_text = str(off_result)
+        if "Windows feature" not in off_text \
+                and "not Windows" not in off_text:
+            lines.append(
+                f"Focus Assist did NOT turn off: {off_result}")
     else:
         lines.append(
             f"Focus Assist did NOT turn off: {off_result}")

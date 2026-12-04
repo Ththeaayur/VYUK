@@ -6,7 +6,8 @@ inheritance, so the class surface is unchanged: every
 tool's handler, signature and registration is identical.
 """
 
-from .pack_registration import _record_pack_failure  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
+from .pack_registration import (
+    _record_pack_failure, _registered_since, _tool_names)  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
 
 
 class Wave78PacksMixin:
@@ -22,13 +23,14 @@ class Wave78PacksMixin:
         Promotion stays request-only in the module — no
         tool here promotes, applies, or deploys anything.
         """
+        _before = _tool_names(self)
         try:
             from .. import sandbox_tools as _sandbox  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _sandbox.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] sandbox_w7 module failed to register: {e}")
-            _record_pack_failure("_register_sandbox_w7_tools", 'sandbox_tools', e)
+            _record_pack_failure("_register_sandbox_w7_tools", 'sandbox_tools', e, partial=_registered_since(self, _before))
 
     def _register_undo_w7_tools(self):
         """Registers the Wave 7 Build 2 undo tools
@@ -41,13 +43,14 @@ class Wave78PacksMixin:
         and restores only recorded before-states through
         registered restorers.
         """
+        _before = _tool_names(self)
         try:
             from .. import undo_tools as _undo  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _undo.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] undo_w7 module failed to register: {e}")
-            _record_pack_failure("_register_undo_w7_tools", 'undo_tools', e)
+            _record_pack_failure("_register_undo_w7_tools", 'undo_tools', e, partial=_registered_since(self, _before))
 
     def _register_sim_w7_tools(self):
         """Registers the Wave 7 Build 3 SIM tools
@@ -65,13 +68,14 @@ class Wave78PacksMixin:
         those stay STUDY. No tool here plans, compiles,
         promotes, applies, or deploys anything.
         """
+        _before = _tool_names(self)
         try:
             from .. import sim_tools as _sim  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _sim.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] sim_w7 module failed to register: {e}")
-            _record_pack_failure("_register_sim_w7_tools", 'sim_tools', e)
+            _record_pack_failure("_register_sim_w7_tools", 'sim_tools', e, partial=_registered_since(self, _before))
 
     def _register_proposals_w7_tools(self):
         """Registers the Wave 7 Build 4 proposal tools
@@ -89,13 +93,14 @@ class Wave78PacksMixin:
         here; no tool here plans, compiles, promotes,
         applies, or deploys anything.
         """
+        _before = _tool_names(self)
         try:
             from .. import proposal_tools as _prop  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _prop.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] proposals_w7 module failed to register: {e}")
-            _record_pack_failure("_register_proposals_w7_tools", 'proposal_tools', e)
+            _record_pack_failure("_register_proposals_w7_tools", 'proposal_tools', e, partial=_registered_since(self, _before))
 
     def _register_multiverse_w7_tools(self):
         """Registers the Wave 7 Build 5 multiverse tools
@@ -115,13 +120,14 @@ class Wave78PacksMixin:
         No M4 itself is wired here; no tool here chooses,
         promotes, applies, or deploys anything.
         """
+        _before = _tool_names(self)
         try:
             from .. import multiverse_tools as _mv  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _mv.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] multiverse_planner module failed to register: {e}")
-            _record_pack_failure("_register_multiverse_w7_tools", 'multiverse_tools', e)
+            _record_pack_failure("_register_multiverse_w7_tools", 'multiverse_tools', e, partial=_registered_since(self, _before))
 
     def _register_antic_w8_tools(self):
         """Registers the Wave 8 Build 1 anticipation-grant tools
@@ -141,13 +147,14 @@ class Wave78PacksMixin:
         no pre-warming is wired here; the grant itself is
         NOT granted by any tool here.
         """
+        _before = _tool_names(self)
         try:
             from .. import anticipation_grant_tools as _antic  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _antic.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] antic_w8 module failed to register: {e}")
-            _record_pack_failure("_register_antic_w8_tools", 'anticipation_grant_tools', e)
+            _record_pack_failure("_register_antic_w8_tools", 'anticipation_grant_tools', e, partial=_registered_since(self, _before))
 
     def _register_release_w8_tools(self):
         """Registers the Wave 8 Build 2 Track L tools
@@ -170,13 +177,14 @@ class Wave78PacksMixin:
         compiled here, nothing is signed, no feed is hosted,
         and no CC-1 failure is granted here.
         """
+        _before = _tool_names(self)
         try:
             from .. import release_checklist_tools as _release  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _release.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] release_w8 module failed to register: {e}")
-            _record_pack_failure("_register_release_w8_tools", 'release_checklist_tools', e)
+            _record_pack_failure("_register_release_w8_tools", 'release_checklist_tools', e, partial=_registered_since(self, _before))
 
     def _register_phase5_w8_tools(self):
         """Registers the Wave 8 Build 3 Phase 5 tools
@@ -200,13 +208,14 @@ class Wave78PacksMixin:
         catalogue via register_all; this method only wires it in
         (same pattern as release_w8).
         """
+        _before = _tool_names(self)
         try:
             from .. import phase5_tools as _phase5  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _phase5.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] phase5_picks module failed to register: {e}")
-            _record_pack_failure("_register_phase5_w8_tools", 'phase5_tools', e)
+            _record_pack_failure("_register_phase5_w8_tools", 'phase5_tools', e, partial=_registered_since(self, _before))
 
     def _register_feel_w8_tools(self):
         """Registers the Wave 8 Build 4 feel tools
@@ -227,13 +236,14 @@ class Wave78PacksMixin:
         fake data, no font asset, and no sound pack bundled
         is wired here; a feel report is not a feel approval.
         """
+        _before = _tool_names(self)
         try:
             from .. import feel_tools as _feel  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _feel.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] feel module failed to register: {e}")
-            _record_pack_failure("_register_feel_w8_tools", 'feel_tools', e)
+            _record_pack_failure("_register_feel_w8_tools", 'feel_tools', e, partial=_registered_since(self, _before))
 
     def _register_learnlast_w8_tools(self):
         """Registers the Wave 8 Build 5 learning-last tools
@@ -254,11 +264,12 @@ class Wave78PacksMixin:
         self-deployment, no M4 itself is wired here; a spec
         report is not an application.
         """
+        _before = _tool_names(self)
         try:
             from .. import learning_last_tools as _learnlast  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _learnlast.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] learnlast_w8 module failed to register: {e}")
-            _record_pack_failure("_register_learnlast_w8_tools", 'learning_last_tools', e)
+            _record_pack_failure("_register_learnlast_w8_tools", 'learning_last_tools', e, partial=_registered_since(self, _before))
 

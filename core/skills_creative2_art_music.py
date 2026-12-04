@@ -18,18 +18,55 @@ _SAMPLE_RATE = 22050
 # ---------------------------------------------------------------------------
 
 
+# Paths this process has claimed via _non_clobbering and
+# not yet written (see below). A claim is an empty placeholder
+# file; a second claim of the same path from THIS process —
+# make_wallpaper claims a name, then hands it to create_art,
+# which claims it again — must hand the same name back instead
+# of suffixing to "(2)", or the first caller writes to a path
+# the second caller never fills. A claim from another process
+# is never in this set, so cross-process races stay closed.
+_CLAIMED_PATHS: set = set()
+
+
 def _non_clobbering(dest: Path) -> Path:
     """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the house rule: a created file never silently overwrites."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
+    the house rule: a created file never silently overwrites.
 
+    Tier 7 (L12): the returned name is CLAIMED with O_EXCL
+    (an empty file is created atomically), so the
+    exists-check-then-save race is closed — two writers can
+    no longer pick the same free name. The caller overwrites
+    the claim with the real content immediately afterwards.
+    A path this process already claimed whose placeholder is
+    still empty is handed back as-is (see _CLAIMED_PATHS):
+    once real content lands, a later claim suffixes again.
+    """
+    import os
+    # The parent may not exist yet (skills_studio calls this
+    # before mkdir) — O_CREAT fails without it, so claim the
+    # directory first; the empty-file claim still follows.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    counter = 1
+    while True:
+        candidate = dest if counter == 1 else dest.with_name(
+            f"{dest.stem} ({counter}){dest.suffix}")
+        try:
+            if (str(candidate) in _CLAIMED_PATHS
+                    and candidate.is_file()
+                    and candidate.stat().st_size == 0):
+                return candidate
+        except OSError:
+            pass
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL
+                         | os.O_WRONLY)
+        except FileExistsError:
+            counter += 1
+            continue
+        os.close(fd)
+        _CLAIMED_PATHS.add(str(candidate))
+        return candidate
 
 def _suffix_note(dest: Path, final: Path) -> str:
     """The disclosure sentence when a taken name was suffixed."""
@@ -71,11 +108,18 @@ def _save_wav(dest: Path, samples: array) -> Path:
     import wave
     dest.parent.mkdir(parents=True, exist_ok=True)
     final = _non_clobbering(dest)
-    with wave.open(str(final), "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(_SAMPLE_RATE)
-        wav.writeframes(samples.tobytes())
+    # Tier 7 (L9): wave.Error is NOT an OSError, and callers
+    # catch only OSError — a wave failure used to escape the
+    # handler. It is wrapped here so the documented contract
+    # (raises OSError) holds.
+    try:
+        with wave.open(str(final), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(_SAMPLE_RATE)
+            wav.writeframes(samples.tobytes())
+    except wave.Error as exc:
+        raise OSError(f"could not write WAV file {final}: {exc}") from exc
     return final
 
 
@@ -316,8 +360,10 @@ def fractal_art(kind: str = "mandelbrot", seed: int = 0,
     elapsed = time.perf_counter() - started
     if output:
         dest = Path(str(output)).expanduser()
-        if not dest.suffix:
-            dest = dest.with_suffix(".png")
+        # Tier 7 (L8): the suffix is FORCED to the format
+        # being written — a model-chosen "x.jpg" used to keep
+        # its suffix while receiving PNG bytes.
+        dest = dest.with_suffix(".png")
     else:
         dest = (Path.home() / "Pictures" / "Nova"
                 / f"nova_fractal_{kind}_{chosen_seed}.png")
@@ -530,8 +576,10 @@ def compose_song(mood: str = "calm", seed: int = 0,
     samples, total = _render_song(chosen_seed, mood, seconds)
     if output:
         dest = Path(str(output)).expanduser()
-        if not dest.suffix:
-            dest = dest.with_suffix(".wav")
+        # Tier 7 (L8): the suffix is FORCED to the format
+        # being written — a model-chosen "x.mp3" used to keep
+        # its suffix while receiving WAV bytes.
+        dest = dest.with_suffix(".wav")
     else:
         dest = (Path.home() / "Music" / "Nova"
                 / f"nova_song_{mood}_{chosen_seed}.wav")
@@ -728,8 +776,10 @@ def generate_beat(style: str = "lofi", bpm: int = 92,
     samples, total, n_bars = _render_beat(style, bpm, seconds)
     if output:
         dest = Path(str(output)).expanduser()
-        if not dest.suffix:
-            dest = dest.with_suffix(".wav")
+        # Tier 7 (L8): the suffix is FORCED to the format
+        # being written — a model-chosen "x.mp3" used to keep
+        # its suffix while receiving WAV bytes.
+        dest = dest.with_suffix(".wav")
     else:
         dest = (Path.home() / "Music" / "Nova"
                 / f"nova_beat_{style}_{bpm}bpm.wav")

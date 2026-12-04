@@ -12,6 +12,7 @@ from .skills_admin_helpers import (
     _clean,
     _coerce_int,
     _days_words,
+    _delete_fact_by_key,
     _load,
     _nonempty,
     _parse_date,
@@ -52,10 +53,24 @@ def document_vault(action: str, name: str = "", issuer: str = "",
     the vault, soonest expiry first. Refuses any field that
     looks like a full ID number — names and dates only."""
     action = str(action or "").strip().lower()
-    if action not in ("save", "list"):
-        return ("Document vault actions are 'save' and 'list' — "
-                "e.g. document_vault with action 'save', a "
-                "document name and its expiry date.")
+    if action not in ("save", "list", "delete"):
+        return ("Document vault actions are 'save', 'list' "
+                "and 'delete' — e.g. document_vault with "
+                "action 'save', a document name and its "
+                "expiry date.")
+    if action == "delete":
+        # Tier 7 (M14): vault entries could only be added or
+        # overwritten — never deleted.
+        clean_name = _clean(name)
+        if not clean_name:
+            return "Deleting a document needs its name."
+        ok, err = _delete_fact_by_key(
+            _DOCUMENTS_CATEGORY, clean_name.lower(),
+            "document")
+        if not ok:
+            return err
+        return (f"Deleted '{clean_name}' from the document "
+                "vault.")
     if action == "list":
         try:
             entries, broken = _load_documents()
@@ -185,11 +200,23 @@ def warranty_log(action: str, product: str = "",
     from the bought date plus the warranty length) or list the
     log, soonest end first."""
     action = str(action or "").strip().lower()
-    if action not in ("save", "list"):
-        return ("Warranty log actions are 'save' and 'list' — "
-                "e.g. warranty_log with action 'save', the "
-                "product, the date it was bought and the "
-                "warranty length in months.")
+    if action not in ("save", "list", "delete"):
+        return ("Warranty log actions are 'save', 'list' "
+                "and 'delete' — e.g. warranty_log with action "
+                "'save', the product, the date it was bought "
+                "and the warranty length in months.")
+    if action == "delete":
+        # Tier 7 (M14): warranties could only be added or
+        # overwritten — never deleted.
+        clean_product = _clean(product)
+        if not clean_product:
+            return "Deleting a warranty needs the product's name."
+        ok, err = _delete_fact_by_key(
+            _WARRANTY_CATEGORY, clean_product.lower(),
+            "warranty")
+        if not ok:
+            return err
+        return (f"Deleted the warranty for '{clean_product}'.")
     if action == "list":
         try:
             entries, broken = _load_warranties()

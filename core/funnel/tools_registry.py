@@ -674,8 +674,37 @@ PACKS: tuple[tuple[str, str], ...] = (
     ('s7consumers3', '_register_s7consumers3_tools'),
 )
 
-for _pack_name, _registrar in PACKS:
-    getattr(tools, _registrar)()
+def _register_packs(registry=None, packs=None) -> None:
+    """Run every PACKS registrar, guarded (Tier 7, E-H1).
+
+    A single bad pack (duplicate ValueError, bad schema, failed
+    module import) used to propagate out of the import and kill
+    the whole app at startup. Each registrar now runs inside
+    its own try/except: the failure is printed loudly AND
+    recorded in PACK_REGISTRATION_FAILURES (with the tools the
+    pack did register before failing, so the doctor can say
+    which tools are present instead of claiming the whole
+    module is missing), and registration continues with the
+    next pack. A failed pack degrades the catalogue; it never
+    kills startup. `registry` / `packs` are test seams — the
+    import tail below calls this with the defaults.
+    """
+    from .pack_registration import (
+        _record_pack_failure, _registered_since, _tool_names)
+    registry = tools if registry is None else registry
+    for _pack_name, _registrar in (PACKS if packs is None else packs):
+        _before = _tool_names(registry)
+        try:
+            getattr(registry, _registrar)()
+        except Exception as e:  # noqa: BLE001 — one bad pack degrades
+            print(f"[Tools] pack {_pack_name} ({_registrar}) "
+                  f"failed to register: {e}")
+            _record_pack_failure(
+                _registrar, _pack_name, e,
+                partial=_registered_since(registry, _before))
+
+
+_register_packs()
 # §7 consumers batch 1 (2026-11-02): the funnel's adapter tool
 # resolves through the three landed adapters — register them
 # here, next to the tool registrations, so adapter_action
@@ -691,7 +720,15 @@ from ..desktop.vscode_adapter import register_vscode_adapter  # Phase 3 S7b: ada
 register_chrome_adapter()
 register_explorer_adapter()
 register_vscode_adapter()
-tools.load_plugins()
+# Tier 7, E-H2: load_plugins records per-plugin failures
+# itself, but the call must never take the import down with
+# it — a plugin-scan surprise degrades to a recorded failure.
+try:
+    tools.load_plugins()
+except Exception as _load_plugins_error:  # noqa: BLE001
+    print(f"[Tools] plugin loading failed: {_load_plugins_error}")
+    from .pack_registration import _record_pack_failure as _rpf
+    _rpf("load_plugins", "plugins", _load_plugins_error)
 
 
 # GAPS-23 (F-V7): import-time agreement between the registry and
@@ -725,9 +762,23 @@ def _check_catalogue_agreement() -> None:
             "add them to core/catalogue_groups_data.py or mark "
             "playbook_opt_out")
     if grouped - registered:
-        raise ValueError(
-            "tools_registry: catalogue groups name tools that are "
-            f"not registered: {sorted(grouped - registered)}")
+        # Tier 7, E-H1: a pack that failed to register (recorded
+        # in PACK_REGISTRATION_FAILURES) takes its tools down
+        # with it — that is the degraded catalogue the guard is
+        # FOR, so it warns loudly and lets the app start instead
+        # of killing the import a second time. A drift with NO
+        # recorded pack failure is still a hard error below.
+        from .pack_registration import PACK_REGISTRATION_FAILURES
+        if PACK_REGISTRATION_FAILURES:
+            print(
+                "tools_registry: catalogue groups name tools that "
+                "are not registered (a pack failed to register — "
+                "see PACK_REGISTRATION_FAILURES): "
+                f"{sorted(grouped - registered)}")
+        else:
+            raise ValueError(
+                "tools_registry: catalogue groups name tools that are "
+                f"not registered: {sorted(grouped - registered)}")
 
 
 _check_catalogue_agreement()

@@ -115,10 +115,71 @@ def _facts(category: str) -> list:
 
 def _save(category: str, key: str, payload: dict) -> bool:
     """Store one payload; True when a fact already lived under
-    that key (an update), False for a new record."""
+    that key (an update), False for a new record.
+
+    Tier 7 (E-H5): the landed-verification bool from
+    ``MemoryStore.save_fact`` is no longer discarded — a write
+    that neither raises nor lands raises RuntimeError here, so
+    every handler's existing "Couldn't save …" branch reports
+    honestly instead of claiming "Saved/Updated". Tier 7
+    (M16): admin categories are not in USER_FACT_CATEGORIES
+    (they are app state, not user facts, so they stay out of
+    the 100-fact cap), but the credential guard is applied
+    here instead — a credential-shaped admin value is refused
+    before anything is written, exactly as save_fact refuses
+    it for user-fact categories.
+    """
+    from .memory.memory import looks_like_credential
+    text = json.dumps(payload)
+    if looks_like_credential(key, text):
+        raise ValueError(
+            "I can't store that — it looks like a password, "
+            "token or other secret, and secrets are never "
+            "stored as facts. Keep it in your password manager.")
     existed = _store().get_fact(category, key) is not None
-    _store().save_fact(category, key, json.dumps(payload))
+    landed = _store().save_fact(category, key, text)
+    if not landed:
+        raise RuntimeError(
+            "the write did not land in the memory store — "
+            "nothing was stored")
     return existed
+
+
+def _delete_fact_by_key(category: str, key: str,
+                        label: str) -> tuple[bool, str]:
+    """Delete the fact at (category, key) and verify it is
+    gone before saying so — the delete pattern the contact
+    card already follows (delete_contact_detail).
+
+    Tier 7 (M14): admin records could only ever be added or
+    overwritten — there was no way to delete one. Returns
+    (True, "") when the fact is gone (or was never there —
+    callers distinguish "not found" themselves before
+    calling), else (False, refusal) when the read, the
+    delete, or the verifying re-read fails.
+    """
+    try:
+        fact = _store().get_fact(category, key)
+    except Exception as e:  # noqa: BLE001
+        return False, f"Couldn't read the {label}: {e}"
+    if fact is None:
+        return False, (f"No {label} stored under that key — "
+                       "nothing was deleted.")
+    try:
+        deleted = bool(_store().delete_fact(fact["id"]))
+    except Exception as e:  # noqa: BLE001
+        return False, f"Couldn't delete that {label}: {e}"
+    if not deleted:
+        return False, (f"That {label} couldn't be deleted "
+                       "just now — it is still stored.")
+    try:
+        still = _store().get_fact(category, key)
+    except Exception:  # noqa: BLE001
+        still = None
+    if still is not None:
+        return False, (f"That {label} couldn't be deleted "
+                       "just now — it is still stored.")
+    return True, ""
 
 
 def _load(category: str, required: tuple) -> tuple[list, int]:

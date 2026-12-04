@@ -13,8 +13,32 @@ def pin_skill_dir(skill_dir):
     root = Path(skill_dir)
     scan = scan_skill_dir(root)
     files = {}
+    try:
+        root_resolved = root.resolve()
+    except (OSError, RuntimeError):
+        root_resolved = root
     for path in sorted(root.rglob("*")):
-        if path.is_file() and not path.is_symlink():
+        # Tier 7 (M8): pin in-dir symlinks by their target's
+        # bytes, like the scan does — a symlinked file that is
+        # never pinned can change without the pin noticing.
+        # Outside-pointing or broken symlinks are not pinned
+        # (the scan already flags them).
+        if path.is_symlink():
+            try:
+                target = path.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if (root_resolved not in target.parents
+                    and target != root_resolved) \
+                    or not target.is_file():
+                continue
+            try:
+                files[str(path.relative_to(root))] = _sha256_bytes(
+                    target.read_bytes())
+            except OSError:
+                pass
+            continue
+        if path.is_file():
             try:
                 files[str(path.relative_to(root))] = _sha256_bytes(
                     path.read_bytes())

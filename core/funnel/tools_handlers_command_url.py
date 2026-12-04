@@ -32,6 +32,31 @@ VK_VOLUME_MUTE = 0xAD
 VK_VOLUME_DOWN = 0xAE
 VK_VOLUME_UP = 0xAF
 
+# Tier 7 (M13): the largest HTTP body the web/news search
+# tools will read — the same 64 KB pattern the site-check tool
+# in this file already uses. An unbounded resp.read() let a
+# huge response fill memory before parsing.
+_WEB_SEARCH_MAX_BYTES = 64 * 1024
+# The news RSS feed is a list of items, so it gets a larger
+# bounded cap than the JSON instant-answer body; still capped,
+# still refused past it (the caller falls back to web search).
+_NEWS_MAX_BYTES = 256 * 1024
+
+
+def _read_capped(resp, cap: int):
+    """Read at most `cap` bytes from an HTTP response; None
+    when the body runs past the cap (never read unbounded)."""
+    chunks = []
+    remaining = cap + 1
+    while remaining > 0:
+        chunk = resp.read(min(8192, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    data = b"".join(chunks)
+    return None if len(data) > cap else data
+
 
 _RECALL_STOPWORDS = frozenset({
     "the", "a", "an", "and", "or", "to", "of", "in", "on", "for",
@@ -740,7 +765,12 @@ class ToolHandlersCommandUrlMixin:
             url = f"https://api.duckduckgo.com/?q={encoded}&format=json&no_html=1&skip_disambig=1"
             req = urllib.request.Request(url, headers={"User-Agent": "NovaAI/1.0"})
             with urllib.request.urlopen(req, timeout=6) as resp:
-                data = json.loads(resp.read().decode())
+                data = _read_capped(resp, _WEB_SEARCH_MAX_BYTES)
+                if data is None:
+                    raise ValueError(
+                        "the search response was larger than "
+                        f"{_WEB_SEARCH_MAX_BYTES:,} bytes")
+                data = json.loads(data.decode())
         except Exception as e:  # noqa: BLE001
             if self._open_search_browser(encoded):
                 return (
@@ -850,7 +880,9 @@ class ToolHandlersCommandUrlMixin:
             req = urllib.request.Request(
                 url, headers={"User-Agent": "NovaAI/1.0"})
             with urllib.request.urlopen(req, timeout=6) as resp:
-                payload = resp.read()
+                payload = _read_capped(resp, _NEWS_MAX_BYTES)
+                if payload is None:
+                    return None
             root = ET.fromstring(payload)
             items = root.findall("./channel/item")
         except Exception:  # noqa: BLE001 — any feed failure falls back
@@ -941,11 +973,15 @@ def play_music_wrapped(query: str = "") -> str:
     # lives here, not in play_music itself: the singlesource
     # tests call play_music directly and assertIn on its
     # plain-string return.
+    # Tier 7 (L16): the classification is music_player's own
+    # structured playback_status(), not a substring check
+    # re-typed here — the markers live in one place.
     out = music_player.play_music(query)
-    if "(audio confirmed)" in out or "(playback confirmed)" in out:
+    status = music_player.playback_status(out)
+    if status == "verified":
         return _outcome.verified(
             out, "audio-session / in-page votes confirm playback")
-    if "couldn't confirm" in out:
+    if status == "unverified":
         return _outcome.unverified(
             out, "a source started but playback could not be confirmed")
     return out

@@ -175,7 +175,11 @@ def _primary_display() -> dict | None:
     for m in monitors:
         if m.get("primary"):
             return m
-    return monitors[0] if monitors else None
+    # B-25: no silent fallback to monitors[0] — when no monitor
+    # is flagged primary, a refresh-rate/rotation change could
+    # target the wrong display. Callers already handle None
+    # ("couldn't find the primary display").
+    return None
 
 
 def _current_devmode(device: str, user32):
@@ -338,7 +342,15 @@ def set_screen_rotation(degrees: int) -> str:
     if current is None:
         return ("VYUK couldn't read the primary display's current "
                 "mode, so nothing was changed.")
-    cur_deg = _ORIENT_TO_DEG.get(current["orientation"], 0)
+    cur_orientation = current["orientation"]
+    if cur_orientation not in _ORIENT_TO_DEG:
+        # B-38: the old code defaulted an unknown orientation to
+        # 0 degrees and silently planned a width/height swap that
+        # may be wrong. Refuse instead.
+        return ("VYUK couldn't read the primary display's current "
+                f"orientation (it reports {cur_orientation!r}), so "
+                "nothing was changed.")
+    cur_deg = _ORIENT_TO_DEG[cur_orientation]
     new_w, new_h, _ = _plan_rotation(
         current["width"], current["height"], cur_deg, target_deg)
     if target_deg == cur_deg:
@@ -352,7 +364,15 @@ def set_screen_rotation(degrees: int) -> str:
     if after is None:
         return (f"Windows accepted the rotation to {target_deg}°, but "
                 "VYUK couldn't read the display back to confirm it took.")
-    after_deg = _ORIENT_TO_DEG.get(after["orientation"], 0)
+    if after["orientation"] not in _ORIENT_TO_DEG:
+        # B-38 (read-back leg): an unrecognised orientation after
+        # the change is unconfirmed, never 0 degrees.
+        return (f"Windows accepted the rotation to {target_deg}°, but "
+                "the display now reports an orientation VYUK doesn't "
+                f"recognise ({after['orientation']!r}) — the rotation "
+                "couldn't be confirmed, so check the screen before "
+                "relying on it.")
+    after_deg = _ORIENT_TO_DEG[after["orientation"]]
     if after_deg == target_deg and (after["width"], after["height"]) == (new_w, new_h):
         return (f"Screen rotation: {cur_deg}° → {target_deg}° on the "
                 f"primary display (now {new_w}×{new_h}, confirmed by "

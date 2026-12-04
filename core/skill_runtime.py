@@ -88,6 +88,10 @@ from pathlib import Path
 _RUN_EXPORT = "run"
 _WASM_SUFFIX = ".wasm"
 _DEFAULT_FUEL = 10_000_000
+# Tier 7 (L21): the most fuel any caller may ask for — ten
+# times the default. A bigger budget is a longer runaway, so
+# the cap is a hard refusal, never a silent clamp.
+_MAX_FUEL = 100_000_000
 
 _REFUSALS: list[dict] = []
 
@@ -147,8 +151,23 @@ def _trusted_public_keys(trust_store_path) -> list[tuple[str, bytes]]:
             continue
         if len(public_key) != 32:
             continue
-        keys.append((str(key_id), public_key))
-    return keys
+        # Tier 7 (M6): the key-id is canonicalised from the
+        # public key itself, never taken from the store's dict
+        # key — a kill-list entry keyed by the true key-id
+        # (public-key hex) must match the id this runtime
+        # reports, whatever arbitrary label the store used.
+        from . import skill_signing as _ss
+        try:
+            canonical = _ss.key_id_for_public_key(public_key)
+        except Exception:  # noqa: BLE001 — unusable key, skip it
+            continue
+        keys.append((canonical, public_key))
+    # One id, one key: a store that lists the same public key
+    # under two labels trusts it once, not twice.
+    seen: dict[str, bytes] = {}
+    for key_id, public_key in keys:
+        seen.setdefault(key_id, public_key)
+    return [(key_id, seen[key_id]) for key_id in sorted(seen)]
 
 
 def _wasm_declaration(skill_dir: Path):
@@ -230,6 +249,22 @@ def run_wasm_skill(skill_dir, inputs, *, trust_store_path=None,
             name, "bad_abi",
             "Inputs must be a non-empty list of 32-bit integers for "
             "the pilot ABI.")
+    # Tier 7 (L21): a caller-supplied fuel budget is honoured
+    # within the cap — and refused, never silently clamped,
+    # outside it.
+    try:
+        if isinstance(fuel, bool):
+            raise ValueError("bool is not a fuel budget")
+        fuel = int(fuel)
+    except (TypeError, ValueError):
+        return _refuse(
+            name, "bad_fuel",
+            "Fuel must be a whole number of WASM fuel units.")
+    if fuel < 1 or fuel > _MAX_FUEL:
+        return _refuse(
+            name, "bad_fuel",
+            f"Fuel must be between 1 and {_MAX_FUEL} units "
+            f"(got {fuel!r}).")
 
     target, _manifest, refusal = _wasm_declaration(skill_dir)
     if refusal is not None:

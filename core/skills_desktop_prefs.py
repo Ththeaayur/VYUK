@@ -44,13 +44,16 @@ _NOT_WINDOWS = "this system is not Windows, so nothing was changed."
 def _run(args: list[str], timeout: int = 30) -> tuple[int, str, str]:
     """Run a command, capturing output. Returns (returncode, stdout, stderr);
     returncode is -1 when the command could not be started at all and -2 on
-    timeout, with the reason in stderr. Never raises."""
+    timeout, with the reason in stderr. Never raises.
+    B-21: stdin is /dev/null, so a prompting child fails visibly
+    instead of hanging until the timeout."""
     kwargs: dict = {
         "capture_output": True,
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
         "timeout": timeout,
+        "stdin": subprocess.DEVNULL,
     }
     if _is_windows():
         kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW — no console flash
@@ -134,17 +137,30 @@ def set_wallpaper(path: str, style: str = "fill",
     from .funnel import tool_result as _tr  # B1: failure shape
 
     if monitor is not None:
-        # Per-monitor (R4): the style is global, so it is
-        # written first exactly as the legacy path writes it;
-        # the image set (save-previous + SetWallpaper +
-        # read-back, or the honest SPI fallback) is the shared
-        # seam in core/wallpaper.py.
+        # Per-monitor (R4): the style is global, so it is written
+        # first exactly as the legacy path writes it; the image set
+        # (save-previous + SetWallpaper + read-back, or the honest
+        # SPI fallback) is the shared seam in core/wallpaper.py.
+        # B-12: the old code left the new style in the registry
+        # when the image set then failed — a partial change. The
+        # previous style values are read first and restored on
+        # failure, so a failed set leaves nothing changed.
         style_value, tile_value = _WALLPAPER_STYLES[wanted_style]
         try:
             import winreg
 
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,
                                     _DESKTOP_KEY) as key:
+                try:
+                    prev_style, _t = winreg.QueryValueEx(
+                        key, "WallpaperStyle")
+                except OSError:
+                    prev_style = None
+                try:
+                    prev_tile, _t = winreg.QueryValueEx(
+                        key, "TileWallpaper")
+                except OSError:
+                    prev_tile = None
                 winreg.SetValueEx(key, "WallpaperStyle", 0,
                                   winreg.REG_SZ, style_value)
                 winreg.SetValueEx(key, "TileWallpaper", 0,
@@ -156,9 +172,24 @@ def set_wallpaper(path: str, style: str = "fill",
         result = _wallpaper.set_wallpaper_for_monitors(
             str(image), monitor)
         if not result.get("applied"):
+            try:
+                import winreg
+
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,
+                                        _DESKTOP_KEY) as key:
+                    if prev_style is not None:
+                        winreg.SetValueEx(key, "WallpaperStyle", 0,
+                                          winreg.REG_SZ, prev_style)
+                    if prev_tile is not None:
+                        winreg.SetValueEx(key, "TileWallpaper", 0,
+                                          winreg.REG_SZ, prev_tile)
+            except OSError:
+                pass  # best-effort restore; the failure below is
+                # what the user acts on
             return _tr.failure_result(
                 _tr.WALLPAPER_NOT_SET_KIND,
-                f"Wallpaper not set: {result.get('reason', '')}.")
+                f"Wallpaper not set: {result.get('reason', '')} "
+                "(the previous wallpaper style was restored).")
         label = result.get("monitor") or str(monitor)
         suffix = (" (Per-monitor wallpaper was unavailable, so "
                   "this set ALL monitors instead.)"
@@ -395,6 +426,17 @@ def keep_awake(action: str = "status", minutes: int = 0) -> str:
                     "the request (SetThreadExecutionState reported "
                     "failure), so nothing is holding this PC awake and "
                     "it will still sleep on its normal schedule.")
+        if _awake.get("applied") is None:
+            # B-08: the old code fell through to "Keep-awake is ON"
+            # when the assert never reported at all (thread slow /
+            # never started). A timed-out assert is unconfirmed,
+            # never ON — release the half-started request and say so.
+            _release_awake()
+            return ("Couldn't confirm keep-awake engaged — the "
+                    "request was sent but Windows never reported "
+                    "back within 2 seconds, so nothing is holding "
+                    "this PC awake as far as VYUK can tell. Try "
+                    "again.")
         if mins > 0:
             return (f"Keep-awake is ON for {mins} minute(s): this PC won't sleep "
                     "or blank its screen. It lasts while VYUK is running and "
@@ -682,6 +724,17 @@ def _build_toast_command(title: str, message: str) -> str:
 # supersedes the earlier one (Windows may still list both
 # in the Action Center).
 _ACTIVE_TAGS: dict = {}
+_MAX_ACTIVE_TAGS = 50  # B-36: the tag store only ever grew
+
+
+def _remember_tag(tag_key: str, heading: str, body: str) -> None:
+    """Record a shown toast's tag, capping the store at
+    _MAX_ACTIVE_TAGS entries — the old code let the module-level
+    dict grow without bound, one entry per tagged notification.
+    The oldest tag is dropped first (dicts keep insertion order)."""
+    while len(_ACTIVE_TAGS) >= _MAX_ACTIVE_TAGS and tag_key not in _ACTIVE_TAGS:
+        _ACTIVE_TAGS.pop(next(iter(_ACTIVE_TAGS)))
+    _ACTIVE_TAGS[tag_key] = (heading, body)
 
 
 def notify_user(title: str, message: str, tag: str = "") -> str:
@@ -707,7 +760,7 @@ def notify_user(title: str, message: str, tag: str = "") -> str:
 
     if tag_key:
         earlier = _ACTIVE_TAGS.get(tag_key)
-        _ACTIVE_TAGS[tag_key] = (heading, body)
+        _remember_tag(tag_key, heading, body)
         if earlier is not None:
             return _outcome.unverified(
                 f"Notification shown: '{heading}' — it replaces "

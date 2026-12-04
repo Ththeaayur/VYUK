@@ -6,7 +6,8 @@ inheritance, so the class surface is unchanged: every
 tool's handler, signature and registration is identical.
 """
 
-from .pack_registration import _record_pack_failure  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
+from .pack_registration import (
+    _record_pack_failure, _registered_since, _tool_names)  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
 
 
 class Wave10PacksMixin:
@@ -46,13 +47,14 @@ class Wave10PacksMixin:
         feed action is wired here; any such input
         refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import release_spine_tools as _release  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _release.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] release_spine module failed to register: {e}")
-            _record_pack_failure("_register_release_w10_tools", 'release_spine_tools', e)
+            _record_pack_failure("_register_release_w10_tools", 'release_spine_tools', e, partial=_registered_since(self, _before))
 
     def _register_trust_w10_tools(self):
         """Registers the Wave 10 Build 2 tools
@@ -94,13 +96,14 @@ class Wave10PacksMixin:
         conformance action is wired here; any such
         input refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import trust_spine_tools as _trust  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _trust.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] trust_spine module failed to register: {e}")
-            _record_pack_failure("_register_trust_w10_tools", 'trust_spine_tools', e)
+            _record_pack_failure("_register_trust_w10_tools", 'trust_spine_tools', e, partial=_registered_since(self, _before))
 
     def _register_firstrun_w10_tools(self):
         """Registers the Wave 10 Build 3 tools
@@ -148,13 +151,14 @@ class Wave10PacksMixin:
         legal, or conformance action is wired here; any
         such input refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import firstrun_tools as _firstrun  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _firstrun.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] firstrun module failed to register: {e}")
-            _record_pack_failure("_register_firstrun_w10_tools", 'firstrun_tools', e)
+            _record_pack_failure("_register_firstrun_w10_tools", 'firstrun_tools', e, partial=_registered_since(self, _before))
 
     def _register_accessconf_w10_tools(self):
         """Registers the Wave 10 Build 4 tools
@@ -194,13 +198,14 @@ class Wave10PacksMixin:
         legal action is wired here; any such input
         refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import accessibility_conformance_tools as _accessconf  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _accessconf.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] accessibility_conformance module failed to register: {e}")
-            _record_pack_failure("_register_accessconf_w10_tools", 'accessibility_conformance_tools', e)
+            _record_pack_failure("_register_accessconf_w10_tools", 'accessibility_conformance_tools', e, partial=_registered_since(self, _before))
 
     def _register_triage4_tools(self):
         """Registers the Triage Wire Build 4 tools
@@ -229,13 +234,14 @@ class Wave10PacksMixin:
         confined to the app's own store files, no message
         sent, no memory-DB or vault write).
         """
+        _before = _tool_names(self)
         try:
             from .. import decision_leaves_t4 as _triage4  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _triage4.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] triage4 module failed to register: {e}")
-            _record_pack_failure("_register_triage4_tools", 'decision_leaves_t4', e)
+            _record_pack_failure("_register_triage4_tools", 'decision_leaves_t4', e, partial=_registered_since(self, _before))
 
     def _register_conv_w45_tools(self):
         """Registers the conversion-pass W4/W5 follow-up tools.

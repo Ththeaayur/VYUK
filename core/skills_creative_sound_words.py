@@ -155,8 +155,10 @@ def generate_melody(mood: str = "calm", seed: int = 0,
     samples = _render_melody(seq, seconds)
     if output:
         dest = Path(str(output)).expanduser()
-        if not dest.suffix:
-            dest = dest.with_suffix(".wav")
+        # Tier 7 (L8): the suffix is FORCED to the format
+        # being written — a model-chosen "x.jpg" used to keep
+        # its suffix while receiving PNG bytes.
+        dest = dest.with_suffix(".wav")
     else:
         dest = (Path.home() / "Music" / "Nova"
                 / f"nova_melody_{mood}_{chosen_seed}.wav")
@@ -164,11 +166,18 @@ def generate_melody(mood: str = "calm", seed: int = 0,
         dest.parent.mkdir(parents=True, exist_ok=True)
         final = _non_clobbering(dest)
         import wave
-        with wave.open(str(final), "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(_SAMPLE_RATE)
-            wav.writeframes(samples.tobytes())
+        try:
+            with wave.open(str(final), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(_SAMPLE_RATE)
+                wav.writeframes(samples.tobytes())
+        # Tier 7 (L9): wave.Error is NOT an OSError, and this
+        # handler catches only OSError — a wave failure used to
+        # escape it. Caught here alongside OSError.
+        except wave.Error as exc:
+            raise OSError(
+                f"could not write WAV file {final}: {exc}") from exc
     except OSError as e:
         return f"Couldn't save the melody to {dest}: {e}"
     from . import tool_outcome as _outcome  # Fix 7: verify the save

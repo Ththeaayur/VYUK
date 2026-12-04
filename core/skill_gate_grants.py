@@ -30,11 +30,22 @@ def evaluate_grants(requested, denied=(), signed_by_vyuk=False):
     unsigned skill are REFUSED, not silently downgraded.
     Returns {"granted": [...], "refused": [{"grant", "reason"}]}."""
     denied_norm = set()
+    granted, refused = [], []
     for grant in denied:
-        parsed, _ = parse_grant(grant)
+        parsed, reason = parse_grant(grant)
         if parsed is not None:
             denied_norm.add(f"{parsed[0]}:{parsed[1]}")
-    granted, refused = [], []
+        else:
+            # Tier 7 (M17): a malformed DENY is never silently
+            # dropped — a deny the author intended is recorded
+            # as refused, so the verdict shows it instead of
+            # quietly not enforcing it.
+            refused.append({
+                "grant": str(grant),
+                "reason": ("malformed denied grant (%s): the deny "
+                           "could not be parsed, so it is recorded "
+                           "as refused rather than silently "
+                           "dropped" % reason)})
     for grant in requested or ():
         parsed, reason = parse_grant(grant)
         if parsed is None:

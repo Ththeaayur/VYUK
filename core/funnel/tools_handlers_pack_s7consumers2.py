@@ -486,6 +486,10 @@ class S7Consumers2PacksMixin:
                 return "Listing journal entries needs a numeric limit."
             if limit < 1:
                 return "Listing journal entries needs a limit of at least 1."
+            # Tier 7 (L24): the limit is capped — a huge limit
+            # used to read the whole journal into memory.
+            if limit > 200:
+                limit = 200
             try:
                 readout = _aj.read_out(store, limit)
             except ValueError:
@@ -642,19 +646,56 @@ class S7Consumers2PacksMixin:
         Same signature, same behaviour — the funnel handler
         registration still points at the private method.
 
-        The handler is funnel-guarded (GAPS-23 F-V7): a direct
-        call outside the funnel raises, and the GUI's leg calls
-        from a worker thread — so this seam enters the dispatch
-        scope around the delegate call. That is the sanctioned
-        exception, not a bypass: the GUI calls it only after its
-        own confirm dialog (``present_pending_dialog``) and with
-        ``confirmed=True`` (the handler's own confirmed check
-        still runs), and the compensation steps themselves run
-        through the funnel executor with their own gates and
-        receipts. Without the scope the leg raises and the user
-        sees "Compensation could not run" — which is what the
-        GUI showed ever since GAPS-23 installed the guard.
+        Tier 7 (M11): the seam no longer trusts a
+        caller-supplied ``confirmed=True`` for the effectful
+        legs. A ``confirmed=False`` reconcile/compensate still
+        stops here with the handler's own needs-confirmation
+        text (nothing runs). A ``confirmed=True`` one is routed
+        through ``self.execute("journal_action", …)`` — the real
+        confirmation path: the funnel gate pops its GUI
+        confirmation (or honours a plan approval covering this
+        exact call) and only a real approval dispatches the
+        handler. An in-process caller can no longer run
+        reconcile/compensate by asserting its own flag; without
+        a confirmation handler (headless) or on denial, the
+        seam refuses and the handler never runs. The pure-read
+        legs (list/plan) are gate-free reads and still delegate
+        directly, inside the dispatch scope. Note for the GUI
+        leg: it already showed its own authorization dialog
+        before calling with confirmed=True, so an approved
+        compensate now asks once more through the funnel popup
+        — one extra click, in exchange for the flag no longer
+        being self-assertable. That double-ask is flagged for
+        a Windows field check.
         """
+        _action = str(action or "").strip().lower()
+        if _action in ("reconcile", "compensate") and confirmed:
+            _args = {"action": _action, "confirmed": True,
+                     "confirmed_by": confirmed_by}
+            for _key, _value in (
+                    ("receipt_id", receipt_id), ("limit", limit),
+                    ("store_path", store_path), ("happened", happened),
+                    ("verification", verification)):
+                if _value is not None:
+                    _args[_key] = _value
+            try:
+                payload = self.execute("journal_action", _args)
+            except Exception as exc:  # noqa: BLE001 — gate failure denies
+                return (f"Journal {_action} was not confirmed in "
+                        f"VYUK's window, so nothing ran "
+                        f"({exc}).")
+            if isinstance(payload, dict) \
+                    and payload.get("status") == "success":
+                result = payload.get("result")
+                return result if isinstance(result, str) else str(result)
+            kind = payload.get("kind") or payload.get("status") \
+                if isinstance(payload, dict) else ""
+            message = payload.get("message") \
+                if isinstance(payload, dict) else ""
+            return (f"Journal {_action} was not confirmed in "
+                    f"VYUK's window, so nothing ran"
+                    + (f" ({kind}: {message})" if message else
+                       f" ({kind})" if kind else "."))
         from .tools_registry_core import _funnel_dispatch_scope
         with _funnel_dispatch_scope():
             return self._tool_journal_action(

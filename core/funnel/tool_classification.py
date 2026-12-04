@@ -341,6 +341,12 @@ _CONFIRM_GATE_TOOLS = frozenset({
                             # (v5.42; paste_text parity, H16)
     "set_process_priority",  # reprioritises other processes —
                             # process_control parity (v5.11)
+    # B-01 (Tier 7): unmuting the live microphone is a privacy
+    # change — mic_control gates like set_process_priority in the
+    # same pack, with status kept free via the args-aware branches
+    # in _needs_confirmation / _is_read_action below (and removed
+    # from _FREE_BY_DESIGN, so the sets stay disjoint).
+    "mic_control",
     "replace_in_file",      # rewrites file contents in place —
                             # write_file parity (v5.12)
     # v5.47 (programme item 11, C5): the taint-only writers are
@@ -1171,7 +1177,6 @@ _FREE_BY_DESIGN: dict[str, str] = {
     # no egress. (Its `set` action is still state-changing for
     # the taint/lock splits: see _is_read_action.)
     "app_settings": "window/display session state",
-    "mic_control": "window/display session state",
     "set_microphone_mute": "window/display session state",
     "window_control": "window/display session state",
     "window_snap": "window/display session state",
@@ -1676,6 +1681,10 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
     if name in ("firewall_control", "fast_startup_control",
                 "hibernate_setting"):
         return action == "status"
+    if name == "mic_control":
+        # B-01: status is a read; mute / unmute / toggle /
+        # set_level change the live microphone.
+        return action == "status"
     if name == "env_var":
         return action in ("list", "get")
     if name == "vpn_control":
@@ -2137,6 +2146,11 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
     if name in ("firewall_control", "fast_startup_control",
                 "hibernate_setting"):
         # Status is a read; changing the setting is not (v5.5).
+        action = str((args or {}).get("action", "")).strip().lower()
+        return action != "status"
+    if name == "mic_control":
+        # B-01: status is a read; changing the live microphone
+        # (mute / unmute / toggle / set_level) is not.
         action = str((args or {}).get("action", "")).strip().lower()
         return action != "status"
     if name == "env_var":

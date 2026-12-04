@@ -166,14 +166,25 @@ def media_control(action: str) -> str:
         return f"Media control failed: {e}"
 
 
-def set_brightness(level: int) -> str:
+def set_brightness(level: int):
     """Set screen brightness 0-100 via Windows WMI (PowerShell). Guarded elsewhere.
 
     H7: WmiSetBrightness reports failure through its RETURN VALUE,
     not the process exit code, and it is a known silent no-op on
     many external/DDC monitors — so the method's result is emitted
     and parsed, and the level in effect is read back via
-    WmiMonitorBrightness before anything is claimed."""
+    WmiMonitorBrightness before anything is claimed.
+
+    D-14: the WMI attempt returns a tool_outcome Outcome (verified
+    only on a matching read-back, failed when WMI or the read-back
+    contradicts the claim, unverified when nothing could be read
+    back) instead of a success sentence callers have to match by
+    prose. Argument validation and the non-Windows refusal stay
+    plain strings, like speak_text's refusals; the messages are
+    unchanged, and an Outcome formats and compares as its message,
+    so string-based callers keep working."""
+    from .. import tool_outcome as _outcome
+
     try:
         level = int(level)
     except (TypeError, ValueError):
@@ -201,7 +212,9 @@ def set_brightness(level: int) -> str:
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
-            return f"Could not set brightness via WMI: {_truncate(detail, 300)}"
+            return _outcome.failed(
+                f"Could not set brightness via WMI: {_truncate(detail, 300)}",
+                "WMI call failed")
         out = proc.stdout or ""
         # The set call may return one value per monitor; any
         # non-zero value is a failure report from WMI.
@@ -220,21 +233,28 @@ def set_brightness(level: int) -> str:
                    f"failure (returned {set_result}).")
             if current is not None:
                 msg += f" The brightness currently in effect is {current}%."
-            return msg + clamp_note
+            return _outcome.failed(
+                msg + clamp_note,
+                "WmiSetBrightness returned %s" % set_result)
         if current is not None:
             if current == level:
-                return (f"Brightness set to {level}% — read back from the "
-                        f"monitor and confirmed at {current}%.{clamp_note}")
-            return (
+                return _outcome.verified(
+                    f"Brightness set to {level}% — read back from the "
+                    f"monitor and confirmed at {current}%.{clamp_note}",
+                    "brightness reads back at %s%%" % current)
+            return _outcome.failed(
                 f"Brightness was asked to be {level}% and WMI reported "
                 f"success, but the monitor reads back {current}% — it may "
                 "not have applied the change (many external monitors "
-                f"ignore WMI brightness).{clamp_note}"
-            )
-        return (f"Brightness set to {level}% (WMI reported success; the "
-                f"level could not be read back to confirm).{clamp_note}")
+                f"ignore WMI brightness).{clamp_note}",
+                "read-back %s%%, asked %s%%" % (current, level))
+        return _outcome.unverified(
+            f"Brightness set to {level}% (WMI reported success; the "
+            f"level could not be read back to confirm).{clamp_note}",
+            "no brightness read-back available")
     except Exception as e:  # noqa: BLE001
-        return f"Could not set brightness: {e}"
+        return _outcome.failed(
+            f"Could not set brightness: {e}", str(e))
 
 
 def power_control(action: str, confirm: bool = False) -> str:

@@ -11,6 +11,7 @@ from .skills_admin_helpers import (
     _clean,
     _coerce_bool,
     _coerce_float,
+    _delete_fact_by_key,
     _fmt_amount,
     _load,
     _nonempty,
@@ -45,11 +46,26 @@ def gift_log(action: str, person: str = "", idea: str = "",
     given), or list the log grouped by person with ideas and
     already-given kept separate."""
     action = str(action or "").strip().lower()
-    if action not in ("save", "list"):
-        return ("Gift log actions are 'save' and 'list' — "
-                "e.g. gift_log with action 'save', a person "
-                "and an idea; set given to true once it's "
-                "been handed over.")
+    if action not in ("save", "list", "delete"):
+        return ("Gift log actions are 'save', 'list' and "
+                "'delete' — e.g. gift_log with action 'save', "
+                "a person and an idea; set given to true once "
+                "it's been handed over.")
+    if action == "delete":
+        # Tier 7 (M14): gift entries could only be added or
+        # overwritten — never deleted.
+        clean_person = _clean(person)
+        clean_idea = _clean(idea)
+        if not clean_person or not clean_idea:
+            return ("Deleting a gift entry needs the person "
+                    "and the idea to delete.")
+        key = clean_person.lower() + " — " + clean_idea.lower()
+        ok, err = _delete_fact_by_key(
+            _GIFT_CATEGORY, key, "gift entry")
+        if not ok:
+            return err
+        return (f"Deleted the gift idea '{clean_idea}' for "
+                f"{clean_person}.")
     if action == "list":
         try:
             entries, broken = _load_gifts()
@@ -156,10 +172,57 @@ def borrow_log(action: str, item: str = "", person: str = "",
     something in ('borrow'), mark an item back ('returned'),
     or list what's still out with the days counted."""
     action = str(action or "").strip().lower()
-    if action not in ("lend", "borrow", "returned", "list"):
+    if action not in ("lend", "borrow", "returned", "list",
+                      "delete"):
         return ("Borrow log actions are 'lend', 'borrow', "
-                "'returned' and 'list' — e.g. borrow_log with "
-                "action 'lend', the item and who has it.")
+                "'returned', 'list' and 'delete' — e.g. "
+                "borrow_log with action 'lend', the item and "
+                "who has it.")
+    if action == "delete":
+        # Tier 7 (M14): only a RETURNED loan can be deleted
+        # from the log — an out loan is live history, and
+        # deleting it would lose track of who has the item.
+        clean_item = _clean(item)
+        if not clean_item:
+            return "Deleting a loan needs the item's name."
+        clean_person = _clean(person)
+        try:
+            entries, _broken = _load_borrows()
+        except Exception as e:  # noqa: BLE001
+            return f"Couldn't read the borrow log: {e}"
+        matches = [e for e in entries
+                   if e["item"].lower() == clean_item.lower()
+                   and (not clean_person
+                        or e["person"].lower()
+                        == clean_person.lower())]
+        if not matches:
+            return (f"No loan for '{clean_item}' is on the "
+                    "log" + (f" with {clean_person}."
+                             if clean_person else ".")
+                    + " Nothing was deleted.")
+        if len(matches) > 1:
+            who = ", ".join(
+                f"{e['person']} ({e['direction']}, "
+                f"{e['status']})" for e in matches)
+            return (f"More than one loan for '{clean_item}' "
+                    f"is on the log — {who}. Tell me who it "
+                    "was with and I'll delete the right one.")
+        entry = matches[0]
+        if entry["status"] == "out":
+            return (f"'{entry['item']}' is still out with "
+                    f"{entry['person']} — mark it returned "
+                    "first; a loan that's still out can't be "
+                    "deleted from the log. Nothing was "
+                    "deleted.")
+        ok, err = _delete_fact_by_key(
+            _BORROW_CATEGORY, entry["_key"], "borrow entry")
+        if not ok:
+            return err
+        return (f"Deleted the returned loan of "
+                f"'{entry['item']}' "
+                f"({entry['direction']} "
+                f"{'to' if entry['direction'] == 'lent' else 'from'} "
+                f"{entry['person']}).")
     if action == "list":
         try:
             entries, broken = _load_borrows()
@@ -261,6 +324,25 @@ def borrow_log(action: str, item: str = "", person: str = "",
     else:
         day = datetime.date.today()
     direction = "lent" if action == "lend" else "borrowed"
+    # Tier 7 (M14): a second lend/borrow of the same
+    # item+person+direction while one is still out used to
+    # silently overwrite the first loan and reset its date —
+    # the first loan's history was lost. Refuse instead.
+    try:
+        _existing, _b = _load_borrows()
+    except Exception as e:  # noqa: BLE001
+        return f"Couldn't read the borrow log: {e}"
+    _out = [e for e in _existing
+            if e["status"] == "out"
+            and e["item"].lower() == clean_item.lower()
+            and e["person"].lower() == clean_person.lower()
+            and e["direction"] == direction]
+    if _out:
+        return (f"'{clean_item}' is already {direction} "
+                f"{'to' if direction == 'lent' else 'from'} "
+                f"{clean_person} since "
+                f"{_out[0]['date']} — mark it returned "
+                "first. Nothing was recorded.")
     key = (direction + " | " + clean_item.lower() + " | "
            + clean_person.lower())
     payload = {"item": clean_item, "person": clean_person,
@@ -306,10 +388,22 @@ def asset_inventory(action: str, item: str = "",
     """Add an asset with a value, or list the inventory with
     a total. Values are plain numbers, exactly as given."""
     action = str(action or "").strip().lower()
-    if action not in ("add", "list"):
-        return ("Asset inventory actions are 'add' and "
-                "'list' — e.g. asset_inventory with action "
-                "'add', the item and its value.")
+    if action not in ("add", "list", "delete"):
+        return ("Asset inventory actions are 'add', 'list' "
+                "and 'delete' — e.g. asset_inventory with "
+                "action 'add', the item and its value.")
+    if action == "delete":
+        # Tier 7 (M14): assets could only be added or
+        # overwritten — never deleted.
+        clean_item = _clean(item)
+        if not clean_item:
+            return "Deleting an asset needs the item's name."
+        ok, err = _delete_fact_by_key(
+            _ASSET_CATEGORY, clean_item.lower(), "asset")
+        if not ok:
+            return err
+        return (f"Deleted '{clean_item}' from the asset "
+                "inventory.")
     if action == "list":
         try:
             entries, broken = _load_assets()
@@ -439,10 +533,30 @@ def home_inventory(action: str, item: str = "", box: str = "",
     what's in a box, where something is stored, or what they own
     for an insurance claim."""
     action = str(action or "").strip().lower()
-    if action not in ("add", "list", "find"):
-        return ("Home inventory actions are 'add', 'list' and "
-                "'find' — e.g. home_inventory with action 'add', "
-                "the item, its box and its room.")
+    if action not in ("add", "list", "find", "delete"):
+        return ("Home inventory actions are 'add', 'list', "
+                "'find' and 'delete' — e.g. home_inventory "
+                "with action 'add', the item, its box and its "
+                "room.")
+    if action == "delete":
+        # Tier 7 (M14): home items could only be added or
+        # overwritten — never deleted. The key is
+        # room|box|item, exactly as 'add' builds it.
+        clean_item = _clean(item)
+        clean_box = _clean(box)
+        clean_room = _clean(room)
+        if not clean_item:
+            return "Deleting a home item needs the item's name."
+        key = "|".join((clean_room, clean_box,
+                        clean_item)).lower()
+        ok, err = _delete_fact_by_key(
+            _HOME_CATEGORY, key, "home item")
+        if not ok:
+            return err
+        where = ", ".join(p for p in (clean_box, clean_room)
+                          if p)
+        return (f"Deleted '{clean_item}' from the home "
+                f"inventory{' (' + where + ')' if where else ''}.")
     if action == "list":
         try:
             entries, broken = _load_home_items()
@@ -848,20 +962,49 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
         key = "|".join((clean_location, clean_item)).lower()
         old = next((e for e in entries if e.get("_key") == key), None)
         new_qty = (old["quantity"] if old else 0) + qty
+        # Tier 7 (L23): capacity is a limit, not a label — a
+        # receive that would take a location past its capacity
+        # is refused before anything is written. The cap is the
+        # one given here, else the location's stored capacity.
+        effective_cap = cap
+        if effective_cap is None:
+            try:
+                locations, _lbroken = _load_warehouse_locations()
+            except Exception:  # noqa: BLE001 — no stored cap
+                locations = []
+            stored = next(
+                (loc for loc in locations
+                 if loc["location"].lower() == clean_location.lower()),
+                None)
+            effective_cap = stored["capacity"] if stored else None
+        if effective_cap is not None and new_qty > effective_cap:
+            return (f"That would take {clean_location} to "
+                    f"{new_qty} units, past its capacity of "
+                    f"{effective_cap} — nothing was received.")
         payload = {"item": clean_item, "location": clean_location,
                    "quantity": new_qty,
                    "detail": clean_detail or (old["detail"] if old
                                               else "")}
+        # Tier 7 (E-H6): verify-then-commit — the stock save is
+        # the effect; the capacity record and the ledger are
+        # bookkeeping. A failure in bookkeeping must not be
+        # reported as "couldn't receive" when the stock landed.
         try:
             _save(_WAREHOUSE_STOCK_CATEGORY, key, payload)
+        except Exception as e:  # noqa: BLE001
+            return f"Couldn't receive the stock: {e}"
+        ledger_note = ""
+        try:
             if cap is not None:
                 _save(_WAREHOUSE_LOCATION_CATEGORY,
                       clean_location.lower(),
                       {"location": clean_location, "capacity": cap})
             _warehouse_record_move("receive", clean_item, "",
                                    clean_location, qty)
-        except Exception as e:  # noqa: BLE001
-            return f"Couldn't receive the stock: {e}"
+        except Exception as e:  # noqa: BLE001 — stock already landed
+            ledger_note = (f" (The stock itself landed, but the "
+                           f"capacity/ledger record did not: {e} — "
+                           f"check the warehouse list.)")
         try:
             entries, _broken = _load_warehouse_stock()
         except Exception:  # noqa: BLE001
@@ -876,7 +1019,7 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
                   f"{clean_location} ({new_qty} on hand now).")
         if cap is not None:
             result += f" Capacity set to {cap} units."
-        return result
+        return result + ledger_note
     if action == "ship":
         clean_location = _clean(location)
         if not clean_location:
@@ -899,14 +1042,23 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
                     f"hand at {clean_location} — nothing was "
                     "shipped.")
         new_qty = row["quantity"] - qty
+        # Tier 7 (E-H6): the stock save is the effect; a ledger
+        # failure after it must not be reported as "couldn't
+        # ship" when the stock already left.
         try:
             _save(_WAREHOUSE_STOCK_CATEGORY, key, {
                 "item": clean_item, "location": clean_location,
                 "quantity": new_qty, "detail": row["detail"]})
-            _warehouse_record_move("ship", clean_item,
-                                   clean_location, "", qty)
         except Exception as e:  # noqa: BLE001
             return f"Couldn't ship the stock: {e}"
+        ledger_note = ""
+        try:
+            _warehouse_record_move("ship", clean_item,
+                                   clean_location, "", qty)
+        except Exception as e:  # noqa: BLE001 — stock already shipped
+            ledger_note = (f" (The stock itself shipped, but the "
+                           f"ledger record did not: {e} — check the "
+                           f"warehouse list.)")
         try:
             entries, _broken = _load_warehouse_stock()
         except Exception:  # noqa: BLE001
@@ -919,7 +1071,7 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
             return ("The shipment did not land in the warehouse — "
                     "nothing was stored. Try again.")
         return (f"Shipped {qty} × '{clean_item}' from "
-                f"{clean_location} ({new_qty} left).")
+                f"{clean_location} ({new_qty} left).{ledger_note}")
     # action == "move"
     clean_from = _clean(from_location)
     clean_to = _clean(to_location)
@@ -949,18 +1101,66 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
     dst = next((e for e in entries if e.get("_key") == dst_key), None)
     new_src = src["quantity"] - qty
     new_dst = (dst["quantity"] if dst else 0) + qty
+    # Tier 7 (L23): a move that would take the destination past
+    # its stored capacity is refused before anything moves.
+    try:
+        locations, _lbroken = _load_warehouse_locations()
+    except Exception:  # noqa: BLE001 — no stored cap to check
+        locations = []
+    stored_cap = next(
+        (loc for loc in locations
+         if loc["location"].lower() == clean_to.lower()), None)
+    if stored_cap is not None and stored_cap["capacity"] is not None \
+            and new_dst > stored_cap["capacity"]:
+        return (f"Moving that would take {clean_to} to {new_dst} "
+                f"units, past its capacity of "
+                f"{stored_cap['capacity']} — nothing was moved.")
+    # Tier 7 (E-H6): verify-then-commit. The source debit lands
+    # first; if the destination credit then fails, the debit is
+    # compensated (the source row is written back) and the
+    # failure is reconciled against a fresh re-read before
+    # anything is reported — a failed move leaves both sides
+    # unchanged, never stock that left without arriving.
     try:
         _save(_WAREHOUSE_STOCK_CATEGORY, src_key, {
             "item": clean_item, "location": clean_from,
             "quantity": new_src, "detail": src["detail"]})
+    except Exception as e:  # noqa: BLE001 — nothing moved yet
+        return f"Couldn't move the stock: {e}"
+    try:
         _save(_WAREHOUSE_STOCK_CATEGORY, dst_key, {
             "item": clean_item, "location": clean_to,
             "quantity": new_dst,
             "detail": (dst["detail"] if dst else src["detail"])})
+    except Exception as e:  # noqa: BLE001 — compensate the debit
+        _restored = False
+        try:
+            _save(_WAREHOUSE_STOCK_CATEGORY, src_key, {
+                "item": clean_item, "location": clean_from,
+                "quantity": src["quantity"], "detail": src["detail"]})
+            entries, _broken = _load_warehouse_stock()
+            _back = next((x for x in entries
+                          if x.get("_key") == src_key), None)
+            _restored = (_back is not None
+                         and _back["quantity"] == src["quantity"])
+        except Exception:  # noqa: BLE001 — restore itself failed
+            _restored = False
+        if _restored:
+            return (f"Couldn't move the stock: {e} — the source "
+                    "was put back, so nothing was moved.")
+        return (f"Couldn't move the stock: {e} — and the source "
+                "could NOT be put back automatically. The stock "
+                "may have left the source without arriving: check "
+                "the warehouse list at both locations before "
+                "trying again.")
+    ledger_note = ""
+    try:
         _warehouse_record_move("move", clean_item, clean_from,
                                clean_to, qty)
-    except Exception as e:  # noqa: BLE001
-        return f"Couldn't move the stock: {e}"
+    except Exception as e:  # noqa: BLE001 — both rows already landed
+        ledger_note = (f" (The stock itself moved, but the ledger "
+                       f"record did not: {e} — check the warehouse "
+                       f"list.)")
     try:
         entries, _broken = _load_warehouse_stock()
     except Exception:  # noqa: BLE001
@@ -976,4 +1176,4 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
                 "was stored. Try again.")
     return (f"Moved {qty} × '{clean_item}' from {clean_from} to "
             f"{clean_to} ({new_src} left at {clean_from}, "
-            f"{new_dst} at {clean_to}).")
+            f"{new_dst} at {clean_to}).{ledger_note}")

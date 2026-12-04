@@ -154,13 +154,16 @@ from typing import Any
 PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"
 # The user store lives in data/ (user territory: the updater
 # never touches it, and the shipped manifest is never written by
-# the loader). Derived from this file exactly like PLUGINS_DIR —
-# core/config.py's DATA_DIR points at the same folder, but this
-# module deliberately does not import config (another owner's
-# file, and its import has process-wide side effects a plugin
-# scan should not need). Suites monkeypatch this constant to
-# fixture data dirs, same as they patch PLUGINS_DIR.
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# the loader). Tier 7 (M3): this now points at
+# core/config.py's DATA_DIR — the tree-relative path used to
+# land in _internal/data/ in a frozen build, wiped on
+# reinstall, so the user trust store
+# (data/user_trusted_plugins.json) would not survive. On this
+# base config's DATA_DIR is the same folder unfrozen, and it
+# picks up the frozen handling when that lands. Suites still
+# monkeypatch this module-level constant to fixture data dirs,
+# same as they patch PLUGINS_DIR.
+from .config import DATA_DIR
 HASH_MANIFEST_NAME = "plugins_hashes.json"
 # v5.47 (programme item 15): the shipped manifest's detached
 # signature sidecar — "<manifest>.sig", base64 of the 64-byte

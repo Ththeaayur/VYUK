@@ -308,6 +308,42 @@ def _normalise_process(name) -> str:
     return text
 
 
+def window_capture_block(process_name=None, title=None) -> str | None:
+    """The denylist reason for an arbitrary window (by process
+    name and/or title), else None (proceed). Never raises; an
+    unknown process/title is NOT blocked. This is the per-window
+    form of the foreground gate below — a caller that already
+    knows which window it is about to read (e.g. a focus search
+    OCRing one candidate rect at a time) checks each candidate
+    through here instead of only the foreground."""
+    try:
+        proc = _normalise_process(process_name)
+        if proc:
+            for entry in _denylist_processes():
+                if proc == _normalise_process(entry):
+                    return (
+                        f"capture refused — the window belongs to "
+                        f"'{process_name}', which is on the "
+                        "sensitive-window denylist (password managers, "
+                        "authenticators and banking apps are never "
+                        "captured).")
+        window_title = str(title or "").strip()
+        if window_title:
+            lowered = window_title.lower()
+            for keyword in _denylist_title_keywords():
+                if keyword and keyword in lowered:
+                    return (
+                        f"capture refused — the window "
+                        f"('{window_title[:80]}') matches the "
+                        "sensitive-window denylist keyword "
+                        f"'{keyword}' (private browsing, password "
+                        "vaults and banking pages are never "
+                        "captured).")
+        return None
+    except Exception:  # noqa: BLE001 — a broken denylist never blocks
+        return None
+
+
 def foreground_capture_block() -> str | None:
     """The denylist gate every capture path calls FIRST: an
     honest reason string when the foreground window is a
@@ -317,29 +353,10 @@ def foreground_capture_block() -> str | None:
         proc_raw, title_raw = foreground_info()
     except Exception:  # noqa: BLE001
         return None
-    proc = _normalise_process(proc_raw)
-    if proc:
-        for entry in _denylist_processes():
-            if proc == _normalise_process(entry):
-                return (
-                    f"capture refused — the foreground window belongs "
-                    f"to '{proc_raw}', which is on the sensitive-window "
-                    f"denylist (password managers, authenticators and "
-                    f"banking apps are never captured). Bring a "
-                    f"different window to the front and try again.")
-    title = str(title_raw or "").strip()
-    if title:
-        lowered = title.lower()
-        for keyword in _denylist_title_keywords():
-            if keyword and keyword in lowered:
-                return (
-                    f"capture refused — the foreground window "
-                    f"('{title[:80]}') matches the sensitive-window "
-                    f"denylist keyword '{keyword}' (private browsing, "
-                    f"password vaults and banking pages are never "
-                    f"captured). Bring a different window to the "
-                    f"front and try again.")
-    return None
+    blocked = window_capture_block(proc_raw, title_raw)
+    if blocked is None:
+        return None
+    return blocked + " Bring a different window to the front and try again."
 
 
 # ---------------------------------------------------------------------------

@@ -104,10 +104,22 @@ def pdf_merge_bookmarks(paths: str, output_path: str = "") -> str:
                 "that as a failed merge.")
     names = ", ".join(f"'{t.name}' ({c}p)"
                       for t, c in zip(targets, page_counts))
+    # Tier 7 A-M6: written_marks counts the WHOLE merged outline,
+    # and PdfWriter.append imports each source's own bookmarks —
+    # so a source that already has bookmarks inflates the count
+    # past one-per-source. Report the real number honestly instead
+    # of asserting one per source file.
+    if written_marks == len(targets):
+        marks_note = (f"with {written_marks} bookmark(s) — one per "
+                      "source file.")
+    else:
+        marks_note = (f"with {written_marks} bookmark(s) in the "
+                      "merged outline — more than one per source "
+                      "file, because the sources' own bookmarks "
+                      "were carried over into the merge too.")
     return (f"Merged {len(targets)} PDF(s) into {final} "
             f"({_human_size(final.stat().st_size)}): {written_pages} "
-            f"page(s) total, verified by re-opening, with "
-            f"{written_marks} bookmark(s) — one per source file. "
+            f"page(s) total, verified by re-opening, {marks_note} "
             f"Sources in order: {names}."
             f"{_suffix_note(dest, final)}")
 

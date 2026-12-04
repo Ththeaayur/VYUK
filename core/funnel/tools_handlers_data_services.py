@@ -55,12 +55,24 @@ class ToolHandlersDataServicesMixin:
                 lon = results[0]["longitude"]
                 place_name = results[0].get("name", location)
             else:
-                # Use rough IP-based location via ipapi
+                # Tier 7 (M12): no location was given, so the
+                # forecast falls back to an IP-based guess — the
+                # result says so plainly, and a missing
+                # coordinate refuses instead of silently
+                # reporting weather for (0, 0) in the Gulf of
+                # Guinea.
                 with urllib.request.urlopen("https://ipapi.co/json/", timeout=6) as r:
                     geo = json.loads(r.read().decode())
-                lat = geo.get("latitude", 0)
-                lon = geo.get("longitude", 0)
+                lat = geo.get("latitude")
+                lon = geo.get("longitude")
+                if lat is None or lon is None:
+                    return ("I couldn't work out where you are "
+                            "from your network address — give me a "
+                            "place name for the forecast.")
                 place_name = f"{geo.get('city', '')}, {geo.get('country_name', '')}"
+                ip_note = (" (Location guessed from your network "
+                           "address — give a place name for an "
+                           "exact forecast.)")
 
             hourly_part = (
                 "&hourly=temperature_2m,precipitation_probability"
@@ -98,6 +110,8 @@ class ToolHandlersDataServicesMixin:
                 f"Weather in {place_name}: {condition}. "
                 f"Temperature: {temp}{temp_suffix}, Humidity: {humidity}%, Wind: {wind} {wind_suffix}."
             )
+            if not location:
+                result += ip_note
             if hourly:
                 result += self._hourly_block(wx, cur, temp_suffix)
             return result
@@ -149,6 +163,7 @@ class ToolHandlersDataServicesMixin:
         try:
             import datetime
             import re
+            import uuid
 
             from ..scheduler import scheduler  # Phase 3 F3: file now in core/funnel/; import climbs one more level
             now = datetime.datetime.now()
@@ -174,13 +189,30 @@ class ToolHandlersDataServicesMixin:
                 if fire_at <= now:
                     fire_at += datetime.timedelta(days=1)
                     day_word = "tomorrow"
-                label = f"reminder_{fire_at.strftime('%H%M%S')}"
+                label = (f"reminder_{fire_at.strftime('%Y%m%d%H%M%S')}_"
+                         f"{uuid.uuid4().hex[:8]}")
                 scheduler.add_reminder(label=label, fire_at=fire_at,
                                        message=message, repeat=False)
                 return (f"Reminder set: '{message}' {day_word} at "
                         f"{fire_at.strftime('%H:%M')}.")
+            # Tier 7 (L19): minutes is validated (a negative or
+            # absurd value used to schedule nonsense), and the
+            # label is unique per reminder — two reminders in
+            # the same second used to share a label and the
+            # scheduler overwrote the first.
+            try:
+                minutes = int(minutes)
+            except (TypeError, ValueError):
+                return (f"'{minutes}' isn't a number of minutes — "
+                        "give a whole number, 1 to 10080 (a week). "
+                        "Nothing was set.")
+            if minutes < 1 or minutes > 10080:
+                return ("Reminders run 1 to 10080 minutes (a week) "
+                        f"ahead — {minutes} is outside that. "
+                        "Nothing was set.")
             fire_at = now + datetime.timedelta(minutes=minutes)
-            label = f"reminder_{fire_at.strftime('%H%M%S')}"
+            label = (f"reminder_{fire_at.strftime('%Y%m%d%H%M%S')}_"
+                     f"{uuid.uuid4().hex[:8]}")
             scheduler.add_reminder(label=label, fire_at=fire_at, message=message, repeat=False)
             return f"Reminder set: '{message}' in {minutes} minute(s) at {fire_at.strftime('%H:%M')}."
         except Exception as e:  # noqa: BLE001
@@ -248,6 +280,11 @@ class ToolHandlersDataServicesMixin:
     # stays inside execute()'s 4000-char result cap.
     _READ_FILE_PAGE_CHARS = 3000
 
+    # Tier 7 (M9): the largest file read_file will load whole
+    # into memory at all — a multi-GB file used to OOM the
+    # process for a 3,000-char page.
+    _READ_FILE_MAX_BYTES = 1024 * 1024
+
     # Magic-byte signatures for the binary report's type guess.
     _BINARY_SIGNATURES = (
         (b"\x89PNG\r\n\x1a\n", "a PNG image"),
@@ -277,6 +314,18 @@ class ToolHandlersDataServicesMixin:
                 return f"File not found: {filepath}"
             if path.is_dir():
                 return f"'{filepath}' is a folder, not a file — nothing to read."
+            # Tier 7 (M9): the size is checked BEFORE the read —
+            # a file over the cap is refused with its size, never
+            # loaded whole for one page.
+            try:
+                _size = path.stat().st_size
+            except OSError as e:  # noqa: BLE001
+                return f"Could not read file: {e}"
+            if _size > self._READ_FILE_MAX_BYTES:
+                return (f"'{path}' is {_size:,} bytes — too large "
+                        f"to read whole (the limit is "
+                        f"{self._READ_FILE_MAX_BYTES:,} bytes). "
+                        "Split it or point me at a smaller file.")
             raw = path.read_bytes()
             size = len(raw)
             if size == 0:
@@ -704,22 +753,40 @@ class ToolHandlersDataServicesMixin:
         pass through this path and are unaffected). Each plugin's
         capability gate class is recorded for _needs_confirmation.
         Hash verification happens inside the loader, before any
-        plugin code executes."""
+        plugin code executes.
+
+        Tier 7 (E-H2): each plugin registers inside its own
+        try/except and records to PACK_REGISTRATION_FAILURES —
+        one bad plugin no longer aborts the rest, and the loss
+        is visible to the doctor instead of a single print. The
+        gate class is set only after a successful registration.
+        """
+        from .pack_registration import _record_pack_failure
         try:
             from ..plugin_loader import discover_plugins  # Phase 3 F3: file now in core/funnel/; import climbs one more level
             snapshot = set(self._tools.keys())
             discovered = discover_plugins(existing_names=snapshot)
-            for p in discovered:
-                name = p.get("name")
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] Error discovering plugins: {e}")
+            _record_pack_failure("load_plugins", "plugins", e)
+            return
+        for p in discovered:
+            name = p.get("name")
+            try:
                 desc = p.get("description", "")
                 params = p.get("parameters", {"type": "object", "properties": {}})
                 handler = p.get("_handler")
-                if name and handler:
-                    self.register(name=name, description=desc, parameters=params, handler=handler)
-                    _PLUGIN_GATE_CLASS[name] = p.get("_gate_class") or "gated"
-                    print(f"[Tools] Plugin tool registered: {name}")
-        except Exception as e:  # noqa: BLE001
-            print(f"[Tools] Error loading plugins: {e}")
+                if not (name and handler):
+                    raise ValueError(
+                        "plugin entry has no usable name/handler")
+                self.register(name=name, description=desc, parameters=params, handler=handler)
+                _PLUGIN_GATE_CLASS[name] = p.get("_gate_class") or "gated"
+                print(f"[Tools] Plugin tool registered: {name}")
+            except Exception as e:  # noqa: BLE001 — one bad plugin
+                print(f"[Tools] Error loading plugin "
+                      f"{name or p.get('_source') or '?'}: {e}")
+                _record_pack_failure(
+                    "load_plugins", str(name or "unknown-plugin"), e)
 
 
 def write_file_bytes(filepath: str, content: str,
