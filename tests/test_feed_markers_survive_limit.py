@@ -132,7 +132,12 @@ class MarkerSurvivesLimitTests(_FeedBase):
         markers = _unavailable(rows)
         self.assertEqual(len(markers), 1)
         self.assertEqual(markers[0].get("source"), "activity")
-        self.assertEqual(len(rows), 51)
+        # Tier 8 fixes Group C: the garbage chain now produces TWO
+        # markers — unavailable/activity plus degraded/observability
+        # (field-check fix #16) — so the limit bounds content,
+        # never markers: 50 dated rows + 2 markers.
+        self.assertEqual(len(_observability(rows)), 1)
+        self.assertEqual(len(rows), 52)
 
     def test_marker_text_unchanged(self):
         self._busy_broken_feed()
@@ -156,7 +161,12 @@ class MarkerSurvivesLimitTests(_FeedBase):
         rows = af.read_unified(limit=50, data_dir=self.tmp)
         markers = _unavailable(rows)
         self.assertEqual(len(markers), 1)
-        self.assertIs(rows[-1], markers[0])
+        # Tier 8 fixes Group C: BOTH markers sort after dated
+        # content — the unavailable marker second-to-last, the
+        # degraded (observability) marker last (both undated).
+        self.assertIs(rows[-2], markers[0])
+        self.assertEqual(rows[-1].get("kind"), "degraded")
+        self.assertEqual(rows[-1].get("source"), "observability")
 
     def test_limit_zero_still_empty(self):
         self._busy_broken_feed()
@@ -223,10 +233,14 @@ class DegradedMarkerSurvivesLimitTests(_FeedBase):
         receipts_mod._note_failure("attempt", RuntimeError("store down"))
         receipts_mod._failures["attempt"]["last_at"] = OLD_EPOCH
         rows = af.read_unified(limit=50, data_dir=self.tmp)
+        # Tier 8 fixes Group C: the garbage chain itself adds a
+        # second observability marker (chain-broken, degraded) on
+        # top of the old receipts one — 50 dated rows + 3 markers.
         self.assertEqual(len(_unavailable(rows)), 1)
-        self.assertEqual(len(_observability(rows)), 1)
-        self.assertEqual(len(rows), 52)
-        self.assertEqual(rows[-1].get("kind"), "unavailable")
+        self.assertEqual(len(_observability(rows)), 2)
+        self.assertEqual(len(rows), 53)
+        self.assertEqual(rows[-2].get("kind"), "unavailable")
+        self.assertEqual(rows[-1].get("kind"), "degraded")
 
 
 if __name__ == "__main__":

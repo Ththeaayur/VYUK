@@ -850,8 +850,8 @@ class TestHuntFixGalaxyLabel(unittest.TestCase):
 class TestHuntFixSkillsCountOnce(P2WindowBase):
     """Item 10 — Skills count twice.
 
-    The catalogue card-foot ("772 capabilities") duplicated the
-    page header ("772 capabilities — 11 groups"). The card-foot
+    The catalogue card-foot ("774 capabilities") duplicated the
+    page header ("774 capabilities — 11 groups"). The card-foot
     label is deleted; the header is the one count line.
     P2WindowBase (not plain WindowBase): the base harness stubs
     the registry so the Skills page ships without a list."""
@@ -866,7 +866,7 @@ class TestHuntFixSkillsCountOnce(P2WindowBase):
         self.assertFalse(hasattr(catalog, "count_label"))
         # The header is the one count line.
         header = window.skills_count_label.text()
-        self.assertIn("772 capabilities", header)
+        self.assertIn("774 capabilities", header)
         self.assertIn("11 groups", header)
         # It appears exactly once on the Skills page (no second
         # "capabilities" line from the card foot).

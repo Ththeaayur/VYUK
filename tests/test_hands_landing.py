@@ -59,6 +59,7 @@ _PKGROOT = ROOT / ".pkgroot"
 if _PKGROOT.is_dir() and str(_PKGROOT) not in sys.path:
     sys.path.insert(0, str(_PKGROOT))
 
+from core import confirm_gate  # noqa: E402
 from core import tool_outcome as outcome_mod  # noqa: E402
 from core import vision_backend as vb  # noqa: E402
 from core.brain import task_coordinator as tc  # noqa: E402
@@ -613,6 +614,12 @@ class HandlerSourcePinTests(unittest.TestCase):
 
 class DispatchOutcomeKindTests(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P2): the probe tools below are unclassified, so
+        # the funnel refuses them at _exec_confirm without an
+        # approving handler and the outcome-kind code under test
+        # never runs.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         ops_mod.set_store({})
         self._bp = mock.patch.object(
             registry_mod, "_budget_check", lambda name, is_read: None)

@@ -783,17 +783,17 @@ class CensusTests(unittest.TestCase):
         params = sum(
             len((d.get("parameters") or {}).get("properties") or {})
             for d in decls)
-        self.assertEqual(len(decls), 772)
-        self.assertEqual(params, 2126)
+        self.assertEqual(len(decls), 775)
+        self.assertEqual(params, 2147)  # Tier 7 Group B (2026-12-04): 2126 -> 2139 — 11 new confirm params (B-01 mic_control, B-17 set_process_priority, B-14 firewall/hibernate/fast-startup/task-scheduler/VPN/restore-point x2/eject, B-11 wifi start).; Tier 7 Group A (2026-12-04): 2126 -> 2128 — audio_fade gains output_path (A-L3), folder_watch_cook gains dry_run (A-M8); Tier 7 merged A+B (2026-12-04): 2139
         self.assertEqual(len([d for d in decls
                               if d["name"] in tc._READ_ONLY_TOOLS]),
-                         386)
+                         388)
         self.assertEqual(len([d for d in decls
                               if d["name"] not in tc._READ_ONLY_TOOLS]),
-                         386)
+                         387)  # Phase 9b (2026-12-04): effectful 386 -> 387
         self.assertEqual(len([d for d in decls
                               if d["name"] in tc._CONFIRM_GATE_TOOLS]),
-                         170)
+                         172)  # Tier 7 Group B (2026-12-04): 170 -> 171 — mic_control joins the confirm gate (B-01).
         # Dict-literal shape (batch-2 lesson): free is DERIVED
         # from the registry (total - read - confirm), not written
         # as a literal — a sweep that moves the census must move
@@ -805,34 +805,34 @@ class CensusTests(unittest.TestCase):
                             if d["name"] in tc._CONFIRM_GATE_TOOLS]),
         }
         totals["free"] = len(decls) - totals["read"] - totals["confirm"]
-        self.assertEqual(totals, {"read": 386, "confirm": 170,
-                                  "free": 216})
+        self.assertEqual(totals, {"read": 388, "confirm": 172,  # Tier 7 Group B (2026-12-04): 170 -> 171 — mic_control joins the confirm gate (B-01).
+                                  "free": 215})
 
     def test_grouped_closed_labels_verified(self):
         import core.catalogue_snapshot as snap  # noqa: E402
         import core.tool_labels as labels  # noqa: E402
         from core.catalogue_groups_data import GROUP_MEMBERS  # noqa: E402
         grouped = sum(len(v) for v in GROUP_MEMBERS.values())
-        self.assertEqual(grouped, 772)  # UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue
+        self.assertEqual(grouped, 775)  # UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue; Build Phase 3 (2026-12-04): grouped 772 -> 774; Phase 9b (2026-12-04): grouped 774 -> 775
         self.assertEqual(snap.GROUP_MEMBERS, GROUP_MEMBERS)
         decls = tools.get_declarations()
         closed = sum(
             1 for d in decls
             if (d.get("parameters") or {}).get(
                 "additionalProperties") is False)
-        self.assertEqual(closed, 771)
-        self.assertEqual(len(labels.TOOL_FRIENDLY_NAMES), 697)
+        self.assertEqual(closed, 774)  # Phase 9b (2026-12-04): closed 773 -> 774
+        self.assertEqual(len(labels.TOOL_FRIENDLY_NAMES), 700)  # Phase 9b (2026-12-04): labels 699 -> 700
 
     def test_already_verified_and_family(self):
         doc = (_TREE / "TOOLS_LOOPHOLES_AUDIT.md").read_text(
             encoding="utf-8")
         totals = __import__("json").loads(re.search(
             r"AUDIT-TOTALS:\s*(\{[^}]*\})", doc).group(1))
-        self.assertEqual(totals["already_verified_in_handler"], 320)
-        self.assertEqual(totals["total"], 772)
+        self.assertEqual(totals["already_verified_in_handler"], 321)  # Phase 9b (2026-12-04): already_verified 320 -> 321 (play_game §2c row)
+        self.assertEqual(totals["total"], 775)  # Phase 9b (2026-12-04): total 774 -> 775
         counts = __import__("json").loads(re.search(
             r"AUDIT-COUNTS:\s*(\{[^}]*\})", doc).group(1))
-        self.assertEqual(counts["info_lookup"], 32)
+        self.assertEqual(counts["info_lookup"], 33)
 
     def test_profiles(self):
         from core.funnel import tool_profiles as profiles  # noqa: E402
@@ -854,14 +854,14 @@ class Section2cTests(unittest.TestCase):
         cls.doc = doc
 
     def test_section_2c_rows(self):
-        self.assertEqual(len(self.rows_2c), 386)
-        self.assertEqual(len(set(self.rows_2c)), 386)
+        self.assertEqual(len(self.rows_2c), 387)
+        self.assertEqual(len(set(self.rows_2c)), 387)
 
     def test_forget_documents_row_present(self):
         self.assertIn("forget_documents", self.rows_2c)
 
     def test_family_row_info_lookup(self):
-        self.assertIn("| info_lookup | 32 | 3 |", self.doc)
+        self.assertIn("| info_lookup | 33 | 3 |", self.doc)
 
 
 if __name__ == "__main__":

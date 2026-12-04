@@ -10,7 +10,7 @@ _needs_confirmation and _is_read_class derive from classify_call.
 The stage_lighting/wardrobe read branches are narrowed to the
 actions whose handlers actually dispatch on mode (a DMX send or a
 wear with mode=list is NOT a read).
-F-V4 — execute() stage order is enforced: EXECUTE_STAGES (23 stages)
+F-V4 — execute() stage order is enforced: EXECUTE_STAGES (24 stages)
 + one loop; the exact order is pinned.
 F-V5 — register() seam: the allow-list/kind/schema tables live in
 core/funnel/tools_registry_core.py; the facade re-exports them.
@@ -44,7 +44,11 @@ from core.funnel.tools_registry_core import ToolSpec  # noqa: E402
 
 EXECUTE_STAGES = ("_exec_setup", "_exec_receipt", "_exec_mark_cb",
                   "_exec_permission", "_exec_folder_scope", "_exec_route",
-                  "_exec_toolbox", "_exec_live_staleness", "_exec_validate",
+                  "_exec_toolbox", "_exec_live_staleness",
+                  # Tier 8 fixes Group C: _exec_owner_read sits here
+                  # — after live-staleness, before validate (loophole
+                  # batch 5, L-24 #16). The local pin predates it.
+                  "_exec_owner_read", "_exec_validate",
                   "_exec_failsafe", "_exec_killchain", "_exec_protected_path",
                   "_exec_protected_dest", "_exec_install", "_exec_echo",
                   "_exec_confirm", "_exec_epoch_recheck", "_exec_rule_of_two",
@@ -200,7 +204,9 @@ class Fv4StageOrderTests(unittest.TestCase):
     def test_execute_stages_exact_order(self):
         from core.funnel import tools_registry as reg_mod
         self.assertEqual(reg_mod.EXECUTE_STAGES, EXECUTE_STAGES)
-        self.assertEqual(len(EXECUTE_STAGES), 23)
+        # Tier 8 fixes Group C: 23 -> 24 — the added stage is
+        # _exec_owner_read.
+        self.assertEqual(len(EXECUTE_STAGES), 24)
 
     def test_execute_is_a_loop(self):
         src = (TREE / "core" / "funnel" / "tools_registry.py").read_text(
@@ -265,11 +271,23 @@ class Fv6AuthorityTests(unittest.TestCase):
             pass
 
     def test_allowlisted_ask_records_allowlist(self):
-        self.assertTrue(self._allow_mod.allow_kind("mouse_control"))
-        confirm_gate.clear_handler()
-        self.assertTrue(confirm_gate.request_confirmation(
-            "mouse_control", {}))
-        self.assertEqual(_last_authority(), "allowlist")
+        # Tier 8 fixes Group C: the allowlist entry IS established
+        # by allow_kind below, but the shortcut only fires in a
+        # user-started session — the provenance lock defeats it
+        # otherwise (_allowlist_shortcut_applies calls
+        # _session_provenance_lock_gated). The test must start a
+        # user session first, then restore provenance.
+        from core.funnel import tools_gate as _gate
+        _prev = _gate.session_provenance()
+        _gate.set_session_provenance("user")
+        try:
+            self.assertTrue(self._allow_mod.allow_kind("mouse_control"))
+            confirm_gate.clear_handler()
+            self.assertTrue(confirm_gate.request_confirmation(
+                "mouse_control", {}))
+            self.assertEqual(_last_authority(), "allowlist")
+        finally:
+            _gate.set_session_provenance(_prev)
 
     def test_popup_approve_and_decline_record_popup(self):
         confirm_gate.register_handler(lambda *a: True)
@@ -413,7 +431,7 @@ class Fv7CatalogueTests(unittest.TestCase):
     def test_single_source_group_counts(self):
         from core.catalogue_groups_data import GROUP_MEMBERS, GROUP_ORDER
         self.assertEqual(len(GROUP_ORDER), 11)
-        self.assertEqual(sum(len(v) for v in GROUP_MEMBERS.values()), 772)  # INTENTIONAL — field-check fix #32 (2026-11-18): 752 -> 753 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 753 -> 754 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 754 -> 755 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 755 -> 759 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue
+        self.assertEqual(sum(len(v) for v in GROUP_MEMBERS.values()), 775)  # INTENTIONAL — field-check fix #32 (2026-11-18): 752 -> 753 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 753 -> 754 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 754 -> 755 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 755 -> 759 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         # Import-time invariant: no tool in two groups.
         seen = {}
         for group, names in GROUP_MEMBERS.items():
@@ -531,24 +549,24 @@ class Fv8DeclarativeTests(unittest.TestCase):
 class CensusTests(unittest.TestCase):
     def test_census_unchanged(self):
         decls = tools.get_declarations()
-        self.assertEqual(len(decls), 772)  # INTENTIONAL — field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
-        self.assertEqual(len({d["name"] for d in decls}), 772)  # INTENTIONAL — field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(len(decls), 775)  # INTENTIONAL — field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
+        self.assertEqual(len({d["name"] for d in decls}), 775)  # INTENTIONAL — field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         params = sum(len(d["parameters"].get("properties", {}))
                    for d in decls)
-        self.assertEqual(params, 2126)  #Voice-control batch (2026-11-16): 2076 -> 2077 — click_anywhere gains confirm (C4 ask resolver); field-check fix #32 (2026-11-18): 2077 -> 2078 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 2078 -> 2079 — one new tool run_plan; Stage 0 features batch 2 (Group E, 2026-11-22): 2079 -> 2095 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(params, 2147)  # Tier 7 Group B (2026-12-04): 2126 -> 2139 — 11 new confirm params (B-01 mic_control, B-17 set_process_priority, B-14 firewall_control/hibernate_setting/fast_startup_control/task_scheduler_control/vpn_control/create_restore_point/restore_point_before_changes/safe_eject_all, B-11 wifi_dead_spot_map). #Voice-control batch (2026-11-16): 2076 -> 2077 — click_anywhere gains confirm (C4 ask resolver); field-check fix #32 (2026-11-18): 2077 -> 2078 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 2078 -> 2079 — one new tool run_plan; Stage 0 features batch 2 (Group E, 2026-11-22): 2079 -> 2095 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Tier 7 Group A (2026-12-04): 2126 -> 2128 — audio_fade gains output_path (A-L3), folder_watch_cook gains dry_run (A-M8); Tier 7 merged A+B (2026-12-04): 2139
         closed = sum(1 for d in decls
                      if d["parameters"].get("additionalProperties")
                      is False)
-        self.assertEqual(closed, 771)  # INTENTIONAL — field-check fix #32 (2026-11-18): 754 -> 755 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 755 -> 756 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 756 -> 757 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(closed, 774)  # INTENTIONAL — field-check fix #32 (2026-11-18): 754 -> 755 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 755 -> 756 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 756 -> 757 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         from core.catalogue_groups_data import GROUP_MEMBERS
         self.assertEqual(
-            sum(len(v) for v in GROUP_MEMBERS.values()), 772)  # INTENTIONAL — field-check fix #32 (2026-11-18): 752 -> 753 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 753 -> 754 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 754 -> 755 — one new tool get_morning_briefing; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue
+            sum(len(v) for v in GROUP_MEMBERS.values()), 775)  # INTENTIONAL — field-check fix #32 (2026-11-18): 752 -> 753 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 753 -> 754 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 754 -> 755 — one new tool get_morning_briefing; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         from core.funnel.tools_gate_confirm import _CONFIRM_GATE_TOOLS
-        self.assertEqual(len(_CONFIRM_GATE_TOOLS), 170)  # INTENTIONAL — round-3 fix #4 (2026-11-19): 164 -> 165 — one new tool run_plan; fix #32 follow-up (2026-11-19): 165 -> 166 — run_anticipation_routine classified confirm-gated per parent ruling; round-3 section F fix F-F303 (2026-11-21): 166 -> 167 — notify_user classified confirm-gated; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(len(_CONFIRM_GATE_TOOLS), 172)  # Tier 7 Group B (2026-12-04): 170 -> 171 — mic_control joins the confirm gate (B-01). # INTENTIONAL — round-3 fix #4 (2026-11-19): 164 -> 165 — one new tool run_plan; fix #32 follow-up (2026-11-19): 165 -> 166 — run_anticipation_routine classified confirm-gated per parent ruling; round-3 section F fix F-F303 (2026-11-21): 166 -> 167 — notify_user classified confirm-gated; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
         snap = json.loads((TREE / "tests"
                            / "_classification_snapshot.json").read_text(
                                encoding="utf-8"))
-        self.assertEqual(len(snap), 772)  # INTENTIONAL — field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(len(snap), 775)  # INTENTIONAL — field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
 
 
 if __name__ == "__main__":

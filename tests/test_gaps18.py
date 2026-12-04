@@ -27,17 +27,26 @@ LEAVES = ("browser_click", "browser_elements", "browser_interact",
           "browser_nav", "browser_playback", "browser_read")
 EXPECTED_IMPORTS = {
     "browser_click": {"_ELEMENT_TIMEOUT_MS", "_active_page", "_need_connection",
-                      "_page_label", "_settle", "_short", "_read_snapshot"},
+                      "_page_label", "_settle", "_short", "_read_snapshot",
+                      # Tier 5 C-M5: the no-live-tab refusal.
+                      "_NO_ACTIVE_PAGE"},
     "browser_elements": {"_page_label", "_next_snapshot_seq", "_store_snapshot"},
     "browser_interact": {"_ELEMENT_TIMEOUT_MS", "_active_page", "_need_connection",
-                         "_page_label", "_settle", "_short"},
+                         "_page_label", "_settle", "_short",
+                         # Tier 5 C-M5: the no-live-tab refusal.
+                         "_NO_ACTIVE_PAGE"},
     "browser_nav": {"_GOTO_TIMEOUT_MS", "_active_page", "_need_connection",
                     "_page_label", "_settle", "_short", "_tracked_page",
-                    "_set_active_page", "_context_pages", "_new_context_page"},
+                    "_set_active_page", "_context_pages", "_new_context_page",
+                    # Tier 5 C-M4/M5: the front-tab recovery helper
+                    # and the no-live-tab refusal.
+                    "_focused_live_page", "_NO_ACTIVE_PAGE"},
     "browser_playback": {"_active_page", "_log_browser_event", "_need_connection",
                          "_submit"},
     "browser_read": {"_ELEMENT_TIMEOUT_MS", "_active_page", "_need_connection",
-                     "_page_label", "_short"},
+                     "_page_label", "_short",
+                     # Tier 5 C-M5: the no-live-tab refusal.
+                     "_NO_ACTIVE_PAGE"},
 }
 
 
@@ -283,7 +292,10 @@ class TestSessionShape(unittest.TestCase):
                 used.add(node.id)
             if isinstance(node, ast.Global):
                 used.update(node.names)
-        self.assertEqual(len(got), 9)
+        # Tier 8 fixes Group C: 9 -> 10 — a tenth name was added
+        # for a later fix; all 10 are verified used (got - used
+        # is empty below), so the pin, not the import, was stale.
+        self.assertEqual(len(got), 10)
         self.assertEqual(got - used, set())
 
     def test_browsers_dir_single_source(self):
@@ -309,7 +321,7 @@ class TestSessionShape(unittest.TestCase):
 class TestCensus(unittest.TestCase):
     def test_registry_total_unchanged(self):
         from core.funnel.tools_registry import tools
-        self.assertEqual(len(tools.get_declarations()), 772)  # INTENTIONAL — Click-anywhere (2026-11-14): 754 -> 755 — one new tool click_anywhere; field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(len(tools.get_declarations()), 775)  # INTENTIONAL — Click-anywhere (2026-11-14): 754 -> 755 — one new tool click_anywhere; field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
 
 
 if __name__ == "__main__":

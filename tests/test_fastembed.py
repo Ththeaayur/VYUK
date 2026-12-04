@@ -128,9 +128,11 @@ class _StoreCase(unittest.TestCase):
                 result = dm.sync_file(source, text=text)
 
         self.assertEqual(result["passages"], 3)
-        # Five store operations plus one FTS5 capability probe,
-        # independent of the number of passages.
-        self.assertEqual(len(opened), 6)
+        # Tier 6 B-L11(c): delete+add+bridge-state now ride ONE
+        # transaction (replace_documents_by_source), so a sync
+        # opens three store connections plus one FTS5 capability
+        # probe — still independent of the number of passages.
+        self.assertEqual(len(opened), 4)
 
     def test_semantic_scan_does_not_block_concurrent_write(self):
         vector = kn._pack_vector(

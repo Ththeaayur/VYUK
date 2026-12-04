@@ -20,6 +20,8 @@ import os
 import pathlib
 import unittest
 
+from core import confirm_gate
+
 _PACKAGE_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -51,6 +53,11 @@ class _DataGuard:
 
 class FakeBackendScenarioTests(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P2): uia_click_control is confirm-gated, so the
+        # funnel refuses with no 'result' key without an approving
+        # handler and the dialog-driving code under test never runs.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         self._old_env = os.environ.get("VYUK_PLATFORM")
         os.environ["VYUK_PLATFORM"] = "fake"
         try:
