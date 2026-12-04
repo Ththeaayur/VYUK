@@ -1,6 +1,8 @@
 """w8_wiring part module (skills split B14): w8_wiring_registry."""
 from __future__ import annotations
 
+from typing import Any
+
 
 # ---------------------------------------------------------------------
 # Live registry seam (lazy: importing the registry pulls planner in at

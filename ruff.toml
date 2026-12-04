@@ -27,19 +27,6 @@ line-length = 88
 
 [lint]
 select = ["E4", "E7", "E9", "F", "TID252"]
-
-# Command Deck Phase A (guide §11.2): stock dialogs are banned. TID252
-# covers the import; the grep test in tests/test_commanddeck_guards.py
-# covers QtWidgets.QMessageBox-style attribute access, which import
-# bans miss. The per-file list below is the Phase A allowlist — it
-# only shrinks, and it is EMPTY by Phase C. Ruff has no binary in
-# the lab, so this section is CI-verified; the grep test enforces
-# the same ban in lab runs.
-[lint.flake8-tidy-imports]
-banned-api = {
-    "PySide6.QtWidgets.QMessageBox" = "Use gui.design_system.dialogs.HudDialog (Command Deck); stock dialogs are banned.",
-    "PySide6.QtWidgets.QInputDialog" = "Use gui.design_system.dialogs.HudDialog (Command Deck); stock dialogs are banned.",
-}
 ignore = [
     # F401 unused-import — 971 at baseline. This codebase's house
     # style is import-and-re-export: skill packs, the P-3 platform
@@ -70,15 +57,30 @@ ignore = [
     "E702",
 ]
 
+# Command Deck Phase A (guide §11.2): stock dialogs are banned. TID252
+# covers the import; the grep test in tests/test_commanddeck_guards.py
+# covers QtWidgets.QMessageBox-style attribute access, which import
+# bans miss. The per-file list below is the Phase A allowlist — it
+# only shrinks, and it is EMPTY by Phase C. Ruff has no binary in
+# the lab, so this section is CI-verified; the grep test enforces
+# the same ban in lab runs.
+[lint.flake8-tidy-imports]
+banned-api = {
+    "PySide6.QtWidgets.QMessageBox" = {msg = "Use gui.design_system.dialogs.HudDialog (Command Deck); stock dialogs are banned."},
+    "PySide6.QtWidgets.QInputDialog" = {msg = "Use gui.design_system.dialogs.HudDialog (Command Deck); stock dialogs are banned."},
+}
+# Tier 0 (2026-12-03): the global `ignore` list that used to sit
+# under this section was moved to [lint] above — ruff 0.17.6
+# rejects `ignore` here (unknown field for flake8-tidy-imports);
+# the entries are global lint ignores, unchanged in content.
+
 [lint.per-file-ignores]
-# KNOWN DEFECTS, documented rather than fixed by item 43 (a lint
-# item must not silently rewrite skill behaviour): four F821
-# undefined-name sites that pre-date v5.50 —
-#   core/skills_media.py:720,733  _RECORD_RATE (x3)
-#   core/skills_system_bench.py:114    _SEP
-# They stay visible here by name; every OTHER file enforces F821.
-"core/skills_media.py" = ["F821"]
-"core/skills_system_bench.py" = ["F821"]
+# Tier 0 (2026-12-03): the KNOWN DEFECTS per-file ignores for
+# core/skills_media.py (_RECORD_RATE) and
+# core/skills_system_bench.py (_SEP) were DELETED — both defects
+# no longer exist (_RECORD_RATE is imported at
+# core/skills_media.py:38; _SEP is defined at
+# core/skills_system_bench.py:58), so the ignores were dead.
 # The shipped tests legitimately build fake module objects and
 # patch attributes; unused imports there are fixture noise.
 # Tests also mock the banned stock dialogs; they never ship one.

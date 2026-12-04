@@ -31,7 +31,7 @@ _counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
 # Fix round (F-P4-02, parent ruling 2026-11-26): per-check
 # outcomes — each check contributes exactly one outcome, its
 # worst verdict (FAIL > WARN > PASS). The hero counts CHECKS
-# (37), not verdict lines (68): _counts above is the verdict
+# (38), not verdict lines (68): _counts above is the verdict
 # tally the CLI SUMMARY prints; _check_outcomes is the
 # per-check tally the CHECK_SUMMARY line prints.
 _CHECK_SEVERITY = {"PASS": 0, "WARN": 1, "FAIL": 2}
@@ -126,9 +126,9 @@ _PIP_REPAIR_SPECS = {
     # absent from requirements.txt/lock (see
     # test_dependencies_declared.py, test_gaps30.py). A
     # repair must never install an undeclared package, so a
-    # "Dependency: dotenv" FAIL gets no repair and the card
-    # says why. (The _DEPS row below still FAILs on a missing
-    # dotenv — pre-existing, flagged for a parent ruling.)
+    # "Dependency: dotenv" WARN gets no repair and the card
+    # says why. (The _DEPS row below is WARN-only, not FAIL:
+    # dotenv is optional — the product never imports it.)
     "psutil": "psutil>=5.9.0",
     "pyperclip": "pyperclip>=1.8.2",
     "cv2": "opencv-python-headless>=4.9.0",
@@ -214,7 +214,12 @@ def check_layout():
                "doctor.py belongs in the main VYUK folder, next to the core, gui, plugins and data folders — re-extract the package")  # v5.51 (X-1): plain words
     else:
         report("PASS", "Package layout", "core/, gui/, plugins/, data/ all present")
-    if ROOT.name != "voice_assistant":
+    if getattr(sys, "frozen", False):
+        # Frozen installs live in {userpf}\VYUK (installer/vyuk.iss
+        # DefaultDirName) and never depend on the folder name, so
+        # the name is not a finding there.
+        report("PASS", "Folder name", "frozen install — the folder name does not matter")
+    elif ROOT.name != "voice_assistant":
         report("WARN", "Folder name", f"this folder is named '{ROOT.name}', not 'voice_assistant'",
                "rename the folder to voice_assistant — VYUK's parts refer to each other by that name, so it won't start under any other name")  # v5.51 (X-1): no exception names in verdicts
     else:
@@ -287,7 +292,7 @@ _DEPS = [
     ("google.genai", "google-genai>=2.0.0", True), ("PySide6", "PySide6>=6.6.0", True),
     ("sounddevice", "sounddevice>=0.5.0", True), ("numpy", "numpy>=1.26.0", True),
     ("PIL", "pillow>=10.0.0", True), ("websockets", "websockets>=13.0", True),
-    ("dotenv", "python-dotenv>=1.0.0", True), ("psutil", "psutil>=5.9.0", True),
+    ("dotenv", "python-dotenv>=1.0.0", False), ("psutil", "psutil>=5.9.0", True),
     ("pyperclip", "pyperclip>=1.8.2", True),
     ("cv2", "opencv-python-headless>=4.9.0", False),
     ("pytesseract", "pytesseract (+ the Tesseract binary)", False),
@@ -1243,10 +1248,10 @@ def check_write_proof():
     after delivery; this check is the lab leg only."""
     try:
         _register_package()
-        from core import write_proof as _wp
+        from voice_assistant.core import write_proof as _wp
     except Exception as exc:  # noqa: BLE001 — unimportable: FAIL
         report("FAIL", "Write proof",
-               "could not import core.write_proof "
+               "could not import voice_assistant.core.write_proof "
                f"({type(exc).__name__}: {exc})",
                "repair the import, then re-run the doctor")
         return
@@ -1819,7 +1824,7 @@ def check_microphone():
     mode = "auto"
     pick_idx = pick_name = None
     try:
-        from core.config_spec import qsettings_get
+        from voice_assistant.core.config_spec import qsettings_get
 
         mode = str(qsettings_get("audio/input_mode") or "auto")
         pick_idx = qsettings_get("audio/input_device")
@@ -2088,7 +2093,7 @@ def check_world():
                "pip install -r requirements.txt  (adds google-api-python-client + google-auth-oauthlib)")
     else:
         report("WARN", "Your world", "Google not connected yet (optional) — calendar and mail tools will say how to connect",
-               "open Settings → Your world, paste your Google Cloud client ID/secret, and press Connect Google")
+               "open Settings → Your world and press Connect Google, then sign in with your Google account in the browser window that opens — no keys to paste, VYUK's sign-in codes are bundled")
 
 
 def check_secrets_storage():
@@ -2384,9 +2389,20 @@ def main() -> int:
     if _only_check:
         _run_checks = [c for c in _CHECKS
                        if c.__name__ == _only_check]
+        if not _run_checks:
+            print(f"error: --check matched no check: "
+                  f"{_only_check} — valid check names: "
+                  f"{', '.join(c.__name__ for c in _CHECKS)}",
+                  file=sys.stderr)
+            return 2
     elif _only:
         _run_checks = [c for c in _CHECKS
                        if _CHECK_CATEGORIES.get(c.__name__) in _only]
+        if not _run_checks:
+            print(f"error: --only matched no checks: "
+                  f"{', '.join(_only)} — valid categories: "
+                  f"{', '.join(_CATEGORIES)}", file=sys.stderr)
+            return 2
     else:
         _run_checks = list(_CHECKS)
     print(f"VYUK doctor — checking the package at {ROOT}\n")

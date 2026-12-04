@@ -1,4 +1,4 @@
-"""Build gate for the VYUK exe DPI manifest — Wave 10 (v5.65) Leaf 1,
+r"""Build gate for the VYUK exe DPI manifest — Wave 10 (v5.65) Leaf 1,
 UI-48a/b.
 
 Fails (nonzero exit + one plain FAIL line) unless the manifest it is

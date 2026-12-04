@@ -192,7 +192,6 @@ a = Analysis(
     # reachable statically are harmless duplicates. Spec-only:
     # no frozen build exists to verify against yet.
     hiddenimports=[
-        "aiohappyeyeballs",
         "diskcache",
         "pymonctl",  # B-D1 (2026-11-09): PyWinCtl's monitor dependency — core/desktop/pywinctl_wrapper.py imports it dynamically; must be in the frozen build
         "pywinctl",  # B-D1 (2026-11-09): window control — core/desktop/pywinctl_wrapper.py imports it dynamically; must be in the frozen build
@@ -305,7 +304,17 @@ a = Analysis(
         "voice_assistant.gui.sounds",
         "voice_assistant.gui.style",
         "voice_assistant.gui.visualizer",
-        "whenever",
+        # NOTE (Tier 0, 2026-12-03): "whenever" and
+        # "aiohappyeyeballs" were dropped from this list. Both are
+        # dynamic-optional loads via _load_optional in
+        # core/resilience/resilience_swaps.py with stdlib
+        # fallbacks, and neither is installed by the workflow, so
+        # the freeze only warned "Hidden import ... not found"
+        # and the frozen app fell back anyway. Do NOT re-add them
+        # here without also installing them in the workflow (and
+        # updating tests/test_packaging_drift.py's
+        # OPTIONAL_THIRD_PARTY, which must match this list
+        # exactly).
     ],
     hookspath=[],
     hooksconfig={},
@@ -333,6 +342,11 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=os.path.join(TREE_DIR, "gui", "assets", "vyuk.ico"),
+    # Tier 0 S2 (2026-12-03): version resource so vyuk.exe
+    # carries FileVersion/ProductVersion metadata in Explorer.
+    # Absolute path (SPEC_DIR-joined) so it resolves regardless
+    # of the build cwd; the file itself lives beside this spec.
+    version=os.path.join(SPEC_DIR, "version_info.txt"),
 )
 coll = COLLECT(
     exe,

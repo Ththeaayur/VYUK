@@ -12,7 +12,7 @@ from .task_coordinator_refusal import _funnel_execute
 # and handle_turn use StepOutcome/StepDef/classify_turn; to_mission_receipt
 # uses _MISSION_STATUS. All live in sibling split modules.
 from .task_coordinator_classify import _MISSION_STATUS, classify_turn
-from .task_coordinator_steps import StepDef, StepOutcome
+from .task_coordinator_steps import StepDef, StepOutcome, TaskReceipt
 from .task_coordinator_task import Task
 
 

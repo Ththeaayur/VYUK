@@ -127,11 +127,11 @@ class AppConfig(ConfigSpec):
         self.session_provenance_lock = bool(value)
 
     def save_api_key(self, key: str):
-        self.api_key = key
         # v5.47 (programme item 16): the write goes FIRST — a value
         # _write_env rejects (a newline) must never land in
         # os.environ or on this object on its way to failing.
         _write_env({"GEMINI_API_KEY": key})
+        self.api_key = key
         os.environ["GEMINI_API_KEY"] = key
 
     # -- Phase 0 (fourth audit C01): the credential belongs to the

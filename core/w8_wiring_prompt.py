@@ -1,6 +1,8 @@
 """w8_wiring part module (skills split B14): w8_wiring_prompt."""
 from __future__ import annotations
 
+from typing import Any, Optional
+
 # Module-level imports travel verbatim with the units that use them.
 from .brain import context  # Phase 3 B1a-1: moved to core/brain/
 from . import learning_feed, sleeptime

@@ -15,6 +15,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+from typing import Any, Callable
 from ..config import config  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 from ..provider_identity import Engine  # GAPS-22 (B-V3): engine identity
 from .brain_helpers import _bump_epoch  # INTENTIONAL (brain split B5): helper moved out, imported where used

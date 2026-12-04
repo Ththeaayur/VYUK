@@ -1,6 +1,8 @@
 """w8_wiring part module (skills split B14): w8_wiring_steps."""
 from __future__ import annotations
 
+from typing import Optional
+
 import re
 from pathlib import Path  # FIX (skills split B14, caught by import-completeness proof): checkpoint_store_dir uses Path.
 # Module-level imports travel verbatim with the units that use them.

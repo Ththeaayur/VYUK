@@ -48,6 +48,13 @@ from __future__ import annotations
 
 import contextlib
 import threading
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # Annotation-only: this module must not import tool_cancel at
+    # module top (brain -> funnel import-time edges allow only
+    # tool_result; see module docstring).
+    from ..funnel.tool_cancel import CancellationToken
 
 _LOCK = threading.Lock()
 # task-or-goal id -> set of (token, honors_stop). A parallel

@@ -53,9 +53,8 @@ Wave 8 checkpoint precedent), tolerant reads (a corrupt record
 yields defaults, never an exception), stdlib only, no new
 dependencies, no new tool registrations, no GUI, no telemetry.
 
-Version note: the shipped tree stays at 5.64.1 during Wave 10
-(the parent gate owns the bump to 5.65.0), so MODULE_VERSION
-is "5.64.1" — this module asserts no other version.
+Version note: MODULE_VERSION tracks the tree VERSION
+(core/version.py, 6.3.0).
 """
 
 from __future__ import annotations
@@ -68,7 +67,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-MODULE_VERSION = "5.64.1"
+MODULE_VERSION = "6.3.0"
 
 __all__ = [
     "MODULE_VERSION",
@@ -326,10 +325,21 @@ def withdraw_autostart(
 
     The consent record is cleared first so that even if the
     mechanism call fails, nothing can later re-enable autostart
-    on the strength of a stale consent.
+    on the strength of a stale consent. A failed consent-record
+    write is reported as applied=False via AutostartResult, never
+    raised — and the mechanism is left untouched, since turning
+    it off while the consent record still says "consented"
+    would leave the stale consent in place.
     """
     resolved = _resolve_data_dir(data_dir)
-    record_autostart_consent(False, resolved)
+    try:
+        record_autostart_consent(False, resolved)
+    except Exception as exc:  # noqa: BLE001 — report, never raise
+        return AutostartResult(
+            applied=False,
+            message=f"Could not withdraw auto-start consent: {exc}",
+            enabled=current_autostart_state(adapter),
+        )
     return set_autostart(False, resolved, adapter)
 
 

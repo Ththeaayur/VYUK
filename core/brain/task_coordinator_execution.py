@@ -36,7 +36,8 @@ from .task_coordinator_refusal import (
     _detect_wallpaper_monitor_gone,
     _rewrite_s7_refusal,
 )
-from .task_coordinator_steps import StepOutcome, max_jumps, parallel_groups
+from .task_coordinator_steps import StepDef, StepOutcome, TaskReceipt, max_jumps, parallel_groups
+from .task_coordinator_task import Task
 
 
 # B19 (parallel steps): fallback for the per-coordinator spend

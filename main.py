@@ -84,6 +84,27 @@ _set_process_dpi_awareness()
 if "--minimized" in sys.argv:
     os.environ["NOVA_START_MINIMIZED"] = "1"
 
+# Commercial Phase 3 (extension-first): the installer runs
+# `vyuk.exe --register-browser-host` after install to write
+# the native-messaging host manifest + registry keys before
+# first run. It registers and exits — no window, no Qt app —
+# so it is handled HERE, before the PySide6 imports below:
+# this path must never depend on Qt importing cleanly.
+# (The same flag is also handled inside main() for
+# programmatic callers; this early block is the script path.
+# The __name__ guard keeps importing this module side-effect
+# free for tooling that imports it with the flag in sys.argv.)
+if __name__ == "__main__" and "--register-browser-host" in sys.argv:
+    try:
+        from voice_assistant.core.browser import (
+            install_register as _reg)
+        _ok, _message = _reg.register_browser_host()
+        print(f"[browser] register: ok={_ok} {_message}")
+        sys.exit(0 if _ok else 1)
+    except Exception as exc:  # noqa: BLE001 — report, exit 1
+        print(f"[browser] register failed: {exc}")
+        sys.exit(1)
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
@@ -282,18 +303,28 @@ def main():
     app.setApplicationName("VYUK AI Assistant")
     app.setOrganizationName("NovaAI")
 
-    # Bundled Inter (v3.0): register the packaged faces, then make Inter
+    # Bundled Sora: register the packaged faces, then make Sora
     # the application font (10 pt ≈ the stylesheet's 13 px body) so
     # text drawn outside the QSS — menus, dialogs, tooltips — matches
     # the window. Silent no-op if the font files are missing.
     load_bundled_fonts()
-    app.setFont(QFont("Inter", 10))
+    app.setFont(QFont("Sora", 10))
 
     # Single instance (v2.1): a second copy would fight the first over
     # the microphone and the local-brain port — point at the running
     # one and exit quietly instead. The lock object must stay
     # referenced for the life of the process, hence storing it on app.
-    instance_lock = presence.acquire_single_instance()
+    # Guarded: a lock failure (temp-dir / QLockFile error) must never
+    # kill startup — fail open and proceed without the lock, using
+    # the same fail-open dummy acquire_single_instance itself
+    # returns when Qt is absent. Only the None return means another
+    # instance is already running.
+    try:
+        instance_lock = presence.acquire_single_instance()
+    except Exception as exc:  # noqa: BLE001 — fail open, proceed without the lock
+        print(f"[presence] single-instance lock failed, "
+              f"continuing without it: {exc}")
+        instance_lock = presence._FailOpenLock()
     if instance_lock is None:
         HudDialog.information(
             None,

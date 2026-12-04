@@ -52,6 +52,8 @@ field harness, not asserted here.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 RENDER_RATE = 24000

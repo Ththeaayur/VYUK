@@ -4,6 +4,8 @@ in cloud_text_client.py. No behaviour change."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import asyncio
 import json
 import urllib.error
