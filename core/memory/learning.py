@@ -712,9 +712,32 @@ def learn_from_text(text, source: str = "learned") -> list[dict]:
                 continue  # kept elsewhere — not a loss, no announcement
             _record_dropped_at_cap(key, value, cand)
             continue  # at cap: only replacements get through
+        if current is None:
+            # Tier 6 A-16: re-check the cap immediately before
+            # each save — capped_total above is a snapshot from
+            # the start of the call, and concurrent learn calls
+            # can each pass it and overshoot 100 together.
+            try:
+                capped_total = memory_store.count_remembered_facts(
+                    USER_FACT_CATEGORIES)
+            except MemoryCountUnavailableError:
+                _record_count_failure()
+                continue
+            if capped_total >= MAX_LEARNED:
+                if _kept_in_other_user_category(key):
+                    continue
+                _record_dropped_at_cap(key, value, cand)
+                continue
         try:
-            memory_store.save_fact(CATEGORY, key, value, source=source)
+            saved = memory_store.save_fact(CATEGORY, key, value,
+                                           source=source)
         except Exception:  # noqa: BLE001
+            continue
+        if not saved:
+            # Tier 6 A-14: a refused save (False — e.g. a
+            # credential-shaped value the pre-check missed) is
+            # NOT learned: no stored entry, no "learned" report,
+            # no cap increment, no learning-feed event.
             continue
         entry = dict(cand)
         entry["id"] = current.get("id") if current is not None else None
@@ -807,6 +830,23 @@ def get_all_user_facts() -> list[dict]:
     ]
 
 
+def _coerce_fact_id(fact_id):
+    """Coerce a caller-supplied id to int, or None when it cannot
+    be one (Tier 6 A-15). Bools are refused outright — True ==
+    1 would delete row 1 — and a non-integral float is refused
+    too, since int() would truncate it onto the wrong row. A
+    numeric string ("3") coerces; anything else refuses."""
+    if isinstance(fact_id, bool):
+        return None
+    try:
+        coerced = int(fact_id)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(fact_id, float) and coerced != fact_id:
+        return None
+    return coerced
+
+
 def forget_user_fact(fact_id) -> bool:
     """Delete ONE user fact by store id, in any user-fact category
     (general / preferences / inferred / learned). The card's per-row
@@ -816,13 +856,16 @@ def forget_user_fact(fact_id) -> bool:
     never delete a hand-saved fact); the bulk "Forget everything
     learned" keeps that scope too. The file-store copy is deleted
     alongside the DB row, as in forget_learned_fact."""
+    fid = _coerce_fact_id(fact_id)
+    if fid is None:
+        return False
     try:
         for r in memory_store.get_all_facts():
-            if r.get("id") == fact_id and str(
+            if r.get("id") == fid and str(
                     r.get("category", "")).lower() in CARD_CATEGORIES:
                 _delete_file_copy(r.get("category", ""),
                                   r.get("key", ""))
-                return bool(memory_store.delete_fact(fact_id))
+                return bool(memory_store.delete_fact(fid))
         return False
     except Exception:  # noqa: BLE001
         return False
@@ -838,12 +881,15 @@ def forget_learned_fact(fact_id) -> bool:
     row only — the file copy survived and dual_read still
     prompted it, so the fact was forgotten in one store and
     still remembered in the other."""
+    fid = _coerce_fact_id(fact_id)
+    if fid is None:
+        return False
     try:
         for r in _learned_rows():
-            if r.get("id") == fact_id:
+            if r.get("id") == fid:
                 _delete_file_copy(r.get("category", ""),
                                   r.get("key", ""))
-                return bool(memory_store.delete_fact(fact_id))
+                return bool(memory_store.delete_fact(fid))
         return False
     except Exception:  # noqa: BLE001
         return False

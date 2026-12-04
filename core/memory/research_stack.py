@@ -57,6 +57,8 @@ EXCLUDED; Miniflux pattern only).
 import json
 import os
 import re
+import tempfile
+import threading
 import xml.etree.ElementTree as ET
 
 from ..config import DATA_DIR
@@ -112,8 +114,17 @@ class CrossrefClient:
             message = work_json["message"]
         except (KeyError, TypeError):
             return []
+        # B-L6: malformed API data (a non-dict message, or a
+        # non-dict crossmark) returns no assertions, never an
+        # AttributeError out of the audit path.
+        if not isinstance(message, dict):
+            return []
         crossmark = message.get("crossmark", {}) or {}
+        if not isinstance(crossmark, dict):
+            return []
         assertions = crossmark.get("assertions", []) or []
+        if not isinstance(assertions, (list, tuple)):
+            return []
         return [str(item) for item in assertions]
 
 
@@ -140,32 +151,45 @@ def retraction_check_local(doi, csv_path=None):
     """Offline watch: look a DOI up in the provisioned CSV.
     Returns a verdict record; 'not in local watch' is NOT a
     claim of 'not retracted' — it is a statement about the
-    local file only."""
+    local file only.
+
+    B-M8: the lookup is FIELD-EXACT (lookup_retraction_dated
+    on the typed CSV parse) — the old substring scan matched
+    DOI 10.1000/abc inside a line for 10.1000/abcdef and
+    warned about a retraction that was not there."""
     path = csv_path or retraction_watch_path()
     if not os.path.exists(path):
         return {"doi": doi, "retracted": None,
                 "basis": "local watch absent (not bundled; "
                          "provisions via local_assets)",
                 "warn": False}
-    needle = doi.strip().lower()
     try:
         with open(path, "r", encoding="utf-8", errors="replace") \
                 as handle:
-            for line in handle:
-                if needle and needle in line.lower():
-                    return {"doi": doi, "retracted": True,
-                            "basis": "local Retraction Watch CSV",
-                            "warn": True,
-                            "reason": "DOI appears in the local "
-                                      "Retraction Watch file",
-                            "notice": "https://retractionwatch.com/"}
+            csv_text = handle.read()
     except OSError as exc:
         return {"doi": doi, "retracted": None,
                 "basis": f"local watch unreadable: {exc}",
                 "warn": False}
-    return {"doi": doi, "retracted": False,
-            "basis": "local Retraction Watch CSV (no match)",
-            "warn": False}
+    from .research_edition_deltas_retraction import \
+        lookup_retraction_dated
+
+    exact = lookup_retraction_dated(doi, csv_text)
+    if exact.get("retracted") is True:
+        return {"doi": doi, "retracted": True,
+                "basis": exact.get("basis", "local Retraction Watch CSV"),
+                "warn": True,
+                "reason": exact.get("reason") or "DOI matches a "
+                          "retraction record in the local "
+                          "Retraction Watch file",
+                "retraction_date": exact.get("retraction_date", ""),
+                "nature": exact.get("nature", ""),
+                "notice": "https://retractionwatch.com/"}
+    return {"doi": doi, "retracted": exact.get("retracted", False),
+            "basis": exact.get("basis", "local Retraction Watch CSV "
+                               "(no field-exact match)"),
+            "warn": False,
+            "nature": exact.get("nature", "")}
 
 
 def warn_at_cite(doi, crossref_assertions=(), csv_path=None):
@@ -212,21 +236,50 @@ class OpenAlexClient:
         self.fetcher = fetcher
         self.budget_path = budget_path or os.path.join(
             str(DATA_DIR), "openalex_budget.json")
+        # B-L5: the budget file is a read-modify-write shared
+        # across polls; the lock serialises it (RLock: search()
+        # holds it across _budget + _save_budget).
+        self._budget_lock = threading.RLock()
 
     def _budget(self):
         try:
             with open(self.budget_path, "r",
                       encoding="utf-8") as handle:
-                return json.load(handle)
+                raw = json.load(handle)
         except (OSError, ValueError, UnicodeDecodeError):
             return {}
+        if not isinstance(raw, dict):
+            return {}
+        # B-L5: a hand-edited/corrupt non-int value coerces to
+        # 0 instead of raising ValueError out of search().
+        coerced = {}
+        for day, value in raw.items():
+            try:
+                coerced[day] = int(value)
+            except (TypeError, ValueError):
+                coerced[day] = 0
+        return coerced
 
     def _save_budget(self, budget):
         directory = os.path.dirname(self.budget_path)
         if directory:
             os.makedirs(directory, exist_ok=True)
-        with open(self.budget_path, "w", encoding="utf-8") as handle:
-            json.dump(budget, handle, indent=1, sort_keys=True)
+        # B-L5: atomic write (mkstemp + os.replace) — a crash
+        # mid-write no longer corrupts the JSON and silently
+        # resets the daily cap.
+        fd, tmp = tempfile.mkstemp(
+            prefix=os.path.basename(self.budget_path) + ".",
+            dir=directory or ".")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(budget, handle, indent=1, sort_keys=True)
+            os.replace(tmp, self.budget_path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def works_url(self, query):
         return f"{self.BASE}/works", {"search": query}
@@ -251,16 +304,22 @@ class OpenAlexClient:
                 "(budget-aware polling rule)")
         from datetime import date as _date
         day = day or _date.today().isoformat()
-        budget = self._budget()
-        used = int(budget.get(day, 0))
-        if used >= int(daily_cap):
-            return _unavailable(
-                f"daily OpenAlex cap reached ({used}/{daily_cap} "
-                f"for {day}); cached results only")
-        url, params = self.works_url(query)
-        result = self.fetcher(url, params)
-        budget[day] = used + 1
-        self._save_budget(budget)
+        # B-L5: the budget read-modify-write holds the lock, so
+        # concurrent polls cannot lose each other's increments.
+        with self._budget_lock:
+            budget = self._budget()
+            try:
+                used = int(budget.get(day, 0))
+            except (TypeError, ValueError):
+                used = 0
+            if used >= int(daily_cap):
+                return _unavailable(
+                    f"daily OpenAlex cap reached ({used}/{daily_cap} "
+                    f"for {day}); cached results only")
+            url, params = self.works_url(query)
+            result = self.fetcher(url, params)
+            budget[day] = used + 1
+            self._save_budget(budget)
         if isinstance(result, dict):
             result["budget_used_today"] = budget[day]
             result["budget_day"] = day
@@ -400,7 +459,17 @@ def audit_paperqa_config(config):
     until this auditor runs where PaperQA2 is installed — the
     auditor is the harness, not the proof."""
     failures = []
-    config = config or {}
+    # B-L6: a non-dict config returns a failure record, never
+    # an AttributeError from config.items().
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        return {
+            "s2_free": False,
+            "failures": ["config is not a mapping"],
+            "note": "config audit only; O-16 stays OWED until this "
+                    "auditor runs where PaperQA2 is installed",
+        }
     for key, value in config.items():
         lowered = str(key).lower()
         if "key" in lowered or "token" in lowered:

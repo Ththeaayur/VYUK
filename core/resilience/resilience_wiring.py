@@ -285,11 +285,23 @@ class ResilienceWiring:
     def replay_fenced(self, entries, funnel) -> dict:
         """Replay steps through the rl_durable fence: every step
         passes the failsafe predicate, and a trip mid-replay stops
-        it. This is a replay pass, not an engine."""
-        if self.is_tripped():
-            return {"dispatched": 0, "reason": "failsafe-tripped"}
+        it. This is a replay pass, not an engine. The replay is
+        paired with this wiring's effect ledger, so a replayed step
+        is never dispatched twice."""
+        try:
+            tripped = self.is_tripped()
+        except Exception:  # noqa: BLE001 — a broken probe never un-trips
+            tripped = True
+        if tripped:
+            # Tier 4 M12: same shape as the untripped path (a list,
+            # not an int) — callers iterate dispatched on both paths.
+            return {"dispatched": [], "stopped": True,
+                    "reason": "failsafe-tripped", "dispatched_count": 0}
         durable_mod = _load_rl("resilience_durability")
-        return durable_mod.replay(entries, funnel, self.is_tripped)
+        ledger = durable_mod.EffectLedger(
+            os.path.join(self.base_dir, durable_mod.EFFECT_LEDGER_FILENAME))
+        return durable_mod.replay(entries, funnel, self.is_tripped,
+                                  ledger=ledger)
 
     # -- Sweep Build 6 optional swaps (never a second engine) --------
 
@@ -318,15 +330,21 @@ class ResilienceWiring:
 
     def cache_get(self, key: str) -> dict:
         cache = self._ttl_cache_obj()
-        value = cache.get(key)
-        return {"value": value, "backend": cache.backend, "found": value is not None}
+        # Tier 4 L24: ask with the MISSING sentinel, so a cached JSON
+        # null reports found=True instead of masquerading as a miss.
+        from . import resilience_swaps as _swaps
+        value = cache.get(key, _swaps.MISSING)
+        found = value is not _swaps.MISSING
+        return {"value": value if found else None,
+                "backend": cache.backend, "found": found}
 
     def resolve_run_at(self, year: int, month: int, day: int, hour: int = 0,
-                       minute: int = 0, *, tz: str,
+                       minute: int = 0, second: int = 0, *, tz: str,
                        disambiguation: str = "raise") -> dict:
         """Resolve a local "run at" time via the Build 6 DST helper."""
         from . import resilience_swaps as _swaps
         return _swaps.resolve_local_time(year, month, day, hour, minute,
+                                         second,
                                          tz=tz, disambiguation=disambiguation)
 
     async def happy_eyeballs_connect(self, host: str, port: int, *,
@@ -366,15 +384,25 @@ class ResilienceWiring:
         }
 
     def record_kill_drill(self, *, passed: bool, steps: list,
-                          run_by: str = "lab") -> dict:
+                          run_by: str = "lab",
+                          field_proof_verified: bool = False) -> dict:
         """Record a kill-drill result as DATA. A lab drill is
         recorded as a lab drill; it never upgrades itself to
-        field proof. ``run_by`` must say who actually ran it."""
+        field proof. ``run_by`` must say who actually ran it.
+
+        Tier 4 L25: field proof is no longer self-asserted by
+        ``run_by == "owner"`` — it additionally requires
+        ``field_proof_verified=True``, which only the Doctor/owner
+        flow (the human-verdict path) may pass. The ledger is
+        written via ``atomic_write`` so a crash mid-write cannot
+        tear the JSON and wipe all prior drill records.
+        """
         path = os.path.join(self.base_dir, "rl_w3_kill_drill.json")
         entry = {
             "passed": bool(passed), "steps": list(steps),
             "run_by": run_by, "at": time.time(),
-            "counts_as_field_proof": run_by == "owner",
+            "counts_as_field_proof": bool(run_by == "owner"
+                                          and field_proof_verified),
         }
         try:
             with open(path, encoding="utf-8") as handle:
@@ -384,6 +412,6 @@ class ResilienceWiring:
         except (OSError, ValueError):
             ledger = []
         ledger.append(entry)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(ledger, handle)
+        power_mod = _load_rl("resilience_power")
+        power_mod.atomic_write(path, json.dumps(ledger))
         return entry

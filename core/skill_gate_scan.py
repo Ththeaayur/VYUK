@@ -82,57 +82,38 @@ def _scan_archive_bytes(rel, data, depth, findings, derived, code_seen,
                         fetch_seen):
     """Recursively expand one archive blob BEFORE scanning its
     members (SK4-13): code hidden inside a nested archive is still
-    code. Returns False when the archive is unreadable/over-deep."""
+    code. Returns False when the archive is unreadable/over-deep.
+
+    Tier 7 (M7): members are read in bounded chunks against a
+    running byte budget — the 8 MB decompressed cap is enforced
+    WHILE reading, never after the whole archive is in memory.
+    A zip/tar bomb aborts mid-read; no single member is ever
+    held past the cap, and members are scanned one at a time
+    instead of being accumulated in a list first.
+    """
     if depth > MAX_ARCHIVE_DEPTH:
         findings.append(_finding(
             rel, "archive-too-deep", "block",
             "Archive nesting exceeds the scan depth limit: "
             "contents beyond it cannot be verified."))
         return False
-    members = []  # (member name, bytes)
-    try:
-        if rel.lower().endswith((".zip", ".whl")):
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                names = zf.namelist()
-                if len(names) > MAX_ARCHIVE_ENTRIES:
-                    findings.append(_finding(
-                        rel, "archive-too-many-entries", "block",
-                        "Archive has more entries than the scan "
-                        "entry limit."))
-                    return False
-                for name in names:
-                    if name.endswith("/"):
-                        continue
-                    members.append((name, zf.read(name)))
-        else:
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-                members_list = tf.getmembers()
-                if len(members_list) > MAX_ARCHIVE_ENTRIES:
-                    findings.append(_finding(
-                        rel, "archive-too-many-entries", "block",
-                        "Archive has more entries than the scan "
-                        "entry limit."))
-                    return False
-                for member in members_list:
-                    if not member.isfile():
-                        continue
-                    extracted = tf.extractfile(member)
-                    if extracted is not None:
-                        members.append((member.name, extracted.read()))
-    except Exception:  # noqa: BLE001 -- unreadable archive = finding
-        findings.append(_finding(
-            rel, "archive-unreadable", "suspicious",
-            "An archive in the skill could not be opened for "
-            "scanning: unscanned content is not admissible."))
-        return False
-    decompressed = sum(len(blob) for _, blob in members)
-    if decompressed > MAX_TOTAL_BYTES:
-        findings.append(_finding(
-            rel, "archive-oversize", "block",
-            "Archive decompresses past the scan byte cap: "
-            "rejected, not partially scanned."))
-        return False
-    for name, blob in members:
+    _CHUNK = 64 * 1024
+
+    def _read_capped(stream):
+        """(blob, over_cap): read at most MAX_TOTAL_BYTES+1
+        bytes from `stream`, chunk by chunk."""
+        buf = bytearray()
+        while True:
+            chunk = stream.read(
+                min(_CHUNK, MAX_TOTAL_BYTES + 1 - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > MAX_TOTAL_BYTES:
+                return bytes(buf), True
+        return bytes(buf), False
+
+    def _scan_member(name, blob):
         member_rel = f"{rel}!{name}"
         if _is_archive_name(name):
             _scan_archive_bytes(member_rel, blob, depth + 1, findings,
@@ -143,6 +124,64 @@ def _scan_archive_bytes(rel, data, depth, findings, derived, code_seen,
         else:
             derived.update(_scan_text_bytes(member_rel, blob, findings,
                                             code_seen, fetch_seen))
+
+    try:
+        if rel.lower().endswith((".zip", ".whl")):
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                names = zf.namelist()
+                if len(names) > MAX_ARCHIVE_ENTRIES:
+                    findings.append(_finding(
+                        rel, "archive-too-many-entries", "block",
+                        "Archive has more entries than the scan "
+                        "entry limit."))
+                    return False
+                total = 0
+                for name in names:
+                    if name.endswith("/"):
+                        continue
+                    with zf.open(name) as stream:
+                        blob, over = _read_capped(stream)
+                    total += len(blob)
+                    if over or total > MAX_TOTAL_BYTES:
+                        findings.append(_finding(
+                            rel, "archive-oversize", "block",
+                            "Archive decompresses past the scan "
+                            "byte cap: rejected, not partially "
+                            "scanned."))
+                        return False
+                    _scan_member(name, blob)
+        else:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+                members_list = tf.getmembers()
+                if len(members_list) > MAX_ARCHIVE_ENTRIES:
+                    findings.append(_finding(
+                        rel, "archive-too-many-entries", "block",
+                        "Archive has more entries than the scan "
+                        "entry limit."))
+                    return False
+                total = 0
+                for member in members_list:
+                    if not member.isfile():
+                        continue
+                    extracted = tf.extractfile(member)
+                    if extracted is None:
+                        continue
+                    blob, over = _read_capped(extracted)
+                    total += len(blob)
+                    if over or total > MAX_TOTAL_BYTES:
+                        findings.append(_finding(
+                            rel, "archive-oversize", "block",
+                            "Archive decompresses past the scan "
+                            "byte cap: rejected, not partially "
+                            "scanned."))
+                        return False
+                    _scan_member(member.name, blob)
+    except Exception:  # noqa: BLE001 -- unreadable archive = finding
+        findings.append(_finding(
+            rel, "archive-unreadable", "suspicious",
+            "An archive in the skill could not be opened for "
+            "scanning: unscanned content is not admissible."))
+        return False
     return True
 
 
@@ -204,14 +243,41 @@ def scan_skill_dir(skill_dir):
         if path.is_dir():
             continue
         if path.is_symlink():
+            # Tier 7 (M8): symlinks are no longer skipped
+            # unscanned. A symlink whose target stays inside
+            # the skill directory is scanned (and pinned) as
+            # the file it points at — code shipped via a
+            # symlink is still code. An outside-pointing
+            # symlink is a blocking finding; a broken one is
+            # suspicious, never silently ignored.
             try:
                 target = path.resolve()
-                if root.resolve() not in target.parents and \
-                        target != root.resolve():
-                    base["findings"].append(_finding(
-                        path.relative_to(root), "symlink-escape",
-                        "block", "A symlink points outside the "
-                        "skill directory."))
+                root_resolved = root.resolve()
+            except (OSError, RuntimeError):
+                base["findings"].append(_finding(
+                    path.relative_to(root), "symlink-unreadable",
+                    "suspicious", "A symlink in the skill could "
+                    "not be resolved, so its target was never "
+                    "scanned."))
+                continue
+            if root_resolved not in target.parents and \
+                    target != root_resolved:
+                base["findings"].append(_finding(
+                    path.relative_to(root), "symlink-escape",
+                    "block", "A symlink points outside the "
+                    "skill directory."))
+                continue
+            if not target.is_file():
+                base["findings"].append(_finding(
+                    path.relative_to(root), "symlink-broken",
+                    "suspicious", "A symlink points at nothing "
+                    "inside the skill directory (or at a "
+                    "directory), so its target was never "
+                    "scanned."))
+                continue
+            files.append(path)
+            try:
+                total += target.stat().st_size
             except OSError:
                 pass
             continue

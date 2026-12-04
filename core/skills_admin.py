@@ -123,16 +123,69 @@ from .voice_agent import voice_agent
 # ---------------------------------------------------------------------------
 
 
+class _CollectingRegistry:
+    """A registry proxy that collects per-tool registration
+    failures instead of letting the first one abort the pack.
+
+    Tier 7 (M1): the wave3 registrar calls register_all
+    inside one try — a single bad admin tool used to abort
+    all 26 and leave no trace of which tools had already
+    landed. The proxy catches each failure, keeps going, and
+    register_all raises at the end naming every failed tool,
+    so the wave3 guard records the failure with the partial
+    list of tools that did land.
+    """
+
+    def __init__(self, registry):
+        self._registry = registry
+        self.failed = []  # [(name, error)]
+
+    def register(self, *args, **kwargs):
+        name = kwargs.get("name")
+        if name is None and args:
+            name = args[0]
+        try:
+            return self._registry.register(*args, **kwargs)
+        except Exception as e:  # noqa: BLE001
+            self.failed.append((name or "?", e))
+            print(f"[Tools] skills_admin tool {name} "
+                  f"failed to register: {e}")
+            return None
+
+    def __getattr__(self, item):
+        return getattr(self._registry, item)
+
+
 def register_all(registry) -> None:
+    """Register every Admin pack tool on a ToolRegistry-like
+    object.
+
+    Tier 7 (M1): failures are collected per tool (see
+    _CollectingRegistry) and raised at the end, naming every
+    failed tool — one bad tool never silently takes the whole
+    pack down, and the tools that did land stay registered.
+    """
+    proxy = _CollectingRegistry(registry)
+    _register_all_into(proxy)
+    if proxy.failed:
+        names = ", ".join(
+            f"{name} ({type(err).__name__}: {err})"
+            for name, err in proxy.failed)
+        raise RuntimeError(
+            f"skills_admin: {len(proxy.failed)} tool(s) "
+            f"failed to register: {names}")
+
+
+def _register_all_into(registry) -> None:
     """Register every Admin pack tool on a ToolRegistry-like
     object."""
     registry.register(
         name="document_vault",
-        description="Keep an index of important documents — passport, driving licence, insurance papers, certificates — by name, issuer and expiry date, so renewals never sneak up. Actions: 'save' stores a document (name, issuer, expiry as YYYY-MM-DD, optional note), 'list' shows everything stored, soonest expiry first. PRIVACY: the vault stores names and dates ONLY — it refuses any field that looks like a full ID number (12 or more digits in a row). Records persist as memory facts. Use when the user mentions a document, a renewal or an expiry date, or asks what documents they have on file.",
+        description="Keep an index of important documents — passport, driving licence, insurance papers, certificates — by name, issuer and expiry date, so renewals never sneak up. Actions: 'save' stores a document (name, issuer, expiry as YYYY-MM-DD, optional note), 'list' shows everything stored, soonest expiry first, 'delete' removes one by name. PRIVACY: the vault stores names and dates ONLY — it refuses any field that looks like a full ID number (12 or more digits in a row). Records persist as memory facts. Use when the user mentions a document, a renewal or an expiry date, or asks what documents they have on file.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'save' or 'list'"},
+                "action": {"type": "string", "description": "'save', 'list' or 'delete'"},
                 "name": {"type": "string", "description": "The document's name, e.g. 'Passport' — never its number"},
                 "issuer": {"type": "string", "description": "Who issued it, e.g. 'Govt of India'"},
                 "expiry": {"type": "string", "description": "The expiry date, as YYYY-MM-DD — blank if it has none"},
@@ -144,11 +197,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="warranty_log",
-        description="Log purchases with their warranties and know when cover runs out. Actions: 'save' stores a product with the date it was bought and the warranty length in whole months — the cover end date is computed and stored with it — plus the shop if given; 'list' shows the log, soonest end first, each line saying whether cover is live or over. Records persist as memory facts. Use when the user buys something with a warranty, or asks what's still covered.",
+        description="Log purchases with their warranties and know when cover runs out. Actions: 'save' stores a product with the date it was bought and the warranty length in whole months — the cover end date is computed and stored with it — plus the shop if given; 'list' shows the log, soonest end first, each line saying whether cover is live or over; 'delete' removes one by product. Records persist as memory facts. Use when the user buys something with a warranty, or asks what's still covered.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'save' or 'list'"},
+                "action": {"type": "string", "description": "'save', 'list' or 'delete'"},
                 "product": {"type": "string", "description": "The product's name, for 'save'"},
                 "bought_on": {"type": "string", "description": "The date it was bought, as YYYY-MM-DD"},
                 "warranty_months": {"type": "integer", "description": "The warranty length in whole months, e.g. 12 or 24"},
@@ -172,11 +225,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="contact_card",
-        description="Keep labelled contact details per person — the plumber's phone, a tutor's email, a landlord's address — exactly as labelled when saved. Actions: 'save' stores one detail for a person (label it in the detail itself, e.g. 'phone: +91 …'), 'show' reads back everything stored for that person. Records persist as memory facts. Use when the user dictates a number or address to keep, or asks for someone's details.",
+        description="Keep labelled contact details per person — the plumber's phone, a tutor's email, a landlord's address — exactly as labelled when saved. Actions: 'save' stores one detail for a person (label it in the detail itself, e.g. 'phone: +91 …'), 'show' reads back everything stored for that person, 'delete' removes one detail. Records persist as memory facts. Use when the user dictates a number or address to keep, or asks for someone's details.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'save' or 'show'"},
+                "action": {"type": "string", "description": "'save', 'show' or 'delete'"},
                 "person": {"type": "string", "description": "The person's name"},
                 "detail": {"type": "string", "description": "The detail to store, labelled — e.g. 'phone: …', 'email: …', 'address: …'"},
             },
@@ -186,11 +239,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="service_schedule",
-        description="Track recurring upkeep — bike services, purifier filter changes, laptop deep-cleans — by when it was last done and how many months sit between services; the next due date is computed and stored. Actions: 'save' records an item (last done as YYYY-MM-DD, interval in whole months), 'list' shows the whole schedule, soonest due first, overdue items flagged. Records persist as memory facts. Use when the user gets something serviced or asks when something is next due.",
+        description="Track recurring upkeep — bike services, purifier filter changes, laptop deep-cleans — by when it was last done and how many months sit between services; the next due date is computed and stored. Actions: 'save' records an item (last done as YYYY-MM-DD, interval in whole months), 'list' shows the whole schedule, soonest due first, overdue items flagged, 'delete' removes one by item. Records persist as memory facts. Use when the user gets something serviced or asks when something is next due.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'save' or 'list'"},
+                "action": {"type": "string", "description": "'save', 'list' or 'delete'"},
                 "item": {"type": "string", "description": "What gets serviced, e.g. 'bike service'"},
                 "last_done": {"type": "string", "description": "When it was last done, as YYYY-MM-DD"},
                 "every_months": {"type": "integer", "description": "Months between services, e.g. 6 for twice a year"},
@@ -228,11 +281,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="gift_log",
-        description="Keep gift ideas per person so a good idea is never lost — and never given twice. Actions: 'save' stores an idea for a person (occasion optional; set given to true once it's been handed over), 'list' shows the log grouped by person with ideas and already-given kept in separate lines. Records persist as memory facts. Use when the user has a gift idea, gives a gift, or asks what they were planning to get someone.",
+        description="Keep gift ideas per person so a good idea is never lost — and never given twice. Actions: 'save' stores an idea for a person (occasion optional; set given to true once it's been handed over), 'list' shows the log grouped by person with ideas and already-given kept in separate lines, 'delete' removes one idea. Records persist as memory facts. Use when the user has a gift idea, gives a gift, or asks what they were planning to get someone.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'save' or 'list'"},
+                "action": {"type": "string", "description": "'save', 'list' or 'delete'"},
                 "person": {"type": "string", "description": "Who the gift is for"},
                 "idea": {"type": "string", "description": "The gift idea itself"},
                 "occasion": {"type": "string", "description": "The occasion, optional — e.g. 'birthday'"},
@@ -244,11 +297,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="borrow_log",
-        description="Track things moving between people: what was lent out, what was borrowed in, who has it and since when. Actions: 'lend' records an item going out to a person, 'borrow' records an item coming in from a person (date optional for both — today if blank), 'returned' marks an item back, 'list' shows what's still out with the days counted. Records persist as memory facts. Use when the user lends or borrows anything, gets something back, or asks what's still out.",
+        description="Track things moving between people: what was lent out, what was borrowed in, who has it and since when. Actions: 'lend' records an item going out to a person, 'borrow' records an item coming in from a person (date optional for both — today if blank), 'returned' marks an item back, 'list' shows what's still out with the days counted, 'delete' removes a returned loan from the log (a loan still out can't be deleted). Records persist as memory facts. Use when the user lends or borrows anything, gets something back, or asks what's still out.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'lend', 'borrow', 'returned' or 'list'"},
+                "action": {"type": "string", "description": "'lend', 'borrow', 'returned', 'list' or 'delete'"},
                 "item": {"type": "string", "description": "The item itself"},
                 "person": {"type": "string", "description": "Who has it ('lend'), who it came from ('borrow'), or who had it ('returned', when several are out)"},
                 "date": {"type": "string", "description": "The date of the loan, as YYYY-MM-DD — blank means today"},
@@ -259,11 +312,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="asset_inventory",
-        description="Keep an inventory of what's owned, with a value on each item and a total across the shelf. Actions: 'add' stores an item with an optional detail and a numeric value, 'list' shows every item with its value and the total. Values are plain numbers exactly as given — no currency is assumed. Records persist as memory facts. Use when the user lists possessions for insurance or their own records, or asks what their things add up to.",
+        description="Keep an inventory of what's owned, with a value on each item and a total across the shelf. Actions: 'add' stores an item with an optional detail and a numeric value, 'list' shows every item with its value and the total, 'delete' removes one by item. Values are plain numbers exactly as given — no currency is assumed. Records persist as memory facts. Use when the user lists possessions for insurance or their own records, or asks what their things add up to.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add' or 'list'"},
+                "action": {"type": "string", "description": "'add', 'list' or 'delete'"},
                 "item": {"type": "string", "description": "The item's name, for 'add'"},
                 "detail": {"type": "string", "description": "Optional detail — model, serial note, where it's kept"},
                 "value": {"type": "number", "description": "The item's value as a plain number, no currency symbol"},
@@ -274,11 +327,11 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="home_inventory",
-        description="Keep a home inventory: what an item is, which box and room hold it, its condition, value, purchase date and a photo, so nothing is lost in a move and an insurance claim can list it. Actions: 'add' stores an item with its box, room, condition, value, purchase date (YYYY-MM-DD), photo and quantity — one row per (item, box, room), adding the same item to the same box updates it; 'list' shows everything with its location and the total value; 'find' searches by item, box or room. The photo is a path to a file that already exists — the inventory records the path, it never copies or opens the file. Records persist as memory facts. Use when the user asks what's in a box, where something is stored, or what they own for an insurance claim.",
+        description="Keep a home inventory: what an item is, which box and room hold it, its condition, value, purchase date and a photo, so nothing is lost in a move and an insurance claim can list it. Actions: 'add' stores an item with its box, room, condition, value, purchase date (YYYY-MM-DD), photo and quantity — one row per (item, box, room), adding the same item to the same box updates it; 'list' shows everything with its location and the total value; 'find' searches by item, box or room; 'delete' removes one item by its box and room. The photo is a path to a file that already exists — the inventory records the path, it never copies or opens the file. Records persist as memory facts. Use when the user asks what's in a box, where something is stored, or what they own for an insurance claim.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add', 'list' or 'find'"},
+                "action": {"type": "string", "description": "'add', 'list', 'find' or 'delete'"},
                 "item": {"type": "string", "description": "The item's name — for 'add', and what to search for in 'find'"},
                 "box": {"type": "string", "description": "The box or container holding the item, e.g. 'Box 3' — for 'add', and a box to search in 'find'"},
                 "room": {"type": "string", "description": "The room holding the item or box, e.g. 'Garage' — for 'add', and a room to search in 'find'"},

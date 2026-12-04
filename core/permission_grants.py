@@ -714,8 +714,9 @@ def session_grant_allows(permission_id: str) -> bool:
     All three must hold, and the check fails closed on any
     consult failure:
       1. a session grant is held for the id;
-      2. there is no STORED denial for the id — get_record's
-         state is not "denied" (D7: a stored denial is never
+      2. there is no STORED denial for the id — the store is
+         consulted directly, and a corrupt/unreadable store
+         counts as a denial here (D7: a stored denial is never
          widened; the fail-closed default read is not one);
       3. the call arrived through the live loop
          (core/funnel/live_origin.is_live_origin) — a session
@@ -733,7 +734,21 @@ def session_grant_allows(permission_id: str) -> bool:
     try:
         if pid not in _SESSION_GRANTS:
             return False
-        if get_record(pid).get("state") == "denied":
+        # D7: a stored denial is never widened — but the check
+        # must consult the store directly, not get_record():
+        # get_record() returns a blank "unknown" record for a
+        # corrupt/unreadable store, which is indistinguishable
+        # from "never denied". A corrupt store (the file exists
+        # but cannot be read) therefore fails closed here — the
+        # same distinction permission_never_decided() already
+        # makes — while a missing store (no file at all) is
+        # genuinely "never denied" and the grant may apply.
+        stored = _read_store()
+        if stored is None:
+            if store_exists():
+                return False
+        elif isinstance(stored[0].get(pid), dict) and \
+                stored[0][pid].get("state") == "denied":
             return False
         from .funnel.live_origin import is_live_origin as _live
 
@@ -904,6 +919,16 @@ def set_permission_state(permission_id: str, state: str,
         return False
     if source not in ("user", "probe"):
         source = "user"
+    # NOTE (Tier 4): this read-modify-write is unlocked, as are
+    # clear_permission_decision / add_folder / remove_folder /
+    # grant_folder_and_files and the allowlist's allow/revoke —
+    # two concurrent flips can interleave load/save and lose one
+    # update. No lock exists for these stores (the locks in
+    # confirm_gate.py guard handler/pending/batch state, not
+    # these files), and all writers are in-process Settings/GUI
+    # paths that are effectively single-threaded in practice, so
+    # the residual is documented here, not claimed fixed — the
+    # same residual class as the allowlist (see _save_allowlist).
     stored = _read_store()
     if stored is None:
         grants: dict = {}
@@ -1004,6 +1029,10 @@ def _run_denial_teardown(pid: str) -> None:
         except Exception as exc:  # noqa: BLE001 — teardown never
             log.warning("screen-watch switch-off failed (%s: %s)",
                         type(exc).__name__, exc)
+        # First-use mic ask batch (D5, symmetric with mic/camera):
+        # a Settings denial clears any session-only grant for the
+        # screen too, so a stale grant cannot survive the flip.
+        _SESSION_GRANTS.discard("screen")
     # PF-18 batch 7: files has NO flip teardown — file tools are
     # one-shot calls with no session broker and no capture-guard
     # approval kind (capture_guard kinds are microphone / camera /
@@ -1034,6 +1063,10 @@ def _run_denial_teardown(pid: str) -> None:
         except Exception as exc:  # noqa: BLE001 — teardown never
             log.warning("browser session close failed (%s: %s)",
                         type(exc).__name__, exc)
+        # First-use mic ask batch (D5, symmetric with mic/camera):
+        # a Settings denial clears any session-only grant for the
+        # browser too, so a stale grant cannot survive the flip.
+        _SESSION_GRANTS.discard("browser")
 
 
 def clear_permission_decision(permission_id: str, via: str = "settings",
@@ -1104,7 +1137,12 @@ def clear_permission_decision(permission_id: str, via: str = "settings",
 # fail-closed; no flip ledger); (3) the same atomic-write pattern
 # is reused, so a folder change is still one atomic write. The list
 # is meaningful only when files is granted/unknown; a missing or
-# corrupt folder file reads as the defaults, never as denied.
+# corrupt folder file reads as the defaults, never as denied — and
+# a corrupt file is set aside first (quarantined, bytes preserved
+# alongside, the grants-store shape), so the defaults read never
+# silently destroys what the user had. The defaults-on-corrupt
+# read itself is the documented deliberate choice; only the silent
+# replacement is gone.
 # Whole-filesystem on/off is REJECTED per D9 — there is no
 # "allow all folders" switch; the user adds folders one by one.
 # ----------------------------------------------------------------------
@@ -1192,22 +1230,90 @@ def _default_folders() -> list:
     return out
 
 
+def _folders_file_problem(path: pathlib.Path) -> str | None:
+    """Why the folder file on disk is not usable, or None.
+
+    None means healthy-or-missing: a missing file is a healthy
+    empty list (first run — the defaults apply), a well-formed
+    envelope is a healthy list. A parse failure, a wrong
+    top-level shape, or an unreadable file is a problem string.
+    Read-only: never writes, never notes. Mirrors _file_problem
+    for the grants store."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"unreadable ({exc})"
+    except ValueError as exc:
+        return f"not valid JSON ({exc})"
+    if not isinstance(payload, dict):
+        return "not a JSON object"
+    if not isinstance(payload.get("folders"), list):
+        return "folders has the wrong shape"
+    return None
+
+
+def _quarantine_corrupt_folders() -> str | None:
+    """Move a corrupt folder file aside, keeping its exact bytes.
+
+    The name is `<name>.corrupt-<YYYYMMDD-HHMMSS>` next to the
+    file (counter suffix on a same-second repeat), the
+    quarantine_corrupt_store() shape. Returns the quarantine
+    name, or None when there is nothing corrupt to set aside
+    or the rename itself fails. A corrupt file is quarantined
+    BEFORE the caller falls back to the defaults or rewrites
+    the file — the documented defaults-on-corrupt read itself
+    is unchanged (a deliberate choice, not a bug), but the
+    corrupt bytes are never silently replaced, so a user who
+    had narrowed the list to [] (or a custom narrow list)
+    cannot silently regain the wider defaults with the
+    evidence of what they had destroyed.
+    """
+    path = _folders_path()
+    if _folders_file_problem(path) is None:
+        return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
+    n = 2
+    while target.exists():
+        target = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+        n += 1
+    try:
+        os.replace(path, target)
+    except OSError as exc:
+        log.warning("could not set aside damaged folders file %s "
+                    "(%s)", path, exc)
+        return None
+    log.warning("damaged folders file %s set aside as %s",
+                path, target)
+    return target.name
+
+
 def _read_folders() -> list | None:
     """Stored folder list (normalised), [] when explicitly emptied,
     or None when missing/corrupt/wrong-shape (→ defaults).
 
     Never raises. A stored [] is a legitimate user choice (no
     folders allowed) and is NOT collapsed to defaults — only None
-    means defaults.
+    means defaults. A corrupt file is quarantined (preserved
+    aside, see _quarantine_corrupt_folders) before None is
+    returned, so the defaults are read only after the corrupt
+    bytes are safe — the file is never silently replaced.
     """
     try:
         payload = json.loads(_folders_path().read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — missing/corrupt/unreadable
+    except FileNotFoundError:
+        return None  # missing → defaults, nothing to preserve
+    except Exception:  # noqa: BLE001 — corrupt/unreadable
+        _quarantine_corrupt_folders()
         return None
     if not isinstance(payload, dict):
+        _quarantine_corrupt_folders()
         return None
     folders = payload.get("folders")
     if not isinstance(folders, list):
+        _quarantine_corrupt_folders()
         return None
     out = []
     for entry in folders:
@@ -1224,10 +1330,19 @@ def _read_folders() -> list | None:
 
 
 def _write_folders(folders: list) -> bool:
-    """Atomic whole-file rewrite. False (never raising) on failure."""
+    """Atomic whole-file rewrite. False (never raising) on failure.
+
+    A corrupt file on disk is quarantined first (original bytes
+    kept alongside) — a re-write never silently replaces it,
+    mirroring _write_store. When the quarantine itself fails,
+    the write is refused (False) rather than destroying the
+    old file."""
     try:
         path = _folders_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and _folders_file_problem(path) is not None:
+            if _quarantine_corrupt_folders() is None:
+                return False
         fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".",
                                         dir=str(path.parent))
         try:
@@ -1251,7 +1366,8 @@ def _write_folders(folders: list) -> bool:
 
 def list_folders() -> list:
     """Allowed folders (normalised): stored list, or the defaults
-    when no folder file exists / it is corrupt. Never raises."""
+    when no folder file exists / it is corrupt (a corrupt file is
+    quarantined first, then the defaults apply). Never raises."""
     try:
         stored = _read_folders()
     except Exception:  # noqa: BLE001 — defaults on any failure
@@ -1396,8 +1512,13 @@ def _undo_folder_and_files(folder: str) -> bool:
     files is unknown, but the undo promises the whole
     thing back, so both go.)"""
     try:
-        ok = set_permission_state("files", "unknown",
-                                  via="settings", how="Activity")
+        # True undo is DELETING the record: an explicit "unknown"
+        # record counts as a decision, so writing files="unknown"
+        # would hide the first-run/wizard ask surfaces (which
+        # consult permission_never_decided) instead of re-asking
+        # — see clear_permission_decision's own rationale.
+        ok = clear_permission_decision("files", via="settings",
+                                       how="Activity")
     except Exception:  # noqa: BLE001
         ok = False
     try:

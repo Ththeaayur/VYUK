@@ -9,6 +9,9 @@ from .research_edition_deltas_helpers import _unavailable  # INTENTIONAL (resear
 import json
 import os
 import re
+import tempfile
+import threading
+from urllib.parse import quote
 
 # ---------------------------------------------------------------------------
 # RS19-B1 — arXiv firehose: RSS + OAI-PMH parsers, URL builders
@@ -23,21 +26,24 @@ import re
 
 def rss_url(category):
     """arXiv RSS feed URL for a category (e.g. 'cs.AI').
-    URL construction only — the caller fetches it."""
-    return f"https://rss.arxiv.org/rss/{category}"
+    URL construction only — the caller fetches it. The
+    category is percent-encoded (B-L8): a raw '&' in it must
+    never inject a query parameter."""
+    return f"https://rss.arxiv.org/rss/{quote(str(category), safe='')}"
 
 
 def oai_url(set_spec=None, from_date=None, until_date=None):
     """arXiv OAI-PMH ListRecords URL. Parameters are request
-    construction, never a send."""
+    construction, never a send. Values are percent-encoded
+    (B-L8)."""
     params = ["verb=ListRecords",
               "metadataPrefix=arXiv"]
     if set_spec:
-        params.append(f"set={set_spec}")
+        params.append(f"set={quote(str(set_spec), safe='')}")
     if from_date:
-        params.append(f"from={from_date}")
+        params.append(f"from={quote(str(from_date), safe='')}")
     if until_date:
-        params.append(f"until={until_date}")
+        params.append(f"until={quote(str(until_date), safe='')}")
     return "https://export.arxiv.org/oai2?" + "&".join(params)
 
 
@@ -159,42 +165,89 @@ def rank_items(items, query, ratings=None):
 
 FEED_POLL_STATE_FILENAME = "feed_poll_state.json"
 
+# B-M11: per-feed seen lists are capped at the newest N ids —
+# the state file used to grow by one entry per feed item, ever.
+FEED_SEEN_CAP = 500
+# B-M11: one lock for all FeedPollState instances (the file is
+# shared); RLock because mark_seen() holds it across _load +
+# _save.
+_FEED_POLL_LOCK = threading.RLock()
+
+
+def _dedup_key(record):
+    """B-L8: dedup key for a feed item — guid/link/id when the
+    feed carries one, else title+date. An item with neither an
+    id nor a title cannot be deduped and is skipped ("" key)."""
+    key = str((record or {}).get("id") or "").strip()
+    if key:
+        return key
+    title = str(record.get("title") or "").strip()
+    if not title:
+        return ""
+    pub_date = str(record.get("pub_date") or "").strip()
+    return f"title:{title}|date:{pub_date}"
+
 
 class FeedPollState:
     """Miniflux-pattern poll state: per-feed seen ids, persisted
     as JSON under DATA_DIR. Dedup key is guid, else link, else
-    id — never the title (titles repeat)."""
+    id — never the title alone (titles repeat); id-less items
+    fall back to a title+date key (B-L8)."""
 
     def __init__(self, state_path=None):
         self.state_path = state_path or os.path.join(
             str(DATA_DIR), FEED_POLL_STATE_FILENAME)
 
     def _load(self):
-        try:
-            with open(self.state_path, "r",
-                      encoding="utf-8") as handle:
-                data = json.load(handle)
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError, UnicodeDecodeError):
-            return {}
+        with _FEED_POLL_LOCK:
+            try:
+                with open(self.state_path, "r",
+                          encoding="utf-8") as handle:
+                    data = json.load(handle)
+                return data if isinstance(data, dict) else {}
+            except (OSError, ValueError, UnicodeDecodeError):
+                return {}
 
     def _save(self, data):
-        directory = os.path.dirname(self.state_path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        with open(self.state_path, "w",
-                  encoding="utf-8") as handle:
-            json.dump(data, handle, indent=1, sort_keys=True)
+        # B-M11: atomic write (mkstemp + os.replace) — a crash
+        # mid-write no longer corrupts the JSON and makes every
+        # item re-surface as "new".
+        with _FEED_POLL_LOCK:
+            directory = os.path.dirname(self.state_path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(
+                prefix=os.path.basename(self.state_path) + ".",
+                dir=directory or ".")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(data, handle, indent=1, sort_keys=True)
+                os.replace(tmp, self.state_path)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
 
     def seen_ids(self, feed_url):
         return set(self._load().get(feed_url, []))
 
     def mark_seen(self, feed_url, ids):
-        data = self._load()
-        merged = set(data.get(feed_url, [])) | set(ids or [])
-        data[feed_url] = sorted(merged)
-        self._save(data)
-        return data[feed_url]
+        with _FEED_POLL_LOCK:
+            data = self._load()
+            # Insertion order is kept (not sorted): the cap
+            # keeps the NEWEST ids, not the alphabetically last.
+            merged = list(data.get(feed_url, []) or [])
+            have = set(merged)
+            for item_id in (ids or []):
+                key = str(item_id or "").strip()
+                if key and key not in have:
+                    merged.append(key)
+                    have.add(key)
+            data[feed_url] = merged[-FEED_SEEN_CAP:]
+            self._save(data)
+            return data[feed_url]
 
 
 def poll_feed(feed_url, fetcher, state=None, parser=None):
@@ -221,11 +274,15 @@ def poll_feed(feed_url, fetcher, state=None, parser=None):
         records = ArxivClient.parse_atom(xml_text)
     seen = state.seen_ids(feed_url)
     fresh = []
+    fresh_keys = set()
     for record in records:
-        key = record.get("id", "")
-        if key and key not in seen:
+        key = _dedup_key(record)
+        # B-L8: dedup within this poll too — the same id-less
+        # item listed twice in one feed is one new item, not two.
+        if key and key not in seen and key not in fresh_keys:
             fresh.append(record)
-    state.mark_seen(feed_url, [item.get("id", "")
-                               for item in records if item.get("id")])
+            fresh_keys.add(key)
+    state.mark_seen(feed_url, [_dedup_key(item)
+                               for item in records if _dedup_key(item)])
     return {"available": True, "feed": feed_url,
             "new_items": fresh, "seen_total": len(seen)}

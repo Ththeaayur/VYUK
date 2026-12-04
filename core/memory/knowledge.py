@@ -48,6 +48,7 @@ tool, or an executor, and it performs no network egress.
 import heapq
 import os
 import sqlite3
+import threading
 import time
 import heapq
 
@@ -199,18 +200,98 @@ def _resolve_embedder(embedder=None):
         return None
 
 
+def _fts_match_terms(query) -> list:
+    """FTS5 MATCH terms for raw user text (the disk-index rule):
+    every word is cleaned to alphanumerics / _ / - and
+    double-quoted, so operators in the text are data, never
+    syntax — a query containing `"`, `OR`, `*` or an unbalanced
+    quote cannot raise out of search()."""
+    terms = []
+    for word in str(query).split():
+        cleaned = "".join(
+            ch for ch in word if ch.isalnum()
+            or ch in ("_", "-"))
+        if cleaned:
+            terms.append('"' + cleaned.replace('"', "") + '"')
+    return terms
+
+
+def _escape_like(text) -> str:
+    """Escape %, _ and \\ in a LIKE pattern — the same escaping
+    MemoryStore.search_history already uses — so those
+    characters in a query are literal, not wildcards."""
+    return (str(text).replace("\\", "\\\\")
+            .replace("%", "\\%").replace("_", "\\_"))
+
+
+class _LockedConnection:
+    """A sqlite3 connection that holds the store's lock from
+    _connect() until close() (Tier 6 A-10): each method's
+    connection use is serialised, so a concurrent write can
+    never meet "database is locked". Everything delegates to
+    the real connection; close() is idempotent (add_documents
+    closes once via `with conn:` and once in its finally) and
+    `with conn:` keeps the real connection's commit-on-clean-
+    exit / rollback-on-error semantics."""
+
+    def __init__(self, store, conn):
+        object.__setattr__(self, "_store", store)
+        object.__setattr__(self, "_conn", conn)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_conn"), name)
+
+    def __setattr__(self, name, value):
+        setattr(object.__getattribute__(self, "_conn"), name, value)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        conn = object.__getattribute__(self, "_conn")
+        try:
+            if conn is not None:
+                if exc_type is None:
+                    conn.commit()
+                else:
+                    conn.rollback()
+        finally:
+            self.close()
+        return False
+
+    def close(self):
+        conn = object.__getattribute__(self, "_conn")
+        if conn is None:
+            return
+        object.__setattr__(self, "_conn", None)
+        try:
+            conn.close()
+        finally:
+            object.__getattribute__(self, "_store")._lock.release()
+
+
 class KnowledgeStore:
     """The KN-4 substrate. One file, three concerns: documents
     (with citation fields), FTS5 search, and triage ratings."""
 
     def __init__(self, db_path=None):
         self.db_path = str(db_path or knowledge_db_path())
+        # Tier 6 A-10: per-instance lock, held across each
+        # method's connection use (via _LockedConnection).
+        self._lock = threading.Lock()
         self._init_db()
 
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        return conn
+        self._lock.acquire()
+        try:
+            conn = sqlite3.connect(self.db_path, check_same_thread=False,
+                                   timeout=30)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=30000")
+            return _LockedConnection(self, conn)
+        except Exception:
+            self._lock.release()
+            raise
 
     def _init_db(self):
         directory = os.path.dirname(self.db_path)
@@ -371,6 +452,67 @@ class KnowledgeStore:
                 (source,)).fetchone()[0]
             return {"documents": len(ids), "vectors": int(vectors),
                     "verified_remaining": int(remaining)}
+        finally:
+            conn.close()
+
+    def replace_documents_by_source(self, source, documents,
+                                    mtime=None, size=None,
+                                    passages=None):
+        """B-L11(c): delete-then-add for one file in ONE
+        transaction on ONE connection — a crash between the
+        delete and the add can no longer lose the file's
+        passages until the next sync. Optionally upserts the
+        bridge file_index row in the same transaction (pass
+        mtime/size/passages together, or none of them). Returns
+        {"documents": <passages written>}."""
+        documents = list(documents)
+        conn = self._connect()
+        try:
+            with conn:
+                rows = conn.execute(
+                    "SELECT id FROM documents WHERE source = ?",
+                    (source,)).fetchall()
+                ids = [r["id"] for r in rows]
+                if ids:
+                    placeholders = ",".join("?" for _ in ids)
+                    conn.execute(
+                        "DELETE FROM embeddings WHERE doc_rowid IN "
+                        f"({placeholders})", ids)
+                    if fts5_available():
+                        conn.execute(
+                            "DELETE FROM documents_fts WHERE rowid IN "
+                            f"({placeholders})", ids)
+                    conn.execute(
+                        "DELETE FROM documents WHERE id IN "
+                        f"({placeholders})", ids)
+                conn.execute(
+                    "DELETE FROM file_index WHERE source = ?",
+                    (source,))
+                use_fts = fts5_available()
+                for doc_id, title, passage, src, licence in documents:
+                    cursor = conn.execute(
+                        "INSERT INTO documents (doc_id, title, passage, "
+                        "source, licence) VALUES (?, ?, ?, ?, ?)",
+                        (doc_id, title, passage, src, licence))
+                    if use_fts:
+                        conn.execute(
+                            "INSERT INTO documents_fts (rowid, passage) "
+                            "VALUES (?, ?)",
+                            (cursor.lastrowid, passage))
+                if mtime is not None:
+                    conn.execute(
+                        "INSERT INTO file_index "
+                        "(source, mtime, size, passages, indexed_at) "
+                        "VALUES (?, ?, ?, ?, ?) "
+                        "ON CONFLICT(source) DO UPDATE SET "
+                        "mtime=excluded.mtime, size=excluded.size, "
+                        "passages=excluded.passages, "
+                        "indexed_at=excluded.indexed_at",
+                        (source, float(mtime), int(size),
+                         int(passages if passages is not None
+                             else len(documents)),
+                         time.time()))
+            return {"documents": len(documents)}
         finally:
             conn.close()
 
@@ -561,13 +703,7 @@ class KnowledgeStore:
             if results:
                 lanes.append("semantic")
         if len(results) < limit:
-            terms = []
-            for word in str(query).split():
-                cleaned = "".join(
-                    ch for ch in word if ch.isalnum()
-                    or ch in ("_", "-"))
-                if cleaned:
-                    terms.append('"' + cleaned.replace('"', "") + '"')
+            terms = _fts_match_terms(query)
             conn = self._connect()
             try:
                 if fts5_available() and terms:
@@ -584,11 +720,12 @@ class KnowledgeStore:
                         (match, limit)).fetchall()
                     lanes.append("fts5")
                 else:
-                    pattern = f"%{query}%"
+                    pattern = f"%{_escape_like(query)}%"
                     rows = conn.execute(
                         "SELECT id, doc_id, title, passage, "
                         "source, licence, 0.0 AS score "
                         "FROM documents WHERE passage LIKE ? "
+                        "ESCAPE '\\' "
                         "AND doc_id LIKE 'disk:%' LIMIT ?",
                         (pattern, limit)).fetchall()
                     lanes.append("like_fallback")
@@ -609,6 +746,17 @@ class KnowledgeStore:
                 "semantic_available": semantic_available}
 
     # -- search ---------------------------------------------------
+
+    def _search_like(self, conn, query, limit):
+        """The LIKE lane for search(): the pattern is escaped
+        (Tier 6 A-11), so % / _ / \\ in the query are literal
+        characters, not wildcards."""
+        pattern = f"%{_escape_like(query)}%"
+        return conn.execute(
+            "SELECT id, doc_id, title, passage, source, "
+            "licence, 0.0 AS score FROM documents "
+            "WHERE passage LIKE ? ESCAPE '\\' LIMIT ?",
+            (pattern, limit)).fetchall()
 
     def search(self, query, limit=10, embedder=None):
         """Hybrid search. FTS5 when available, LIKE fallback when
@@ -633,23 +781,29 @@ class KnowledgeStore:
             return {"results": [], "lanes": [], "available": True}
         conn = self._connect()
         try:
-            if fts5_available():
-                rows = conn.execute(
-                    "SELECT d.id, d.doc_id, d.title, d.passage, "
-                    "d.source, d.licence, rank AS score "
-                    "FROM documents_fts "
-                    "JOIN documents d ON d.id = documents_fts.rowid "
-                    "WHERE documents_fts MATCH ? "
-                    "ORDER BY rank LIMIT ?",
-                    (str(query), limit)).fetchall()
-                lanes = ["fts5"]
+            # Tier 6 A-9: the query is quoted term-by-term
+            # exactly like search_documents() does — FTS5
+            # operators in the user's text are data, never
+            # syntax. A query with no quotable terms, and any
+            # FTS5 error that still slips through, falls back
+            # to the LIKE lane instead of raising.
+            terms = _fts_match_terms(query)
+            if fts5_available() and terms:
+                try:
+                    rows = conn.execute(
+                        "SELECT d.id, d.doc_id, d.title, d.passage, "
+                        "d.source, d.licence, rank AS score "
+                        "FROM documents_fts "
+                        "JOIN documents d ON d.id = documents_fts.rowid "
+                        "WHERE documents_fts MATCH ? "
+                        "ORDER BY rank LIMIT ?",
+                        (" AND ".join(terms), limit)).fetchall()
+                    lanes = ["fts5"]
+                except sqlite3.OperationalError:
+                    rows = self._search_like(conn, query, limit)
+                    lanes = ["like_fallback"]
             else:
-                pattern = f"%{query}%"
-                rows = conn.execute(
-                    "SELECT id, doc_id, title, passage, source, "
-                    "licence, 0.0 AS score FROM documents "
-                    "WHERE passage LIKE ? LIMIT ?",
-                    (pattern, limit)).fetchall()
+                rows = self._search_like(conn, query, limit)
                 lanes = ["like_fallback"]
             results = [dict(row) for row in rows]
         finally:
@@ -745,24 +899,48 @@ class KnowledgeStore:
                 "WHERE e.doc_rowid = d.id AND e.model = ?) "
                 "ORDER BY d.id LIMIT ?",
                 (EMBEDDING_MODEL_NAME, limit)).fetchall()
-            if not rows:
-                return {
-                    "ok": True, "available": True, "embedded": 0,
-                    "already_embedded": int(already), "total": int(total),
-                    "model": EMBEDDING_MODEL_NAME,
-                    "dims": EMBEDDING_DIMS, "reason": "",
-                }
-            try:
-                vectors = embedder.embed([r["passage"] for r in rows])
-            except Exception as e:  # noqa: BLE001 — embedder failed
-                return {
-                    "ok": False, "available": False, "embedded": 0,
-                    "already_embedded": int(already),
-                    "total": int(total),
-                    "model": EMBEDDING_MODEL_NAME,
-                    "dims": EMBEDDING_DIMS,
-                    "reason": f"embedder failed: {e}",
-                }
+            rows = [dict(r) for r in rows]
+        finally:
+            conn.close()
+        if not rows:
+            return {
+                "ok": True, "available": True, "embedded": 0,
+                "already_embedded": int(already), "total": int(total),
+                "model": EMBEDDING_MODEL_NAME,
+                "dims": EMBEDDING_DIMS, "reason": "",
+            }
+        # Tier 6 A-10: the embed call is not connection use, so
+        # it runs with the store lock free — a concurrent write
+        # is never stuck behind model inference.
+        try:
+            vectors = embedder.embed([r["passage"] for r in rows])
+        except Exception as e:  # noqa: BLE001 — embedder failed
+            return {
+                "ok": False, "available": False, "embedded": 0,
+                "already_embedded": int(already),
+                "total": int(total),
+                "model": EMBEDDING_MODEL_NAME,
+                "dims": EMBEDDING_DIMS,
+                "reason": f"embedder failed: {e}",
+            }
+        # Tier 6 A-12: a short embedder reply is a reported
+        # mismatch, never a silent truncation of the tail rows.
+        if (not isinstance(vectors, (list, tuple))
+                or len(vectors) != len(rows)):
+            got = (len(vectors) if isinstance(
+                vectors, (list, tuple)) else "no")
+            return {
+                "ok": False, "available": False, "embedded": 0,
+                "already_embedded": int(already),
+                "total": int(total),
+                "model": EMBEDDING_MODEL_NAME,
+                "dims": EMBEDDING_DIMS,
+                "reason": f"embedder returned {got} vectors "
+                          f"for {len(rows)} documents — "
+                          "nothing embedded",
+            }
+        conn = self._connect()
+        try:
             embedded = 0
             for row, vector in zip(rows, vectors):
                 if not vector or len(vector) != EMBEDDING_DIMS:
@@ -841,41 +1019,54 @@ class KnowledgeStore:
                     "dims": EMBEDDING_DIMS, "available": False,
                     "reason": "embedder returned no usable vector",
                     "vectors": int(vector_count)}
-        conn = self._connect()
+        # Tier 6 A-10: the scan fetches one bounded batch per
+        # short connection and scores it AFTER that connection
+        # closes, so the store lock is free between batches and
+        # a concurrent write is never stuck behind a long
+        # scoring loop (test_semantic_scan_does_not_block_
+        # concurrent_write). OFFSET pagination is positional:
+        # an insert lands past the current offset, so a
+        # concurrent write neither skips nor double-counts a row.
         best = []
         valid = 0
         scanned = 0
-        try:
-            cursor = conn.execute(
-                "SELECT e.doc_rowid, e.vector, d.doc_id, d.title, "
-                "d.passage, d.source, d.licence FROM embeddings e "
-                "JOIN documents d ON d.id = e.doc_rowid "
-                "WHERE e.model = ? ORDER BY e.doc_rowid",
-                (EMBEDDING_MODEL_NAME,))
-            while True:
-                batch = cursor.fetchmany(_SEMANTIC_BATCH_SIZE)
-                if not batch:
-                    break
-                scanned += len(batch)
-                for row in batch:
-                    vector = _unpack_vector(
-                        row["vector"], EMBEDDING_DIMS)
-                    if vector is None:
-                        continue
-                    valid += 1
-                    score = _cosine(query_vec, vector)
-                    # Preserve the threshold's fail-closed behavior
-                    # for non-finite scores as well.
-                    if not score > SEMANTIC_MIN_COSINE:
-                        continue
-                    candidate = (score, -int(row["doc_rowid"]),
-                                 dict(row))
-                    if len(best) < limit:
-                        heapq.heappush(best, candidate)
-                    elif candidate[:2] > best[0][:2]:
-                        heapq.heapreplace(best, candidate)
-        finally:
-            conn.close()
+        offset = 0
+        while True:
+            conn = self._connect()
+            try:
+                batch = conn.execute(
+                    "SELECT e.doc_rowid, e.vector, d.doc_id, d.title, "
+                    "d.passage, d.source, d.licence FROM embeddings e "
+                    "JOIN documents d ON d.id = e.doc_rowid "
+                    "WHERE e.model = ? ORDER BY e.doc_rowid "
+                    "LIMIT ? OFFSET ?",
+                    (EMBEDDING_MODEL_NAME, _SEMANTIC_BATCH_SIZE,
+                     offset)).fetchall()
+            finally:
+                conn.close()
+            if not batch:
+                break
+            scanned += len(batch)
+            offset += len(batch)
+            for row in batch:
+                vector = _unpack_vector(
+                    row["vector"], EMBEDDING_DIMS)
+                if vector is None:
+                    continue
+                valid += 1
+                score = _cosine(query_vec, vector)
+                # Preserve the threshold's fail-closed behavior
+                # for non-finite scores as well.
+                if not score > SEMANTIC_MIN_COSINE:
+                    continue
+                candidate = (score, -int(row["doc_rowid"]),
+                             dict(row))
+                if len(best) < limit:
+                    heapq.heappush(best, candidate)
+                elif candidate[:2] > best[0][:2]:
+                    heapq.heapreplace(best, candidate)
+            if len(batch) < _SEMANTIC_BATCH_SIZE:
+                break
         if not scanned:
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,

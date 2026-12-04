@@ -38,13 +38,22 @@ relationships, promises, ledgers), and nothing else.
 This module imports stdlib + the Wave 6 file store only.
 """
 
+import hashlib
 import os
+from datetime import datetime
 
 from .memory_files import (
-    delete_fact, fact_path, list_facts, memories_dir, write_fact,
+    _existing_fact_path, delete_fact, expired_filename,
+    list_facts, memories_dir, write_fact,
 )
 
 PRESSURE_VALVE_MAX = 2000
+
+
+def _now_stamp():
+    """B-M5: a real timestamp for created_at/updated_at, in the
+    'YYYY-MM-DD HH:MM:SS' shape normalize_ts compares."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def write_person(name, relationship="", note="", base=None):
@@ -54,7 +63,7 @@ def write_person(name, relationship="", note="", base=None):
     record = {
         "category": "people", "key": name, "kind": "person",
         "source": "user_stated", "provenance": "",
-        "created_at": "", "updated_at": "",
+        "created_at": _now_stamp(), "updated_at": _now_stamp(),
         "valid_from": "", "valid_to": "", "recorded_at": "",
         "supersedes": "", "volatility": "0.2",
         "due_date": "", "last_verified": "", "expires_at": "",
@@ -68,10 +77,17 @@ def write_promise(person, promise_text, due_date="", base=None):
     """A promise record (kind=promise): who it was made to,
     what was promised, when it is due. Promises are never
     pressure-valved and surface through overdue_promises()."""
+    # B-M6: the key carries a hash of the FULL promise text —
+    # two promises to the same person sharing a 48-char prefix
+    # are distinct keys now, instead of silently overwriting
+    # each other.
+    promise_hash = hashlib.sha256(
+        str(promise_text or "").encode("utf-8")).hexdigest()[:12]
     record = {
-        "category": "promises", "key": f"{person}__{promise_text[:48]}",
+        "category": "promises",
+        "key": f"{person}__{promise_text[:48]}__{promise_hash}",
         "kind": "promise", "source": "user_stated", "provenance": "",
-        "created_at": "", "updated_at": "",
+        "created_at": _now_stamp(), "updated_at": _now_stamp(),
         "valid_from": "", "valid_to": "", "recorded_at": "",
         "supersedes": "", "volatility": "0.1",
         "due_date": due_date, "last_verified": "", "expires_at": "",
@@ -90,7 +106,7 @@ def write_opinion(topic, opinion_text, base=None):
     record = {
         "category": "opinions", "key": topic, "kind": "opinion",
         "source": "user_stated", "provenance": "",
-        "created_at": "", "updated_at": "",
+        "created_at": _now_stamp(), "updated_at": _now_stamp(),
         "valid_from": "", "valid_to": "", "recorded_at": "",
         "supersedes": "", "volatility": "0.8",
         "due_date": "", "last_verified": "", "expires_at": "",
@@ -151,11 +167,15 @@ def pressure_valve(base=None):
     os.makedirs(expired_dir, exist_ok=True)
     archived = []
     for record in candidates[:excess]:
-        src = fact_path(record["category"], record["key"], base=base)
+        src = _existing_fact_path(record["category"], record["key"],
+                                  base=base)
+        # B-M4: category-qualified archive name — people/john_smith
+        # and opinions/john_smith no longer collide in _expired/.
+        dest_name = expired_filename(record["category"],
+                                     record["key"])
         try:
-            os.replace(src, os.path.join(
-                expired_dir, os.path.basename(src)))
-            archived.append(os.path.basename(src))
+            os.replace(src, os.path.join(expired_dir, dest_name))
+            archived.append(dest_name)
         except OSError:
             continue
     return archived

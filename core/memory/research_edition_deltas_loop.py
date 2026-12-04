@@ -35,7 +35,13 @@ def research_loop(question, retrieve, max_rounds=MAX_RESEARCH_ROUNDS):
         return _unavailable(
             "no retrieve function injected: the loop plans but "
             "never runs without a caller-supplied retriever")
-    rounds = min(int(max_rounds or 1), MAX_RESEARCH_ROUNDS)
+    # B-L9: garbage input must not raise and a negative must
+    # not yield 0 rounds — coerce and clamp to 1..MAX.
+    try:
+        rounds = int(max_rounds)
+    except (TypeError, ValueError):
+        rounds = 1
+    rounds = max(1, min(rounds, MAX_RESEARCH_ROUNDS))
     log = []
     query = str(question or "")
     rounds_run = 0

@@ -97,8 +97,19 @@ def classify_dual_clock(last: dict, now: dict,
         return {"verdict": "crash",
                 "reason": "session changed without a clean shutdown",
                 "gap_s": 0.0}
-    wall_delta = float(now["wall"]) - float(last["wall"])
-    mono_delta = float(now["monotonic"]) - float(last["monotonic"])
+    wall = now.get("wall")
+    mono = now.get("monotonic")
+    last_wall = last.get("wall")
+    last_mono = last.get("monotonic")
+    if (wall is None or mono is None or last_wall is None
+            or last_mono is None):
+        # Tier 4 L1: a malformed record is "unknown", never a crash.
+        return {"verdict": "unknown",
+                "reason": "dual-clock record missing a wall or "
+                "monotonic field",
+                "gap_s": 0.0}
+    wall_delta = float(wall) - float(last_wall)
+    mono_delta = float(mono) - float(last_mono)
     gap = wall_delta - mono_delta
     if gap > tolerance_s:
         return {"verdict": "sleep",
@@ -120,13 +131,24 @@ classify_wake = classify_dual_clock
 
 
 def live_handle_alive(last: dict, now: dict,
-                      window_s: float = LIVE_HANDLE_WINDOW_S) -> dict:
+                      window_s: float = LIVE_HANDLE_WINDOW_S,
+                      suspend_confirmed: bool = False,
+                      expiry_mono: float | None = None) -> dict:
     """Is a Live resumption handle still alive across this gap?
 
     Dead after any suspend longer than RS-1's ~10-minute window, dead
     after any crash, and dead on unknown clocks (fail-closed: a handle
     of unknown provenance must not resume). Alive only for continuous
     runs and short sleeps within the window.
+
+    Tier 4 M1: a wall-only gap is NOT proof of sleep — an NTP step or
+    a manual clock change looks identical in dual-clock records. A
+    "sleep" verdict therefore keeps a handle alive only when it is
+    corroborated: either ``suspend_confirmed`` (a suspend/resume OS
+    event was observed) or a monotonic-anchored expiry
+    (``expiry_mono``: the handle's monotonic deadline, which the gap
+    must not have passed). With neither, the handle is dead — a
+    wall-only gap never resumes a time-bounded grant.
     """
     verdict = classify_dual_clock(last, now)
     kind = verdict["verdict"]
@@ -136,10 +158,27 @@ def live_handle_alive(last: dict, now: dict,
     if kind == "unknown":
         return {"alive": False,
                 "reason": "unknown clocks: fail closed, handle dead"}
-    if kind == "sleep" and verdict["gap_s"] > window_s:
-        return {"alive": False,
-                "reason": "suspend longer than the %.0f s window"
-                % window_s}
+    if kind == "sleep":
+        if verdict["gap_s"] > window_s:
+            return {"alive": False,
+                    "reason": "suspend longer than the %.0f s window"
+                    % window_s}
+        mono_now = now.get("monotonic")
+        if expiry_mono is not None and mono_now is not None:
+            if float(mono_now) >= float(expiry_mono):
+                return {"alive": False,
+                        "reason": "monotonic-anchored expiry passed "
+                        "during the gap"}
+        elif expiry_mono is not None:
+            return {"alive": False,
+                    "reason": "no monotonic anchor to check the expiry "
+                    "against: fail closed, handle dead"}
+        if not suspend_confirmed and expiry_mono is None:
+            return {"alive": False,
+                    "reason": "wall-only gap: sleep not corroborated "
+                    "by a suspend/resume event or a monotonic-anchored "
+                    "expiry — handle dead, never resume a time-bounded "
+                    "grant on a wall-only gap"}
     return {"alive": True, "reason": "continuous run or short sleep"}
 
 
@@ -167,6 +206,10 @@ def display_local(utc_moment: datetime, tz_name: str) -> datetime:
     and NOT taken; its LICENSE file read stays owed (README claims MIT,
     file never opened). This native rule is the shipped behaviour.
     """
+    if utc_moment.tzinfo is None:
+        # Tier 4 L2: mirror store_utc() — a naive value must never be
+        # silently read as system-local time.
+        raise ValueError("refusing naive datetime: pass an aware value")
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     try:
         zone = ZoneInfo(tz_name)

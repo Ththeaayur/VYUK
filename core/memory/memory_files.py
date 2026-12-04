@@ -44,6 +44,7 @@ This module imports stdlib only, plus core.config for DATA_DIR.
 It never imports a brain, a tool, or an executor.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -89,8 +90,55 @@ def _slug(text):
     return (slug or "item")[:64]
 
 
+def _fact_hash(category, key):
+    """Short hash of the normalised (category, key) identity —
+    the part that makes a fact filename collision-proof (B-H1).
+    Normalisation matches dual_read's identity: category
+    lowercased/stripped, key stripped."""
+    raw = (f"{str(category or '').strip().lower()}\x00"
+           f"{str(key or '').strip()}")
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
 def fact_filename(category, key):
+    """Collision-proof filename: slug(key) + hash of the raw
+    (category, key), so "my-project" vs "my_project" and keys
+    sharing a 64-char prefix land in different files."""
+    return os.path.join(
+        _slug(category),
+        f"{_slug(key)}-{_fact_hash(category, key)}.md")
+
+
+def _legacy_fact_filename(category, key):
+    """Pre-B-H1 filename (slug only, no hash) — read as a
+    fallback so stores written by older builds keep working."""
     return os.path.join(_slug(category), _slug(key) + ".md")
+
+
+def _legacy_fact_path(category, key, base=None):
+    return os.path.join(memories_dir(base),
+                        _legacy_fact_filename(category, key))
+
+
+def _existing_fact_path(category, key, base=None):
+    """The on-disk path for a fact: the hashed file when it
+    exists, else a pre-hash legacy file, else the hashed path
+    (the caller's replace/remove then fails honestly)."""
+    hashed = fact_path(category, key, base=base)
+    if os.path.exists(hashed):
+        return hashed
+    legacy = _legacy_fact_path(category, key, base=base)
+    if os.path.exists(legacy):
+        return legacy
+    return hashed
+
+
+def expired_filename(category, key):
+    """Category-qualified archive name (B-M3): two expired
+    records with the same key slug in different categories
+    cannot overwrite each other in _expired/."""
+    return (f"{_slug(category)}__{_slug(key)}"
+            f"-{_fact_hash(category, key)}.md")
 
 
 def fact_path(category, key, base=None):
@@ -146,6 +194,16 @@ def render_record(record):
         if field in ("due_date", "last_verified", "expires_at"):
             value = normalize_day(value)
         meta[field] = "" if value is None else str(value)
+        # B-L4: a newline in a frontmatter value injects extra
+        # frontmatter lines on the next parse and corrupts the
+        # record (wrong category, or dropped). Reject it here
+        # rather than writing a corrupt file. Colons are safe:
+        # parse_record partitions on the FIRST colon, so a colon
+        # inside a value round-trips unchanged.
+        if "\n" in meta[field] or "\r" in meta[field]:
+            raise ValueError(
+                f"frontmatter field {field!r} must not contain "
+                "a newline")
     lines = ["---"]
     for field in FRONTMATTER_FIELDS:
         lines.append(f"{field}: {meta[field]}")
@@ -221,16 +279,33 @@ def write_fact(record, base=None):
             except OSError:
                 pass
         raise
+    # B-H1: a pre-hash file for the same (category, key) is now
+    # superseded — drop it once the hashed file has landed, so
+    # the store never lists the same fact twice (stale + new).
+    legacy = _legacy_fact_path(record.get("category", ""),
+                               record.get("key", ""), base=base)
+    if legacy != path:
+        try:
+            os.unlink(legacy)
+        except OSError:
+            pass
     return path, True
 
 
 def read_fact(category, key, base=None):
-    try:
-        with open(fact_path(category, key, base=base),
-                  "r", encoding="utf-8") as handle:
-            return parse_record(handle.read())
-    except (OSError, UnicodeDecodeError):
-        return None
+    """Hashed filename first; the pre-hash filename as a
+    backward-compat fallback (older builds wrote slug-only
+    names)."""
+    for candidate in (fact_path(category, key, base=base),
+                      _legacy_fact_path(category, key, base=base)):
+        try:
+            with open(candidate, "r", encoding="utf-8") as handle:
+                record = parse_record(handle.read())
+            if record is not None:
+                return record
+        except (OSError, UnicodeDecodeError):
+            continue
+    return None
 
 
 def list_facts(base=None, kinds=None):
@@ -276,11 +351,17 @@ def list_facts(base=None, kinds=None):
 
 
 def delete_fact(category, key, base=None):
-    try:
-        os.remove(fact_path(category, key, base=base))
-        return True
-    except OSError:
-        return False
+    """Removes both the hashed file and any pre-hash legacy
+    file for the same identity, so no stale copy survives."""
+    removed = False
+    for candidate in (fact_path(category, key, base=base),
+                      _legacy_fact_path(category, key, base=base)):
+        try:
+            os.remove(candidate)
+            removed = True
+        except OSError:
+            continue
+    return removed
 
 
 def file_store_has_records(base=None):
@@ -314,19 +395,36 @@ def _in_progress_path(base=None):
     return os.path.join(memories_dir(base), MIGRATION_IN_PROGRESS)
 
 
+def _write_json_atomic(path, payload):
+    """B-L3: write JSON via a mkstemp-unique temp file + os.replace,
+    so a crash mid-write leaves either the old file or the new
+    one, never a torn one."""
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".",
+                               dir=directory or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _write_in_progress(db_path, db_rows_seen, base=None):
     """Atomic marker write (tmp + os.replace): a crash mid-write
     leaves either the old marker or the new one, never a torn one."""
     root = memories_dir(base)
     os.makedirs(root, exist_ok=True)
-    path = _in_progress_path(base)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump({"started_at": datetime.now(timezone.utc).isoformat(
+    _write_json_atomic(_in_progress_path(base), {
+        "started_at": datetime.now(timezone.utc).isoformat(
             timespec="seconds"),
-            "db_path": str(db_path), "db_rows_seen": db_rows_seen},
-            handle, indent=1, sort_keys=True)
-    os.replace(tmp, path)
+        "db_path": str(db_path), "db_rows_seen": db_rows_seen})
 
 
 def migrate_from_db(db_path, base=None):
@@ -435,9 +533,7 @@ def migrate_from_db(db_path, base=None):
             "verified": True,
             "verified_count": verified_count,
         }
-        with open(migration_receipt_path(base), "w",
-                  encoding="utf-8") as handle:
-            json.dump(receipt, handle, indent=1, sort_keys=True)
+        _write_json_atomic(migration_receipt_path(base), receipt)
         try:
             os.unlink(_in_progress_path(base))
         except OSError:
@@ -563,13 +659,19 @@ def sweep_expired(base=None, today=None):
     for record in records:
         if not is_expired_inferred(record, today=today):
             continue
-        src = fact_path(record["category"], record["key"], base=base)
+        src = _existing_fact_path(record["category"], record["key"],
+                                  base=base)
         dest_dir = os.path.join(root, EXPIRED_DIRNAME)
         os.makedirs(dest_dir, exist_ok=True)
-        dest = os.path.join(dest_dir, os.path.basename(src))
+        # B-M3: category-qualified archive name — two expired
+        # records with the same key slug in different categories
+        # can no longer overwrite each other in _expired/.
+        dest = os.path.join(
+            dest_dir,
+            expired_filename(record["category"], record["key"]))
         try:
             os.replace(src, dest)
-            archived.append(os.path.basename(src))
+            archived.append(os.path.basename(dest))
         except OSError:
             continue
     return archived

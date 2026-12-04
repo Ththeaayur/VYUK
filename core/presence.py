@@ -16,6 +16,23 @@ single-instance enforcement.
   caller must keep the returned object alive for the life of the
   process; dropping it releases the lock.
 
+Mac Phase 6 (Group C): auto-start on macOS is a launchd plist
+(~/Library/LaunchAgents/com.vyuk.plist, RunAtLoad, the same
+--minimized launch). Why a plist and not SMAppService or an
+osascript Login Item: the plist is $0 with no entitlement, no
+signing and no new dependency; it is a text file the user can
+inspect or delete; it works from source and from the frozen
+.app alike; and it is what launchd loads at sign-in whether or
+not the app moved. SMAppService needs pyobjc plus the app's
+bundle identity, is opaque to debug, and drops the item when
+the app moves. The plist is loaded with `launchctl bootstrap
+gui/<uid>` (falling back to the legacy `launchctl load`); a
+failed load still leaves the entry for the NEXT sign-in, and
+the sentence says so. macOS shows LaunchAgents entries in
+System Settings → General → Login Items, so the user can see
+and remove it there too. Windows behaviour is byte-identical:
+every darwin branch is gated on sys.platform == "darwin".
+
 Everything here degrades politely: on a non-Windows machine (or if
 winreg / PySide6 are unavailable) the functions return a clear
 answer instead of raising — presence niceties must never be the
@@ -25,6 +42,9 @@ Standard library only at import time; winreg and PySide6 are
 imported lazily inside the functions that need them.
 """
 
+import os
+import shlex
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -33,9 +53,117 @@ _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _VALUE_NAME = "Nova"
 _LOCK_NAME = "Nova_instance.lock"
 
+# Mac Phase 6 (Group C): the launchd label and plist name.
+_DARWIN_LABEL = "com.vyuk"
+_DARWIN_PLIST_NAME = "com.vyuk.plist"
+_DARWIN_LAUNCH_AGENTS = ("Library", "LaunchAgents")
+
+
+def _darwin_plist_path(home=None):
+    """~/Library/LaunchAgents/com.vyuk.plist (`home` is a test
+    seam; None = the real home)."""
+    base = Path(home) if home is not None else Path.home()
+    return base.joinpath(*_DARWIN_LAUNCH_AGENTS, _DARWIN_PLIST_NAME)
+
+
+def darwin_autostart_argv():
+    """The exact argv launchd runs at sign-in on macOS: the
+    frozen .app binary, or the source interpreter + main.py,
+    always with --minimized (main.py turns that into
+    NOVA_START_MINIMIZED=1 before Qt is imported — the same
+    translation Windows uses, so a minimized start hides the
+    window to tray / mini orb on Mac too)."""
+    from .config import PROJECT_ROOT
+
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--minimized"]
+    return [sys.executable, str(PROJECT_ROOT / "main.py"), "--minimized"]
+
+
+def _darwin_plist_text(argv):
+    """The launchd plist for `argv` (RunAtLoad, no KeepAlive —
+    VYUK must not relaunch itself after the user quits it)."""
+    args = "".join(
+        f"\n\t\t<string>{_plist_escape(str(a))}</string>" for a in argv)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0">\n'
+        "<dict>\n"
+        f"\t<key>Label</key>\n\t<string>{_DARWIN_LABEL}</string>\n"
+        f"\t<key>ProgramArguments</key>\n\t<array>{args}\n\t</array>\n"
+        "\t<key>RunAtLoad</key>\n\t<true/>\n"
+        "</dict>\n"
+        "</plist>\n")
+
+
+def _plist_escape(text):
+    return (text.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
+def _default_launchctl_runner(argv):
+    """Run one launchctl argv. Returns an object with a
+    ``returncode`` (and ``stderr`` text when available). Never
+    raises — a launchctl that cannot run is a failed load, not
+    a crash."""
+    try:
+        done = subprocess.run(
+            argv, timeout=10, capture_output=True, text=True,
+            check=False)
+        return done
+    except Exception as exc:  # noqa: BLE001 — launchctl failure is a verdict
+        class _Failed:
+            returncode = 1
+            stderr = f"{type(exc).__name__}: {exc}"
+
+        return _Failed()
+
+
+def _darwin_launchctl(action, plist_path, label=_DARWIN_LABEL, runner=None):
+    """Load or unload the autostart entry with launchctl.
+    Returns (ok, detail). Tries the current form first
+    (`bootstrap`/`bootout` on gui/<uid>) and falls back to the
+    legacy `load`/`unload`; a missing entry on unload is
+    success. Never raises."""
+    run = runner or _default_launchctl_runner
+    try:
+        uid = os.getuid()
+    except Exception:  # noqa: BLE001 — no uid, use the legacy form only
+        uid = None
+    attempts = []
+    if action == "load":
+        if uid is not None:
+            attempts.append(["launchctl", "bootstrap", f"gui/{uid}",
+                             str(plist_path)])
+        attempts.append(["launchctl", "load", str(plist_path)])
+    else:
+        if uid is not None:
+            attempts.append(["launchctl", "bootout", f"gui/{uid}/{label}"])
+        attempts.append(["launchctl", "unload", str(plist_path)])
+    last_error = ""
+    for argv in attempts:
+        try:
+            done = run(argv)
+        except Exception as exc:  # noqa: BLE001 — a runner fault is a failed load
+            last_error = f"{type(exc).__name__}: {exc}"
+            continue
+        if getattr(done, "returncode", 1) == 0:
+            return True, ""
+        last_error = str(getattr(done, "stderr", "") or "").strip()
+        if action == "unload" and "Could not find" in last_error:
+            return True, ""
+    return False, last_error or "launchctl reported failure"
+
 
 def autostart_command() -> str:
     """The exact command the Run key should execute at sign-in."""
+    if sys.platform == "darwin":
+        # The launchd plist carries the argv (see
+        # darwin_autostart_argv); this string is the same command
+        # for display, not a shell line launchd runs.
+        return " ".join(shlex.quote(a) for a in darwin_autostart_argv())
     from .config import PROJECT_ROOT
 
     exe = Path(sys.executable)
@@ -45,9 +173,17 @@ def autostart_command() -> str:
     return f'"{interpreter}" "{main_py}" --minimized'
 
 
-def autostart_enabled() -> bool | None:
-    """True/False on Windows; None when not on Windows (or winreg is
-    unavailable) — callers render None as "not available here"."""
+def autostart_enabled(home=None) -> bool | None:
+    """True/False on Windows; on macOS True when the launchd
+    plist exists (the entry launchd loads at sign-in), False
+    when it does not. None when not on Windows/macOS (or winreg
+    is unavailable) — callers render None as "not available
+    here". `home` is a test seam for the darwin path."""
+    if sys.platform == "darwin":
+        try:
+            return _darwin_plist_path(home).is_file()
+        except Exception:  # noqa: BLE001 — an unreadable home is unknown
+            return None
     if sys.platform != "win32":
         return None
     try:
@@ -67,8 +203,48 @@ def autostart_enabled() -> bool | None:
         return None
 
 
-def set_autostart(enabled: bool) -> str:
+def set_autostart(enabled: bool, home=None, launchctl_runner=None) -> str:
     """Turn auto-start on/off. Returns a human sentence; never raises."""
+    if sys.platform == "darwin":
+        # Mac Phase 6 (Group C): write/remove the launchd plist
+        # and load/unload it. The plist is the durable state —
+        # launchd reads LaunchAgents at every sign-in — so a
+        # launchctl failure now still takes effect at the next
+        # sign-in, and the sentence says so.
+        plist_path = _darwin_plist_path(home)
+        if enabled:
+            try:
+                plist_path.parent.mkdir(parents=True, exist_ok=True)
+                plist_path.write_text(
+                    _darwin_plist_text(darwin_autostart_argv()),
+                    encoding="utf-8")
+            except OSError as exc:
+                return (f"Could not turn auto-start on: the launchd "
+                        f"entry could not be written ({exc})")
+            ok, detail = _darwin_launchctl(
+                "load", plist_path, runner=launchctl_runner)
+            if ok:
+                return ("Auto-start is on — VYUK will launch "
+                        "(minimized) when you sign in on this Mac.")
+            return ("Auto-start is on for the next sign-in — the "
+                    "entry is written, but macOS did not load it "
+                    "right now"
+                    + (f" ({detail})" if detail else "")
+                    + ". It will still launch at your next sign-in.")
+        ok, detail = _darwin_launchctl(
+            "unload", plist_path, runner=launchctl_runner)
+        try:
+            plist_path.unlink(missing_ok=True)
+        except OSError as exc:
+            return (f"Could not turn auto-start off: the launchd "
+                    f"entry could not be removed ({exc})")
+        if ok:
+            return ("Auto-start is off — VYUK will no longer launch "
+                    "when you sign in on this Mac.")
+        return ("Auto-start is off for the next sign-in — the entry "
+                "is removed, but macOS did not unload it right now"
+                + (f" ({detail})" if detail else "")
+                + ". It will not launch at your next sign-in.")
     if sys.platform != "win32":
         return "Auto-start is a Windows feature — this PC isn't running Windows."
     try:

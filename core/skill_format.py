@@ -85,14 +85,17 @@ S-1 LEDGER
 ``measure_declaration_cost`` prices a skill's funnel-tool
 declarations (JSON-serialised, the same shape the shipped
 registry uses) against the INV-1 cap of 240,000 B with the
-current fitted baseline of 234,091 B, returning the fitted
+current fitted baseline of 345,770 B (recomputed from the
+live registry 2026-12-04 — the full set is already over the
+cap; only the shipped profiles fit), returning the fitted
 total, headroom and over-by amount. ``append_overflow_entry``
 writes an over-budget skill to the overflow queue in the
 established entry format (cost + reason + alternatives) so
 an over-budget skill is never silently dropped. This leaf
-adds NO funnel tool declarations: the fitted total stays
-234,091 B, and the trigger seam for any future skill tool
-is a parent-gate decision, not something this module wires.
+adds NO funnel tool declarations: the fitted total is the
+recomputed baseline above, and the trigger seam for any
+future skill tool is a parent-gate decision, not something
+this module wires.
 """
 
 from __future__ import annotations
@@ -131,10 +134,25 @@ _CREDENTIAL_FILE_RE = re.compile(
     re.IGNORECASE,
 )
 INV1_CAP_BYTES = 240000
-FITTED_BASELINE_BYTES = 234091
-FITTED_HEADROOM_BYTES = INV1_CAP_BYTES - FITTED_BASELINE_BYTES  # 5909
+# Tier 7 (M4): recomputed from the live registry 2026-12-04
+# (branch fix-home-merge aa5f85e, 772 tools): the Gemini-safe
+# full declaration set, after _gemini_fit_budget, serialises
+# to 345,770 bytes — NOT the 234,091 B this constant carried
+# (a stale figure from when the registry was far smaller).
+# The headroom is therefore negative: the full set is already
+# over the INV-1 cap, and only the much smaller shipped
+# profiles (full 135,044 B / core 152,368 B) fit. Recompute
+# this constant whenever the registry grows; the ledger
+# mis-prices every skill while it is stale.
+FITTED_BASELINE_BYTES = 345770
+FITTED_HEADROOM_BYTES = INV1_CAP_BYTES - FITTED_BASELINE_BYTES  # -105770
+# Tier 7 (L1): the overflow queue no longer defaults to a dev
+# path (~/workspace/code-lab). The default is resolved lazily
+# in append_overflow_entry() under the app data dir; this
+# constant is only the fallback when the app data dir cannot
+# be resolved.
 OVERFLOW_QUEUE_DEFAULT = (
-    Path.home() / "workspace" / "code-lab" / "overflow_queue.md"
+    Path.home() / ".vyuk" / "overflow_queue.md"
 )
 OVERFLOW_QUEUE_HEADER = (
     "# Overflow queue — items that could not be fitted, to be "
@@ -202,6 +220,7 @@ def parse_frontmatter(text: str):
     unknown: dict = {}
     current_parent: str | None = None
     current_list_key: str | None = None
+    current_scalar_key: str | None = None
     for raw in lines[1:closing]:
         if not raw.strip():
             continue
@@ -214,6 +233,20 @@ def parse_frontmatter(text: str):
                 if isinstance(parent, dict):
                     parent[kv.group(1)] = _unquote(kv.group(2))
                 current_list_key = None
+                continue
+        if indent_match and current_parent is None \
+                and current_scalar_key is not None:
+            # Tier 7 (L3): an indented plain line under a scalar
+            # key is a continuation of that value (YAML-style
+            # folding), not an unparsed line — fold it in with a
+            # space. Indented "key: value" lines under a scalar
+            # are NOT folded (they fall through to the warning
+            # below); list items are handled by the dash branch.
+            inner = indent_match.group(2).strip()
+            if inner and not inner.startswith("- ") \
+                    and not re.match(r"^[A-Za-z0-9_.-]+:\s", inner):
+                front[current_scalar_key] = (
+                    str(front[current_scalar_key]) + " " + inner)
                 continue
         stripped = raw.strip()
         if stripped.startswith("- ") and current_list_key is not None:
@@ -228,6 +261,7 @@ def parse_frontmatter(text: str):
                 f"as text, not dropped: {raw.strip()!r}"))
             current_parent = None
             current_list_key = None
+            current_scalar_key = None
             continue
         key, value = kv.group(1), kv.group(2).strip()
         if key not in ALLOWED_FRONTMATTER_KEYS:
@@ -238,16 +272,19 @@ def parse_frontmatter(text: str):
             unknown[key] = _unquote(value) if value else ""
             current_parent = None
             current_list_key = None
+            current_scalar_key = None
             continue
         if value == "":
             # Either a nested map (metadata:) or a dash list.
             front[key] = {} if key == "metadata" else []
             current_parent = key if key == "metadata" else None
             current_list_key = key if key != "metadata" else None
+            current_scalar_key = None
         else:
             front[key] = _unquote(value)
             current_parent = None
             current_list_key = None
+            current_scalar_key = key
     if unknown:
         front["_unknown"] = unknown
     body = "\n".join(lines[closing + 1:])
@@ -334,6 +371,18 @@ def parse_capability_manifest(metadata) -> tuple[dict, list[Finding]]:
                 f"'[deny:]<scope>:<target>'", field="metadata"))
             continue
         scope, target = parts[0].strip(), parts[1].strip()
+        if scope == "*" and not is_deny:
+            # Tier 7 (L2): a "*" ALLOW used to land in
+            # grantable_without_signature — every scope, no
+            # signature. A wildcard deny still works (it is the
+            # deny-overrides-allow mechanism below); a wildcard
+            # allow is refused outright.
+            findings.append(_err(
+                "manifest_wildcard_scope",
+                "Capability scope '*' is not grantable without a "
+                "signature: use explicit scopes, or a deny:* "
+                "entry to refuse a scope", field="metadata"))
+            continue
         if scope not in MANIFEST_SCOPES and scope != "*":
             findings.append(_err(
                 "manifest_unknown_scope",
@@ -384,7 +433,8 @@ def parse_capability_manifest(metadata) -> tuple[dict, list[Finding]]:
     manifest["signature_tier"] = signature
     manifest["requires_signature"] = bool(signature)
     manifest["grantable_without_signature"] = [
-        e for e in effective if e not in signature]
+        e for e in effective if e not in signature
+        and e.get("scope") != "*"]
     return manifest, findings
 
 
@@ -614,9 +664,20 @@ def append_overflow_entry(item: str, cost_bytes, reason: str,
     Cost, Why it does not fit, Alternatives, Status. Appends
     only — existing entries are never rewritten or dropped.
     Returns the entry as written plus the queue path.
+
+    Tier 7 (L1): with no explicit queue_path the queue lives
+    under the app data dir (core/config.py DATA_DIR), not a
+    dev path — resolved lazily here so this stdlib-only module
+    never imports config at import time.
     """
-    path = Path(queue_path) if queue_path is not None \
-        else OVERFLOW_QUEUE_DEFAULT
+    if queue_path is not None:
+        path = Path(queue_path)
+    else:
+        try:
+            from .config import DATA_DIR as _DATA_DIR
+            path = _DATA_DIR / "overflow_queue.md"
+        except Exception:  # noqa: BLE001 — fallback path
+            path = OVERFLOW_QUEUE_DEFAULT
     if isinstance(alternatives, str):
         alternatives_text = alternatives
     else:

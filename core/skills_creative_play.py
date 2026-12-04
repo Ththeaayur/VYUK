@@ -45,18 +45,55 @@ _SAMPLE_RATE = 44100  # the audio packs' CD-rate standard for new tools
 # ---------------------------------------------------------------------------
 
 
+# Paths this process has claimed via _non_clobbering and
+# not yet written (see below). A claim is an empty placeholder
+# file; a second claim of the same path from THIS process —
+# make_wallpaper claims a name, then hands it to create_art,
+# which claims it again — must hand the same name back instead
+# of suffixing to "(2)", or the first caller writes to a path
+# the second caller never fills. A claim from another process
+# is never in this set, so cross-process races stay closed.
+_CLAIMED_PATHS: set = set()
+
+
 def _non_clobbering(dest: Path) -> Path:
     """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the house rule: a created file never silently overwrites."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
+    the house rule: a created file never silently overwrites.
 
+    Tier 7 (L12): the returned name is CLAIMED with O_EXCL
+    (an empty file is created atomically), so the
+    exists-check-then-save race is closed — two writers can
+    no longer pick the same free name. The caller overwrites
+    the claim with the real content immediately afterwards.
+    A path this process already claimed whose placeholder is
+    still empty is handed back as-is (see _CLAIMED_PATHS):
+    once real content lands, a later claim suffixes again.
+    """
+    import os
+    # The parent may not exist yet (skills_studio calls this
+    # before mkdir) — O_CREAT fails without it, so claim the
+    # directory first; the empty-file claim still follows.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    counter = 1
+    while True:
+        candidate = dest if counter == 1 else dest.with_name(
+            f"{dest.stem} ({counter}){dest.suffix}")
+        try:
+            if (str(candidate) in _CLAIMED_PATHS
+                    and candidate.is_file()
+                    and candidate.stat().st_size == 0):
+                return candidate
+        except OSError:
+            pass
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL
+                         | os.O_WRONLY)
+        except FileExistsError:
+            counter += 1
+            continue
+        os.close(fd)
+        _CLAIMED_PATHS.add(str(candidate))
+        return candidate
 
 def _suffix_note(dest: Path, final: Path) -> str:
     """The disclosure sentence when a taken name was suffixed."""
@@ -67,15 +104,24 @@ def _suffix_note(dest: Path, final: Path) -> str:
 
 
 def _save_wav(final: Path, samples: array, channels: int) -> None:
-    """Write 16-bit samples as a WAV at the pack sample rate."""
+    """Write 16-bit samples as a WAV at the pack sample rate.
+
+    Tier 7 (L9): wave.Error is NOT an OSError, and callers
+    catch only OSError — a wave failure used to escape the
+    handler. It is wrapped here so callers' OSError handling
+    covers it.
+    """
     if sys.byteorder == "big":
         samples = array("h", samples)
         samples.byteswap()
-    with wave.open(str(final), "wb") as wav:
-        wav.setnchannels(channels)
-        wav.setsampwidth(2)
-        wav.setframerate(_SAMPLE_RATE)
-        wav.writeframes(samples.tobytes())
+    try:
+        with wave.open(str(final), "wb") as wav:
+            wav.setnchannels(channels)
+            wav.setsampwidth(2)
+            wav.setframerate(_SAMPLE_RATE)
+            wav.writeframes(samples.tobytes())
+    except wave.Error as exc:
+        raise OSError(f"could not write WAV file {final}: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +188,14 @@ def color_from_image(path: str, count: int = 5) -> str:
     total = sum(c for c, _idx in counts)
     lines = [f"The dominant colours of {target.name}:"]
     for c, idx in counts[:n]:
-        r, g, b = palette[idx * 3:idx * 3 + 3]
+        # Tier 7 (L10): the palette unpack used to sit outside
+        # the try and raise ValueError out of the handler on a
+        # short palette — a short slice is skipped, never
+        # unpacked.
+        rgb = palette[idx * 3:idx * 3 + 3]
+        if len(rgb) != 3:
+            continue
+        r, g, b = rgb
         share = 100.0 * c / total
         lines.append(f"• #{r:02X}{g:02X}{b:02X} — "
                      f"{_nearest_colour_name((r, g, b))} "
@@ -554,23 +607,37 @@ def binaural_tone(base_hz: int = 200, beat_hz: int = 10,
     clipped = mins > 10
     mins = min(mins, 10.0)
     frames = int(round(mins * 60 * _SAMPLE_RATE))
-    t = np.arange(frames, dtype=np.float64) / _SAMPLE_RATE
-    left = np.sin(2 * np.pi * base * t)
-    right = np.sin(2 * np.pi * (base + beat) * t)
-    # Equal-power fade in/out (2 s each): sin/cos pair keeps the
-    # perceived loudness steady across the ramp.
-    fade = min(int(2 * _SAMPLE_RATE), frames // 2)
-    if fade > 0:
-        ramp = np.arange(fade, dtype=np.float64) / fade
-        env = np.ones(frames)
-        env[:fade] = np.sin(ramp * np.pi / 2)
-        env[-fade:] = np.cos(ramp * np.pi / 2)
-        left = left * env
-        right = right * env
-    stereo = np.empty(frames * 2, dtype=np.int16)
-    stereo[0::2] = (left * 0.5 * 32767).astype(np.int16)
-    stereo[1::2] = (right * 0.5 * 32767).astype(np.int16)
-    samples = array("h", stereo.tobytes())
+    # Tier 7 (L11): synthesised in 1-second chunks — the old
+    # code held four full-length float64 arrays (t, left,
+    # right, env, ~212 MB each at the 10-minute cap) plus the
+    # int16 stereo copy, roughly ~1 GB transient. Peak memory
+    # is now one chunk (~1 s of audio) plus the growing int16
+    # output (~50 MB at the cap, the file itself). The fade
+    # maths are unchanged (2 s equal-power ramps, head and
+    # tail), applied per chunk from absolute frame positions.
+    fade_frames = min(2 * _SAMPLE_RATE, frames // 2)
+    samples = array("h")
+    chunk_frames = _SAMPLE_RATE
+    for start in range(0, frames, chunk_frames):
+        n = min(chunk_frames, frames - start)
+        t = np.arange(start, start + n, dtype=np.float64) / _SAMPLE_RATE
+        left = np.sin(2 * np.pi * base * t)
+        right = np.sin(2 * np.pi * (base + beat) * t)
+        if fade_frames > 0:
+            idx = np.arange(start, start + n, dtype=np.float64)
+            env = np.ones(n)
+            head = idx < fade_frames
+            env[head] = np.sin((idx[head] / fade_frames) * np.pi / 2)
+            tail = idx >= frames - fade_frames
+            env[tail] = np.cos(
+                ((idx[tail] - (frames - fade_frames)) / fade_frames)
+                * np.pi / 2)
+            left = left * env
+            right = right * env
+        stereo = np.empty(n * 2, dtype=np.int16)
+        stereo[0::2] = (left * 0.5 * 32767).astype(np.int16)
+        stereo[1::2] = (right * 0.5 * 32767).astype(np.int16)
+        samples.extend(array("h", stereo.tobytes()))
     dest = (Path.home() / "Music" / "Nova"
             / f"nova_binaural_{base:g}_{beat:g}.wav")
     try:

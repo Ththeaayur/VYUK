@@ -102,9 +102,19 @@ def delete_one(category, key, base=None):
                     "DB is rollback material)"}
 
 
-def wipe_all(confirm="", base=None):
-    """Wipe ALL file-store facts. Fail-closed: anything other
-    than confirm='WIPE ALL' refuses and deletes nothing."""
+def wipe_all(confirm="", base=None, store=None):
+    """Wipe ALL facts: every file-store .md file — including
+    the _expired archive (Tier 6 A-18) — AND every DB fact
+    (Tier 6 A-19), all under the same confirm="WIPE ALL"
+    gate. Fail-closed: anything other than confirm='WIPE ALL'
+    refuses and deletes nothing.
+
+    `store` is the MemoryStore whose DB facts are wiped; when
+    None and base is None it is the singleton memory_store.
+    When a scoped base is given without a store, only the file
+    store under that base is wiped (a scoped base has no DB of
+    its own) and the result says so in `db_note` — pass
+    store=<tmp store> to wipe a test DB too."""
     if confirm != WIPE_CONFIRM:
         return {"wiped": 0, "refused": True,
                 "reason": "wipe requires confirm='WIPE ALL' exactly"}
@@ -112,8 +122,9 @@ def wipe_all(confirm="", base=None):
     wiped = 0
     if os.path.isdir(root):
         for dirpath, dirnames, filenames in os.walk(root):
-            if "_expired" in dirnames:
-                dirnames.remove("_expired")
+            # Tier 6 A-18: the _expired archive is wiped too —
+            # the old walk skipped it, so expired inferred-trait
+            # files survived an explicit wipe.
             for name in filenames:
                 if not name.endswith(".md"):
                     continue
@@ -122,15 +133,43 @@ def wipe_all(confirm="", base=None):
                     wiped += 1
                 except OSError:
                     continue
+    db_wiped = 0
+    db_note = ""
+    target = store
+    if target is None and base is None:
+        try:
+            from .memory import memory_store as target
+        except Exception:  # noqa: BLE001 — no store, DB unwiped
+            target = None
+    if target is None:
+        db_note = ("no memory store given: DB facts were not "
+                   "wiped (pass store=... to wipe them too)")
+    else:
+        try:
+            rows = target.get_all_facts()
+        except Exception as exc:  # noqa: BLE001 — DB unreadable
+            rows = []
+            db_note = f"DB facts could not be read: {exc}"
+        for row in rows:
+            try:
+                if target.delete_fact(row.get("id")):
+                    db_wiped += 1
+            except Exception:  # noqa: BLE001 — one bad row
+                continue  # must not stop the wipe
     receipt = os.path.join(root, "wipe_receipt.json") \
         if os.path.isdir(root) else None
     if receipt:
         try:
             with open(receipt, "w", encoding="utf-8") as handle:
-                json.dump({"wiped": wiped}, handle)
+                json.dump({"wiped": wiped, "db_wiped": db_wiped},
+                          handle)
         except OSError:
             pass
-    return {"wiped": wiped, "refused": False}
+    result = {"wiped": wiped, "db_wiped": db_wiped,
+              "refused": False}
+    if db_note:
+        result["db_note"] = db_note
+    return result
 
 
 def export_milestones(base=None):

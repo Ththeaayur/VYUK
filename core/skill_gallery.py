@@ -22,17 +22,22 @@ commercial catalogue flow of any kind.
 
 STANDALONE BY DESIGN
 --------------------
-This module imports NO other VYUK skill module (no Leaf 1 format
-module, no Leaf 2 gate/signing module). The coordinator composes
-this catalogue model with the signing gate afterwards. This module
-therefore defines its model against plain skill-record dicts, and
-checks ADMISSION POLICY: source, signer key-id pin, signature
-presence, and hash pin. Cryptographic signature verification
-itself lives in the S2 gate/signing module; a caller that holds a
-cryptographically verified signature passes an entry whose
-``signature`` field is present, and this module still refuses the
-entry if its source is not first-party, its signer key differs
-from the catalogue pin, or its hashes do not match.
+This module imports NO other VYUK skill module at import time
+(no Leaf 1 format module, no Leaf 2 gate/signing module) — the
+signing check is a lazy import inside the verify functions,
+so importing the catalogue model stays cheap and acyclic.
+The coordinator composes this catalogue model with the signing
+gate afterwards. This module therefore defines its model
+against plain skill-record dicts, and checks ADMISSION POLICY:
+source, signer key-id pin, cryptographic signature
+verification (Tier 7, E-H4 — presence alone never passed;
+admit() verifies the Ed25519 signature over the pinned-hash
+manifest against the catalogue's pinned public key), and hash
+pin. A caller that holds a cryptographically verified
+signature passes an entry whose ``signature`` field is
+present, and this module still refuses the entry if its source
+is not first-party, its signer key differs from the catalogue
+pin, or its hashes do not match.
 
 SKILL-RECORD DICT FIELDS (the contract the coordinator wires)
 --------------------------------------------------------------
@@ -78,9 +83,9 @@ CATALOGUE DICT FIELDS
 BEHAVIOURS
 ----------
 - Single-source + pinned: ``load_catalogue`` admits an entry
-  only when its source, signer key, signature presence, and
-  hashes all check out. Anything else lands in ``refused`` with
-  a plain reason. A refused entry is never loaded hopefully.
+  only when its source, signer key, cryptographic signature
+  verification, and hashes all check out. Anything else lands in
+  ``refused`` with a plain reason. A refused entry is never loaded hopefully.
 - Inspect-before-run: ``inspect_entry`` returns the card and
   step list for reading WITHOUT admitting or executing anything.
   It is a pure function: it mutates nothing and records no
@@ -108,6 +113,7 @@ cleared and the owner rules otherwise.
 import copy
 import hashlib
 import zipfile
+from pathlib import Path
 
 __all__ = [
     "SOURCE_FIRST_PARTY",
@@ -118,6 +124,8 @@ __all__ = [
     "sha256_text",
     "compute_pinned_hashes",
     "make_entry",
+    "sign_entry",
+    "verify_entry_signature",
     "export_record",
     "hash_mismatches",
     "verify_hashes",
@@ -141,6 +149,14 @@ SOURCE_PERSON_TO_PERSON = "person-to-person"
 # this constant is the default pin used by make_entry and by
 # the suite's fixtures, so a changed signer key is detectable
 # as a mismatch against the catalogue pin.
+#
+# Tier 7 (E-H4): this value is a LABEL, not a public key — so
+# admission can never verify a signature against it, and
+# entries pinned to it are refused (fail-closed) with a plain
+# reason. A catalogue that wants admission must pin the
+# signer's real key-id: the 32-byte Ed25519 public key's hex
+# (core/skill_signing.key_id_for_public_key), the value
+# sign_entry() writes. No release key is invented here.
 FIRST_PARTY_SIGNER_KEY_ID = "vyuk-gallery-first-party-v1"
 
 # Plain reason naming the hard gate, used verbatim by every
@@ -199,12 +215,19 @@ def export_record(entry):
 def make_entry(name, version, capabilities, card, steps, files,
                source=SOURCE_FIRST_PARTY,
                signer_key_id=FIRST_PARTY_SIGNER_KEY_ID,
-               signature="signed-by-first-party"):
+               signature=None):
     """Build a well-formed skill-record dict with hashes pinned.
 
     ``files`` must include ``"SKILL.md"``. The export record is
     attached by construction, so every entry made this way
     carries the EOL/export promise from birth.
+
+    Tier 7 (E-H4): ``signature`` defaults to None (unsigned) —
+    the old ``"signed-by-first-party"`` placeholder satisfied
+    the admission check by fiat. A real entry is signed with
+    :func:`sign_entry` (base64 Ed25519 over the canonical
+    pinned-hash manifest); :func:`admit` verifies that
+    signature cryptographically and refuses anything else.
     """
     if "SKILL.md" not in files:
         raise ValueError("a skill record must include SKILL.md")
@@ -250,12 +273,95 @@ def verify_hashes(entry):
     return hash_mismatches(entry) == []
 
 
+def sign_entry(entry, seed):
+    """Sign an entry in place (Tier 7, E-H4): the base64 Ed25519
+    signature over the canonical pinned-hash manifest, from an
+    externally supplied 32-byte seed (the seed is never stored).
+    Sets ``signature`` and ``signer_key_id`` (the public key's
+    hex, per core/skill_signing.py) and returns the entry. This
+    is the only way a make_entry() record becomes admissible:
+    an entry whose signature was not produced here does not
+    pass :func:`admit` unless it verifies the same way.
+    """
+    import base64
+
+    from . import skill_signing as _ss
+    manifest = entry.get("pinned_hashes") or compute_pinned_hashes(
+        entry.get("files") or {})
+    signature = _ss.sign_manifest_bytes(seed, manifest)
+    entry["signature"] = base64.b64encode(signature).decode("ascii")
+    entry["signer_key_id"] = _ss.key_id_for_public_key(
+        _ss.public_key_from_seed(seed))
+    return entry
+
+
+def verify_entry_signature(entry, catalogue_signer_key_id):
+    """Cryptographic admission check (Tier 7, E-H4): (True, "")
+    only when the entry's signature is a valid base64 64-byte
+    Ed25519 signature over its pinned-hash manifest, made by
+    the catalogue's pinned signer key. Anything else —
+    missing, malformed, wrong key, or failing verification —
+    is (False, reason). Presence alone never passes.
+    """
+    import base64
+
+    from . import skill_signing as _ss
+    signature = entry.get("signature")
+    if not signature or not isinstance(signature, str):
+        return False, (
+            "Refused: unsigned entry. Only first-party signed "
+            "skills are admitted to the Gallery, and this entry "
+            "carries no signature.")
+    try:
+        raw = base64.b64decode(signature.strip(), validate=True)
+    except Exception:  # noqa: BLE001 — not base64 at all
+        return False, (
+            "Refused: the entry's signature is not valid base64, "
+            "so it cannot be a real signature.")
+    if len(raw) != 64:
+        return False, (
+            "Refused: the entry's signature is not 64 bytes, so "
+            "it cannot be a real Ed25519 signature.")
+    key_id = entry.get("signer_key_id")
+    if key_id != catalogue_signer_key_id:
+        return False, (
+            "Refused: signer key does not match the catalogue "
+            "pin. The entry's signer key changed, so it is not "
+            "admitted under the pinned first-party key.")
+    try:
+        public_key = bytes.fromhex(str(key_id))
+    except ValueError:
+        return False, (
+            "Refused: the catalogue's pinned signer key-id is "
+            "not a public-key hex value, so no signature under "
+            "it can verify.")
+    if len(public_key) != 32:
+        return False, (
+            "Refused: the pinned signer key is not a 32-byte "
+            "public key, so no signature under it can verify.")
+    manifest = entry.get("pinned_hashes") or compute_pinned_hashes(
+        entry.get("files") or {})
+    try:
+        verified = _ss.verify_manifest_signature(
+            public_key, manifest, raw)
+    except Exception:  # noqa: BLE001 — verification never raises
+        verified = False
+    if not verified:
+        return False, (
+            "Refused: the entry's signature does not verify "
+            "against the catalogue's pinned first-party key for "
+            "its pinned file hashes — the entry was not signed "
+            "by the catalogue signer, or its files changed "
+            "after signing.")
+    return True, ""
+
+
 def admission_refusal(entry, catalogue_signer_key_id):
     """Plain reason the entry may NOT be admitted, or None.
 
     Check order is deliberate: source first (the counsel-gate
     refusal is the headline for every outside entry), then
-    signature presence, then signer-key pin, then hash pin.
+    cryptographic signature verification, then hash pin.
     """
     source = entry.get("source")
     if source != SOURCE_FIRST_PARTY:
@@ -268,18 +374,10 @@ def admission_refusal(entry, catalogue_signer_key_id):
                 "routed in as a catalogue entry."
             )
         return COUNSEL_GATE_REASON
-    if not entry.get("signature"):
-        return (
-            "Refused: unsigned entry. Only first-party signed "
-            "skills are admitted to the Gallery, and this entry "
-            "carries no signature."
-        )
-    if entry.get("signer_key_id") != catalogue_signer_key_id:
-        return (
-            "Refused: signer key does not match the catalogue "
-            "pin. The entry's signer key changed, so it is not "
-            "admitted under the pinned first-party key."
-        )
+    _verified, reason = verify_entry_signature(
+        entry, catalogue_signer_key_id)
+    if not _verified:
+        return reason
     bad = hash_mismatches(entry)
     if bad:
         return (
@@ -346,7 +444,8 @@ def diff_update(old, new):
     }
 
 
-def propose_update(old, new, catalogue_signer_key_id, scan_clean):
+def propose_update(old, new, catalogue_signer_key_id, scan_clean,
+                   scan_verified=False):
     """Propose a pinned update, with its consent requirement.
 
     Rules (same rule as the import gate):
@@ -356,9 +455,13 @@ def propose_update(old, new, catalogue_signer_key_id, scan_clean):
       pins). Otherwise the proposal is invalid with a reason.
     - ``requires_reconsent`` is True on ANY capability gain.
     - The auto-apply lane is open ONLY when there is no
-      capability gain AND the scan is clean (``scan_clean``):
-      a security update with no capability change may
-      auto-apply after scan. A dirty scan closes the lane.
+      capability gain AND the scan is clean AND the scan was
+      verified (``scan_verified`` — Tier 7, L7: a bare
+      caller-supplied ``scan_clean`` bool is a claim, not
+      evidence, so it no longer opens the lane on its own; the
+      caller that actually ran the scan passes
+      ``scan_verified=True``). A dirty or unverified scan
+      closes the lane.
     - The diff is always shown, even for auto-apply updates.
     """
     admitted, reason = admit(new, catalogue_signer_key_id)
@@ -372,7 +475,8 @@ def propose_update(old, new, catalogue_signer_key_id, scan_clean):
         }
     diff = diff_update(old, new)
     requires_reconsent = diff["capability_gain"]
-    auto_apply_allowed = (not diff["capability_gain"]) and bool(scan_clean)
+    auto_apply_allowed = ((not diff["capability_gain"])
+                          and bool(scan_clean) and bool(scan_verified))
     return {
         "valid": True,
         "reason": None,
@@ -399,7 +503,14 @@ def apply_update(old, proposal, consent_given=False):
             "(%s). It may not apply without the user's consent."
             % ", ".join(proposal["diff"]["capabilities_added"])
         )
-    if not proposal.get("requires_reconsent") and not proposal.get("auto_apply_allowed"):
+    # Tier 7 (L6): an explicit user consent overrides the
+    # dirty/unverified-scan auto-apply refusal for a
+    # no-capability-gain update — the user was shown the diff
+    # and chose to apply it anyway. Without consent the lane
+    # stays closed.
+    if not proposal.get("requires_reconsent") \
+            and not proposal.get("auto_apply_allowed") \
+            and not consent_given:
         raise UpdateRefused(
             "Auto-apply not allowed: no capability change but "
             "the scan was not clean, so this update needs "
@@ -428,6 +539,13 @@ def export_entry(entry, zip_path):
     files = entry.get("files") or {}
     if "SKILL.md" not in files:
         raise ValueError("refused export: entry has no SKILL.md")
+    # Tier 7 (L4): zip-slip — a filename carrying ``..`` or an
+    # absolute path would escape the export folder on unzip.
+    for name in files:
+        if name.startswith(("/", "\\")) or ".." in Path(name).parts \
+                or ":" in name.split("/")[0]:
+            raise ValueError(
+                "refused export: unsafe filename %r in entry" % name)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for name in sorted(files):
             zf.writestr(name, files[name])
@@ -456,6 +574,19 @@ class Gallery:
         pins = catalogue.get("pins") or {}
         for entry in catalogue.get("entries") or []:
             name = entry.get("name")
+            # Tier 7 (L5): duplicate entry names no longer
+            # silently coexist (inspect/update hit the first
+            # match) — the second entry with a name is refused.
+            if name in self._admitted_names or any(
+                    n == name for n, _r in self.refused):
+                self.refused.append((
+                    name,
+                    "Refused: duplicate entry name %r in this "
+                    "catalogue — names are unique, so the second "
+                    "entry with this name is refused, never "
+                    "loaded alongside the first." % name,
+                ))
+                continue
             catalogue_pin = pins.get(name)
             if catalogue_pin is not None and entry.get("pinned_hashes") != catalogue_pin:
                 self.refused.append((
@@ -486,16 +617,20 @@ class Gallery:
                 return inspect_entry(entry)
         return None
 
-    def update(self, name, candidate, scan_clean, consent_given=False):
+    def update(self, name, candidate, scan_clean, consent_given=False,
+               scan_verified=False):
         """Propose + apply a pinned update for an admitted entry.
 
         Returns (new_entry, proposal). Raises UpdateRefused
-        when the update may not proceed.
+        when the update may not proceed. ``scan_verified`` is
+        the Tier 7 (L7) flag: only a scan the caller actually
+        ran opens the auto-apply lane.
         """
         for entry in self.admitted:
             if entry.get("name") == name:
                 proposal = propose_update(
-                    entry, candidate, self.signer_key_id, scan_clean)
+                    entry, candidate, self.signer_key_id, scan_clean,
+                    scan_verified=scan_verified)
                 proposal["new_entry"] = candidate
                 new_entry = apply_update(entry, proposal,
                                          consent_given=consent_given)

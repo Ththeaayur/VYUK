@@ -222,6 +222,11 @@ def resolve_conflict(store, row, choice):
     (forget the learned one — falling back to the older when
     neither is hand-saved) or "both" (forget nothing; the group
     is marked reviewed by the caller).
+
+    B-M7: a date-based pick refuses (returns []) when any
+    fact has no parseable date or the oldest two tie — no
+    fact is ever deleted on a guess. The caller then offers
+    an explicit per-fact pick instead.
     """
     facts = list((row or {}).get("facts") or [])
     if len(facts) < 2 or choice not in ("newer", "hand_saved", "both"):
@@ -229,7 +234,16 @@ def resolve_conflict(store, row, choice):
     if choice == "both":
         return []
     if choice == "newer":
+        # B-M7: "Keep the newer" must never guess. An undated
+        # fact (epoch None) or a tie for oldest means there is
+        # no provable older fact to forget — refuse (return [])
+        # and let the user pick per fact instead.
+        epochs = [fact_epoch(f) for f in facts]
+        if any(epoch is None for epoch in epochs):
+            return []
         ordered = sorted(facts, key=lambda f: fact_epoch(f) or 0.0)
+        if len(ordered) > 1 and fact_epoch(ordered[0]) == fact_epoch(ordered[1]):
+            return []
         loser = ordered[0]
     else:  # hand_saved: keep the hand-saved one, forget the learned one
         hand = [f for f in facts
@@ -239,7 +253,14 @@ def resolve_conflict(store, row, choice):
         if hand and learned:
             loser = learned[0]
         else:
+            # Fallback is a date pick, so the same B-M7 rule
+            # applies: refuse on missing or tied epochs.
+            epochs = [fact_epoch(f) for f in facts]
+            if any(epoch is None for epoch in epochs):
+                return []
             ordered = sorted(facts, key=lambda f: fact_epoch(f) or 0.0)
+            if len(ordered) > 1 and fact_epoch(ordered[0]) == fact_epoch(ordered[1]):
+                return []
             loser = ordered[0]
     try:
         if store.delete_fact(loser.get("id")):

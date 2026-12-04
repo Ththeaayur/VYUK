@@ -184,6 +184,15 @@ class PlatformBackend(abc.ABC):
         """(min_x, min_y, max_x, max_y) inclusive virtual-screen
         bounds (secondary monitors may be negative), or None."""
 
+    def list_displays(self):
+        """[{index, left, top, width, height, scale_x, scale_y,
+        primary}] in true pixels, top-left origin — or None when
+        this backend cannot enumerate displays. Concrete with a
+        None default: only the macOS backend implements it
+        (Phase 4a); Windows keeps its win32 monitor table and
+        Linux keeps its ImageGrab measurement. Callers treat
+        None as 'unknown', never as 'no displays'."""
+
     # ------------------------------------------------------------------
     # Area 2 — windows (core/desktop/control.py + core/desktop/uia.py helpers)
     # ------------------------------------------------------------------
@@ -207,6 +216,15 @@ class PlatformBackend(abc.ABC):
         the one method allowed to raise off its home platform —
         exactly as the pre-seam original did; guarded callers
         (window_control) check the platform first."""
+
+    def enum_window_rects(self):
+        """[(hwnd, title, left, top, right, bottom)] in true
+        pixels, top-left origin, for visible titled windows,
+        frontmost first — or None when this backend cannot list
+        window rects. Concrete with a None default: only the
+        macOS backend implements it (Phase 4b); Windows keeps
+        pywinctl_wrapper. Callers treat None as 'unknown',
+        never as 'no windows'."""
 
     @abc.abstractmethod
     def foreground_window_rect(self):
@@ -232,6 +250,15 @@ class PlatformBackend(abc.ABC):
     def uia_read_tree(self, window_title: str = "", max_depth: int = 3,
                       max_nodes: int = 80) -> str:
         """Read a window's accessibility control tree (bounded)."""
+
+    def uia_tree_dict(self, window_title: str = ""):
+        """The target window's control tree as element dicts (the
+        _common.py shape: name, control_type, rect in true
+        pixels, enabled, visible, children), or None when the
+        window cannot be read. Concrete with a None default:
+        only the seamed backends implement it (Phase 4c); the
+        Windows backend keeps its pywinauto walk. Callers treat
+        None as 'unreadable', never as 'no controls'."""
 
     @abc.abstractmethod
     def uia_find_control(self, name: str, window_title: str = "",

@@ -151,16 +151,57 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"
+def _frozen_contents_dir() -> Path | None:
+    """The PyInstaller _internal tree when frozen, else None
+    (Mac Phase 7, frozen layout).
+
+    sys._MEIPASS IS the _internal tree on Windows (onedir), but
+    on a macOS .app bundle _MEIPASS is Contents/Frameworks and
+    _internal is a cross-linked subdir of it (PyInstaller 6.22.3
+    BUNDLE layout, verified from its source: building/osx.py +
+    bootloader/src/pyi_main.c). Callers use this instead of
+    deriving the tree from __file__: a frozen module's __file__
+    is _MEIPASS/<module path> — with NO _internal segment —
+    so __file__-relative lookups miss the datas on Mac (and,
+    for browser_extension, on Windows too).
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass:
+        return None
+    base = Path(meipass)
+    if sys.platform == "darwin":
+        base = base / "_internal"
+    return base
+
+
+_FROZEN_CONTENTS_DIR = _frozen_contents_dir()
+PLUGINS_DIR = (
+    _FROZEN_CONTENTS_DIR / "plugins"
+    if _FROZEN_CONTENTS_DIR is not None
+    else Path(__file__).resolve().parent.parent / "plugins"
+)
+try:
+    from .config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — no package context (bare script)
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
 # The user store lives in data/ (user territory: the updater
 # never touches it, and the shipped manifest is never written by
-# the loader). Derived from this file exactly like PLUGINS_DIR —
-# core/config.py's DATA_DIR points at the same folder, but this
-# module deliberately does not import config (another owner's
-# file, and its import has process-wide side effects a plugin
-# scan should not need). Suites monkeypatch this constant to
-# fixture data dirs, same as they patch PLUGINS_DIR.
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# the loader). It follows core/config.py's DATA_DIR (Mac Phase 1:
+# frozen builds use the platform app-data dir, never the bundle);
+# the tree-relative path below is only the fallback when config
+# cannot be imported (this file run as a bare script for manifest
+# regeneration). Suites monkeypatch this constant to fixture data
+# dirs, same as they patch PLUGINS_DIR.
+DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent / "data"
+)
 HASH_MANIFEST_NAME = "plugins_hashes.json"
 # v5.47 (programme item 15): the shipped manifest's detached
 # signature sidecar — "<manifest>.sig", base64 of the 64-byte

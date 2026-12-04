@@ -76,6 +76,7 @@ owed — this module never claims it.
 from __future__ import annotations
 
 import os
+import sys
 
 _WIRING = None
 _WIRING_BASE = None
@@ -92,12 +93,12 @@ def _failsafe_tripped() -> bool:
     except Exception:  # noqa: BLE001 — top-level import fallback
         try:
             from core import failsafe as _failsafe
-        except Exception:  # noqa: BLE001 — no failsafe, no stop state
-            return False
+        except Exception:  # noqa: BLE001 — no failsafe readable: fail closed
+            return True
     try:
         return bool(_failsafe.tripped())
     except Exception:  # noqa: BLE001 — a broken probe never un-trips
-        return False
+        return True
 
 
 def _any_failsafe_tripped() -> bool:
@@ -115,8 +116,8 @@ def _any_failsafe_tripped() -> bool:
         if callable(predicate):
             try:
                 return bool(predicate())
-            except Exception:  # noqa: BLE001 — broken probe, not a trip
-                return False
+            except Exception:  # noqa: BLE001 — broken probe: fail closed
+                return True
     return False
 
 
@@ -176,6 +177,17 @@ def configure_resilience(base_dir, *, failsafe_tripped=None):
     base_dir = str(base_dir)
     if _WIRING is not None and _WIRING_BASE == base_dir:
         return _WIRING
+    if _WIRING is not None:
+        # Fail closed (Tier 4 H2): silently replacing the wiring
+        # would discard its trip latch with no human re-arm. Refuse
+        # a different base_dir while an instance exists; callers
+        # that really mean to reconfigure must reset_for_tests()
+        # (tests) or restart the process.
+        raise ValueError(
+            "refusing configure_resilience with a different base_dir "
+            "(%s) while a wiring instance exists for %s — the old "
+            "trip latch must not be silently discarded"
+            % (base_dir, _WIRING_BASE))
     wiring_class, _ = _load_wiring_class()
     predicate = failsafe_tripped
     if predicate is None:
@@ -196,6 +208,13 @@ def configure_undo(store_path):
     store_path = str(store_path)
     if _UNDO_STORE is not None and _UNDO_PATH == store_path:
         return _UNDO_STORE
+    if _UNDO_STORE is not None:
+        # Same fail-closed rule as configure_resilience (Tier 4 L8):
+        # a different path would discard in-flight undo-store state.
+        raise ValueError(
+            "refusing configure_undo with a different store_path "
+            "(%s) while an undo store exists for %s"
+            % (store_path, _UNDO_PATH))
     store_class = _load_undo_store_class()
     _UNDO_STORE = store_class(store_path)
     _UNDO_PATH = store_path
@@ -208,7 +227,19 @@ def shared_undo_store():
 
 
 def reset_for_tests():
-    """Clear all shared state. Tests only — never production."""
+    """Clear all shared state. Tests only — never production.
+
+    Guarded (Tier 4 L10): refuses outside a test environment, so a
+    production call can never un-trip a live fence. A test
+    environment is pytest/unittest running, or VYUK_TEST_MODE=1.
+    """
+    if (os.environ.get("PYTEST_CURRENT_TEST") is None
+            and os.environ.get("VYUK_TEST_MODE") != "1"
+            and "pytest" not in sys.modules
+            and "unittest" not in sys.modules):
+        raise RuntimeError(
+            "reset_for_tests() refused outside a test environment — "
+            "it would un-trip a live fence")
     global _WIRING, _WIRING_BASE, _UNDO_STORE, _UNDO_PATH
     global _REGISTRY_TRIPPED, _REGISTRY_REASON, _RESTORERS
     _WIRING = None
@@ -244,7 +275,7 @@ def is_tripped() -> bool:
             if _WIRING.is_tripped():
                 return True
         except Exception:  # noqa: BLE001 — a broken probe never un-trips
-            pass
+            return True
     return _failsafe_tripped()
 
 
@@ -274,7 +305,10 @@ def resilience_status() -> dict:
             "tripped": is_tripped(),
             "trip_reason": trip_reason(),
             "armed": not is_tripped(),
-            "safe_mode": False,
+            # Tier 4 L9: unconfigured means no base_dir is known, so
+            # no safe_mode.flag file can be read honestly — report
+            # None (unknown) instead of inventing False.
+            "safe_mode": None,
             "owed_reads": {},
             "fences": [
                 "tripped failsafe = zero dispatches, including mid-replay",
@@ -361,7 +395,7 @@ def _wiring_tripped() -> bool:
         try:
             return bool(_WIRING.is_tripped())
         except Exception:  # noqa: BLE001 — a broken probe never un-trips
-            pass
+            return True
     return False
 
 
@@ -438,12 +472,29 @@ def register_undo_restorer(change_class: str, restorer) -> dict:
 
 def record_undo_change(change_id: str, *, change_class: str,
                        before, after) -> dict:
-    """Record a change in the shared undo store, if configured."""
+    """Record a change in the shared undo store, if configured.
+
+    Tier 8 fix 0c: the journal save is fail-honest. A disk-full
+    (or any other OSError / corrupt-history error) while saving
+    the undo journal used to propagate raw out of here — out of
+    write_file_with_undo, which promises an {'ok': False} dict —
+    and the caller saw a traceback instead of a failure. The
+    store's _save is already atomic (temp file + os.replace,
+    temp unlinked on failure), so a failed save leaves the
+    previous undo.json intact; the only gap was the uncaught
+    raise. Now a save failure returns {'ok': False} naming the
+    cause, and every producer that checks .get("ok") refuses
+    the change instead of crashing.
+    """
     if _UNDO_STORE is None:
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
-    entry = _UNDO_STORE.record(str(change_id), change_class=change_class,
-                               before=before, after=after)
+    try:
+        entry = _UNDO_STORE.record(str(change_id), change_class=change_class,
+                                   before=before, after=after)
+    except Exception as exc:  # noqa: BLE001 — journal save must fail honest
+        return {"ok": False,
+                "reason": f"undo journal could not be saved: {exc}"}
     return {"ok": True, "record": entry}
 
 

@@ -1,5 +1,6 @@
 import datetime
 import json
+import re
 # INTENTIONAL: cross-part names imported from the helpers module
 # (bare-name rule, §2 P3) — these resolve in the defining
 # module's globals, not the facade's.
@@ -12,6 +13,7 @@ from .skills_admin_helpers import (
     _clean,
     _coerce_int,
     _days_words,
+    _delete_fact_by_key,
     _load,
     _nonempty,
     _parse_date,
@@ -65,17 +67,40 @@ def list_contacts() -> list[dict]:
     return out
 
 
+def _contact_key(person: str, detail: str) -> str:
+    """The save key for one contact detail.
+
+    Tier 7 (M15): the key used to be
+    ``person.lower() + " | " + detail.lower()[:80]`` — two
+    details sharing their first 80 characters collided and
+    the second overwrote the first. The key now hashes the
+    full detail (first 16 hex of SHA-256), so distinct details
+    always land distinctly. The legacy key is kept by
+    delete_contact_detail as a fallback lookup, so contacts
+    saved before this change stay deletable.
+    """
+    import hashlib
+    return (person.lower() + " | "
+            + hashlib.sha256(
+                detail.lower().encode("utf-8")).hexdigest()[:16])
+
+
 def contact_card(action: str, person: str = "",
                  detail: str = "") -> str:
     """Save one labelled detail for a person ('phone: …',
     'email: …', an address, a note), or show everything stored
     for them."""
     action = str(action or "").strip().lower()
-    if action not in ("save", "show"):
-        return ("Contact card actions are 'save' and 'show' — "
-                "e.g. contact_card with action 'save', a "
-                "person and a labelled detail like 'phone: "
-                "+91 …'.")
+    if action not in ("save", "show", "delete"):
+        return ("Contact card actions are 'save', 'show' and "
+                "'delete' — e.g. contact_card with action "
+                "'save', a person and a labelled detail like "
+                "'phone: +91 …'.")
+    if action == "delete":
+        # Tier 7 (M14): the delete surface already exists as
+        # delete_contact_detail — the tool action delegates to
+        # it instead of duplicating the verified-delete logic.
+        return delete_contact_detail(person, detail)
     clean_person = _clean(person)
     if not clean_person:
         return "That needs the person's name."
@@ -115,8 +140,7 @@ def contact_card(action: str, person: str = "",
         return (f"That detail is {len(clean_detail)} "
                 f"characters — details are capped at "
                 f"{_MAX_TEXT_CHARS}.")
-    key = (clean_person.lower() + " | "
-           + clean_detail.lower()[:_MAX_NAME_CHARS])
+    key = _contact_key(clean_person, clean_detail)
     payload = {"person": clean_person, "detail": clean_detail}
     try:
         existed = _save(_CONTACT_CATEGORY, key, payload)
@@ -130,17 +154,20 @@ def delete_contact_detail(person: str = "", detail: str = ""):
     """Delete one stored detail for a person, by exact key (UI
     Phase 3, D-P3-08).
 
-    The save key is ``person.lower() + " | " +
-    detail.lower()[:_MAX_NAME_CHARS]`` — the delete matches that
-    key EXACTLY (P3-04): a prefix match could delete a different
-    detail that shares the opening words. The lookup is the
-    store's own exact key equality (``get_fact``), never a
-    substring scan. Success is a plain receipt string; every
-    failure is an ``_outcome.failed`` — a plain string would be
-    read as success by the receipts while the detail was never
-    deleted (the F-F501 pattern the calendar/gmail writes
-    follow). The delete is verified by re-read: the fact must
-    be gone before the receipt names it.
+    The save key is ``_contact_key(person, detail)`` — a hash
+    of the full detail (Tier 7 M15) — and the delete matches
+    that key EXACTLY (P3-04): a prefix match could delete a
+    different detail that shares the opening words. The
+    lookup is the store's own exact key equality
+    (``get_fact``), never a substring scan. A legacy key
+    (``person.lower() + " | " + detail.lower()[:80]``) is
+    tried as a fallback, so details saved before the hash
+    change stay deletable. Success is a plain receipt string;
+    every failure is an ``_outcome.failed`` — a plain string
+    would be read as success by the receipts while the detail
+    was never deleted (the F-F501 pattern the calendar/gmail
+    writes follow). The delete is verified by re-read: the
+    fact must be gone before the receipt names it.
     """
     from . import tool_outcome as _outcome  # R1b: seam wiring
     clean_person = _clean(person)
@@ -152,14 +179,28 @@ def delete_contact_detail(person: str = "", detail: str = ""):
         return _outcome.failed(
             "That needs the detail itself — which labelled detail "
             "should I delete?", "no detail named")
-    key = (clean_person.lower() + " | "
-           + clean_detail.lower()[:_MAX_NAME_CHARS])
+    key = _contact_key(clean_person, clean_detail)
     try:
         fact = _store().get_fact(_CONTACT_CATEGORY, key)
     except Exception as e:  # noqa: BLE001
         return _outcome.failed(
             f"Couldn't read the contact cards: {e}",
             "contact store read failed")
+    if fact is None:
+        # Tier 7 (M15): legacy fallback — details saved before
+        # the key became a hash still live under the old
+        # truncated key.
+        legacy_key = (clean_person.lower() + " | "
+                      + clean_detail.lower()[:_MAX_NAME_CHARS])
+        try:
+            fact = _store().get_fact(_CONTACT_CATEGORY,
+                                     legacy_key)
+        except Exception as e:  # noqa: BLE001
+            return _outcome.failed(
+                f"Couldn't read the contact cards: {e}",
+                "contact store read failed")
+        if fact is not None:
+            key = legacy_key
     if fact is None:
         return _outcome.failed(
             f"No detail '{clean_detail}' stored for "
@@ -221,11 +262,23 @@ def service_schedule(action: str, item: str = "",
     it needs doing (the next due date is computed), or list
     the schedule, soonest due first."""
     action = str(action or "").strip().lower()
-    if action not in ("save", "list"):
-        return ("Service schedule actions are 'save' and "
-                "'list' — e.g. service_schedule with action "
-                "'save', the item, when it was last done and "
-                "how many months between services.")
+    if action not in ("save", "list", "delete"):
+        return ("Service schedule actions are 'save', 'list' "
+                "and 'delete' — e.g. service_schedule with "
+                "action 'save', the item, when it was last "
+                "done and how many months between services.")
+    if action == "delete":
+        # Tier 7 (M14): schedules could only be added or
+        # overwritten — never deleted.
+        clean_item = _clean(item)
+        if not clean_item:
+            return "Deleting a schedule needs the item's name."
+        ok, err = _delete_fact_by_key(
+            _SERVICE_CATEGORY, clean_item.lower(), "schedule")
+        if not ok:
+            return err
+        return (f"Deleted the service schedule for "
+                f"'{clean_item}'.")
     if action == "list":
         try:
             entries, broken = _load_services()
@@ -371,6 +424,10 @@ _EMERGENCY_FIELDS = (("name", "Name"),
                      ("allergies", "Allergies"),
                      ("emergency_contact", "Emergency contact"),
                      ("note", "Note"))
+# Tier 7 (L22): the same 12+ digit ID-number refusal the
+# document vault applies — the emergency card is a name-and-
+# note card, never a place for a full ID number.
+_ID_NUMBER_RE = re.compile(r"\d{12,}")
 
 
 def emergency_card(action: str, name: str = "",
@@ -429,6 +486,17 @@ def emergency_card(action: str, name: str = "",
         return ("There's nothing to put on the card — give "
                 "me at least a name, blood group, allergies, "
                 "an emergency contact or a note.")
+    # Tier 7 (L22): the vault's ID-number refusal, applied to
+    # every emergency-card field before anything is stored — a
+    # run of 12+ digits reads as a full ID number, and the
+    # card keeps names and notes only.
+    for field, label in _EMERGENCY_FIELDS:
+        if _ID_NUMBER_RE.search(payload[field]):
+            return (f"The {label.lower()} contains what looks "
+                    "like a full ID number (12 or more digits "
+                    "in a row). The emergency card keeps names "
+                    "and notes only — please don't store full "
+                    "ID numbers here. Nothing was saved.")
     try:
         _save(_EMERGENCY_CATEGORY, _EMERGENCY_KEY, payload)
     except Exception as e:  # noqa: BLE001

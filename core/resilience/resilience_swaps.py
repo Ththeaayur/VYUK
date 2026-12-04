@@ -42,9 +42,12 @@ Hard limits, enforced here, not just documented:
   * No wake, capture, or voiceprint change. No GUI change in this
     module. No store here writes to ``assistant.db``.
   * A wired package's failure is a verdict, never a fake success:
-    TTLCache.get returns ``None`` for a miss or an expired entry,
-    resolve_local_time refuses a gap hour under the stdlib fallback,
-    happy_eyeballs_connect propagates connection errors.
+    TTLCache.get returns its ``default`` (None unless the caller
+    passes one) for a miss or an expired entry, resolve_local_time
+    refuses a gap hour under the stdlib fallback,
+    happy_eyeballs_connect propagates connection errors — and the
+    stdlib Happy Eyeballs fallback reports ``ok: False`` because it
+    yields no usable socket.
   * ``_load_optional`` never raises for a missing package; callers
     must check the ``backend`` field in the returned dict.
 """
@@ -57,7 +60,14 @@ import json
 import os
 import socket
 import time
+import warnings
 from datetime import datetime, timezone
+
+# Sentinel for "no such cache entry" (Tier 4 L24): TTLCache.get()
+# returns ``default`` (None unless the caller passes a default) on a
+# miss or an expired entry, so ``cache.get(key, MISSING)`` is how a
+# caller tells a legitimately cached JSON null apart from a miss.
+MISSING = object()
 
 # name -> (pinned version, licence, licence SHA-256, wired?, in-house
 # counterpart, reason in one line)
@@ -121,10 +131,22 @@ def swap_status() -> dict:
 def _load_optional(name: str):
     """Import an optional package, or return None. Never raises for a
     missing package; a broken installed package also yields None, so
-    the caller falls back instead of crashing the app."""
+    the caller falls back instead of crashing the app — but a package
+    that IS installed and fails to import is warned about loudly
+    (Tier 4 L23): silent fallback there loses persistence /
+    disambiguation with no trace."""
     try:
         return importlib.import_module(name)
-    except Exception:  # noqa: BLE001 — any import failure = unavailable
+    except Exception as exc:  # noqa: BLE001 — any import failure = unavailable
+        try:
+            installed = importlib.util.find_spec(name) is not None
+        except Exception:  # noqa: BLE001 — spec probe failure = unknown
+            installed = False
+        if installed:
+            warnings.warn(
+                "optional package %r is installed but failed to import "
+                "(%s); falling back to the in-house backend"
+                % (name, exc), RuntimeWarning, stacklevel=2)
         return None
 
 
@@ -141,7 +163,12 @@ class TTLCache:
     optionally ``close()``. When no object is injected and diskcache is
     absent, the dict fallback applies the same expiry check, so the
     semantics do not change with the backend — only the persistence.
+    ``MISSING`` (module level, also ``TTLCache.MISSING``) is the
+    sentinel a caller passes as ``get()``'s default to tell a cached
+    JSON null apart from a miss (Tier 4 L24).
     """
+
+    MISSING = MISSING
 
     def __init__(self, directory: str, cache_obj=None):
         self.directory = str(directory)
@@ -174,22 +201,28 @@ class TTLCache:
             # None means no expiry, matching the dict fallback.
             self._cache.set(str(key), blob, expire=expire_s)
         else:
-            expiry = None if expire_s is None else time.time() + float(expire_s)
+            # Tier 4 M11: TTL expiry is monotonic, never wall clock —
+            # a backward wall jump must not extend a TTL indefinitely.
+            expiry = None if expire_s is None else time.monotonic() + float(expire_s)
             self._memory[str(key)] = (blob, expiry)
 
-    def get(self, key: str):
+    def get(self, key: str, default=None):
+        """Return the cached value, or ``default`` on a miss or an
+        expired entry. Pass ``MISSING`` as ``default`` to distinguish
+        a cached JSON null (returns None, the stored value) from a
+        miss (returns ``MISSING``)."""
         if self._cache is not None:
             blob = self._cache.get(str(key))
             if blob is None:
-                return None
+                return default
             return json.loads(blob)
         entry = self._memory.get(str(key))
         if entry is None:
-            return None
+            return default
         blob, expiry = entry
-        if expiry is not None and time.time() >= expiry:
+        if expiry is not None and time.monotonic() >= expiry:
             del self._memory[str(key)]
-            return None
+            return default
         return json.loads(blob)
 
     def delete(self, key: str) -> None:
@@ -329,16 +362,23 @@ async def happy_eyeballs_connect(host: str, port: int, *,
     # Stdlib fallback: asyncio.open_connection races addresses itself
     # (RFC 8305 in the event loop); the beat lost here is stagger /
     # interleave control and a raw socket, stated, not hidden.
+    # Tier 4 M10: this backend yields NO usable socket (the stream is
+    # closed below), so it must not report ok True — a caller that
+    # checks ok and uses sock would crash, and one that checks only
+    # ok would believe it holds a connection it does not.
     try:
         reader, writer = await asyncio.open_connection(host, port)
         sock = writer.get_extra_info("socket")
         writer.close()
-        return {"ok": True, "backend": "stdlib",
+        return {"ok": False, "backend": "stdlib",
                 "family": sock.family if sock is not None else None,
-                "sock": None,
+                "sock": None, "usable": False,
+                "reason": "stdlib backend cannot return a raw socket "
+                "(the stream was closed) — use aiohappyeyeballs for "
+                "a raw socket",
                 "note": "stdlib open_connection raced the connect; no raw "
                         "socket is returned by this backend (the stream "
                         "was closed) — use aiohappyeyeballs for a raw socket"}
     except Exception as exc:  # noqa: BLE001 — failure is a verdict
-        return {"ok": False, "backend": "stdlib",
+        return {"ok": False, "backend": "stdlib", "usable": False,
                 "reason": f"connect failed: {exc}"}

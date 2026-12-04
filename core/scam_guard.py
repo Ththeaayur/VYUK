@@ -24,7 +24,12 @@ contains NO send path:
   bank-registered name (via a caller-injected resolver) BEFORE any
   money moves, and this module itself never moves money — there is
   no pay / transfer / move function here. ``gate_before_move`` is
-  the gate the coordinator must check before any payment path.
+  the gate a payment coordinator WOULD check before any payment
+  path — Tier 4, C3: no payment path in this tree consults it
+  today (there is no single payment coordinator call site and no
+  VPA name resolver in the tree), so the gate is a library API
+  for a future coordinator, not a live check. Nothing in this
+  module claims otherwise.
 * The one-merchant-key-serving-many-users shape (MN-6.7/6.8) is
   STILL-OWED and NOT built: ``request_merchant_key_multi_user``
   raises ``MerchantKeyShapeNotBuilt``.
@@ -38,7 +43,7 @@ track brief, plan section 5.11):
 No other helpline number is stated anywhere in this module; do not
 add one without a verified primary source.
 
-Stdlib only (hashlib + re). No new dependency, no requirements.txt
+Stdlib only (hashlib + re + urllib.parse). No new dependency, no requirements.txt
 change, no tool declarations added by this leaf.
 """
 
@@ -46,6 +51,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from urllib.parse import unquote, urlsplit
 
 # ---------------------------------------------------------------------------
 # Pre-pinned constants (label + assertion + comment together, per the
@@ -231,11 +237,42 @@ def prefill_text(prefill: dict) -> str:
 
 _URL_RE = re.compile(r"^https?://([^/]+)(.*)$", re.IGNORECASE)
 
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+
+def _canonicalise_percent_escapes(text: str) -> str:
+    """Percent-decode unreserved characters, uppercase the
+    remaining escapes — so %65vil, %2e and %2E spell the same
+    string when hashed."""
+    out = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if (ch == "%" and i + 2 < len(text)
+                and all(c in "0123456789abcdefABCDEF"
+                        for c in text[i + 1:i + 3])):
+            decoded = unquote(text[i:i + 3])
+            if decoded in _UNRESERVED:
+                out.append(decoded)
+            else:
+                out.append("%" + text[i + 1:i + 3].upper())
+            i += 3
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
 
 def normalise_url(url: str) -> str:
-    """Normalise a URL for LOCAL hashing: strip whitespace, lowercase
-    scheme + host, keep path/query as-is. Raises ValueError on empty
-    or non-http(s) input (fail closed, never hash garbage as clean).
+    """Normalise a URL for LOCAL hashing (Tier 4, C2): strip
+    whitespace, lowercase scheme + host, drop userinfo, strip
+    a default port (:80 http / :443 https), drop a trailing
+    slash on an empty path, percent-decode unreserved
+    characters and uppercase the remaining escapes, so trivial
+    URL variants hash the same as the listed entry. Raises
+    ValueError on empty or non-http(s) input (fail closed,
+    never hash garbage as clean).
     """
     if not isinstance(url, str):
         raise ValueError("URL must be text")
@@ -243,8 +280,23 @@ def normalise_url(url: str) -> str:
     match = _URL_RE.match(text)
     if match is None:
         raise ValueError("not an http(s) URL: %r" % (url,))
-    scheme_host = text[: match.start(2)].lower()
-    return scheme_host + match.group(2)
+    parts = urlsplit(text)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        raise ValueError("not an http(s) URL: %r" % (url,))
+    port = parts.port
+    if (scheme == "http" and port == 80) or (
+            scheme == "https" and port == 443):
+        port = None
+    netloc = host + (":%d" % port if port else "")
+    if ":" in host:  # IPv6 literal: re-wrap the brackets urlsplit stripped
+        netloc = "[" + host + "]" + (":%d" % port if port else "")
+    path = _canonicalise_percent_escapes(parts.path or "")
+    if path == "/":
+        path = ""
+    query = _canonicalise_percent_escapes(parts.query or "")
+    return scheme + "://" + netloc + path + ("?" + query if query else "")
 
 
 def hash_url(url: str) -> str:
@@ -259,7 +311,10 @@ def check_url_local_hash(url: str, known_bad_hashes) -> dict:
     ``load_local_hash_set`` from a file on this machine). No hash,
     URL, or anything else leaves the machine in this function.
     Verdicts: "match" (hash in the local bad set), "no_match",
-    or "invalid" (unparseable URL — never reported as clean).
+    "no_data" (Tier 4, C1 — the bad set was empty, so no check
+    against known bad hashes was possible at all; this must never
+    read as a clean check), or "invalid" (unparseable URL — never
+    reported as clean).
     """
     try:
         digest = hash_url(url)
@@ -275,6 +330,18 @@ def check_url_local_hash(url: str, known_bad_hashes) -> dict:
             "egress": False,
         }
     bad = set(known_bad_hashes or ())
+    if not bad:
+        return {
+            "url": url,
+            "normalised": normalised,
+            "sha256": digest,
+            "verdict": "no_data",
+            "reason": (
+                "Local bad-hash set is empty — no check against "
+                "known bad hashes was possible."),
+            "mode": "local-hash",
+            "egress": False,
+        }
     return {
         "url": url,
         "normalised": normalised,
@@ -295,9 +362,11 @@ def check_url(url: str, known_bad_hashes=None, mode: str = "local-hash") -> dict
 
     Any other mode — including ``"full-url-lookup"`` / ``"lookup"`` —
     raises ``FullUrlLookupRefused``: MN-6.2's full-URL Lookup mode is
-    refused as written (INV-4/19).
+    refused as written (INV-4/19). The mode comparison is
+    case-insensitive (Tier 4, C5 — "Local-Hash" is the local mode,
+    not a remote lookup).
     """
-    if mode != "local-hash":
+    if not isinstance(mode, str) or mode.strip().lower() != "local-hash":
         raise FullUrlLookupRefused(FULL_URL_REFUSAL)
     return check_url_local_hash(url, known_bad_hashes)
 
@@ -331,7 +400,16 @@ def load_local_hash_set(path: str) -> set:
 # MN-6.7 — VPA validation, READ-BACK ONLY, before money moves
 # ---------------------------------------------------------------------------
 
-_VPA_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]{2,}$")
+# Tier 4, C4: both parts must start and end alphanumeric, with
+# no ".." anywhere, and the handle must contain a letter — so
+# "x@-", "x@..", "..@ab" and "123@456" no longer pass, while a
+# bare mobile number as the local part ("9876543210@paytm")
+# still passes. Syntax is still NOT bank verification: a
+# well-formed VPA still needs its registered name read back
+# before money moves.
+_VPA_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+    r"@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
 
 
 def is_valid_vpa_syntax(vpa: str) -> bool:
@@ -340,7 +418,15 @@ def is_valid_vpa_syntax(vpa: str) -> bool:
     Syntax is NOT bank verification: a well-formed VPA still needs
     its registered name read back before money moves.
     """
-    return isinstance(vpa, str) and _VPA_RE.match(vpa) is not None
+    if not isinstance(vpa, str) or _VPA_RE.match(vpa) is None:
+        return False
+    if ".." in vpa:
+        return False
+    local, _, handle = vpa.partition("@")
+    # The handle must contain a letter (a bank handle is a name,
+    # not a number); the local part may be a bare mobile number,
+    # so no letter is required there.
+    return len(handle) >= 2 and any(ch.isalpha() for ch in handle)
 
 
 def read_back_payee(vpa: str, resolve_name) -> dict:
@@ -354,8 +440,13 @@ def read_back_payee(vpa: str, resolve_name) -> dict:
 
     This function moves NO money: the result always carries
     ``money_moved: False`` and there is no pay function in this
-    module to call afterwards. The coordinator must pass this
-    result through ``gate_before_move`` before any payment path.
+    module to call afterwards. Tier 4, C3: no payment coordinator
+    in this tree calls this function or ``gate_before_move`` today
+    — there is no single payment coordinator call site and no VPA
+    name resolver in the tree — so the read-back gate is a library
+    API for a future coordinator, not a live check. A future
+    coordinator that moves money for a VPA must call this first
+    and pass the result through ``gate_before_move``.
     """
     if not is_valid_vpa_syntax(vpa):
         raise ValueError("not a valid VPA shape: %r" % (vpa,))
@@ -377,7 +468,9 @@ def gate_before_move(readback: dict) -> tuple:
 
     Allowed ONLY when a bank-registered name was actually read back.
     Anything else — unresolved name, missing read-back — FAILS
-    CLOSED: the coordinator must not proceed to any payment path.
+    CLOSED. Tier 4, C3: no payment path in this tree consults this
+    gate today; it is the gate a future payment coordinator must
+    check before any payment path, not a live check.
     """
     if not isinstance(readback, dict):
         return (False, "No VPA read-back present — money must not move.")

@@ -101,6 +101,63 @@ BACKEND_NONE = "none-plaintext"
 
 _KEYRING_SERVICE = "VYUK-secrets"
 
+
+class CorruptMachineKeyError(ValueError):
+    """The machine-key file EXISTS but is corrupt (wrong length,
+    undecodable base64) — as opposed to merely uncreatable. A
+    corrupt key must fail hard (S1): protect_bytes re-raises
+    this instead of falling through to a plaintext envelope, so
+    a truncated/hand-edited key file can never silently store
+    the next-saved secret in plaintext. An uncreatable key file
+    (read-only dir, no room) is still a plain OSError and still
+    falls through — only corruption is fatal, because corruption
+    means the key that protects everything else is gone."""
+
+
+def tighten_windows_file_acl(path) -> None:
+    """Best-effort Windows-only ACL tightening (A12/S4/C2):
+    removes inherited permissions and grants full control to
+    the current user only, via icacls. No-op on non-Windows,
+    never raises — callers already chmod 0600 where the
+    platform honours it. The contents are encrypted at rest on
+    Windows (DPAPI is tried before the machine key), so this is
+    defence in depth for the fallback paths, not the protection
+    itself."""
+    if not _IS_WINDOWS:
+        return
+    try:
+        import subprocess
+
+        user = (os.environ.get("USERNAME") or "").strip()
+        if not user:
+            return
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r",
+             "/grant:r", f"{user}:F"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False)
+    except Exception:  # noqa: BLE001 — best-effort only
+        pass
+
+
+def envelope_backend(text: str) -> str | None:
+    """The backend name recorded in a VYUKENC1 envelope, or None
+    when the value carries no envelope (legacy plaintext). Lets
+    doctor.py report the backend ACTUALLY stored in a file (S2),
+    not the backend protect_bytes would choose right now."""
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if not text.startswith(ENVELOPE_PREFIX):
+        return None
+    rest = text[len(ENVELOPE_PREFIX):]
+    backend, sep, _payload = rest.partition(":")
+    if not sep or not backend:
+        return None
+    return backend
+
 # Platform seam for tests: the DPAPI branch keys off this flag,
 # so a test can monkeypatch _IS_WINDOWS plus _dpapi_protect /
 # _dpapi_unprotect and exercise the dpapi dispatch on any OS.
@@ -178,14 +235,23 @@ def _keyring_module():
     return keyring
 
 
-def _keyring_protect(data: bytes) -> bytes:
+def _keyring_protect(data: bytes, key_id: str | None = None) -> bytes:
     """Stores the blob in the OS credential store and returns
     the reference id as the payload. Raises on any keyring
-    failure so protect_bytes falls through to the next backend."""
+    failure so protect_bytes falls through to the next backend.
+    With key_id given, the reference is stable (sha256 of the
+    id, S3): re-protecting the same logical secret overwrites
+    its entry instead of minting a new one on every save, so
+    the credential store stops growing with one entry per token
+    refresh. The ref is a lookup key, not a secret."""
     kr = _keyring_module()
     if kr is None:
         raise RuntimeError("keyring is not importable")
-    ref = base64.urlsafe_b64encode(os.urandom(18)).decode("ascii")
+    if key_id is not None:
+        ref = "vyuk-" + hashlib.sha256(
+            f"VYUK-secrets-v1:{key_id}".encode("utf-8")).hexdigest()[:24]
+    else:
+        ref = base64.urlsafe_b64encode(os.urandom(18)).decode("ascii")
     kr.set_password(_KEYRING_SERVICE, ref,
                     base64.b64encode(data).decode("ascii"))
     return ref.encode("ascii")
@@ -312,14 +378,19 @@ def _load_or_create_key() -> bytes:
         except Exception:  # noqa: BLE001
             decoded = b""
         if len(decoded) != _KEY_BYTES:
-            raise ValueError(
-                f"machine key file {path} is not a {_KEY_BYTES}-byte key")
+            raise CorruptMachineKeyError(
+                f"machine key file {path} is not a {_KEY_BYTES}-byte "
+                "key; delete it and restart VYUK to create a fresh "
+                "key — stored secrets will need to be re-entered")
         raw = decoded
     if os.name == "posix":
         try:
             os.chmod(path, 0o600)
         except OSError:
             pass  # best-effort tightening; never a failure mode
+    # S4: Windows-only ACL tightening — the key file is the root
+    # of trust for the machine-key backend.
+    tighten_windows_file_acl(path)
     _key_cache[cache_key] = raw
     return raw
 
@@ -384,11 +455,15 @@ def _machine_key_unprotect(payload: bytes) -> bytes:
 # is built at import time, but _dpapi_protect / _dpapi_unprotect
 # are a documented monkeypatch seam — a static dict would capture
 # the original functions and silently bypass a patched seam.
+# Every protector takes (data, key_id=None): key_id is the
+# stable logical-secret id for backends that mint a reference
+# per save (keyring, S3); other backends ignore it.
 _PROTECTORS = {
     BACKEND_KEYRING: _keyring_protect,
-    BACKEND_DPAPI: lambda data: _dpapi_protect(data),
-    BACKEND_MACHINE_KEY: _machine_key_protect,
-    BACKEND_NONE: lambda data: data,
+    BACKEND_DPAPI: lambda data, key_id=None: _dpapi_protect(data),
+    BACKEND_MACHINE_KEY: lambda data, key_id=None: (
+        _machine_key_protect(data)),
+    BACKEND_NONE: lambda data, key_id=None: data,
 }
 _UNPROTECTORS = {
     BACKEND_KEYRING: _keyring_unprotect,
@@ -475,23 +550,29 @@ def looks_protected(data) -> bool:
     return False
 
 
-def protect_bytes(data: bytes) -> bytes:
+def protect_bytes(data: bytes, key_id: str | None = None) -> bytes:
     """Protects ``data`` with the best available backend and
     returns the envelope as bytes:
     b"VYUKENC1:" + backend + b":" + base64(payload).
     Never raises for backend failures — every candidate is tried
     in order and the final fallback is an honestly-labelled
-    none-plaintext envelope."""
+    none-plaintext envelope. One exception (S1): a corrupt
+    machine-key file raises CorruptMachineKeyError instead of
+    falling through to plaintext. With key_id given, a backend
+    that mints a reference per save (keyring) reuses the same
+    reference for that logical secret (S3)."""
     data = bytes(data)
     for backend in _candidate_backends():
         try:
-            payload = _PROTECTORS[backend](data)
+            payload = _PROTECTORS[backend](data, key_id)
+        except CorruptMachineKeyError:
+            raise
         except Exception:  # noqa: BLE001 — fall through, never pretend
             continue
         return (ENVELOPE_PREFIX.encode("ascii")
                 + backend.encode("ascii") + b":"
                 + base64.b64encode(payload))
-    payload = _PROTECTORS[BACKEND_NONE](data)
+    payload = _PROTECTORS[BACKEND_NONE](data, key_id)
     return (ENVELOPE_PREFIX.encode("ascii")
             + BACKEND_NONE.encode("ascii") + b":"
             + base64.b64encode(payload))
@@ -532,10 +613,14 @@ def unprotect_bytes(blob: bytes) -> bytes:
             f"could not unprotect blob with backend {backend!r}: {exc}")
 
 
-def protect_text(text: str) -> str:
+def protect_text(text: str, key_id: str | None = None) -> str:
     """protect_bytes for str secrets (the .env / token-file
-    shape): returns the one-line envelope text."""
-    return protect_bytes(text.encode("utf-8")).decode("ascii")
+    shape): returns the one-line envelope text. key_id is the
+    stable logical-secret id (S3) — pass it when the same
+    secret is re-saved often, so keyring overwrites its entry
+    instead of minting a new one."""
+    return protect_bytes(text.encode("utf-8"),
+                         key_id=key_id).decode("ascii")
 
 
 def unprotect_text(text: str) -> str:
@@ -554,10 +639,13 @@ __all__ = [
     "BACKEND_DPAPI",
     "BACKEND_MACHINE_KEY",
     "BACKEND_NONE",
+    "CorruptMachineKeyError",
     "set_key_dir",
     "force_backend",
     "active_backend_name",
     "looks_protected",
+    "envelope_backend",
+    "tighten_windows_file_acl",
     "protect_bytes",
     "unprotect_bytes",
     "protect_text",

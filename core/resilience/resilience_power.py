@@ -18,11 +18,14 @@ NOT piloted and its Windows support status stays owed.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
+import uuid
 
 from .. import store_base
 
@@ -69,8 +72,11 @@ def atomic_write(path: str, data) -> str:
         data = data.encode("utf-8")
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
-    tmp = os.path.join(directory, ".tmp-%d-%s"
-                       % (os.getpid(), os.path.basename(path)))
+    # Tier 4 L16: pid + basename alone collide across threads in one
+    # process writing the same path — add thread id + a uuid.
+    tmp = os.path.join(directory, ".tmp-%d-%d-%s-%s"
+                       % (os.getpid(), threading.get_ident(),
+                          uuid.uuid4().hex[:8], os.path.basename(path)))
     try:
         with open(tmp, "wb") as handle:
             handle.write(data)
@@ -183,15 +189,38 @@ class CrashCounter:
                  decay_window_s: float = 7 * 86400.0):
         self.counter_path = str(counter_path)
         self.decay_window_s = float(decay_window_s)
+        self._corrupt = False
+
+    def _mark_corrupt(self) -> None:
+        """A corrupt counter file is kept for diagnosis (renamed,
+        never silently overwritten) and the counter fails CLOSED:
+        crash history is untrustworthy, so safe mode is due until a
+        human clears the renamed corrupt file (Tier 4 M7)."""
+        self._corrupt = True
+        try:
+            os.replace(
+                self.counter_path,
+                "%s.corrupt-%d" % (self.counter_path, int(time.time())))
+        except OSError:
+            pass
 
     def _load(self) -> list:
+        # A renamed corrupt file from an earlier process still
+        # means "history untrustworthy" for this instance too.
+        if not self._corrupt and glob.glob(self.counter_path + ".corrupt-*"):
+            self._corrupt = True
+        if self._corrupt:
+            return []
         try:
             with open(self.counter_path, encoding="utf-8") as handle:
                 data = json.load(handle)
             if isinstance(data, list):
                 return [float(t) for t in data]
-        except (OSError, ValueError):
+            raise ValueError("crash counter is not a JSON list")
+        except OSError:
             pass
+        except (ValueError, TypeError):
+            self._mark_corrupt()
         return []
 
     def _save(self, stamps: list) -> None:
@@ -204,11 +233,16 @@ class CrashCounter:
                   if stamp - t <= self.decay_window_s]
         stamps.append(stamp)
         self._save(stamps)
-        return len(stamps)
+        return self.count_recent(now=now)
 
     def count_recent(self, now: float | None = None) -> int:
+        stamps = self._load()
+        if self._corrupt:
+            # Fail-closed sentinel: history is untrustworthy, so the
+            # count is treated as threshold-reached, never zero.
+            return 10 ** 9
         stamp = time.time() if now is None else float(now)
-        return len([t for t in self._load()
+        return len([t for t in stamps
                     if stamp - t <= self.decay_window_s])
 
     def should_enter_safe_mode(self, threshold: int = 3,
@@ -233,12 +267,14 @@ def engage_safe_mode(data_dir: str, reason: str, log_text: str = "") -> dict:
     atomic_write(flag_path, "crash-loop: %s\n" % reason)
     entry = "[%s] crash-loop safe-mode trigger: %s\n%s\n" % (
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), reason, log_text)
+    # Tier 4 L17: append with O_APPEND, never read-modify-write —
+    # concurrent engages must not lose each other's log entries.
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
-        with open(log_path, encoding="utf-8") as handle:
-            previous = handle.read()
-    except OSError:
-        previous = ""
-    atomic_write(log_path, previous + entry)
+        os.write(fd, entry.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     return {"engaged": True, "flag": flag_path, "log": log_path,
             "reason": reason}
 
@@ -351,16 +387,25 @@ def battery_state() -> dict:
 def checkpoint_now(flushers) -> list:
     """Run every flush callable (flush all stores). Library function;
     the GUI/OS-hook wiring that calls it on sleep is a later step,
-    QUEUED not built. Returns one result dict per flusher."""
+    QUEUED not built. Returns one result dict per flusher.
+
+    Fail-closed (Tier 4 L18): a half-flushed store has no rollback,
+    so this RAISES RuntimeError on the first failed flusher instead
+    of returning a list the caller might ignore — callers must abort
+    the resume on a checkpoint failure, never proceed on torn state.
+    """
     results = []
     for flusher in flushers:
         name = getattr(flusher, "__name__", repr(flusher))
         try:
             flusher()
             results.append({"flusher": name, "ok": True})
-        except Exception as exc:  # noqa: BLE001 — one failed flush
+        except Exception as exc:  # noqa: BLE001 — fail closed, raise
             results.append({"flusher": name, "ok": False,
                             "error": str(exc)})
+            raise RuntimeError(
+                "checkpoint flusher %r failed (%s) — checkpoint state "
+                "may be torn; abort the resume" % (name, exc)) from exc
     return results
 
 
@@ -411,7 +456,11 @@ class DiskFullError(Exception):
 
 def preflight_free_space(path: str, required_bytes: int) -> dict:
     """Free-space preflight before model/pack downloads (stdlib)."""
-    free = disk_free_bytes(path)
+    try:
+        free = disk_free_bytes(path)
+    except OSError as exc:  # noqa: BLE001 — a preflight answers, never crashes
+        return {"ok": False, "free": 0, "required": int(required_bytes),
+                "error": str(exc)}
     return {"ok": free >= required_bytes, "free": free,
             "required": int(required_bytes)}
 
@@ -445,26 +494,43 @@ def degrade_to_read_only(reason: str) -> dict:
 
 
 def ensure_log_headroom(log_dir: str,
-                        min_free_bytes: int = ONE_GIBIBYTE) -> dict:
+                        min_free_bytes: int = ONE_GIBIBYTE,
+                        max_deletions: int = 100) -> dict:
     """Log-rotation guard: never let logs eat the last gigabyte.
 
     If free space is below ``min_free_bytes``, prunes the oldest files
     in ``log_dir`` until headroom returns or the directory is empty.
-    Returns the pruned list and whether headroom was achieved.
+    Deletions are capped at ``max_deletions`` (Tier 4 M8), the
+    crash-loop log and the safe-mode flag are never deleted, and a
+    victim that cannot be removed (e.g. open on Windows) is skipped,
+    not fatal. Returns the pruned list, the skipped list, and whether
+    headroom was achieved.
     """
     pruned = []
+    skipped = []
     if not os.path.isdir(log_dir):
-        return {"pruned": pruned, "ok": True, "reason": "no log dir"}
-    while disk_free_bytes(log_dir) < min_free_bytes:
+        return {"pruned": pruned, "skipped": skipped, "ok": True,
+                "reason": "no log dir"}
+    protected = {CRASH_LOG_FILENAME, SAFE_MODE_FLAG_FILENAME}
+    blocked = set()
+    while (disk_free_bytes(log_dir) < min_free_bytes
+            and len(pruned) < max_deletions):
         entries = [os.path.join(log_dir, name)
                    for name in os.listdir(log_dir)
-                   if os.path.isfile(os.path.join(log_dir, name))]
+                   if os.path.isfile(os.path.join(log_dir, name))
+                   and name not in protected
+                   and os.path.join(log_dir, name) not in blocked]
         if not entries:
             break
         victim = min(entries, key=lambda p: os.path.getmtime(p))
-        os.remove(victim)
+        try:
+            os.remove(victim)
+        except OSError as exc:  # noqa: BLE001 — skip, don't crash the guard
+            skipped.append({"file": victim, "error": str(exc)})
+            blocked.add(victim)
+            continue
         pruned.append(victim)
-    return {"pruned": pruned,
+    return {"pruned": pruned, "skipped": skipped,
             "ok": disk_free_bytes(log_dir) >= min_free_bytes}
 
 
@@ -477,6 +543,13 @@ def audio_reresolve(current_id, list_devices, default_device) -> dict:
     """
     devices = list(list_devices())
     default = default_device()
+    if default not in devices:
+        # Tier 4 L15: refuse to switch to a default that was never
+        # enumerated — the caller would try to open a device that
+        # does not exist. Keep the current device, unswitched.
+        return {"device": current_id, "switched": False,
+                "verdict": "refusing to switch: OS default %r is not "
+                "in the enumerated device list" % (default,)}
     if current_id in devices and current_id == default:
         return {"device": current_id, "switched": False,
                 "verdict": "audio device unchanged"}

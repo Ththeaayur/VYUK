@@ -240,7 +240,20 @@ def save_session_summary(summary: str):
 def get_recent_summaries(limit: int = 3) -> list[str]:
     """The most recent session summaries, oldest first — read
     from the episodes journal (B5); legacy session_summary facts
-    are the fallback when the journal has none."""
+    are the fallback when the journal has none.
+
+    B-L7: limit <= 0 returns [] (the old summaries[-0:] was
+    the whole list), and the legacy fallback queries
+    session_summary facts directly instead of loading the whole
+    fact table. Summary-grounding against the transcript is NOT
+    done here — that is a bigger feature, still owed (see
+    TIER6_FIXES_B.md)."""
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 3
+    if limit <= 0:
+        return []
     try:
         from . import episodes
 
@@ -249,10 +262,14 @@ def get_recent_summaries(limit: int = 3) -> list[str]:
         found = []
     if found:
         return found
-    all_facts = memory_store.get_all_facts()
-    summaries = [
-        f["value"]
-        for f in all_facts
-        if f.get("category") == "session_summary"
-    ]
-    return summaries[-limit:]
+    try:
+        rows = memory_store._read_facts(
+            "SELECT id, category, key, value, source, user_pinned, "
+            "updated_at FROM facts WHERE category = 'session_summary' "
+            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (limit,))
+    except Exception:  # noqa: BLE001 — an unreadable store
+        return []  # shows the empty state, never a crash
+    summaries = [str(row.get("value") or "")
+                 for row in (rows or [])]
+    return list(reversed([s for s in summaries if s]))
