@@ -279,6 +279,19 @@ def _find_chrome_exe():
             cand = Path(root) / rel
             if cand.is_file():
                 return cand
+    elif sys.platform == "darwin":
+        # Mac Phase 5: the .app bundle's binary (Chrome ships no
+        # PATH entry), system-wide and per-user Applications.
+        # The else-branch's /usr/bin candidates can never exist
+        # on a Mac, so darwin gets its own branch, not the Linux
+        # fallback.
+        for cand in ("/Applications/Google Chrome.app/Contents/MacOS/"
+                     "Google Chrome",
+                     str(Path.home() / "Applications"
+                         / "Google Chrome.app" / "Contents" / "MacOS"
+                         / "Google Chrome")):
+            if Path(cand).is_file():
+                return Path(cand)
     else:
         for cand in ("/usr/bin/google-chrome",
                      "/usr/bin/google-chrome-stable",

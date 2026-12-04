@@ -29,6 +29,7 @@ route simply stays unavailable until its host lands.
 
 import secrets
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -64,6 +65,39 @@ _BROWSER_PATHS = {
                 r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"),
 }
 _BROWSER_EXE = {"chrome": "chrome", "edge": "msedge", "firefox": "firefox"}
+
+
+def _darwin_browser_paths():
+    """Where each browser lives on macOS (Mac Phase 5): the .app
+    bundle's executable (Chrome/Edge/Firefox ship no PATH entry),
+    system-wide ``/Applications`` and per-user ``~/Applications``.
+    Built at call time — ``Path.home()`` is fresh, so tests can
+    point HOME at a fake Applications dir."""
+    home = Path.home()
+    return {
+        "chrome": ("/Applications/Google Chrome.app/Contents/MacOS/"
+                   "Google Chrome",
+                   str(home / "Applications" / "Google Chrome.app"
+                       / "Contents" / "MacOS" / "Google Chrome")),
+        "edge": ("/Applications/Microsoft Edge.app/Contents/MacOS/"
+                 "Microsoft Edge",
+                 str(home / "Applications" / "Microsoft Edge.app"
+                     / "Contents" / "MacOS" / "Microsoft Edge")),
+        "firefox": ("/Applications/Firefox.app/Contents/MacOS/firefox",
+                    str(home / "Applications" / "Firefox.app"
+                        / "Contents" / "MacOS" / "firefox")),
+    }
+
+
+def _browser_paths():
+    """The fixed install locations for this platform: the Windows
+    paths on win32, the .app paths on darwin, none elsewhere
+    (PATH only — the Windows paths can never exist there)."""
+    if sys.platform == "darwin":
+        return _darwin_browser_paths()
+    if sys.platform == "win32":
+        return _BROWSER_PATHS
+    return {}
 
 
 def reset_for_tests():
@@ -213,10 +247,11 @@ def detect_browser():
     """The installed browser to offer first (Chrome -> Edge ->
     Firefox), or None when none is found. Detection only — it
     never installs a browser."""
+    paths = _browser_paths()
     for name in ("chrome", "edge", "firefox"):
         if shutil.which(_BROWSER_EXE[name]):
             return name
-        for path in _BROWSER_PATHS[name]:
+        for path in paths.get(name, ()):
             if Path(path).exists():
                 return name
     return None

@@ -42,3 +42,43 @@ directory: `host_launcher.exe`, 253,017 bytes,
   Windows and no Chrome to spawn it under.
 - No signing is required for a locally-built host (signing is a
   cost-gated follow-up, not a launch feature).
+
+## Mac twin — `host_launcher_mac.c` (Mac Phase 5)
+
+The same stub, POSIX instead of Win32: it reads the interpreter
+path from `~/Library/Application Support/VYUK/browser_host.json`
+(`"python_path"`, written by `core/browser/install_register.py`
+on every VYUK start), spawns the frozen `.app` binary
+(`<app>/Contents/MacOS/vyuk -m core.browser.bridge_host`) when
+one sits beside it, else `python3 -m core.browser.bridge_host`
+from source (cwd = install root, `PYTHONPATH=<install root>`,
+`PYTHONUNBUFFERED=1`), and relays the 4-byte length-prefixed
+stdio both ways. Absent config/key → exit code 2 with the named
+error "host not registered". One relay detail differs from the
+Windows stub on purpose: the stdin relay thread closes its
+write end when it ends, or the child never sees EOF and the
+launcher waits on it forever (found by the Linux smoke test
+below — the Windows stub has the same shape and the same latent
+hang; fixing it there is owed, not done here).
+
+### Build (Mac, universal2)
+
+```sh
+clang -O2 -arch arm64 -arch x86_64 -o host_launcher host_launcher_mac.c
+```
+
+Run from the `browser_extension/` directory. The output
+`host_launcher` (no `.exe`) is the file the Mac host manifests
+point at (`"path"`); it lands in the `.app` at
+`Contents/Resources/browser_extension/` (Phase 7 packaging).
+
+### Lab result (Linux test-compile, 2026-12-04)
+
+The file is POSIX-only so the same source compiles on Linux
+(`cc -O2 -pthread -o host_launcher host_launcher_mac.c`) and
+the relay logic is exercised there by
+`tests/test_mac_phase5_browser.py` (source-layout echo, frozen
+`.app`-layout echo with a fake `vyuk`, "host not registered"
+exit 2, 2 MB bad-length exit 2 — all passing). The Mach-O
+binary itself, and running it under a real Chrome on a Mac,
+are Phase 7 / field-check items — the lab has no Mac.

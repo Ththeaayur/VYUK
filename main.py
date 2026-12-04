@@ -78,6 +78,27 @@ def _set_process_dpi_awareness() -> None:
 
 _set_process_dpi_awareness()
 
+# Frozen bridge-host dispatch (Tier 5 C-H7): the native-messaging
+# launcher spawns "<PythonPath> -m core.browser.bridge_host", and
+# in the frozen build PythonPath IS vyuk.exe — no python.exe is
+# bundled (installer/vyuk.spec collects none; on macOS the frozen
+# binary is the .app's Contents/MacOS/vyuk, spawned by
+# browser_extension/host_launcher_mac). Before any Qt import,
+# honour that argv so the frozen exe itself serves as the bridge
+# host instead of launching a second VYUK GUI. The dual-import
+# shape mirrors the rest of the tree (the running app may know
+# the package as voice_assistant.core or as top-level core).
+# Chrome's appended argv (origin + --parent-window) passes
+# through to bridge_host.main, which logs the origin.
+if (len(sys.argv) >= 3 and sys.argv[1] == "-m"
+        and sys.argv[2] == "core.browser.bridge_host"):
+    try:
+        from voice_assistant.core.browser import (
+            bridge_host as _bridge_host)
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core.browser import bridge_host as _bridge_host
+    raise SystemExit(_bridge_host.main(sys.argv[3:]))
+
 # Presence (v2.1): the Windows auto-start entry (core/presence.py)
 # launches VYUK with --minimized. Translate the flag into the env var
 # the window reads BEFORE the gui app is imported/constructed.

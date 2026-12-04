@@ -52,6 +52,7 @@ Endpoints (every request carries the token in the
 
 import json
 import os
+import sys
 import secrets
 import socket
 import threading
@@ -73,6 +74,17 @@ _DPI_LEVELS_ACCEPTED = {"per-monitor-v1", "per-monitor-v2", "unknown"}
 
 
 def _app_data_dir() -> Path:
+    """The app-data dir for browser-leg state files.
+
+    Windows: %APPDATA% (roaming). macOS (Phase 5): the VYUK dir
+    under ~/Library/Application Support — the same home
+    core/config.py uses for DATA_DIR, minus /data. A bare
+    ~/AppData/Roaming on a Mac would be a stray folder a user
+    never expects; the channel, the native host, the denylist
+    and the site grants all share this one rule, so they keep
+    agreeing with each other on every platform."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "VYUK"
     return Path(os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming"))
 
 
