@@ -21,6 +21,7 @@ break the assistant.
 """
 
 from pathlib import Path
+import sys
 
 try:
     from PySide6.QtCore import QUrl
@@ -30,7 +31,32 @@ try:
 except Exception:  # noqa: BLE001
     _AVAILABLE = False
 
-_ASSETS = Path(__file__).resolve().parent / "assets"
+
+def _gui_assets_dir() -> Path:
+    """gui/assets/ for this install (Mac Phase 7, frozen layout).
+
+    Source runs: next to this file, as always. Frozen runs: the
+    PyInstaller _internal tree — sys._MEIPASS IS that tree on
+    Windows (onedir), but on a macOS .app bundle _MEIPASS is
+    Contents/Frameworks and _internal is a cross-linked subdir
+    of it (PyInstaller 6.22.3 BUNDLE layout, verified from its
+    source: building/osx.py + bootloader/src/pyi_main.c). The
+    darwin branch is what makes the frozen Mac app find its
+    earcons; the Windows branch resolves to the same directory
+    the __file__-relative path always did, so Windows frozen
+    behaviour is unchanged.
+    """
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base = Path(meipass)
+            if sys.platform == "darwin":
+                base = base / "_internal"
+            return base / "gui" / "assets"
+    return Path(__file__).resolve().parent / "assets"
+
+
+_ASSETS = _gui_assets_dir()
 
 #: Every cue in the v3 family, in design order (v3 adds "ack", the
 #: instant-acknowledgement receipt blip, right after "wake").

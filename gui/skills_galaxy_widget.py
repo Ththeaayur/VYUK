@@ -138,6 +138,7 @@ class SkillsGalaxyWidget(QWidget):
             return False
         widget.skill_chosen.connect(self.skill_chosen.emit)
         widget.selection_cleared.connect(self.selection_cleared.emit)
+        widget.gl_failed.connect(self._on_gl_failed)
         self._view3d = widget
         self._stack.addWidget(widget)
         widget.set_data(self._galaxy)
@@ -145,6 +146,19 @@ class SkillsGalaxyWidget(QWidget):
             widget.set_search_highlight(self._search_text)
         widget.set_font_scale(getattr(self, "_font_scale", 1.0))
         return True
+
+    def _on_gl_failed(self, error: str = "") -> None:
+        """Late GL failure (after the 450 ms ``_verify_gl`` check):
+        fall back to 2D. Deferred via singleShot so the mode swap
+        never runs re-entrantly inside the failing paintGL."""
+        QTimer.singleShot(0, self._fallback_to_2d)
+
+    def _fallback_to_2d(self) -> None:
+        if self._mode != "3d":
+            return
+        self._gl_unavailable = True
+        self._disable_3d_chip()
+        self._set_mode("2d", persist=True)
 
     def _set_mode(self, mode: str, persist: bool = True):
         if mode == self._mode:
@@ -288,12 +302,15 @@ class SkillsGalaxyWidget(QWidget):
         other = self._canvas if self._active() is self._view3d \
             else self._view3d
         if other is not None:
-            # Silent sync: set the field directly so the swap
-            # doesn't re-emit (the live renderer already spoke).
-            node = self._galaxy.node(name) if name else None
-            other._selected = node.name if node is not None \
-                and node.kind == "star" else None
-            other.update()
+            # Silent sync through the public API: the live
+            # renderer already spoke, so block the hidden one's
+            # signals while its selection (and pulse timer) catch
+            # up — no re-emit, no stale private-field write.
+            other.blockSignals(True)
+            try:
+                other.select(name)
+            finally:
+                other.blockSignals(False)
 
     def clear_selection(self):
         self.select(None)
@@ -511,12 +528,13 @@ class SkillDetailCard(QWidget):
         try:
             detail = build_skill_detail(
                 self._name, settings=self._settings)
-        except Exception:  # noqa: BLE001 — the fallback below
-            detail = None  # renders the passed args.
-        if detail is not None:
+            # A partial dict must fall back like a missing one:
+            # read the fields inside the try, not after it.
             self._friendly = detail["friendly"]
             group = detail["group"]
             description = detail["description"]
+        except Exception:  # noqa: BLE001 — the fallback below
+            detail = None  # renders the passed args.
         self._hint.setVisible(False)
         self._title.setText(self._friendly)
         self._title.setVisible(True)
@@ -541,11 +559,13 @@ class SkillDetailCard(QWidget):
                 conn_text = ""
             self._connection.setText(conn_text)
             self._connection.setVisible(bool(conn_text))
-            self._sync_pin_button()
         else:
             for widget in (self._example, self._requirements,
                            self._connection):
                 widget.setVisible(False)
+        # Always sync the pin button, even when detail is None:
+        # otherwise it keeps the previous skill's text.
+        self._sync_pin_button()
         self._raw_name.setText(self._name)
         self._raw_name.setVisible(bool(self._name))
         self._pin_btn.setVisible(not self._private_mode)

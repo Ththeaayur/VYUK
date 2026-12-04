@@ -293,8 +293,12 @@ class Galaxy2DCanvas(QWidget):
                 alpha *= 0.25
             return alpha
 
-        def screen(node_id: str) -> QPointF:
-            xy = self._pos[node_id]
+        def screen(node_id: str) -> QPointF | None:
+            # .get, like _hit_test: positions can go stale
+            # relative to the node list — skip, never KeyError.
+            xy = self._pos.get(node_id)
+            if xy is None:
+                return None
             return self.world_to_screen(xy[0], xy[1])
 
         # --- spokes: hub -> star, quiet until focus passes by.
@@ -315,13 +319,18 @@ class Galaxy2DCanvas(QWidget):
             if fade < 1.0:
                 colour.setAlpha(int(colour.alpha() * fade))
             painter.setPen(QPen(colour, width))
-            painter.drawLine(screen(edge.a), screen(edge.b))
+            pa, pb = screen(edge.a), screen(edge.b)
+            if pa is None or pb is None:
+                continue
+            painter.drawLine(pa, pb)
 
         # --- stars, then hubs on top.
         pulse = 0.5 + 0.5 * math.sin(time.monotonic() * 3.2)
         ordered = data.stars + data.hubs
         for node in ordered:
             centre = screen(node.id)
+            if centre is None:
+                continue
             if centre.x() < -80 or centre.x() > self.width() + 80 \
                     or centre.y() < -80 \
                     or centre.y() > self.height() + 80:
@@ -373,6 +382,8 @@ class Galaxy2DCanvas(QWidget):
         label_info: dict[str, tuple] = {}
         for node in ordered:
             centre = screen(node.id)
+            if centre is None:
+                continue
             if centre.x() < -120 or centre.x() > self.width() + 120 \
                     or centre.y() < -60 \
                     or centre.y() > self.height() + 60:

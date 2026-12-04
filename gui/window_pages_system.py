@@ -6,7 +6,7 @@ Pulse + senses + doctor page + doctor actions.
 
 import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -24,6 +24,50 @@ from voice_assistant.core.gui_facade import vision_manager
 
 from .design_system.dialogs import HudDialog
 from .style import DANGER
+
+
+class _DoctorTreeWorker(QThread):
+    """Install-tree hash / repair off the GUI thread (Tier 2 Group
+    B): verify_tree hashes the whole install tree and repair_tree
+    does file I/O — both freeze the UI proportional to install
+    size on the GUI thread. Only plain values cross on `done`
+    (counts + file names), never the core result objects."""
+
+    done = Signal(dict)
+
+    def __init__(self, parent, kind, root, manifest, source=None):
+        super().__init__(parent)
+        self._kind = kind
+        self._root = root
+        self._manifest = manifest
+        self._source = source
+
+    def run(self):
+        try:
+            from voice_assistant.core.gui_facade import asset_repair as _rep
+            if self._kind == "repair":
+                _r = _rep.repair_tree(
+                    self._root, self._manifest, self._source)
+                self.done.emit({
+                    "kind": "repair",
+                    "repaired": [str(getattr(f, "file", f))
+                                 for f in getattr(_r, "repaired", [])],
+                    "unrepairable": [
+                        (str(getattr(u, "file", "?")),
+                         str(getattr(u, "reason", "?")))
+                        for u in getattr(_r, "unrepairable", [])],
+                })
+                return
+            _v = _rep.verify_tree(self._root, self._manifest)
+            self.done.emit({
+                "kind": "verify",
+                "ok": int(getattr(_v, "ok", 0)),
+                "checked": int(getattr(_v, "checked", 0)),
+                "mismatches": [str(getattr(m, "file", "?"))
+                               for m in getattr(_v, "mismatches", [])],
+            })
+        except Exception as err:  # noqa: BLE001 — lands as an error result
+            self.done.emit({"kind": self._kind, "error": err})
 
 
 class _TypedConfirmDialog(HudDialog):
@@ -458,36 +502,60 @@ class PagesSystemMixin:
             pass
 
     def _w10_doctor_verify(self):
-        """v5.65 (Wave 10 — EY-H): manifest hash-check, reported."""
+        """v5.65 (Wave 10 — EY-H): manifest hash-check, reported.
+
+        The whole-tree hash runs on a worker thread (Tier 2 Group
+        B); the verdict lands on _on_doctor_verify_result."""
+        if getattr(self, "_w10_doctor_busy", False):
+            return
         try:
-            from voice_assistant.core.gui_facade import asset_repair as _rep  # Phase 3 H1: moved to core/health/
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
             from pathlib import Path as _Path
             _root = str(_Path(str(_cfg_mod.DATA_DIR)).parent)
             _man = str(_Path(_root) / "install_manifest.json")
-            _v = _rep.verify_tree(_root, _man)
-            if not _v.mismatches:
-                self._w10_doctor_status.setText(
-                    f"Install verified: {_v.ok}/{_v.checked} files match "
-                    "the signed manifest.")
-            else:
-                _names = ", ".join(
-                    getattr(m, "file", "?") for m in _v.mismatches[:5])
-                self._w10_doctor_status.setText(
-                    f"Install check: {_v.ok}/{_v.checked} match; "
-                    f"{len(_v.mismatches)} mismatch(es): {_names}"
-                    + ("…" if len(_v.mismatches) > 5 else "")
-                    + ". Use 'Repair from pristine…' to restore them.")
         except Exception as exc:  # noqa: BLE001
             self._w10_doctor_status.setText(
                 f"Install verify failed: {exc}")
+            return
+        self._w10_doctor_busy = True
+        self._w10_doctor_status.setText("Verifying install…")
+        worker = _DoctorTreeWorker(self, "verify", _root, _man)
+        worker.done.connect(self._on_doctor_verify_result)
+        self._w10_doctor_worker = worker
+        worker.start()
+
+    def _on_doctor_verify_result(self, result):
+        """GUI-thread landing for the install verify."""
+        self._w10_doctor_busy = False
+        if "error" in result:
+            self._w10_doctor_status.setText(
+                f"Install verify failed: {result['error']}")
+            return
+        _mismatches = result.get("mismatches") or []
+        if not _mismatches:
+            self._w10_doctor_status.setText(
+                f"Install verified: {result.get('ok', 0)}/"
+                f"{result.get('checked', 0)} files match "
+                "the signed manifest.")
+        else:
+            _names = ", ".join(_mismatches[:5])
+            self._w10_doctor_status.setText(
+                f"Install check: {result.get('ok', 0)}/"
+                f"{result.get('checked', 0)} match; "
+                f"{len(_mismatches)} mismatch(es): {_names}"
+                + ("…" if len(_mismatches) > 5 else "")
+                + ". Use 'Repair from pristine…' to restore them.")
 
     def _w10_doctor_repair(self):
         """v5.65 (Wave 10 — EY-H): repair from a caller-supplied
-        pristine directory or ZIP; unrepairable files are listed."""
+        pristine directory or ZIP; unrepairable files are listed.
+
+        The file I/O runs on a worker thread (Tier 2 Group B);
+        the outcome lands on _on_doctor_repair_result."""
+        if getattr(self, "_w10_doctor_busy", False):
+            return
         try:
             from PySide6.QtWidgets import QFileDialog as _QFD
-            from voice_assistant.core.gui_facade import asset_repair as _rep  # Phase 3 H1: moved to core/health/
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
             from pathlib import Path as _Path
             _src, _ = _QFD.getOpenFileName(
@@ -500,19 +568,33 @@ class PagesSystemMixin:
                     return
             _root = str(_Path(str(_cfg_mod.DATA_DIR)).parent)
             _man = str(_Path(_root) / "install_manifest.json")
-            _r = _rep.repair_tree(_root, _man, _src)
-            _unrep = "; ".join(
-                f"{getattr(u, 'file', '?')} "
-                f"({getattr(u, 'reason', '?')})"
-                for u in getattr(_r, "unrepairable", [])[:5])
-            self._w10_doctor_status.setText(
-                f"Repaired {len(getattr(_r, 'repaired', []))} file(s); "
-                f"{len(getattr(_r, 'unrepairable', []))} unrepairable"
-                + (f": {_unrep}" if _unrep else "."))
-            self._w10_doctor_refresh_status()
         except Exception as exc:  # noqa: BLE001
             self._w10_doctor_status.setText(
                 f"Repair failed: {exc}")
+            return
+        self._w10_doctor_busy = True
+        self._w10_doctor_status.setText("Repairing from pristine…")
+        worker = _DoctorTreeWorker(self, "repair", _root, _man, _src)
+        worker.done.connect(self._on_doctor_repair_result)
+        self._w10_doctor_worker = worker
+        worker.start()
+
+    def _on_doctor_repair_result(self, result):
+        """GUI-thread landing for the install repair."""
+        self._w10_doctor_busy = False
+        if "error" in result:
+            self._w10_doctor_status.setText(
+                f"Repair failed: {result['error']}")
+            return
+        _repaired = result.get("repaired") or []
+        _unrep = result.get("unrepairable") or []
+        _unrep_text = "; ".join(
+            f"{f} ({r})" for f, r in _unrep[:5])
+        self._w10_doctor_status.setText(
+            f"Repaired {len(_repaired)} file(s); "
+            f"{len(_unrep)} unrepairable"
+            + (f": {_unrep_text}" if _unrep_text else "."))
+        self._w10_doctor_refresh_status()
 
     def _w10_doctor_machine(self):
         """v5.65 (Wave 10 — A8): machine health — conservative

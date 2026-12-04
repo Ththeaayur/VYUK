@@ -26,11 +26,14 @@ end-to-end interaction tests (blueprint §09 exit gate).
 What Phase 3 does NOT build (the dependency gates proved the seam
 missing, so the surface is absent, not faked): suggested replies
 (no reply-generation seam), email-to-calendar extraction (no event
-extraction seam), a Contacts Call button (no GUI prefill seam for
-the voice-call path — the phone detail gets a Copy action),
-labels / archive / folders (no seam), recurrence (create_event has
-no recurrence parameter), a missed-call filter or count (the
-outcome vocabulary holds only "completed" and "answered").
+extraction seam), labels / archive / folders (no seam),
+recurrence (create_event has no recurrence parameter), a missed-call
+filter or count (the outcome vocabulary holds only "completed" and
+"answered"). Build Phase 8 filled one gap from this list: the
+Contacts Call button now exists — a phone detail gets a Call button
+that dials through Phone Link after one explicit confirm (see
+``_views_contact_call``); the "no GUI prefill seam" line below is
+kept as the record of what Phase 3 found, not as the current state.
 The Week now-line runs on a page-scoped 60 s timer (the
 window-wide 1 s vitals tick the plan assumed does not exist in a
 connectable form — flagged for the parent to rule).
@@ -68,7 +71,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -83,6 +85,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .design_system.dialogs import HudDialog
 from .design_system.drawer import ContextDrawer
 from .design_system.empty import EmptyState
 from .design_system.pills import StatusPill
@@ -1111,6 +1114,13 @@ class PagesViewsMixin:
             self._views_month_delegate)
         self._views_month_table.currentCellChanged.connect(
             self._on_views_month_cell_changed)
+        # Tier 8 0k: following an other-month day is an activation,
+        # not a selection change — click (cellClicked) or Enter
+        # (cellActivated). Arrow keys only move the selection.
+        self._views_month_table.cellClicked.connect(
+            self._on_views_month_cell_activated)
+        self._views_month_table.cellActivated.connect(
+            self._on_views_month_cell_activated)
         month_lay.addWidget(self._views_month_table, 1)
         self._views_calendar_day_label = QLabel("This day")
         # No colour baked in: the sheet used to carry the dark
@@ -1824,12 +1834,34 @@ class PagesViewsMixin:
         # the previous month. A negative cell is no selection.
         if row < 0 or col < 0:
             return
+        # Tier 8 0k: selection change NEVER follows an other-month
+        # day — arrow-key navigation fired this handler on every
+        # step and the page jumped months under the cursor. Moving
+        # the selection only moves the selected date and refills
+        # the day agenda; following is an activation (click or
+        # Enter) and lives in _on_views_month_cell_activated.
+        first = self._views_calendar_page_date.replace(day=1)
+        grid_start = first - datetime.timedelta(days=first.weekday())
+        day = grid_start + datetime.timedelta(days=row * 7 + col)
+        self._views_calendar_selected_date = day
+        self._views_fill_day_agenda()
+
+    def _on_views_month_cell_activated(self, row: int, col: int) -> None:
+        """Follow an other-month day on click / Enter only.
+
+        Tier 8 0k: activation is the deliberate gesture — a click
+        (cellClicked) or Enter (cellActivated) — so only here does
+        an other-month day move the page to its month, like the old
+        calendar widget did. A same-month activation just selects
+        the day (the change handler already did that; this keeps
+        the activated path idempotent).
+        """
+        if row < 0 or col < 0:
+            return
         first = self._views_calendar_page_date.replace(day=1)
         grid_start = first - datetime.timedelta(days=first.weekday())
         day = grid_start + datetime.timedelta(days=row * 7 + col)
         if day.month != first.month:
-            # Tapping an other-month day follows it, like the old
-            # calendar widget did.
             self._views_calendar_page_date = day.replace(day=1)
             self._views_calendar_selected_date = day
             self._refresh_calendar_page()
@@ -2211,9 +2243,9 @@ class PagesViewsMixin:
         start = event.get("start")
         day = start.date() if isinstance(start, datetime.datetime) \
             else self._views_calendar_selected_date
+        # A-23: a duplicate `duration = 60` for a datetime start
+        # was dead and removed — this one assignment covers it.
         duration = 60
-        if isinstance(start, datetime.datetime):
-            duration = 60
         try:
             text = google_services.find_free_slots(
                 day.isoformat(), duration)
@@ -3311,10 +3343,14 @@ class PagesViewsMixin:
                            or (values.get("body") or "").strip()
                            or values.get("attachments"))
         if has_content:
-            answer = QMessageBox.question(
-                self, "Discard this draft?",
-                "Discard this draft? It is not saved anywhere.")
-            if answer != QMessageBox.StandardButton.Yes:
+            # Tier 8 fixes Group C: stock dialog replaced with the
+            # HUD confirm (Command Deck guard — the Tier 2
+            # pattern, HudDialog.confirm, default No;
+            # destructive: the draft is not saved anywhere).
+            if not HudDialog.confirm(
+                    self, "Discard this draft?",
+                    "Discard this draft? It is not saved anywhere.",
+                    destructive=True):
                 return
         self._views_compose_draft = None
         self._views_compose_saved = None
@@ -3798,6 +3834,24 @@ class PagesViewsMixin:
             copy_btn.clicked.connect(
                 lambda _c, _d=detail: self._views_contact_copy(_d))
             btn_row.addWidget(copy_btn)
+            # Build Phase 8 (Phone Link calling): the missing
+            # Contacts Call button seam. A phone detail gets a
+            # Call button beside Copy — it dials that number
+            # through Phone Link after one explicit confirm.
+            # Non-phone details keep Copy / Edit / Delete only.
+            try:
+                from voice_assistant.core.gui_facade import phone_link
+                _is_phone = phone_link.phone_number_from_detail(
+                    detail) is not None
+            except Exception:  # noqa: BLE001 — no Call button
+                _is_phone = False  # then; Copy still works.
+            if _is_phone:
+                call_btn = QPushButton("Call")
+                call_btn.setObjectName("viewsContactCall")
+                call_btn.clicked.connect(
+                    lambda _c, _n=name, _d=detail:
+                    self._views_contact_call(_n, _d))
+                btn_row.addWidget(call_btn)
             edit_btn = QPushButton("Edit")
             edit_btn.clicked.connect(
                 lambda _c, _d=detail: self._views_contact_edit_detail(
@@ -3842,6 +3896,55 @@ class PagesViewsMixin:
     def _views_contact_copy(self, detail: str) -> None:
         QApplication.clipboard().setText(detail)
         self._views_toast("Copied to clipboard.")
+
+    def _views_contact_call(self, name: str, detail: str) -> None:
+        """Build Phase 8 (Phone Link calling): the Contacts Call
+        button — the GUI prefill seam the Phase 3 docstring said
+        was missing. One explicit approval through the Phase 1
+        confirm contract (60 s, safe default Don't allow, no
+        always-allow), then the engine dials this exact number
+        through Phone Link. The confirm IS the yes, so the
+        engine is called with confirm already given — it is
+        never asked twice. The outcome (placed / verified /
+        refused with its fix) lands as a system line via the
+        ``phone_link_completed`` bridge signal, because the call
+        itself runs on a worker thread and a worker must never
+        touch widgets (no toast from a non-GUI thread).
+        """
+        from voice_assistant.core.gui_facade import phone_link
+
+        number = phone_link.phone_number_from_detail(detail)
+        if number is None:
+            self._views_toast("That detail is not a phone number.")
+            return
+        display = str(name or number).strip() or number
+        if not self._views_confirm_write(
+                "phone_link_call", "Call on my phone",
+                "Call %s (%s) on your phone through Phone Link?"
+                % (display, number)):
+            return
+
+        import json
+        import threading
+
+        signals = getattr(self, "signals", None)
+
+        def run():
+            try:
+                result = phone_link.place_phone_link_call(
+                    number, confirm=lambda: True)
+                message = str(result.get("message") or "")
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                message = ("I couldn't place that Phone Link call "
+                           "just now (%s)." % exc)
+            try:
+                signals.phone_link_completed.emit(json.dumps(
+                    {"kind": "final", "message": message}))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _views_contact_save_new(self, name: str, detail: str) -> None:
         from voice_assistant.core.gui_facade import skills_admin_schedules
@@ -3950,7 +4053,6 @@ class PagesViewsMixin:
     def _views_contact_save_edited(self, name: str, old_detail: str,
                                    new_detail: str) -> None:
         from voice_assistant.core.gui_facade import skills_admin_schedules
-        from voice_assistant.core.gui_facade import skills_admin_schedules
         from voice_assistant.core.gui_facade import outcome_kind
         new_detail = (new_detail or "").strip()
         if not new_detail:
@@ -4008,7 +4110,6 @@ class PagesViewsMixin:
                                      self._views_contacts_main)
 
     def _views_contact_rename(self, name: str, new_name: str) -> None:
-        from voice_assistant.core.gui_facade import skills_admin_schedules
         from voice_assistant.core.gui_facade import skills_admin_schedules
         from voice_assistant.core.gui_facade import outcome_kind
         new_name = (new_name or "").strip()
@@ -4314,9 +4415,26 @@ class PagesViewsMixin:
                     str(row.get("outcome")) != outcome:
                 continue
             if date_filter is not None:
-                started = str(row.get("started") or "")
-                if not started.startswith(
-                        date_filter.toString("yyyy-MM-dd")):
+                # A-06: `started` is an epoch float (see
+                # _views_call_when), not a "yyyy-MM-dd" string —
+                # comparing the raw string never matched, so any
+                # date pick showed "No calls match those filters".
+                # Compare dates the way _views_call_when parses
+                # the stamp (epoch first, ISO strings too).
+                try:
+                    _started = datetime.datetime.fromtimestamp(
+                        float(row.get("started")))
+                except (TypeError, ValueError, OverflowError,
+                        OSError):
+                    try:
+                        _started = datetime.datetime.fromisoformat(
+                            str(row.get("started")))
+                    except (TypeError, ValueError):
+                        _started = None
+                _wanted = date_filter.toPython()
+                if isinstance(_wanted, datetime.datetime):
+                    _wanted = _wanted.date()
+                if _started is None or _started.date() != _wanted:
                     continue
             shown.append(row)
         total = len(self._views_calls)

@@ -6,9 +6,12 @@ animation frame, and the colour helpers. Paint lives in
 visualizer_paint.py; the composed class lives in visualizer.py.
 """
 
+import logging
 import math
 import random
 import time
+
+logger = logging.getLogger(__name__)
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
@@ -242,6 +245,8 @@ class OrbStateMixin:
 
     # ------------------------------------------------------------------ API
     def set_state(self, state: str):
+        if state is None:
+            return
         self.state = state.upper()
         self._apply_timer_rate()
 
@@ -321,6 +326,11 @@ class OrbStateMixin:
             # A named palette stays exact: choosing one retires any
             # custom override.
             self._custom_theme = None
+        else:
+            # An unknown name used to be silently ignored, leaving
+            # the orb on the previous theme with no trace.
+            logger.warning("visualizer: unknown theme %r; keeping %r",
+                           theme_name, self.theme_name)
 
     def set_custom_theme(self, hi: str, mid: str, edge: str):
         """Install a custom palette triple (highlight, mid, edge).
@@ -368,6 +378,8 @@ class OrbStateMixin:
         return self._ack_pulse
 
     def update_audio_data(self, energy: float, bands=None):
+        if energy is None:
+            return
         self.target_energy = max(0.0, min(energy, 1.0))
         if bands and len(bands) >= 16:
             self.spectrum_bands = list(bands[:16])
@@ -505,11 +517,11 @@ class OrbStateMixin:
         if self._muted:
             # v5.43 F2: MUTED wins over every session state — the
             # face must not wear a live palette while the mic is
-            # muted. The TEAL triple (the orb is teal, ruling
-            # 2026-11-24) is pulled toward its own luminance and
+            # muted. The resolved triple (custom or named theme,
+            # see below) is pulled toward its own luminance and
             # dimmed; unmuting returns to the normal resolution
             # below, untouched.
-            hi, mid, edge = _TEAL_TRIPLE
+            hi, mid, edge = self._resolve_theme_triple()
 
             def _dim(rgb: list[float]) -> list[float]:
                 lum = 0.35 * rgb[0] + 0.45 * rgb[1] + 0.20 * rgb[2]
@@ -526,18 +538,28 @@ class OrbStateMixin:
             # status word), never by the orb's colour alone.
             hi, mid, edge = _TEAL_DISCONNECTED
             return _rgb(hi), _rgb(mid), _rgb(edge), 22.0
-        # The single palette resolution point: the orb is TEAL
-        # (ruling 2026-11-24, supersedes the Aura lock) — the
-        # teal triple, not the named theme. The theme triple
-        # still drives the UI accent elsewhere; the orb wears
-        # teal in every theme. The THINKING violet blend and the
-        # crossfade treat it identically.
-        hi, mid, edge = _TEAL_TRIPLE
+        # The single palette resolution point (v5.17): a custom
+        # triple wins over the named theme, which wins over the
+        # "Cyan" default — the same rule the mini orb's _palette
+        # uses, so the two orbs finally agree on colour. (The
+        # 2026-11-24 "orb is always teal" ruling is superseded by
+        # v5.17: every theme now recolours the orb — see
+        # window_settings_appearance._apply_theme_to_orb.) The
+        # theme triple still drives the UI accent elsewhere.
+        hi, mid, edge = self._resolve_theme_triple()
         hi_l, mid_l, edge_l = _rgb(hi), _rgb(mid), _rgb(edge)
         if self._is("THINKING"):
             violet = _rgb("#A78BFA")
             mid_l = [(a + b) / 2 for a, b in zip(mid_l, violet)]
         return hi_l, mid_l, edge_l, 65.0 if self._is("THINKING") else 60.0
+
+    def _resolve_theme_triple(self) -> tuple[str, str, str]:
+        """The palette triple for the normal path: the custom
+        triple installed by set_custom_theme() if one is set,
+        else THEMES[self.theme_name], else the "Cyan" default."""
+        if self._custom_theme is not None:
+            return self._custom_theme
+        return THEMES.get(self.theme_name, THEMES["Cyan"])
 
     @staticmethod
     def _lerp(cur: list[float], target: list[float], k: float) -> list[float]:

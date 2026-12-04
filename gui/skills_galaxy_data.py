@@ -162,6 +162,11 @@ def build_galaxy(declarations: list, friendly_names: dict) -> GalaxyData:
                 else len(GROUP_ORDER), group)
 
     data = GalaxyData()
+    # Duplicate tool names used to collapse silently: the same id
+    # overwrote by_id and drew duplicate spokes. Disambiguate the
+    # id (the tool name stays on the node); the first keeps its
+    # plain id, later ones get "#2", "#3", …
+    seen_ids: dict[str, int] = {}
     for group in sorted(buckets, key=group_key):
         members = sorted(buckets[group], key=lambda item: item[0])
         hub = GalaxyNode(
@@ -171,8 +176,11 @@ def build_galaxy(declarations: list, friendly_names: dict) -> GalaxyData:
         data.nodes.append(hub)
         data.by_id[hub.id] = hub
         for name, decl in members:
+            seen_ids[name] = seen_ids.get(name, 0) + 1
+            star_id = name if seen_ids[name] == 1 \
+                else f"{name}#{seen_ids[name]}"
             star = GalaxyNode(
-                id=name, kind="star",
+                id=star_id, kind="star",
                 label=str(friendly_names.get(name) or _prettify(name)),
                 group=group, name=name,
                 description=trim_description(

@@ -51,6 +51,8 @@ class BrainCloudMixin:
             self._sync_test_key_button()
             # Phase 4 (D-P4-33): the truth lines re-read the file.
             self._refresh_brain_truth()
+        else:
+            self._notify("Enter your Gemini API key first.")
 
     def _offer_cloud_switch(self) -> bool:
         """v5.29: the modal switch offer after a key save on the
@@ -100,6 +102,13 @@ class BrainCloudMixin:
             if idx >= 0:
                 combo.setCurrentIndex(idx)
                 return
+            # The combo is built but holds no such engine: say so
+            # and change nothing — persisting here would leave the
+            # stored engine and the combo showing different brains.
+            self._notify(
+                "I couldn't switch the brain — pick it in Settings "
+                "under \u201cHow VYUK thinks\u201d.")
+            return
         config.brain_engine = engine
         if not self._persist_config_setting("BRAIN_ENGINE", engine):
             # v5.54.1: same no-silent-failure rule as the combo
@@ -189,6 +198,8 @@ class BrainCloudMixin:
             # Phase 4 (D-P4-33): the truth lines re-read the file.
             self._refresh_brain_truth()
             self._sync_test_groq_button()
+        else:
+            self._notify("Enter your Groq API key first.")
 
     def _sync_test_groq_button(self):
         btn = getattr(self, "btn_test_groq_key", None)
@@ -437,7 +448,12 @@ class BrainCloudMixin:
         """The Settings sign-in button: when signed out it runs
         the OAuth flow (browser + consent) on a worker thread,
         then validates; when signed in it just re-validates. The
-        verdict lands on gemini_signin_completed."""
+        verdict lands on gemini_signin_completed.
+        Commercial Phase 1 (2026-12-03): the flow is the ONE
+        Google consent (core/google_signin.py) — the same
+        consent the wizard and the world card run. The sign-out
+        below stays Gemini-only on purpose: signing out of the
+        cloud brain must not disconnect Calendar."""
         if getattr(self, "_gemini_signin_running", False):
             return
         try:
@@ -460,10 +476,12 @@ class BrainCloudMixin:
         def run():
             try:
                 from voice_assistant.core.gui_facade import (
+                    google_signin as _signin)
+                from voice_assistant.core.gui_facade import (
                     gemini_oauth as _oauth)
 
                 if not already:
-                    message = _oauth.connect()
+                    message = _signin.connect_all()
                     if not _oauth.is_signed_in():
                         self.signals.gemini_signin_completed.emit(
                             "auth", message)

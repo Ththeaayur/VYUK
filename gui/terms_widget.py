@@ -1,7 +1,7 @@
-"""Wave 10 (v5.65) Leaf 2 — PF-19 terms presentation (STAGED, unwired).
+"""Wave 10 (v5.65) Leaf 2 — PF-19 terms presentation (WIRED).
 
 Presents the Terms + Privacy text with an explicit Accept control.
-NOT wired into any live window — the coordinator wires it.
+Wired: the first-run Terms gate (gui/window_shell_onboarding.py).
 
 Separation of duties, deliberate: clicking Accept emits
 ``accept_requested`` and NOTHING else. The coordinator — acting on

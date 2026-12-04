@@ -865,6 +865,16 @@ class ServicesConfirmMixin:
                 approved = False
             else:
                 return False
+            # Tier 8 fix 0a: check for a pending confirmation BEFORE
+            # the owner-proof check. With nothing pending, a plain
+            # dictated "yes"/"no" is not an answer at all — it must
+            # fall through to dictation staging (return False), not
+            # be swallowed by the unproven-session refusal below.
+            # The hook's docstring says it "acts only while
+            # confirm_gate.pending_request() is live".
+            pending = confirm_gate.pending_request()
+            if pending is None:
+                return False
             # Loophole batch 4: a spoken yes/no resolves a pending
             # ask ONLY in an owner-proven session (or with the lock
             # off). In an unproven session the voice answer is
@@ -884,9 +894,6 @@ class ServicesConfirmMixin:
                 except Exception:  # noqa: BLE001 — already landed
                     pass
                 return True
-            pending = confirm_gate.pending_request()
-            if pending is None:
-                return False
             if not confirm_gate.resolve_pending(
                     pending[0], approved, via="voice"):
                 return False

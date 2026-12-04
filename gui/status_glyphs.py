@@ -87,6 +87,28 @@ _ALLOWED_KEYFRAME_PROPS = {"transform", "opacity", "fill",
                            "fill-opacity", "stroke-opacity"}
 
 
+def _keyframes_blocks(svg: str) -> list[str]:
+    """Bodies of every ``@keyframes … { … }`` block in ``svg``.
+
+    Brace-matched, not regex-matched: a keyframe body contains
+    nested ``{ … }`` step rules, and the SVG string ends with
+    ``</svg>``, so the old ``@keyframes…\\{(.*?)\\}\\s*$`` regex
+    could never match at all and the property check was a no-op.
+    """
+    blocks: list[str] = []
+    for match in re.finditer(r"@keyframes\s+\S+\s*\{", svg):
+        depth = 1
+        i = match.end()
+        while i < len(svg) and depth > 0:
+            if svg[i] == "{":
+                depth += 1
+            elif svg[i] == "}":
+                depth -= 1
+            i += 1
+        blocks.append(svg[match.end():i - 1])
+    return blocks
+
+
 def glyph_names() -> list[str]:
     return sorted(_GLYPHS)
 
@@ -124,8 +146,7 @@ def validate_glyph(name: str) -> dict:
                      if not u.strip().startswith("#")]
     if "href=" in lowered or external_urls:
         reasons.append("external-reference")
-    for block in re.findall(r"@keyframes\s+\S+\s*\{(.*?)\}\s*$",
-                            svg, flags=re.DOTALL):
+    for block in _keyframes_blocks(svg):
         for decl in re.findall(r"([a-z-]+)\s*:", block):
             if decl not in _ALLOWED_KEYFRAME_PROPS:
                 reasons.append(f"disallowed-keyframe-property: {decl}")

@@ -69,7 +69,14 @@ visible, the Pulse page's rule; hiding it stops sampling.
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .design_system.session_states import STATUS_DISPLAY_WORDS
 from .pulse_page import (
@@ -90,8 +97,8 @@ from .style import (
     LINE_SUBTLE,
     MONO_FONT_STACK,
     OK,
+    SURFACE_2,
     TEXT,
-    TEXT_MUTED,
     TYPE_BODY,
 )
 
@@ -201,22 +208,38 @@ class _StripPopover(QWidget):
             Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint,
         )
         self.setObjectName("statusStripPopover")
-        self.setStyleSheet(
-            f"QWidget#statusStripPopover {{ background: {TEXT};"
-            f" border: 1px solid {LINE_SUBTLE}; border-radius: 8px; }}"
-        )
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(2)
         self._line_labels: list[QLabel] = []
         for _ in range(8):
             label = QLabel("—")
             label.setStyleSheet(
-                f"color: {TEXT_MUTED}; font-size: {TYPE_BODY}px;"
+                f" font-size: {TYPE_BODY}px;"
                 f" font-family: {MONO_FONT_STACK}; background: transparent;"
             )
-            layout.addWidget(label)
             self._line_labels.append(label)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(2)
+        for label in self._line_labels:
+            layout.addWidget(label)
+        self.apply_theme()
+
+    def apply_theme(self, resolved: dict | None = None) -> None:
+        """Recolour the popover from a resolved theme (or the
+        house tokens when none is given). The background is
+        SURFACE_2 with TEXT labels — the previous TEXT background
+        with TEXT_MUTED labels read at ~1.8:1 contrast."""
+        resolved = resolved or {}
+        background = resolved.get("surface_2", SURFACE_2)
+        text = resolved.get("text", TEXT)
+        self.setStyleSheet(
+            f"QWidget#statusStripPopover {{ background: {background};"
+            f" border: 1px solid {LINE_SUBTLE}; border-radius: 8px; }}"
+        )
+        for label in self._line_labels:
+            label.setStyleSheet(
+                f"color: {text}; font-size: {TYPE_BODY}px;"
+                f" font-family: {MONO_FONT_STACK}; background: transparent;"
+            )
 
     def set_lines(self, lines) -> None:
         """Fill the 8 lines (missing lines read "—", never stale)."""
@@ -337,6 +360,8 @@ class StatusStrip(QWidget):
                 f" background: transparent; color: {text};"
                 f" font-size: {TYPE_BODY}px; text-align: left;"
                 f" padding: 0; }}")
+            if self._popover is not None:
+                self._popover.apply_theme(resolved or {})
         except Exception:  # noqa: BLE001 — theme never breaks the strip
             pass
 
@@ -431,9 +456,22 @@ class StatusStrip(QWidget):
             self._popover = _StripPopover()
         self._popover.set_lines(self.numbers_lines())
         self._popover.adjustSize()
-        top_left = self.mapToGlobal(QPoint(8, 0))
-        self._popover.move(
-            top_left.x(), top_left.y() - self._popover.height() - 4)
+        x = self.mapToGlobal(QPoint(8, 0)).x()
+        y = self.mapToGlobal(QPoint(8, 0)).y() \
+            - self._popover.height() - 4
+        # Clamp into the screen's available geometry so the popover
+        # never renders partly off-screen near the top edge.
+        screen = self.screen()
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            w, h = self._popover.width(), self._popover.height()
+            x = min(max(x, avail.left()), max(avail.left(),
+                                              avail.right() - w))
+            y = min(max(y, avail.top()), max(avail.top(),
+                                             avail.bottom() - h))
+        self._popover.move(x, y)
         self._popover.show()
 
     # ------------------------------------------------------- visibility

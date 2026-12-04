@@ -39,6 +39,8 @@ SUMMON_WIDTH = 360
 SUMMON_HEIGHT = 420
 # Gap between the cursor and the window edge, in pixels.
 CURSOR_GAP = 16
+# Recent items kept, most-recent first; older ones drop off.
+MAX_RECENTS = 20
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +75,7 @@ class SummonModel:
 
     def filter(self, query: str) -> list[SummonItem]:
         """Case-insensitive substring filter over title and subtitle."""
-        q = query.strip().lower()
+        q = (query or "").strip().lower()
         if not q:
             return self.all_items()
         return [i for i in self.all_items()
@@ -81,8 +83,12 @@ class SummonModel:
 
     def push_recent(self, item: SummonItem) -> None:
         """Record a recent item at the front, de-duplicated by title."""
+        if item is None:
+            return
         self.recents = [r for r in self.recents if r.title != item.title]
         self.recents.insert(0, item)
+        # Capped: the list used to grow for the whole session.
+        del self.recents[MAX_RECENTS:]
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +260,8 @@ if _QT_AVAILABLE:
             owner still gates execution itself — this window never
             executes.
             """
+            if item is None:
+                return False
             gate = dispatch_allowed(self.failsafe_tripped)
             if not gate["allowed"]:
                 self.rejected.emit(item, gate["reason"])
