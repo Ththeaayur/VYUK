@@ -32,22 +32,35 @@ class SessionWatchMixin:
 
     def _set_watch_mode(self, enabled: bool, source: str = ""):
         """The one door into watch mode. Flips the switchboard
-        (which notifies _on_watch_control_changed) and applies
-        the state here too, so a no-change flip still re-syncs
-        the UI. Announces the change in chat when it is one."""
+        (which notifies _on_watch_control_changed); the requested
+        state is applied only when the flip actually changed it.
+        When nothing changed — already in that state, or the flip
+        failed — the switchboard's ACTUAL state is rendered
+        instead, so the pill / checkbox / engine can never
+        disagree with it, and a failed flip is announced."""
+        _sw = None
         try:
             from voice_assistant.core.gui_facade import screen_watch as _sw  # Phase 3 D3: moved to core/desktop/
 
             changed = _sw.set_watch_enabled(bool(enabled), source)
         except Exception:  # noqa: BLE001 — watch mode is an extra
             changed = False
-        self._apply_watch_state(bool(enabled))
         if changed:
+            self._apply_watch_state(bool(enabled))
             self._add_system(
                 "Watching your screen — I'll mention what changes. "
                 "Say “stop watching” any time."
                 if enabled else
                 "Stopped watching your screen.")
+            return
+        try:
+            actual = bool(_sw.watch_enabled()) if _sw is not None else False
+        except Exception:  # noqa: BLE001 — fall back to off
+            actual = False
+        self._apply_watch_state(actual)
+        if actual != bool(enabled):
+            self._add_system(
+                "Couldn't change screen watching — try again.")
 
     def _disable_watch_mode(self, source: str):
         """Auto-off (session end / disconnect / window closing):
@@ -162,8 +175,10 @@ class SessionWatchMixin:
                 # utterance matches an arm phrase.
                 if not _sw.watch_enabled():
                     lowered = " ".join(str(text).lower().split())
+                    from voice_assistant.core.gui_facade import (
+                        screen_watch_start_phrases as _start_phrases)
                     if any(phrase in lowered
-                           for phrase in _sw._START_PHRASES):
+                           for phrase in _start_phrases()):
                         self._add_system(
                             "I can't start watching your screen by voice — turn it on in Settings → Screen watching. You can always say 'stop watching' to turn it off.")
                         return True

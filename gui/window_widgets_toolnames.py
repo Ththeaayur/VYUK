@@ -11,7 +11,7 @@ give. Every other reader imports the core module directly.
 
 from __future__ import annotations
 
-from core.gui_facade import tool_labels as _labels
+from voice_assistant.core.gui_facade import tool_labels as _labels
 
 _TOOL_FRIENDLY_NAMES = _labels.TOOL_FRIENDLY_NAMES
 _TOOL_ICONS = _labels.TOOL_ICONS

@@ -1,0 +1,10 @@
+Windows SmartScreen will ask about this installer — that is expected
+
+VYUK is not code-signed. A signing certificate costs roughly $200-500 a year and VYUK is free, so there is no certificate and Windows shows the publisher as "Unknown publisher". The warning means Microsoft does not recognise the publisher — it does not mean the file was checked and found harmful. Each new release may show it again until the installer builds reputation with Microsoft.
+
+1. Double-click VYUK-Setup-6.3.0.exe. Windows SmartScreen says "Windows protected your PC" and that Microsoft Defender SmartScreen prevented an unrecognized app from starting.
+2. Click "More info" — small print under the main text.
+3. Click "Run anyway". The VYUK installer opens.
+4. If you downloaded the file from anywhere other than the VYUK releases page (github.com/Ththeaayur/VYUK/releases), stop — do not click "Run anyway".
+
+File to expect: VYUK-Setup-6.3.0.exe, from the VYUK releases page only.

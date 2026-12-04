@@ -261,8 +261,26 @@ def _friendly_error(raw: str) -> str:
 def _friendly_fallback(reason: str) -> str:
     """v5.17: one plain sentence for the brain proxy's cloud→local
     fallback — why the cloud brain didn't connect, and what she did
-    about it (switched to the on-device brain instead of dying)."""
+    about it (switched to the on-device brain instead of dying).
+
+    Commercial Phase 4: a quota fallback carries its own
+    sentence — the free cloud allowance ran out, and the
+    on-device brain serves until it resets at midnight Pacific.
+    It is checked FIRST (a quota reason also contains words
+    other branches would claim) and it reuses the proxy's
+    exact sentence, so the chat line and the Settings truth
+    line can never disagree."""
     low = (reason or "").lower()
+    if any(w in low for w in (
+            "live_quota", "quota", "429", "resource_exhausted",
+            "resource exhausted", "rate limit", "rate_limit",
+            "free cloud allowance")):
+        return (
+            "The free cloud allowance is used up; on-device brain "
+            "until it resets at midnight Pacific. I've switched to "
+            "the on-device brain so you can keep talking — I'll "
+            "try the cloud again tomorrow."
+        )
     if "missing_api_key" in low or "missing api key" in low:
         why = "no API key is saved for the cloud brain"
     elif "model_rejected" in low:
@@ -497,7 +515,11 @@ def _humanise(name: str) -> str:
 # GAPS-15: the roster is voice data — it lives in core/languages.py
 # now; this module re-exports it from the facade so the GUI files
 # that import it from here keep working unchanged.
+# Canonical spelling is core.* first (Tier 2 identity split,
+# test_07): a voice_assistant-first import loaded a second copy
+# of core/languages under the voice_assistant.* identity, so the
+# re-exported roster was not identical to core's.
 try:
-    from voice_assistant.core.gui_facade import _KOKORO_VOICE_ROSTER
-except ImportError:  # tree without the package shim
     from core.gui_facade import _KOKORO_VOICE_ROSTER
+except ImportError:  # frozen app has no top-level core/
+    from voice_assistant.core.gui_facade import _KOKORO_VOICE_ROSTER

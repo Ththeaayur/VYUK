@@ -99,6 +99,46 @@ class BridgeSignals(QObject):
     # a worker thread (attach can take ~10 s); the result dict lands
     # here as a JSON string — same bridge pattern as world_status.
     browser_enable_completed = Signal(str)
+    # Build Phase 1 (Ask about my screen): the typed-chat
+    # screen-Q&A answer runs on a worker thread (capture + OCR
+    # block); the answer lands here as plain text — same bridge
+    # pattern as browser_enable_completed.
+    screen_qa_completed = Signal(str)
+    # Build Phase 2 (Ask about my files): the typed-chat
+    # file-Q&A answer runs on a worker thread (index search +
+    # file reads block); the answer lands here as plain text —
+    # same bridge pattern as screen_qa_completed.
+    file_qa_completed = Signal(str)
+    # Build Phase 4 (Meeting copilot, live layer): the typed-chat
+    # mid-meeting answer runs on a worker thread (it reads the
+    # live transcript store); the answer lands here as plain
+    # text — same bridge pattern as file_qa_completed.
+    meeting_qa_completed = Signal(str)
+    # Build Phase 5 (Study buddy wiring): the typed-chat
+    # study answer runs on a worker thread (ingest + grounding
+    # block); the answer lands here as plain text — same bridge
+    # pattern as meeting_qa_completed.
+    study_qa_completed = Signal(str)
+    # Build Phase 8 (Phone Link calling): the typed-chat
+    # "call X on my phone" turn runs on a worker thread
+    # (resolve + preconditions block); the payload lands here
+    # as a JSON string — {"kind": "resolved"|"final"|"refusal",
+    # ...} — same bridge pattern as study_qa_completed. The
+    # GUI-thread slot asks the confirm dialog for a resolved
+    # call before any dial happens.
+    phone_link_completed = Signal(str)
+    # Build Phase 9b (Composition + voice): the typed-chat
+    # "play Minesweeper" turn resolves on a worker thread; the
+    # payload lands here as a JSON string — {"kind":
+    # "resolved"|"final"|"refusal", ...} — same bridge pattern
+    # as phone_link_completed. The GUI-thread slot asks the
+    # confirm dialog for a resolved start before any session
+    # starts. game_play_status carries the session's live
+    # progress lines (start / every-10-moves summary / win /
+    # lose / halt / stop) as plain text from the session
+    # driver's report callback.
+    game_play_completed = Signal(str)
+    game_play_status = Signal(str)
     # Cloud connect fix (v3.2): the Settings "Test key" check runs on a
     # worker thread (a real Google metadata call); the verdict lands
     # here as (kind, raw message) — kinds per core.live_client.

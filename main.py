@@ -78,11 +78,56 @@ def _set_process_dpi_awareness() -> None:
 
 _set_process_dpi_awareness()
 
-# Presence (v2.1): the Windows auto-start entry (core/presence.py)
+# Frozen bridge-host dispatch (Tier 5 C-H7): the native-messaging
+# launcher spawns "<PythonPath> -m core.browser.bridge_host", and
+# in the frozen build PythonPath IS vyuk.exe — no python.exe is
+# bundled (installer/vyuk.spec collects none; on macOS the frozen
+# binary is the .app's Contents/MacOS/vyuk, spawned by
+# browser_extension/host_launcher_mac). Before any Qt import,
+# honour that argv so the frozen exe itself serves as the bridge
+# host instead of launching a second VYUK GUI. The dual-import
+# shape mirrors the rest of the tree (the running app may know
+# the package as voice_assistant.core or as top-level core).
+# Chrome's appended argv (origin + --parent-window) passes
+# through to bridge_host.main, which logs the origin.
+if (len(sys.argv) >= 3 and sys.argv[1] == "-m"
+        and sys.argv[2] == "core.browser.bridge_host"):
+    try:
+        from voice_assistant.core.browser import (
+            bridge_host as _bridge_host)
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core.browser import bridge_host as _bridge_host
+    raise SystemExit(_bridge_host.main(sys.argv[3:]))
+
+# Presence (v2.1) / Mac Phase 6 (Group C): the auto-start entry
+# (Windows Run key, macOS launchd plist — core/presence.py)
 # launches VYUK with --minimized. Translate the flag into the env var
 # the window reads BEFORE the gui app is imported/constructed.
+# Platform-neutral by design: on macOS the same translation hides
+# the window to tray / mini orb at a minimized launch.
 if "--minimized" in sys.argv:
     os.environ["NOVA_START_MINIMIZED"] = "1"
+
+# Commercial Phase 3 (extension-first): the installer runs
+# `vyuk.exe --register-browser-host` after install to write
+# the native-messaging host manifest + registry keys before
+# first run. It registers and exits — no window, no Qt app —
+# so it is handled HERE, before the PySide6 imports below:
+# this path must never depend on Qt importing cleanly.
+# (The same flag is also handled inside main() for
+# programmatic callers; this early block is the script path.
+# The __name__ guard keeps importing this module side-effect
+# free for tooling that imports it with the flag in sys.argv.)
+if __name__ == "__main__" and "--register-browser-host" in sys.argv:
+    try:
+        from voice_assistant.core.browser import (
+            install_register as _reg)
+        _ok, _message = _reg.register_browser_host()
+        print(f"[browser] register: ok={_ok} {_message}")
+        sys.exit(0 if _ok else 1)
+    except Exception as exc:  # noqa: BLE001 — report, exit 1
+        print(f"[browser] register failed: {exc}")
+        sys.exit(1)
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
@@ -98,6 +143,34 @@ from voice_assistant.gui.style import load_bundled_fonts
 
 
 def main():
+    # Mac Phase 1: the Mac plan pins Python 3.12 (same as the
+    # Windows build). On macOS a different interpreter refuses
+    # loudly with the version found — never a "works on any
+    # Python" claim, never a mid-launch failure. Darwin-only:
+    # Windows/Linux source runs keep their existing behaviour.
+    if sys.platform == "darwin" and sys.version_info[:2] != (3, 12):
+        v = sys.version_info
+        print(f"[python] VYUK on macOS needs Python 3.12 — this "
+              f"interpreter is Python {v[0]}.{v[1]}.{v[2]}; "
+              f"install Python 3.12 and re-run")
+        return 2
+    # Commercial Phase 3 (extension-first): the installer runs
+    # `vyuk.exe --register-browser-host` after install to write
+    # the native-messaging host manifest + registry keys before
+    # first run. It registers and exits — no window, no Qt app —
+    # so it runs before anything else constructs. A failure
+    # exits non-zero (the installer treats it as best-effort);
+    # VYUK re-registers on every normal start anyway.
+    if "--register-browser-host" in sys.argv:
+        try:
+            from voice_assistant.core.browser import (
+                install_register as _reg)
+            ok, message = _reg.register_browser_host()
+            print(f"[browser] register: ok={ok} {message}")
+            return 0 if ok else 1
+        except Exception as exc:  # noqa: BLE001 — report, exit 1
+            print(f"[browser] register failed: {exc}")
+            return 1
     # Auto-update (v5.2): apply an update staged by a previous run
     # BEFORE anything else constructs. Guarded end to end — the
     # updater reports outcomes as state dicts and logs them to
@@ -107,9 +180,37 @@ def main():
     try:
         from voice_assistant.core.health import updater  # Phase 3 H1: moved to core/health/
 
-        updater.apply_staged()
+        _update_result = updater.apply_staged()
     except Exception as exc:  # noqa: BLE001 — startup survives the updater
         print(f"[updater] apply_staged failed, starting normally: {exc}")
+        _update_result = None
+    # Mac Phase 7 (Group C): on a frozen Mac run a successful
+    # apply swapped the .app bundle, so this process is the OLD
+    # binary and its bundle has moved — continuing would fail
+    # the first lazy import from the old bundle path. Hand off
+    # to the new bundle and exit instead of opening the old
+    # window. If the relaunch itself fails, exit 1 with a
+    # plain-words message rather than launching a broken old
+    # window; the new VYUK.app is already in place and can be
+    # opened by hand. Windows results never carry
+    # "relaunch_bundle", so this branch is a no-op there.
+    if isinstance(_update_result, dict) and \
+            _update_result.get("state") == "applied" and \
+            _update_result.get("relaunch_bundle"):
+        _new_bundle = Path(_update_result["relaunch_bundle"])
+        try:
+            from voice_assistant.core.health import updater_mac
+
+            _relaunched = updater_mac.relaunch_bundle(_new_bundle)
+        except Exception as exc:  # noqa: BLE001 — a failed relaunch exits
+            _relaunched = False
+            print(f"[updater] relaunch failed: {exc}")
+        if _relaunched:
+            return 0
+        print(f"[updater] the new VYUK is installed at {_new_bundle} "
+              f"but could not be launched automatically — open it "
+              f"by hand.")
+        return 1
 
     # Install-tree integrity (v5.47, programme item 10): verify the
     # program files on disk against the signed install manifest
@@ -199,6 +300,23 @@ def main():
     except Exception as exc:  # noqa: BLE001 — startup survives
         print(f"[safe-mode] check failed, starting normally: {exc}")
 
+    # Browser extension (commercial Phase 3, extension-first):
+    # register the native host (re-written every start), start
+    # the localhost channel so the rendezvous file exists, and
+    # register the extension route probe so click_anywhere sees
+    # the route live. Guarded end to end — a failure never stops
+    # the launch; the route simply stays unavailable until its
+    # host lands, and the connect widget says so.
+    try:
+        from voice_assistant.core.browser import (
+            extension_route as _ext_route)
+        _ext = _ext_route.ensure_browser_extension()
+        print(f"[browser] host: {_ext['host_message']}; "
+              f"channel: {_ext['channel_message']}")
+    except Exception as exc:  # noqa: BLE001 — startup survives
+        print(f"[browser] extension wiring failed, starting "
+              f"normally: {exc}")
+
     # Capability probes (v5.54, Wave 0 — EY-H1's report-only
     # leg): a few seconds after startup, probe the bundled
     # capabilities for ACTUALLY working (the OCR legs here; the
@@ -248,18 +366,28 @@ def main():
     app.setApplicationName("VYUK AI Assistant")
     app.setOrganizationName("NovaAI")
 
-    # Bundled Inter (v3.0): register the packaged faces, then make Inter
+    # Bundled Sora: register the packaged faces, then make Sora
     # the application font (10 pt ≈ the stylesheet's 13 px body) so
     # text drawn outside the QSS — menus, dialogs, tooltips — matches
     # the window. Silent no-op if the font files are missing.
     load_bundled_fonts()
-    app.setFont(QFont("Inter", 10))
+    app.setFont(QFont("Sora", 10))
 
     # Single instance (v2.1): a second copy would fight the first over
     # the microphone and the local-brain port — point at the running
     # one and exit quietly instead. The lock object must stay
     # referenced for the life of the process, hence storing it on app.
-    instance_lock = presence.acquire_single_instance()
+    # Guarded: a lock failure (temp-dir / QLockFile error) must never
+    # kill startup — fail open and proceed without the lock, using
+    # the same fail-open dummy acquire_single_instance itself
+    # returns when Qt is absent. Only the None return means another
+    # instance is already running.
+    try:
+        instance_lock = presence.acquire_single_instance()
+    except Exception as exc:  # noqa: BLE001 — fail open, proceed without the lock
+        print(f"[presence] single-instance lock failed, "
+              f"continuing without it: {exc}")
+        instance_lock = presence._FailOpenLock()
     if instance_lock is None:
         HudDialog.information(
             None,

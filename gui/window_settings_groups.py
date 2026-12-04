@@ -360,24 +360,25 @@ class SettingsGroupsMixin:
         twice, masked), store it protected, refresh the status.
         A spoken PIN can be overheard — the dialog says so."""
         try:
-            from PySide6.QtWidgets import QInputDialog, QLineEdit
+            from .window_settings_advcards import (
+                _hud_text_input as _ask_text)
             from voice_assistant.core.gui_facade import (
                 voice_pin as _vp)
             from voice_assistant.core.gui_facade import (
                 config_module as _cfg_mod)
-            first, ok = QInputDialog.getText(
+            first, ok = _ask_text(
                 self, "Set voice PIN",
                 "A 4–8 digit PIN you can say aloud to unlock a "
                 "voice session (\"voice PIN 1234\").\nAnyone who "
                 "hears it can use it — pick digits you do not "
                 "use anywhere else.",
-                QLineEdit.EchoMode.Password)
+                password=True)
             if not ok or not (first or "").strip():
                 return
-            second, ok2 = QInputDialog.getText(
+            second, ok2 = _ask_text(
                 self, "Set voice PIN",
                 "Type the PIN again to confirm.",
-                QLineEdit.EchoMode.Password)
+                password=True)
             if not ok2 or second != first:
                 self.voice_pin_label.setText(
                     "The two PINs did not match — nothing was "
@@ -518,7 +519,6 @@ class SettingsGroupsMixin:
         self.input_browser_debug_port = QLineEdit(
             str(getattr(config, "browser_debug_port", 9222) or 9222))
         self.input_browser_debug_port.setAccessibleName("Browser debug port")
-        self.input_browser_debug_port.setFixedWidth(90)
         self.input_browser_debug_port.editingFinished.connect(
             self._on_browser_debug_port_changed)
         port_row.addWidget(self.input_browser_debug_port)

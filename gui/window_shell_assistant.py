@@ -1354,14 +1354,16 @@ class ShellAssistantMixin:
                 # the no-brain-choice case (a decline-then-reject
                 # walk can leave every piece declined with no
                 # brain choice stored — the card must still show).
+                # A-15: .get — a pieces_state dict missing a key
+                # must not raise out of _build_assistant_page.
                 show = bool(
                     _onboarded
-                    and (incomplete or pieces_state["unfinished"])
+                    and (incomplete or pieces_state.get("unfinished"))
                     and not _snoozed)
                 card.setVisible(show)
                 body = getattr(self, "_setup_card_body", None)
                 if body is not None and show:
-                    if pieces_state["unfinished_labels"]:
+                    if pieces_state.get("unfinished_labels"):
                         body.setText(
                             "Still to finish: "
                             + " · ".join(
@@ -1691,29 +1693,25 @@ class ShellAssistantMixin:
         self._refresh_settings_voice_strip()
 
     def _open_connect_dialog(self):
-        """Open the Connect dialog (Settings redesign §4a/R3) —
-        the always-available repair flow. Guarded against
-        double-open: a second request while it's open just
-        raises the open one."""
-        dlg = getattr(self, "_connect_dialog", None)
-        if dlg is not None:
-            try:
-                dlg.raise_()
-                dlg.activateWindow()
-                return
-            except Exception:  # noqa: BLE001 — rebuild below
-                pass
-        try:
-            from .connect_dialog import ConnectDialog
+        """Open the packaged-OAuth repair flow (commercial Phase 1).
 
-            dlg = ConnectDialog(self)
-            dlg.open_settings_requested.connect(
-                lambda: (dlg.accept(),
-                         self.show_settings_card("How VYUK thinks")))
-            dlg.finished.connect(
-                lambda *_: setattr(self, "_connect_dialog", None))
-            self._connect_dialog = dlg
-            dlg.show()
+        The old BYOK ConnectDialog (paste-a-key) is no longer
+        opened from the normal UI: the one Google consent lives
+        on the Settings "Your world" card (Connect Google ->
+        core/google_signin.connect_all). Both callers — the
+        Assistant strip's "Fix the connection" button and the
+        funnel's open_connect deep-link — land there now, so a
+        broken cloud connection is repaired by signing in,
+        never by pasting a key. The BYOK key flow survives only
+        behind Settings -> Your world -> Advanced (Connect with
+        your own codes); ConnectDialog itself is kept in the
+        tree, now unreferenced, for the coordinator to delete.
+        (Note: the task brief named browser_connect_* here, but
+        that is the *browser* extension connect, not the Google
+        consent — the cloud repair must land on Your world.)
+        """
+        try:
+            self.show_settings_card("Your world")
         except Exception:  # noqa: BLE001 — the repair offer stands
             pass
 

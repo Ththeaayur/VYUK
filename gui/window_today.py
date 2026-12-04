@@ -372,15 +372,22 @@ def today_view(now=None, activity_path=None, db_path=None) -> dict:
     safe_mode, error}, undo_ids (exactly pending_undo_ids()),
     chain_verified (True/False/None)."""
     day = today_date(now)
-    from voice_assistant.gui import window_activity as _act
+    # A-16: the docstring promises "Never raises", but this
+    # import was unguarded — a failed import raised out of the
+    # view. Degrade to the no-activity rendering instead.
+    try:
+        from voice_assistant.gui import window_activity as _act
+    except Exception:  # noqa: BLE001 — degrade, never raise
+        _act = None
 
     try:
-        chain = _act.chain_status()
+        chain = _act.chain_status() if _act is not None else {}
         verified = chain.get("verified")
     except Exception:  # noqa: BLE001
         verified = None
     try:
-        undo_ids = [str(i) for i in _act.pending_undo_ids()]
+        undo_ids = [str(i) for i in _act.pending_undo_ids()] \
+            if _act is not None else []
     except Exception:  # noqa: BLE001
         undo_ids = []
     return {

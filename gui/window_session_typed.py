@@ -4,7 +4,9 @@ Split from gui/window_session.py (GUI split #11 batch 2, move only).
 """
 
 import asyncio
+import json
 import logging
+import threading
 
 from voice_assistant.core.gui_facade import live_session  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 from voice_assistant.core.gui_facade import vision_manager
@@ -122,6 +124,105 @@ class SessionTypedMixin:
             _w9.diagnose_turn(self, text)
         except Exception:  # noqa: BLE001 — diagnostics never break send
             pass
+        # Build Phase 1 (Ask about my screen): an explicit screen
+        # question is answered locally (capture + OCR, no network,
+        # no sign-in) on a worker thread; the answer lands as a
+        # system line via the bridge signal. Any hook failure falls
+        # through to the normal send — a screen-Q&A failure must
+        # never break sending (same principle as the w9
+        # diagnostics hook above).
+        try:
+            if self._try_screen_qa_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
+        # Build Phase 2 (Ask about my files): an explicit files
+        # question is answered locally (index search + file
+        # reads, no network, no sign-in) on a worker thread;
+        # the answer lands as a system line via the bridge
+        # signal. Any hook failure falls through to the normal
+        # send — a file-Q&A failure must never break sending
+        # (same principle as the screen-Q&A hook above).
+        try:
+            if self._try_file_qa_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
+        # Build Phase 4 (Meeting copilot, live layer): an
+        # explicit mid-meeting question is answered locally from
+        # the live transcript on a worker thread; the answer
+        # lands as a system line via the bridge signal. Any hook
+        # failure falls through to the normal send — a
+        # meeting-Q&A failure must never break sending (same
+        # principle as the screen/file-Q&A hooks above).
+        try:
+            if self._try_meeting_qa_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
+        # Build Phase 5 (Study buddy wiring): an explicit study
+        # turn ("study my notes from <folder>", "quiz me from my
+        # notes", "start a lesson from my notes") is answered
+        # locally from the ingested notes on a worker thread; the
+        # answer lands as a system line via the bridge signal.
+        # Any hook failure falls through to the normal send — a
+        # study failure must never break sending (same principle
+        # as the screen/file/meeting-Q&A hooks above).
+        try:
+            if self._try_study_qa_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
+        # Build Phase 6 (Teach-it-once, live capture): an explicit
+        # teach command ("teach me", "stop teaching") starts or
+        # ends a live-capture session; the answer lands as a system
+        # line directly (start/stop are non-blocking — the
+        # observer runs on its own thread — so no worker thread
+        # or bridge signal is needed, unlike the Q&A hooks above).
+        # Any hook failure falls through to the normal send — a
+        # teach-hook failure must never break sending.
+        try:
+            if self._try_teach_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
+        # Build Phase 7 (Hands-free mode): an explicit exit /
+        # repeat command ("exit hands-free mode", "say that
+        # again", "say it slowly") is answered locally as a
+        # system line. Voice exit disarms the mode (the typed
+        # hook is the same command surface the live voice loop
+        # routes through core.hands_free.handle_spoken_turn).
+        # Any hook failure falls through to the normal send —
+        # a hands-free-hook failure must never break sending.
+        try:
+            if self._try_hands_free_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
+        # Build Phase 8 (Phone Link calling): an explicit typed
+        # "call X on my phone" turn is resolved + precondition-
+        # checked on a worker thread; the GUI-thread slot asks
+        # the confirm dialog and only then dials. Any hook
+        # failure falls through to the normal send — a
+        # Phone-Link failure must never break sending (same
+        # principle as the hooks above).
+        try:
+            if self._try_phone_link_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
+        # Build Phase 9b (Composition + voice): an explicit
+        # "play Minesweeper" / "stop playing" / "game status"
+        # turn starts, stops or reports an on-screen game
+        # session; the answer lands as a system line via the
+        # bridge signals. Any hook failure falls through to the
+        # normal send — a game-hook failure must never break
+        # sending (same principle as the hooks above).
+        try:
+            if self._try_game_play_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
         self._recall_idx = None
         self.input_cmd.clear()
         # v5.51 (E-1/X-3): the typed path acks at SUBMIT — inline,
@@ -194,8 +295,15 @@ class SessionTypedMixin:
                     _diag_inner._diag_typed_echo_ran = False
             except Exception:  # noqa: BLE001 — diagnostics never break send
                 pass
-            _send_future = asyncio.run_coroutine_threadsafe(
-                live_session.send_text(text), self.worker.loop)
+            try:
+                _send_future = asyncio.run_coroutine_threadsafe(
+                    live_session.send_text(text), self.worker.loop)
+            except RuntimeError:  # noqa: BLE001 — loop closed between check and call
+                self._add_system(
+                    "Couldn't send that — the connection closed. "
+                    "Press Connect and try again.")
+                self.input_cmd.setText(text)
+                return
             # Chat UI (2026-11-16): the future is kept, not
             # dropped — Stop cancels it (best effort), and the
             # send button's mode reads it. Cleared by the done
@@ -236,6 +344,642 @@ class SessionTypedMixin:
             # coordinator-handled turn returns before this branch,
             # so an executed turn never leaves its text behind.
             self.input_cmd.setText(text)
+
+    def _try_screen_qa_turn(self, text: str) -> bool:
+        """Build Phase 1 (Ask about my screen): typed-chat entry.
+
+        Returns True when ``text`` is an explicit screen question:
+        the answer is computed on a daemon worker thread (capture
+        + OCR block the calling thread) and posted back through
+        the ``screen_qa_completed`` bridge signal, so the GUI
+        thread never blocks and never touches widgets from the
+        worker. Returns False for anything else, and the caller
+        sends the turn normally. Never raises: any failure here
+        (including a missing bridge) falls through to the normal
+        send, and a worker failure posts its honest line instead
+        of silence.
+        """
+        from voice_assistant.core import screen_qa
+
+        question = screen_qa.matches_screen_question(text)
+        if question is None:
+            return False
+        signals = getattr(self, "signals", None)
+        if signals is None or not hasattr(signals,
+                                          "screen_qa_completed"):
+            return False
+
+        def run():
+            try:
+                answer = screen_qa.answer_screen_question(question)
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                answer = ("I couldn't look at your screen just now "
+                          f"({exc}).")
+            try:
+                signals.screen_qa_completed.emit(answer)
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _on_screen_qa_completed(self, answer: str):
+        """Build Phase 1: GUI-thread slot for a screen-Q&A answer."""
+        try:
+            self._add_system(answer)
+        except Exception:  # noqa: BLE001 — posting never breaks
+            pass  # the turn; the answer is already computed.
+
+    def _try_file_qa_turn(self, text: str) -> bool:
+        """Build Phase 2 (Ask about my files): typed-chat entry.
+
+        Returns True when ``text`` is an explicit files question:
+        the answer is computed on a daemon worker thread (index
+        search + file reads block the calling thread) and posted
+        back through the ``file_qa_completed`` bridge signal, so
+        the GUI thread never blocks and never touches widgets
+        from the worker. Returns False for anything else, and the
+        caller sends the turn normally. Never raises: any failure
+        here (including a missing bridge) falls through to the
+        normal send, and a worker failure posts its honest line
+        instead of silence.
+        """
+        from voice_assistant.core import file_qa
+
+        question = file_qa.matches_file_question(text)
+        if question is None:
+            return False
+        signals = getattr(self, "signals", None)
+        if signals is None or not hasattr(signals,
+                                          "file_qa_completed"):
+            return False
+
+        def run():
+            try:
+                answer = file_qa.answer_file_question(question)
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                answer = ("I couldn't look in your files just now "
+                          f"({exc}).")
+            try:
+                signals.file_qa_completed.emit(answer)
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _on_file_qa_completed(self, answer: str):
+        """Build Phase 2: GUI-thread slot for a file-Q&A answer."""
+        try:
+            self._add_system(answer)
+        except Exception:  # noqa: BLE001 — posting never breaks
+            pass  # the turn; the answer is already computed.
+
+    def _try_meeting_qa_turn(self, text: str) -> bool:
+        """Build Phase 4 (Meeting copilot, live layer): typed-chat entry.
+
+        Returns True when ``text`` is an explicit mid-meeting
+        question ("in this meeting, …", "ask the meeting: …",
+        "… in this meeting?"): the answer is computed on a
+        daemon worker thread from the live transcript store
+        (local only, transcript so far, never invented) and
+        posted back through the ``meeting_qa_completed`` bridge
+        signal, so the GUI thread never blocks and never
+        touches widgets from the worker. Returns False for
+        anything else, and the caller sends the turn normally.
+        Never raises: any failure here (including a missing
+        bridge) falls through to the normal send, and a worker
+        failure posts its honest line instead of silence.
+        """
+        from voice_assistant.core import meeting_live
+
+        question = meeting_live.matches_meeting_question(text)
+        if question is None:
+            return False
+        signals = getattr(self, "signals", None)
+        if signals is None or not hasattr(signals,
+                                          "meeting_qa_completed"):
+            return False
+
+        def run():
+            try:
+                from voice_assistant.core import meeting as _meeting
+
+                answer = _meeting.get_session().ask_live(question)
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                answer = ("I couldn't check the meeting transcript "
+                          f"just now ({exc}).")
+            try:
+                signals.meeting_qa_completed.emit(answer)
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _on_meeting_qa_completed(self, answer: str):
+        """Build Phase 4: GUI-thread slot for a mid-meeting answer."""
+        try:
+            self._add_system(answer)
+        except Exception:  # noqa: BLE001 — posting never breaks
+            pass  # the turn; the answer is already computed.
+
+    def _try_study_qa_turn(self, text: str) -> bool:
+        """Build Phase 5 (Study buddy wiring): typed-chat entry.
+
+        Returns True when ``text`` is an explicit study turn
+        (see ``study_wiring.matches_study_question``): the answer
+        is computed on a daemon worker thread (ingest + grounding
+        block the calling thread) and posted back through the
+        ``study_qa_completed`` bridge signal, so the GUI thread
+        never blocks and never touches widgets from the worker.
+        Returns False for anything else, and the caller sends the
+        turn normally. Never raises: any failure here (including
+        a missing bridge) falls through to the normal send, and
+        a worker failure posts its honest line instead of silence.
+        """
+        from voice_assistant.core import study_wiring
+
+        if study_wiring.matches_study_question(text) is None:
+            return False
+        signals = getattr(self, "signals", None)
+        if signals is None or not hasattr(signals,
+                                          "study_qa_completed"):
+            return False
+
+        def run():
+            try:
+                answer = study_wiring.answer_study_turn(text)
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                answer = ("I couldn't do that study step just now "
+                          f"({exc}).")
+            try:
+                signals.study_qa_completed.emit(answer)
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _on_study_qa_completed(self, answer: str):
+        """Build Phase 5: GUI-thread slot for a study answer."""
+        try:
+            self._add_system(answer)
+        except Exception:  # noqa: BLE001 — posting never breaks
+            pass  # the turn; the answer is already computed.
+
+    def _try_phone_link_turn(self, text: str) -> bool:
+        """Build Phase 8 (Phone Link calling): typed-chat entry.
+
+        Returns True when ``text`` is an explicit "call X on my
+        phone" turn (see ``phone_link.matches_phone_link_call``)
+        or an end-call turn: resolution + preconditions run on a
+        daemon worker thread (they read the Contacts store and
+        probe the app), and the payload lands through the
+        ``phone_link_completed`` bridge signal as JSON, so the
+        GUI thread never blocks and never touches widgets from
+        the worker. Returns False for anything else, and the
+        caller sends the turn normally. Never raises: any
+        failure here (including a missing bridge) falls through
+        to the normal send, and a worker failure posts its
+        honest line instead of silence.
+
+        The call itself is NOT placed on the worker: the
+        GUI-thread slot asks the shared confirm dialog first
+        (``_views_confirm_write`` — 60 s, safe default Don't
+        allow, no always-allow), and only a yes dials.
+        """
+        from voice_assistant.core.gui_facade import phone_link
+
+        target = phone_link.matches_phone_link_call(text)
+        end_call = target is None and \
+            phone_link.matches_end_phone_link_call(text)
+        if target is None and not end_call:
+            return False
+        signals = getattr(self, "signals", None)
+        if signals is None or not hasattr(signals,
+                                          "phone_link_completed"):
+            return False
+
+        def run():
+            try:
+                if end_call:
+                    result = phone_link.end_phone_link_call()
+                    payload = {"kind": "final",
+                               "message": result["message"]}
+                else:
+                    name, number, reason = (
+                        phone_link.resolve_phone_link_target(target))
+                    if reason is not None:
+                        payload = {"kind": "refusal",
+                                   "message": ("I can't place that call "
+                                               "— %s." % reason)}
+                    else:
+                        failed = [c for c in
+                                  phone_link.check_phone_link_preconditions()
+                                  if c["status"] == "fail"]
+                        if failed:
+                            payload = {"kind": "refusal",
+                                       "message": (
+                                           "I can't place that call — "
+                                           "%s. To fix it: %s"
+                                           % (failed[0]["label"].lower(),
+                                              failed[0]["fix"]))}
+                        else:
+                            payload = {"kind": "resolved",
+                                       "target": target, "name": name,
+                                       "number": number}
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                payload = {"kind": "refusal",
+                           "message": ("I couldn't start that Phone Link "
+                                       "call just now (%s)." % exc)}
+            try:
+                signals.phone_link_completed.emit(json.dumps(payload))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _on_phone_link_completed(self, payload: str):
+        """Build Phase 8: GUI-thread slot for a Phone Link turn.
+
+        "refusal"/"final" payloads post as system lines. A
+        "resolved" payload asks the confirm dialog — one
+        explicit yes, through the Phase 1 confirm contract —
+        and only then dials on a worker thread, posting the
+        outcome back through the same signal.
+        """
+        try:
+            data = json.loads(payload)
+        except Exception:  # noqa: BLE001 — not JSON, post it raw
+            try:
+                self._add_system(str(payload))
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        kind = data.get("kind")
+        if kind in ("refusal", "final"):
+            try:
+                self._add_system(str(data.get("message") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if kind != "resolved":
+            return
+        name = str(data.get("name") or data.get("target") or "")
+        number = str(data.get("number") or "")
+        try:
+            confirmed = self._views_confirm_write(
+                "phone_link_call", "Call on my phone",
+                "Call %s (%s) on your phone through Phone Link?"
+                % (name, number))
+        except Exception:  # noqa: BLE001 — a broken popup denies
+            confirmed = False
+        if not confirmed:
+            try:
+                self._add_system(
+                    "No call placed — you didn't confirm calling %s."
+                    % (name or number))
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        signals = getattr(self, "signals", None)
+        target = str(data.get("target") or name)
+
+        def run():
+            try:
+                from voice_assistant.core.gui_facade import phone_link
+                result = phone_link.place_phone_link_call(
+                    target, confirm=lambda: True)
+                message = str(result.get("message") or "")
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                message = ("I couldn't place that Phone Link call "
+                           "just now (%s)." % exc)
+            try:
+                signals.phone_link_completed.emit(json.dumps(
+                    {"kind": "final", "message": message}))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _try_game_play_turn(self, text: str) -> bool:
+        """Build Phase 9b (Composition + voice): typed-chat entry
+        for on-screen game sessions.
+
+        Returns True when ``text`` is an explicit game-session
+        turn (see ``skills_games.matches_game_play_command``):
+        "play Minesweeper" (start), "stop playing" / "stop the
+        game" (while a session runs), "game status" / "how's the
+        game going?". A start is resolved on a daemon worker
+        thread (profile valid + no session already running) and
+        the payload lands through the ``game_play_completed``
+        bridge signal as JSON; the GUI-thread slot asks the
+        shared confirm dialog first (``_views_confirm_write`` —
+        60 s, safe default Don't allow, no always-allow) and
+        only a yes starts the session, on a worker thread so the
+        GUI never blocks on the grab/calibrate/probe pre-flight.
+        Progress lines arrive through ``game_play_status``. A
+        stop or status is answered at once as a system line. A
+        refusal (an unapproved game, a refused mode) posts as a
+        system line. Returns False for anything else — and for
+        "stop playing" with no session running, so the turn can
+        still reach music — and the caller sends the turn
+        normally. Never raises: any failure here (including a
+        missing bridge) falls through to the normal send, and a
+        worker failure posts its honest line instead of silence.
+        """
+        from voice_assistant.core.gui_facade import skills_games
+
+        parsed = skills_games.matches_game_play_command(text)
+        if parsed is None:
+            return False
+        action = parsed["action"]
+        if action == "refuse":
+            try:
+                self._add_system(str(parsed.get("reason") or ""))
+            except Exception:  # noqa: BLE001 — hook never breaks send
+                pass
+            return True
+        if action == "stop":
+            if not skills_games.game_session_active():
+                return False
+            try:
+                self._add_system(skills_games.stop_game_session())
+                self._hide_goal_pill()
+            except Exception as exc:  # noqa: BLE001 — hook never breaks send
+                try:
+                    self._add_system(
+                        "I couldn't stop the game just now (%s)." % exc)
+                except Exception:  # noqa: BLE001
+                    pass
+            return True
+        if action == "status":
+            try:
+                self._add_system(skills_games.game_session_status())
+            except Exception as exc:  # noqa: BLE001 — hook never breaks send
+                try:
+                    self._add_system(
+                        "I couldn't read the game status just now (%s)."
+                        % exc)
+                except Exception:  # noqa: BLE001
+                    pass
+            return True
+        signals = getattr(self, "signals", None)
+        if signals is None or not hasattr(signals,
+                                          "game_play_completed"):
+            return False
+
+        def run():
+            try:
+                if skills_games.game_session_active():
+                    payload = {"kind": "refusal",
+                               "message": ("A game session is already "
+                                           "running — say 'stop playing' "
+                                           "before starting another.")}
+                else:
+                    profile, error = skills_games._get_profile(
+                        parsed["game"])
+                    if profile is None:
+                        payload = {"kind": "refusal", "message": error}
+                    else:
+                        payload = {"kind": "resolved",
+                                   "game": parsed["game"],
+                                   "display": profile["display_name"],
+                                   "caps": profile["caps"],
+                                   "confirm_note": profile.get(
+                                       "confirm_note") or ""}
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                payload = {"kind": "refusal",
+                           "message": ("I couldn't start that game just "
+                                       "now (%s)." % exc)}
+            try:
+                signals.game_play_completed.emit(json.dumps(payload))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _on_game_play_completed(self, payload: str):
+        """Build Phase 9b: GUI-thread slot for a game-play turn.
+
+        "refusal"/"final" payloads post as system lines. A
+        "resolved" payload asks the confirm dialog — one
+        explicit yes, through the Phase 1 confirm contract —
+        and only then starts the session on a worker thread
+        (grab/calibrate/probe pre-flight blocks there, never
+        on the GUI thread), posting the outcome back through
+        the same signal. A started session shows the goal pill
+        ("Minesweeper — playing") with its Stop button, which
+        trips the failsafe the session driver watches, so
+        stopping from the pill halts the session within one
+        tick; a refused or finished session hides the pill.
+        """
+        try:
+            data = json.loads(payload)
+        except Exception:  # noqa: BLE001 — not JSON, post it raw
+            try:
+                self._add_system(str(payload))
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        kind = data.get("kind")
+        if kind in ("refusal", "final"):
+            try:
+                self._add_system(str(data.get("message") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+            if kind == "final" and data.get("started"):
+                try:
+                    self._set_goal_pill(
+                        "%s — playing · 0 moves"
+                        % (data.get("display") or "Minesweeper"))
+                except Exception:  # noqa: BLE001
+                    pass
+            elif kind == "final":
+                try:
+                    self._hide_goal_pill()
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        if kind != "resolved":
+            return
+        display = str(data.get("display") or "the game")
+        caps = data.get("caps") or {}
+        # Proof 4: the confirm's last clause is profile-driven
+        # ("never guesses a 50/50 cell" is Minesweeper's line;
+        # 2048's says what its own chain does instead). The
+        # fallback is the Minesweeper line, so an older payload
+        # without the field still reads correctly.
+        confirm_note = str(data.get("confirm_note") or
+                           "VYUK plays one verified move at a time "
+                           "and never guesses a 50/50 cell.")
+        try:
+            confirmed = self._views_confirm_write(
+                "game_play_start", "Play %s" % display,
+                "Play %s on your screen — up to %s moves, %s minutes, "
+                "one session at a time? %s"
+                % (display, caps.get("max_moves", 100),
+                   caps.get("max_minutes", 30), confirm_note))
+        except Exception:  # noqa: BLE001 — a broken popup denies
+            confirmed = False
+        if not confirmed:
+            try:
+                self._add_system(
+                    "No game started — you didn't confirm playing %s."
+                    % display)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        signals = getattr(self, "signals", None)
+        game = str(data.get("game") or "minesweeper-classic")
+
+        def run():
+            try:
+                from voice_assistant.core.gui_facade import skills_games
+                message = skills_games.start_game_session(
+                    game,
+                    report=lambda line: (
+                        signals.game_play_status.emit(str(line))
+                        if signals is not None
+                        and hasattr(signals, "game_play_status")
+                        else None))
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                message = ("I couldn't start that game just now (%s)."
+                           % exc)
+            try:
+                signals.game_play_completed.emit(json.dumps(
+                    {"kind": "final", "message": message,
+                     "started": message.startswith("Starting"),
+                     "display": display}))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_game_play_status(self, line: str):
+        """Build Phase 9b: GUI-thread slot for a game session's
+        live progress line (start / every-10-moves summary / win
+        / lose / halt / stop). The line posts as a system line;
+        a still-running session updates the goal pill with its
+        headline ("… — unfinished: N verified move(s) …"),
+        and a terminal line hides the pill.
+        """
+        text = str(line or "")
+        try:
+            self._add_system(text)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if " — unfinished:" in text:
+                self._set_goal_pill(text.split(". ")[0])
+            else:
+                self._hide_goal_pill()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _try_teach_turn(self, text: str) -> bool:
+        """Build Phase 6 (Teach-it-once, live capture): typed-chat entry.
+
+        Returns True when ``text`` is an explicit teach command
+        ("teach me" / "stop teaching" / "cancel teaching", see
+        ``teach_observer.matches_teach_command``): the session is
+        started or stopped and the plain-words outcome is posted
+        as a system line. Returns False for anything else, and
+        the caller sends the turn normally. Never raises: any
+        failure here falls through to the normal send, and a
+        session failure posts its honest line instead of silence.
+        """
+        from voice_assistant.core import teach_observer
+
+        parsed = teach_observer.matches_teach_command(text)
+        if parsed is None:
+            return False
+        action, name = parsed
+        try:
+            if action == "start":
+                answer = teach_observer.start_teach_session(name)
+            elif action == "stop":
+                answer = teach_observer.stop_teach_session(name)
+            else:
+                answer = teach_observer.cancel_teach_session()
+        except Exception as exc:  # noqa: BLE001 — session failure is an answer
+            answer = f"I couldn't do that teach step just now ({exc})."
+        try:
+            self._add_system(answer)
+        except Exception:  # noqa: BLE001 — posting never breaks the turn
+            pass
+        return True
+
+    def _try_hands_free_turn(self, text: str) -> bool:
+        """Build Phase 7 (Hands-free mode): typed-chat entry.
+
+        Returns True when ``text`` is an explicit hands-free
+        command while the mode is on: an exit phrase disarms
+        the mode and restores normal Home (via
+        ``_exit_hands_free_mode`` when the window has it), a
+        repeat phrase re-speaks the last answer (slower on
+        "slowly"), and a voice arming phrase is refused in
+        plain words — voice can never switch the mode on.
+        Returns False for anything else, and the caller sends
+        the turn normally. Never raises: any failure here
+        falls through to the normal send. When the mode is
+        off, nothing here matches — except an arming phrase,
+        which is refused even then, so the refusal is heard.
+        """
+        from voice_assistant.core import hands_free as _hf
+
+        state = getattr(self, "_hands_free_state", None)
+        if state is None:
+            state = _hf.new_state()
+            self._hands_free_state = state
+        if _hf.matches_enter_command(text):
+            answer = _hf.ENTER_BY_VOICE_REFUSAL
+            try:
+                self._add_system(answer)
+            except Exception:  # noqa: BLE001 — posting never breaks
+                pass
+            return True
+        if not state.active:
+            return False
+        if _hf.matches_exit_command(text):
+            _hf.exit_mode(state)
+            try:
+                _hf.save_mode(state)
+            except Exception:  # noqa: BLE001 — persistence never breaks exit
+                pass
+            apply_home = getattr(self, "_exit_hands_free_mode", None)
+            if apply_home is not None:
+                try:
+                    apply_home()
+                except Exception:  # noqa: BLE001 — exit never breaks
+                    pass
+            try:
+                self._add_system(
+                    "Hands-free mode is off. "
+                    "Back to the normal Home screen.")
+            except Exception:  # noqa: BLE001 — posting never breaks
+                pass
+            return True
+        repeat = _hf.matches_repeat_command(text)
+        if repeat is not None:
+            spoken = _hf.repeat_last_answer(state, slow=repeat["slow"])
+            try:
+                self._add_system(spoken["text"])
+            except Exception:  # noqa: BLE001 — posting never breaks
+                pass
+            return True
+        return False
 
     def _on_typed_send_done(self, future, diag=None, kind="typed"):
         """Done callback for the typed send (chatfix H1 diagnostic).
@@ -361,8 +1105,15 @@ class SessionTypedMixin:
         if not (self.worker and self.worker.loop and live_session.is_connected):
             self._notify("Connect first, then I can look at your screen.")
             return
-        img_bytes, mime = vision_manager.capture_screen()
-        self.earcons.capture()
+        try:
+            img_bytes, mime = vision_manager.capture_screen()
+        except Exception:  # noqa: BLE001 — a failed capture is feedback, not a crash
+            self._notify("Couldn't capture the screen — try again.")
+            return
+        try:
+            self.earcons.capture()
+        except Exception:  # noqa: BLE001 — cue never breaks the share
+            pass
         # v5.45 (H12): a frame handed to the model is untrusted
         # content — note it for the injection taint, as the tools_handlers.py
         # frame sink already does for tool-path frames.
@@ -371,7 +1122,11 @@ class SessionTypedMixin:
             note_image_frame()
         except Exception:  # noqa: BLE001 — bookkeeping never breaks delivery
             pass
-        asyncio.run_coroutine_threadsafe(live_session.send_image_frame(img_bytes, mime), self.worker.loop)
+        try:
+            asyncio.run_coroutine_threadsafe(live_session.send_image_frame(img_bytes, mime), self.worker.loop)
+        except RuntimeError:  # noqa: BLE001 — loop closed between check and call
+            self._notify("The connection closed before the screen could be shared — press Connect and try again.")
+            return
         self._add_system("Screen shared with VYUK")
 
     def _deliver_tool_frame(self, image_bytes: bytes, mime_type: str = "image/jpeg"):
@@ -415,15 +1170,9 @@ class SessionTypedMixin:
             note_image_frame()
         except Exception:  # noqa: BLE001 — bookkeeping never breaks delivery
             pass
-        engine = str(getattr(live_session, "_engine", "") or "").lower()
-        inner = getattr(live_session, "_inner", None)
-        # GAPS-22 (B-V3): a Gemini session is identified by its
-        # engine attribute, never by its class name. (Compared by
-        # value here — Engine is a str enum, so "gemini" matches
-        # Engine.GEMINI; the type itself is not imported in the GUI.)
-        native_vision = engine == "gemini" or (
-            inner is not None
-            and getattr(inner, "engine", None) == "gemini")
+        # Tier 2 Group B: the native-vision determination lives
+        # on the session (BrainSession.has_native_frame_vision) —
+        # the GUI no longer reads the private _engine/_inner.
         # EYES E5a (v5.45): a session that declares native frame
         # vision (the Groq brain — GroqSession.native_frame_vision)
         # also takes this branch. Since v5.53 (F8) the branch
@@ -432,12 +1181,14 @@ class SessionTypedMixin:
         # Groq turn that degrades to OCR internally reports
         # "degraded" and the sink does NOT call it vision —
         # the frame produced a real turn, but a text one.
-        if not native_vision and inner is not None and bool(
-                getattr(inner, "native_frame_vision", False)):
-            native_vision = True
+        native_vision = live_session.has_native_frame_vision()
         if native_vision:
-            future = asyncio.run_coroutine_threadsafe(
-                live_session.send_image_frame(image_bytes, mime_type), loop)
+            try:
+                future = asyncio.run_coroutine_threadsafe(
+                    live_session.send_image_frame(image_bytes, mime_type), loop)
+            except RuntimeError as exc:  # noqa: BLE001 — loop closed between check and call
+                raise RuntimeError(
+                    "frame delivery not confirmed (loop closed)") from exc
             status = _await_frame_delivery(future, loop)
             if status == "delivered":
                 return None
@@ -457,4 +1208,4 @@ class SessionTypedMixin:
                 f"frame delivery not confirmed ({status})")
         from voice_assistant.core.gui_facade import LocalLiveSession  # Phase 3 V1b: moved to core/voice/
 
-        return LocalLiveSession._describe_frame(image_bytes)
+        return LocalLiveSession.describe_frame(image_bytes)

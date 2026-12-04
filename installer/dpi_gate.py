@@ -1,4 +1,4 @@
-"""Build gate for the VYUK exe DPI manifest — Wave 10 (v5.65) Leaf 1,
+r"""Build gate for the VYUK exe DPI manifest — Wave 10 (v5.65) Leaf 1,
 UI-48a/b.
 
 Fails (nonzero exit + one plain FAIL line) unless the manifest it is
@@ -16,8 +16,14 @@ Two modes:
     python installer/dpi_gate.py --exe dist/vyuk/vyuk.exe
   Mechanism: mt.exe (Windows SDK / Visual Studio Build Tools)
   extracts the embedded manifest —
-      mt.exe -inputresource:"<exe>";#1 -out:"<temp>.manifest"
+      mt.exe -inputresource:<absolute-exe-path>;#1 -out:<temp>.manifest
   — and the extracted text is checked exactly like a manifest file.
+  Paths are passed ABSOLUTE and UNQUOTED: mt.exe's own parser
+  mangles quotes in the middle of an argument (build #3 failed
+  with c101008c on `-inputresource:"dist\vyuk\vyuk.exe";#1` —
+  mt.exe looked for a file literally containing a `"` before
+  `dist\...`). The workflow's own embed command uses the same
+  unquoted form and works. Runner paths contain no spaces.
   Off Windows there is no mt.exe and no embedded manifest to read,
   so this mode fails with a plain "Windows-only" message instead of
   pretending to check anything. On Windows without mt.exe on PATH it
@@ -111,9 +117,12 @@ def check_embedded_exe(path: str) -> tuple[bool, str]:
         )
     with tempfile.TemporaryDirectory() as tmp:
         extracted = os.path.join(tmp, "extracted.manifest")
+        # Absolute, unquoted paths: mt.exe mangles embedded quotes
+        # (see module docstring — build #3, c101008c).
+        exe_abs = os.path.abspath(path)
         proc = subprocess.run(
-            [mt_exe, f'-inputresource:"{path}";#1',
-             f'-out:"{extracted}"'],
+            [mt_exe, f"-inputresource:{exe_abs};#1",
+             f"-out:{extracted}"],
             capture_output=True, text=True, timeout=120,
         )
         if proc.returncode != 0 or not os.path.isfile(extracted):

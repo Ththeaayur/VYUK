@@ -87,6 +87,14 @@
     "basis": "Render text in a chunky 5-row block-letter font drawn into VYUK itself (no external fonts). Handler core.skills_creative_visual.ascii_art.",
     "class": "read"
   },
+  "ask_about_file": {
+    "basis": "Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) \u2014 matched passages quoted with their file and location. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_ask_about_file.",
+    "class": "read"
+  },
+  "ask_screen": {
+    "basis": "Ask what's on my screen: answer a question about the screen right now from what's actually visible \u2014 the active window, its text, and its controls. Handler core.funnel.tools_handlers_capture_launch.ToolHandlersCaptureLaunchMixin._tool_ask_screen.",
+    "class": "read"
+  },
   "asset_inventory": {
     "basis": "Keep an inventory of what's owned, with a value on each item and a total across the shelf. Handler core.skills_admin_lend_assets.asset_inventory.",
     "class": "free"
@@ -1509,7 +1517,7 @@
   },
   "mic_control": {
     "basis": "Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Handler core.skills_system_tuning.mic_control.",
-    "class": "free"
+    "class": "confirm"
   },
   "miss_capability_map": {
     "basis": "Build a capability map from proven workflows: one capability per proven workflow (sources + evidence refs); every other input lands in 'unproven', never in 'capabilities'. Handler core.integration_harness_tools_handlers.miss_capability_map_handler.",
@@ -1838,6 +1846,10 @@
   "plat_tools_record": {
     "basis": "PROGRAMME RECORD ONLY, NEVER ENFORCEMENT: validate a lifecycle / rollout / governance record (kind, name, state, note). Handler core.phase5_tools.plat_tools_record_handler.",
     "class": "read"
+  },
+  "play_game": {
+    "basis": "Play a game on screen by voice \u2014 VYUK plays Microsoft Minesweeper (Classic, Beginner) in its own window, one verified move at a time, while you watch. Handler core.skills_games.play_game.",
+    "class": "confirm"
   },
   "play_music": {
     "basis": "Play music \u2014 starts actual playback. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_play_music.",

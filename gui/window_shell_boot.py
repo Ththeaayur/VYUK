@@ -202,9 +202,21 @@ class ShellBootMixin:
         if verdict is None:
             self._finish_boot_sequence()
             return
-        line = (f"[{verdict['id']}] {verdict['verdict']}"
-                + (f" — {verdict['reason']}"
-                   if verdict.get("reason") else ""))
+        # A-13: a malformed verdict dict (missing 'id' /
+        # 'verdict', or not a dict at all) must not raise out
+        # of the timer slot — read with .get and fall back to a
+        # plain repr of the verdict.
+        try:
+            _vid = verdict.get("id", "?") \
+                if isinstance(verdict, dict) else "?"
+            _vtext = verdict.get("verdict", "") \
+                if isinstance(verdict, dict) else ""
+            _reason = verdict.get("reason") \
+                if isinstance(verdict, dict) else None
+            line = (f"[{_vid}] {_vtext}"
+                    + (f" — {_reason}" if _reason else ""))
+        except Exception:  # noqa: BLE001 — never wedge the boot
+            line = f"[{verdict!r}]"
         print(f"[boot] {line}")
         try:
             from voice_assistant.core.gui_facade import senses_log as _senses
@@ -235,7 +247,12 @@ class ShellBootMixin:
             report = sequence.skip()
         except Exception as exc:  # noqa: BLE001 — skip must not raise
             print(f"[boot] skip failed: {exc}")
-            report = sequence.report()
+            try:
+                # A-13: the skip-path report() is unguarded —
+                # a broken sequence must not raise out of skip.
+                report = sequence.report()
+            except Exception:  # noqa: BLE001 — skip must not raise
+                report = None
         self._stop_boot_timer()
         self.boot_report = report
         # R7-2: dismiss the visual boot (the skip is clean — the

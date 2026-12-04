@@ -476,6 +476,10 @@ class ShellBriefingMixin:
         scroll = getattr(self, "_stage_scroll", None)
         card = getattr(self, "briefing_card", None)
         if scroll is None or card is None:
+            # A-14: explicit no-op — under the HUD _stage_scroll
+            # is None by design (the stage never scrolls), so an
+            # expanded card below the fold cannot scroll into
+            # view here; the card still expands, nothing raises.
             return
         bar = scroll.verticalScrollBar()
         viewport_h = scroll.viewport().height()
@@ -651,7 +655,7 @@ class ShellBriefingMixin:
             parts = [_BRIEFING_NOT_CONNECTED]
             if reminders:
                 parts.append(
-                    f"Reminders: {_names([r['message'] for r in reminders])}")
+                    f"Reminders: {_names([r.get('message', '') for r in reminders])}")
             self._set_briefing_schedule_text(" · ".join(parts))
             self._set_connect_calendar_visible(True)
             return
@@ -659,7 +663,7 @@ class ShellBriefingMixin:
             if reminders:
                 self._set_briefing_schedule_text(
                     _BRIEFING_LOADING + " · Reminders: "
-                    f"{_names([r['message'] for r in reminders])}")
+                    f"{_names([r.get('message', '') for r in reminders])}")
             else:
                 self._set_briefing_schedule_text(_BRIEFING_LOADING)
             return
@@ -681,7 +685,7 @@ class ShellBriefingMixin:
             parts.append(" · ".join(titles))
         if reminders:
             parts.append(
-                f"Reminders: {_names([r['message'] for r in reminders])}")
+                f"Reminders: {_names([r.get('message', '') for r in reminders])}")
         if not parts:
             self._set_briefing_schedule_text(
                 "Nothing scheduled today — ask me to add something.")
