@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import time_tracker as tt
 from core.catalogue_snapshot import GROUP_MEMBERS
+from core.funnel import tools_gate as tools_gate_mod
 from core.funnel.tools_gate import (
     _CONFIRM_GATE_TOOLS,
     _FREE_BY_DESIGN,
@@ -36,6 +37,13 @@ TREE = Path(__file__).resolve().parent.parent
 
 class TimeTrackerTestCase(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P1): the gate verdicts below are for a
+        # user-started session — without this the provenance lock
+        # gates the free-by-design actions and the assertions fail.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
         self.tmp = tempfile.TemporaryDirectory()
         self.db = str(Path(self.tmp.name) / "tt.db")
         self._store_patch = mock.patch.object(

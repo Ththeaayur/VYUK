@@ -35,6 +35,7 @@ try:
     from core.desktop import cursor_control as cursor_control_mod  # B35 INTENTIONAL: control family moved here (part 2 of 2); cursor_control reads _routed_backend/move_cursor from the control module globals, so control fakes land in both bindings below
     from core.desktop import vision as _vision  # Phase 3 D4c INTENTIONAL: vision hub moved to core/desktop/
     from core import w4_wiring
+    from core import confirm_gate
     from core.funnel import tools_handlers as _th  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
     from core.funnel.tools_registry import tools  # GAPS-23 (F-V7): screen_look runs through the funnel
 except Exception as exc:  # noqa: BLE001
@@ -299,6 +300,14 @@ class PilotPathTests(unittest.TestCase):
 
 
 class ScreenLookGeometryTests(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P2): screen_look is gated by the provenance
+        # lock in a test process, so the funnel refuses with no
+        # 'result' key without an approving handler and the
+        # geometry code under test never runs.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def _run_look(self, info, kind):
         from core.desktop import control as _control  # Phase 3 D4a INTENTIONAL: control hub moved to core/desktop/
 

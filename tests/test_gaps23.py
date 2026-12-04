@@ -10,7 +10,7 @@ _needs_confirmation and _is_read_class derive from classify_call.
 The stage_lighting/wardrobe read branches are narrowed to the
 actions whose handlers actually dispatch on mode (a DMX send or a
 wear with mode=list is NOT a read).
-F-V4 — execute() stage order is enforced: EXECUTE_STAGES (23 stages)
+F-V4 — execute() stage order is enforced: EXECUTE_STAGES (24 stages)
 + one loop; the exact order is pinned.
 F-V5 — register() seam: the allow-list/kind/schema tables live in
 core/funnel/tools_registry_core.py; the facade re-exports them.
@@ -44,7 +44,11 @@ from core.funnel.tools_registry_core import ToolSpec  # noqa: E402
 
 EXECUTE_STAGES = ("_exec_setup", "_exec_receipt", "_exec_mark_cb",
                   "_exec_permission", "_exec_folder_scope", "_exec_route",
-                  "_exec_toolbox", "_exec_live_staleness", "_exec_validate",
+                  "_exec_toolbox", "_exec_live_staleness",
+                  # Tier 8 fixes Group C: _exec_owner_read sits here
+                  # — after live-staleness, before validate (loophole
+                  # batch 5, L-24 #16). The local pin predates it.
+                  "_exec_owner_read", "_exec_validate",
                   "_exec_failsafe", "_exec_killchain", "_exec_protected_path",
                   "_exec_protected_dest", "_exec_install", "_exec_echo",
                   "_exec_confirm", "_exec_epoch_recheck", "_exec_rule_of_two",
@@ -200,7 +204,9 @@ class Fv4StageOrderTests(unittest.TestCase):
     def test_execute_stages_exact_order(self):
         from core.funnel import tools_registry as reg_mod
         self.assertEqual(reg_mod.EXECUTE_STAGES, EXECUTE_STAGES)
-        self.assertEqual(len(EXECUTE_STAGES), 23)
+        # Tier 8 fixes Group C: 23 -> 24 — the added stage is
+        # _exec_owner_read.
+        self.assertEqual(len(EXECUTE_STAGES), 24)
 
     def test_execute_is_a_loop(self):
         src = (TREE / "core" / "funnel" / "tools_registry.py").read_text(
@@ -265,11 +271,23 @@ class Fv6AuthorityTests(unittest.TestCase):
             pass
 
     def test_allowlisted_ask_records_allowlist(self):
-        self.assertTrue(self._allow_mod.allow_kind("mouse_control"))
-        confirm_gate.clear_handler()
-        self.assertTrue(confirm_gate.request_confirmation(
-            "mouse_control", {}))
-        self.assertEqual(_last_authority(), "allowlist")
+        # Tier 8 fixes Group C: the allowlist entry IS established
+        # by allow_kind below, but the shortcut only fires in a
+        # user-started session — the provenance lock defeats it
+        # otherwise (_allowlist_shortcut_applies calls
+        # _session_provenance_lock_gated). The test must start a
+        # user session first, then restore provenance.
+        from core.funnel import tools_gate as _gate
+        _prev = _gate.session_provenance()
+        _gate.set_session_provenance("user")
+        try:
+            self.assertTrue(self._allow_mod.allow_kind("mouse_control"))
+            confirm_gate.clear_handler()
+            self.assertTrue(confirm_gate.request_confirmation(
+                "mouse_control", {}))
+            self.assertEqual(_last_authority(), "allowlist")
+        finally:
+            _gate.set_session_provenance(_prev)
 
     def test_popup_approve_and_decline_record_popup(self):
         confirm_gate.register_handler(lambda *a: True)

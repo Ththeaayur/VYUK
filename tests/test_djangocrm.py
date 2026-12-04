@@ -24,6 +24,7 @@ import time
 import unittest
 
 import core.deals as dl
+from core.funnel import tools_gate as tools_gate_mod
 from core.funnel.tools_registry import tools as _tools
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,6 +33,13 @@ _TREE = os.path.dirname(_HERE)
 
 class _DealsBase(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P1): the gate verdicts below are for a
+        # user-started session — without this the provenance lock
+        # gates the free-by-design actions and the assertions fail.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
         self.tmp = tempfile.mkdtemp(prefix="djangocrm_test_")
         self._old_data_dir = dl.DATA_DIR
         dl.DATA_DIR = self.tmp

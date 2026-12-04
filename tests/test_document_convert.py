@@ -331,7 +331,17 @@ class TestConvert(_EngineGate):
             self.assertIsNone(status["error"])
         else:
             self.assertIsNone(status["backend"])
-            self.assertIn("unavailable", status["error"])
+            # Semantics, not wording (Tier 8 fixes Group C): the
+            # error must name every format that is down — the old
+            # pin on the literal word "unavailable" was latent,
+            # failing whenever the doc libs were missing even
+            # though the engine was honestly down (the honest
+            # message names the missing libraries instead).
+            self.assertIsInstance(status["error"], str)
+            self.assertTrue(status["error"])
+            for fmt, ok in status["formats"].items():
+                if not ok:
+                    self.assertIn(fmt, status["error"])
         # Per-format status is honest too: each format's flag
         # matches its own availability.
         for fmt in dc.SUPPORTED_FORMATS:

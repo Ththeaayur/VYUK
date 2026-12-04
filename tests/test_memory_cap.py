@@ -157,16 +157,37 @@ class MemoryCapTests(unittest.TestCase):
         self.assertEqual(learn.take_count_failures(), 1)
 
     def test_remember_tool_skips_write_when_count_is_unavailable(self):
+        # GAPS-23 (F-V7): _tool_* handlers can only run through
+        # ToolRegistry.execute() — a direct call raises once the
+        # registry has been imported (e.g. by test_r3q57_memory.py
+        # running first in a combined run), so this test goes
+        # through the funnel like a real call. The handler's
+        # RuntimeError then surfaces as a funnel failure
+        # (kind handler_error) carrying the same sentence.
+        from core.config import config as app_config
+        from core.funnel import tools_gate as tools_gate_mod
+        from core.funnel.tools_registry import tools
         original_store = thcu.memory_store
         thcu.memory_store = learn.memory_store
         self.addCleanup(setattr, thcu, "memory_store", original_store)
-        handler = object.__new__(thcu.ToolHandlersCommandUrlMixin)
+        # remember_user_fact is confirm-gated: run it in a
+        # user-started session (the P1 pattern) so the call reaches
+        # the handler instead of refusing at the confirm stage.
+        orig_prov = tools_gate_mod.session_provenance()
+        orig_lock = getattr(app_config, "session_provenance_lock", False)
+        tools_gate_mod.set_session_provenance("user")
+        app_config.session_provenance_lock = False
+        self.addCleanup(tools_gate_mod.set_session_provenance, orig_prov)
+        self.addCleanup(setattr, app_config,
+                        "session_provenance_lock", orig_lock)
         with mock.patch.object(
                 learn.memory_store, "count_remembered_facts",
                 side_effect=MemoryCountUnavailableError("unreadable")):
-            with self.assertRaisesRegex(
-                    RuntimeError, "verify the memory limit"):
-                handler._tool_remember_fact("new_key", "new_value")
+            out = tools.execute("remember_user_fact",
+                                {"key": "new_key", "value": "new_value"})
+        self.assertEqual(out.get("status"), "failure")
+        self.assertEqual(out.get("kind"), "handler_error")
+        self.assertIn("verify the memory limit", out.get("message", ""))
         self.assertIsNone(
             learn.memory_store.get_fact("general", "new_key"))
 

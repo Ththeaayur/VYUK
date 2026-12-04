@@ -194,6 +194,13 @@ class InvocationTraceTests(unittest.TestCase):
             return out
 
         reg.execute = recording_execute  # type: ignore[method-assign]
+        # Tier 8 (P2): the probe is unclassified, so the funnel
+        # refuses it at _exec_confirm without an approving handler
+        # and the positive / indirect controls never dispatch.
+        from core import confirm_gate
+
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         # Negative control: merely mentioning the name.
         _mentioned = "unit_probe"  # noqa: F841 — never executed
         self.assertEqual(rows, [])

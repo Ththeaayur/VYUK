@@ -32,6 +32,7 @@ import unittest
 import unittest.mock as mock
 import urllib.parse
 
+from core import confirm_gate
 from core import wormhole as wh
 from core.funnel.tools_gate import _FREE_BY_DESIGN, _READ_ONLY_TOOLS
 from core.funnel.tools_registry import tools as _registry
@@ -412,6 +413,15 @@ class EndToEndTests(WormholeTestBase):
 
 
 class FunnelTests(WormholeTestBase):
+    def setUp(self):
+        super().setUp()
+        # Tier 8 (P2): wormhole_offer is gated by the provenance
+        # lock in a test process, so the funnel refuses with no
+        # 'result' key without an approving handler and the
+        # offer/receive code under test never runs.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def test_offer_receive_status_through_funnel(self):
         src = self.tmpdir / "via-funnel.txt"
         src.write_bytes(b"through the funnel")

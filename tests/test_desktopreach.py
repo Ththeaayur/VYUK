@@ -26,6 +26,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from core import confirm_gate
 from core.desktop import vision as _vision  # Phase 3 D4c INTENTIONAL: vision hub moved to core/desktop/
 from core.desktop import screen_capture as _sc  # GAPS-19 INTENTIONAL: the capture owner; see _run_grab note below
 from core.funnel import tools_handlers as _th  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
@@ -130,6 +131,15 @@ class _LookStubs:
 
 
 class ScreenLookScopeTests(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P2): screen_look is gated by the provenance
+        # lock in a test process, so the funnel refuses with no
+        # 'result' key without an approving handler and the scope
+        # code under test never runs. The unknown-scope leg is
+        # unaffected: it refuses at validation, before confirm.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def test_unknown_scope_refuses_and_captures_nothing(self):
         calls = []
         with _LookStubs(CROP_INFO, calls):
@@ -192,6 +202,15 @@ class ScreenLookScopeTests(unittest.TestCase):
 
 
 class TakeScreenshotScopeTests(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P2): take_screenshot is confirm-gated, so the
+        # funnel refuses with no 'result' key without an approving
+        # handler and the scope code under test never runs. The
+        # unknown-scope leg is unaffected: it refuses at
+        # validation, before confirm.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def _stub_guard(self):
         from core import capture_guard as _cg
 

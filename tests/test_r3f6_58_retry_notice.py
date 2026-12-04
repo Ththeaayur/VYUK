@@ -198,12 +198,26 @@ class RetryNoticeGuiTests(WindowBase):
         label = self.window.state_label.text()
         self.assertIn("timed out", label, label)
         self.assertNotEqual(label, "Connecting…", label)
-        self.assertEqual(self.window.status_pill.text(), "Connecting")
+        # The pill word no longer lives on status_pill: on the Home
+        # window status_pill is the brain source ('local' is
+        # correct there) — _set_pill writes the plain state word to
+        # home_state_line instead. (The StatusStrip has no
+        # state_word() on this window: window.status_strip is the
+        # design_system header cluster, whose status_label IS the
+        # pill — probed live.) home_state_line IS state_label here
+        # (window_home_hud.py binds both to the same QLabel), so
+        # this leg reads the word where it actually lives, with
+        # the same value the label leg above pins.
+        self.assertIn("timed out", self.window.home_state_line.text())
 
     def test_plain_connecting_label_unchanged(self):
         self.window._on_status("CONNECTING")
         self.assertEqual(self.window.state_label.text(), "Connecting…")
-        self.assertEqual(self.window.status_pill.text(), "Connecting")
+        # As above: the plain state word is read back from
+        # home_state_line (which IS state_label on this window),
+        # not from status_pill, which is the brain source here.
+        self.assertEqual(self.window.home_state_line.text(),
+                         "Connecting…")
 
 
 if __name__ == "__main__":

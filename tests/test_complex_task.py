@@ -59,6 +59,7 @@ from core.brain import task_coordinator_tail as tct  # noqa: E402
 from core.brain import task_ledger as tl  # noqa: E402
 from core.brain import planner_routines as pr  # noqa: E402
 from core.brain.task_coordinator import StepDef  # noqa: E402
+from core.funnel import tools_gate as tools_gate_mod  # noqa: E402
 
 try:
     # The GUI modules import voice_assistant.* at top level,
@@ -688,6 +689,16 @@ class LedgerRoundTripTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class GuardsIntactTests(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P1): covering_call consults the provenance lock,
+        # so the untainted leg below needs a user-started session —
+        # without this it returns None and the assertion fails. The
+        # tainted leg is unaffected: taint gates regardless.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
+
     def test_fix4_budgets_unchanged(self):
         # Fix 9 consumes these, never retunes them. Static
         # pins (the owning modules need Qt to import).

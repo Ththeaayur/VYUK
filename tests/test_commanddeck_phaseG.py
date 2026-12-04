@@ -99,22 +99,36 @@ _ALLOWLIST = [
      "licence-table row: third-party project attribution"),
     ("core/desktop/boot_sequence.py", "adewaskar/jarvis",
      "pattern-source citation + copyright attribution (MIT)"),
-    ("core/desktop/boot_sequence.py", "arc reactor lighting",
-     "pattern description: the adewaskar/jarvis boot sequence's lighting beat"),
-    ("core/voice/wake_training.py", "hey jarvis",
-     "wake-word example: the user's own chosen phrase, not product identity"),
+    # Tier 8 fixes Group C: the ("core/desktop/boot_sequence.py",
+    # "arc reactor lighting") entry is REMOVED — the boot text no
+    # longer says that (the beat is now "the triangular core glow
+    # lighting"); a stale entry would silently pass a file the
+    # sweep already rewrote. The "adewaskar/jarvis" citation
+    # entry above still matches and stays.
+    # Tier 8 fixes Group C: the ("core/voice/wake_training.py",
+    # "hey jarvis") entry is REMOVED — the file no longer
+    # contains the phrase (verified: 0 hits).
     ("gui/boot_screen.py", "jarvis-mark-i",
      "pattern citation: the round-7 #2 pick (MIT, own code)"),
     ("gui/mini_orb.py", "jarvis-mark-i pattern",
      "pattern citation, not product wording"),
     ("gui/orb_sphere.py", "jarvis-mark-i",
      "pattern citation: the round-7 #2 pick (MIT, own code)"),
-    ("gui/orb_sphere.py", "trademarks belong to Marvel",
-     "trademark disclaimer: the marks belong to Marvel"),
-    ("gui/style_tokens.py", "JARVIS-like futuristic face",
-     "design comment: the HUD face the design wants, not product wording"),
-    ("gui/visualizer_glass.py", "exactly like JARVIS",
-     "design comment: the orb look the design wants, not product wording"),
+    # Tier 8 fixes Group C: the ("gui/orb_sphere.py",
+    # "trademarks belong to Marvel") entry is REMOVED — the
+    # disclaimer is gone with the UI Phase 0 cleanup
+    # (test_ui_p0.py::test_jarvis_three_lines_gone pins its
+    # absence; verified: 0 hits).
+    # Tier 8 fixes Group C: the ("gui/style_tokens.py",
+    # "JARVIS-like futuristic face") entry is REMOVED — the
+    # comment was reworded in the UI Phase 0 cleanup
+    # (test_ui_p0.py::test_jarvis_three_lines_gone pins its
+    # absence; verified: 0 hits).
+    # Tier 8 fixes Group C: the ("gui/visualizer_glass.py",
+    # "exactly like JARVIS") entry is REMOVED — the comment was
+    # reworded in the UI Phase 0 cleanup
+    # (test_ui_p0.py::test_jarvis_three_lines_gone pins its
+    # absence; verified: 0 hits).
     ("gui/visualizer_paint.py", "jarvis-mark-i pattern",
      "pattern citation, not product wording"),
     ("requirements.txt", "adewaskar/jarvis",
@@ -127,6 +141,22 @@ _ALLOWLIST = [
      "pattern citation in the test docstring, not product wording"),
     ("tests/test_jarvis_mark_i.py", "arc reactor",
      "banned-name list the test itself checks for absence"),
+    # Tier 8 fixes Group C: the classification evidence table
+    # quotes the wake-word feature's example phrases.
+    ("tests/_classification_evidence.json", "hey jarvis",
+     "wake-word example phrase quoted in the classification basis ('computer', 'hey jarvis', your name) — the user's own chosen phrase, not product identity"),
+    # Tier 8 fixes Group C: test_ui_p0.py's own absence checks —
+    # the test asserts the banned wording is GONE from the
+    # product source, so it must name the wording to check for
+    # it (same shape as the test_jarvis_mark_i.py entries).
+    ("tests/test_ui_p0.py", "the 3 JARVIS lines gone",
+     "test docstring describing the removal of the banned wording, not product wording"),
+    ("tests/test_ui_p0.py", "exactly like JARVIS",
+     "absence check: the test asserts this phrase is gone from gui/visualizer_glass.py"),
+    ("tests/test_ui_p0.py", "JARVIS-like",
+     "absence check: the test asserts this phrase is gone from gui/style_tokens.py"),
+    ("tests/test_ui_p0.py", "J.A.R.V.I.S./Iron Man/Stark",
+     "absence check: the test asserts this phrase is gone from gui/orb_sphere.py"),
 ]
 
 

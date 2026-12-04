@@ -34,6 +34,7 @@ from core.voice import cloud_text_turn as cloud_text_turn_mod  # B39 INTENTIONAL
 from core.voice import local_client  # Phase 3 V1b INTENTIONAL: moved to core/voice/
 from core.funnel import tool_delimiters  # Phase 3 F2a INTENTIONAL: tool_delimiters moved to core/funnel/
 from core.funnel import tool_envelope  # Phase 3 F2a INTENTIONAL: tool_envelope moved to core/funnel/
+from core import confirm_gate
 from core import tool_receipts
 from core.async_executor import run_blocking
 from core.voice.cloud_text_client import GroqSession  # Phase 3 V1b INTENTIONAL: moved to core/voice/
@@ -208,6 +209,14 @@ class TestReceiptFunnelHook(unittest.TestCase):
         self.store = tool_receipts.install_store(
             Path(self._tmp.name) / "receipts.jsonl")
         self.addCleanup(tool_receipts.reset_default)
+        # Tier 8 (P2): the p2_sidefx probe is unclassified, so the
+        # funnel refuses it at _exec_confirm without an approving
+        # handler and the receipt-guard code under test never runs.
+        # The guard / corrupt-store refusals in this class happen
+        # at the receipt stage, before confirm, so they are
+        # unaffected.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         from core.funnel import tools_registry as _reg_mod  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
 
         self._reg_mod = _reg_mod

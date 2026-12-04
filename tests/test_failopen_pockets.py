@@ -27,6 +27,7 @@ from core import session_epoch as real_epoch
 from core.brain import turn_context
 from core.desktop import live_staleness as ls_mod
 from core.funnel import live_origin, rule_of_two as rot_mod
+from core.funnel import tools_gate as tools_gate_mod
 from core.funnel.tools_gate import (
     _needs_confirmation, curl_cffi_lane_needs_confirmation)
 from core.funnel.tools_registry import tools
@@ -69,6 +70,18 @@ class _Base(unittest.TestCase):
         self._orig_has_handler = confirm_gate.has_handler
         self._orig_request = confirm_gate.request_confirmation
         self._orig_check = ls_mod.check_staleness
+        # Tier 8 (P1+P2): the "proceeds" legs drive mouse_control /
+        # type_text through the funnel, so they need an approving
+        # handler; and the soft-taint screen_look leg needs a
+        # user-started session, or the provenance lock gates a read
+        # that is free under soft taint. The "refuses" legs are
+        # unaffected: staleness / echo / epoch refuse before the
+        # confirm stage is ever reached.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
+        confirm_gate.register_handler(lambda *a, **k: True)
         try:
             injection.clear_taint(force=True)
         except Exception:  # noqa: BLE001 — determinism best-effort
@@ -78,6 +91,7 @@ class _Base(unittest.TestCase):
         rot_mod.reset_for_tests()
 
     def tearDown(self):
+        confirm_gate.clear_handler()
         confirm_gate.has_handler = self._orig_has_handler
         confirm_gate.request_confirmation = self._orig_request
         ls_mod.check_staleness = self._orig_check

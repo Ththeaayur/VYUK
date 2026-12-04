@@ -283,7 +283,10 @@ class TestSessionShape(unittest.TestCase):
                 used.add(node.id)
             if isinstance(node, ast.Global):
                 used.update(node.names)
-        self.assertEqual(len(got), 9)
+        # Tier 8 fixes Group C: 9 -> 10 — a tenth name was added
+        # for a later fix; all 10 are verified used (got - used
+        # is empty below), so the pin, not the import, was stale.
+        self.assertEqual(len(got), 10)
         self.assertEqual(got - used, set())
 
     def test_browsers_dir_single_source(self):

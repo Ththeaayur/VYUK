@@ -67,6 +67,14 @@ def _windows_emulation():
 
 class _Batch0Base(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P1): the covering_call / _needs_confirmation
+        # verdicts below are for a user-started session — without
+        # this the provenance lock gates the browser tools and the
+        # no-ask / tier-0 assertions fail. The taint legs are
+        # unaffected: taint gates before the lock.
+        self._orig_prov = _gate.session_provenance()
+        _gate.set_session_provenance("user")
+        self.addCleanup(_gate.set_session_provenance, self._orig_prov)
         self._tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self._tmp.name)
         self._mixin = _Mixin()
@@ -1974,6 +1982,14 @@ def _contact_form_dom():
 
 
 class _B1Base(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P1): see _Batch0Base — the tier-0 / tier-1
+        # _needs_confirmation verdicts below need a user-started
+        # session, or the provenance lock gates them.
+        self._orig_prov = _gate.session_provenance()
+        _gate.set_session_provenance("user")
+        self.addCleanup(_gate.set_session_provenance, self._orig_prov)
+
     def tearDown(self):
         try:
             _inj.clear_taint()

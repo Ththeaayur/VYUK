@@ -810,11 +810,22 @@ class WindowBase(unittest.TestCase):
         except Exception:  # noqa: BLE001
             pass
         loop = getattr(self, "_loop", None)
+        thread = getattr(self, "_loop_thread", None)
         if loop is not None:
             try:
                 loop.call_soon_threadsafe(loop.stop)
             except Exception:  # noqa: BLE001
                 pass
+        if thread is not None:
+            # T8-HANG-1: tearDown used to stop the loop without
+            # joining its thread, leaving one live loop thread
+            # behind per _connect_fake_live test for the rest of
+            # the process. Join it (bounded — a stuck loop must
+            # not hang the suite) so no thread leaks into the
+            # next test's window.
+            thread.join(timeout=5.0)
+        self._loop = None
+        self._loop_thread = None
 
     def _bubbles(self):
         """ChatBubbles currently in the chat column, in order
@@ -1286,6 +1297,16 @@ class WindowVoiceTests(WindowBase):
         import threading
         import time
         from voice_assistant.core import confirm_gate
+        from voice_assistant.core.funnel import tools_gate as _tg
+        # A spoken yes only resolves a pending confirmation in an
+        # owner-proven session (voice_confirm_allowed); prove this
+        # test's session on screen, and unprove it again on
+        # cleanup so the next test still runs unproven — in
+        # particular the sibling test below must keep failing
+        # until Group A's app fix lands (it is the app bug, not
+        # a setup gap).
+        _tg.mark_session_owner_proven("screen")
+        self.addCleanup(_tg.mark_session_owner_unproven)
         self._connect_fake_live()
         self.window._chat_toggle_dictation()
         entry = {

@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from core import prompt_tune as pt
 from core.catalogue_snapshot import GROUP_MEMBERS
+from core.funnel import tools_gate as tools_gate_mod
 from core.funnel.tools_gate import _needs_confirmation
 from core.funnel.tools_gate_confirm import _CONFIRM_GATE_TOOLS
 from core.funnel.tools_gate_readclass import _is_read_action
@@ -88,6 +89,13 @@ def _examples():
 
 class PromptTuneTest(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P1): the gate verdicts below are for a
+        # user-started session — without this the provenance lock
+        # gates the free-by-design actions and the assertions fail.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
         self.tmp = tempfile.TemporaryDirectory()
         self.db = os.path.join(self.tmp.name, "prompt_tune.sqlite3")
         self.fake = _FakeLM()

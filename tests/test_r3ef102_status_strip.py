@@ -158,7 +158,10 @@ class TestStripWindowF102(WindowBase):
         self.window._on_status("DISCONNECTED")
         _pump(self.app, 0.6)
         strip._tick()
-        self.assertEqual(self.window.status_pill.text(), "Offline")
+        # Tier 8 fixes Group C: on the Home window status_pill
+        # shows the brain source ('local'), not the state word —
+        # _set_pill writes the word to home_state_line instead.
+        self.assertEqual(self.window.home_state_line.text(), "Offline")
         self.assertEqual(strip.state_word(), "Offline")
         self.assertEqual(strip._dot_state, "warning")
 
@@ -174,10 +177,12 @@ class TestStripWindowF102(WindowBase):
             self.window._set_pill(label)
             _pump(self.app, 0.4)
             strip._tick()
-            self.assertEqual(self.window.status_pill.text(), word,
-                             f"pill for {label!r}")
+            # Tier 8 fixes Group C: see test_disconnect_path_... —
+            # the word lives on home_state_line, not status_pill.
+            self.assertEqual(self.window.home_state_line.text(), word,
+                             f"home state line for {label!r}")
             self.assertEqual(strip.state_word(), word,
-                             f"strip for {label!r} must match the pill")
+                             f"strip for {label!r} must match the line")
             self.assertEqual(strip._dot_state, dot,
                              f"dot for {label!r}")
             self.assertIn(want_hex[dot],

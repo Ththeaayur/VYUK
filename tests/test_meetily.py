@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest import mock
 
 from core import capture_guard
+from core import confirm_gate
 from core import meeting as meeting_mod
 from core.funnel.tools_registry import tools  # GAPS-23 (F-V7): meeting tests run through the funnel
 from core.daily_meeting import MeetingGate, produce_meeting_notes
@@ -175,6 +176,12 @@ class TestMeetilyRegistration(unittest.TestCase):
 
 class TestMeetilySession(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P2): stop_meeting is confirm-gated, so the
+        # funnel refuses with no 'result' key without an approving
+        # handler. The direct session tests in this class are
+        # unaffected: they call the session, not the funnel.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         self._tmp = tempfile.TemporaryDirectory()
         self._tmp_path = Path(self._tmp.name)
         # All meeting files go to the tmp dir, never the real data/.
