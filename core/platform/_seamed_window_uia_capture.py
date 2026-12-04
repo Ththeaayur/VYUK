@@ -87,6 +87,17 @@ class SeamedBackendWindowUiaCaptureMixin(PlatformBackend):
             raise RuntimeError(self._windows_unavailable)
         return [(h, t) for h, t in (windows or []) if t]
 
+    def enum_window_rects(self):
+        """Window rects (see base.enum_window_rects): an injected
+        seam wins, else the OS hook, else None (unknown)."""
+        handled, windows = self._call("windows", "list_windows_rects")
+        if handled:
+            return windows
+        handled, windows = self._os_windows("list_windows_rects")
+        if handled:
+            return windows
+        return None
+
     def foreground_window_rect(self):
         fg = self._fg()
         if not fg or not fg.get("rect"):
@@ -137,6 +148,20 @@ class SeamedBackendWindowUiaCaptureMixin(PlatformBackend):
         if window_title:
             return f"window matching '{window_title}'"
         return "the foreground window"
+
+    def uia_tree_dict(self, window_title: str = ""):
+        """The AX tree as dicts (see base.uia_tree_dict): an
+        injected seam wins, else the OS hook, else None
+        (unreadable). The same tree uia_read_tree renders as
+        text — the dict form is what the marks walk reads."""
+        handled, root = self._call("accessibility", "tree",
+                                   str(window_title or ""))
+        if handled:
+            return root
+        handled, root = self._os_a11y("tree", str(window_title or ""))
+        if handled:
+            return root
+        return None
 
     def uia_read_tree(self, window_title: str = "", max_depth: int = 3,
                       max_nodes: int = 80) -> str:
@@ -510,3 +535,14 @@ class SeamedBackendWindowUiaCaptureMixin(PlatformBackend):
             return None
         min_x, min_y, max_x, max_y = bounds
         return (min_x, min_y, max_x + 1, max_y + 1)
+
+    def list_displays(self):
+        """The display list (see base.list_displays): an injected
+        seam wins, else the OS hook, else None (unknown)."""
+        handled, displays = self._call("screenshot", "displays")
+        if handled:
+            return displays
+        handled, displays = self._os_windows("displays")
+        if handled:
+            return displays
+        return None

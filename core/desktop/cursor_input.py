@@ -285,10 +285,92 @@ def _sendinput_keyboard(events) -> int:
         return 0
 
 
+# ---------------------------------------------------------------------------
+# macOS dispatch (Phase 4b) — the SendInput hub's darwin branch.
+#
+# On darwin the hub's move/click go through the serving platform
+# backend's input engine (Quartz glide + takeover abort, Phase
+# 3d) instead of SendInput, which does not exist there. The
+# backend answers in receipt STRINGS, so success is the exact
+# success-receipt prefix ("Moved cursor to (" /
+# "Clicked ... at (" / "Double-clicked at (") — every failure
+# receipt ("Click aborted", "Could not click", the trust-gate
+# undeliverable sentence, "needs a target") matches none of
+# them. The last receipt is kept in _LAST_BACKEND_RECEIPT so the
+# caller can phrase the failure with the backend's own reason
+# (e.g. the Accessibility Settings path) instead of a generic
+# "the cursor could not be moved". Windows behaviour is
+# untouched: the branch only fires when a darwin backend serves.
+# ---------------------------------------------------------------------------
+
+_LAST_BACKEND_RECEIPT = ""
+
+
+def _darwin_backend():
+    """The serving platform backend when it is the macOS one (a
+    real Mac, or VYUK_PLATFORM=darwin under test), else None.
+    Never raises."""
+    try:
+        from ..platform import get_backend as _get_backend
+    except Exception:  # noqa: BLE001 — no backend here
+        return None
+    try:
+        backend = _get_backend()
+    except Exception:  # noqa: BLE001 — seam failure: no backend
+        return None
+    if backend is None or getattr(backend, "name", "") != "darwin":
+        return None
+    return backend
+
+
+def last_backend_receipt():
+    """The receipt of the most recent darwin backend move/click,
+    or "" when none ran. Callers use it for the failure sentence."""
+    return _LAST_BACKEND_RECEIPT
+
+
+def _backend_move(x, y) -> bool:
+    """Move via the darwin backend's input engine. True only on
+    its success receipt. Never raises."""
+    global _LAST_BACKEND_RECEIPT
+    backend = _darwin_backend()
+    if backend is None:
+        return False
+    try:
+        receipt = backend.move_cursor(int(x), int(y))
+    except Exception as exc:  # noqa: BLE001 — backend failure: False
+        _LAST_BACKEND_RECEIPT = (
+            "the cursor could not be moved (%s)" % exc)
+        return False
+    _LAST_BACKEND_RECEIPT = str(receipt or "")
+    return _LAST_BACKEND_RECEIPT.startswith("Moved cursor to (")
+
+
+def _backend_click(button_key: str, count: int) -> bool:
+    """Click via the darwin backend's input engine. True only on
+    its success receipt. Never raises."""
+    global _LAST_BACKEND_RECEIPT
+    backend = _darwin_backend()
+    if backend is None:
+        return False
+    try:
+        receipt = backend.click_cursor(str(button_key), int(count))
+    except Exception as exc:  # noqa: BLE001 — backend failure: False
+        _LAST_BACKEND_RECEIPT = (
+            "the click could not be made (%s)" % exc)
+        return False
+    _LAST_BACKEND_RECEIPT = str(receipt or "")
+    return (_LAST_BACKEND_RECEIPT.startswith("Clicked ")
+            or _LAST_BACKEND_RECEIPT.startswith("Double-clicked "))
+
+
 def _sendinput_move(x, y) -> bool:
     """Move the cursor to pixel (x, y) via SendInput absolute motion
     across the virtual desktop; coordinates are normalised to
-    0..65535 over the virtual bounds."""
+    0..65535 over the virtual bounds. On darwin the move goes
+    through the platform backend's input engine instead."""
+    if not _is_windows() and _darwin_backend() is not None:
+        return _backend_move(x, y)
     bounds = _virtual_bounds()
     if bounds is None:
         return False
@@ -303,7 +385,11 @@ def _sendinput_move(x, y) -> bool:
 
 
 def _sendinput_click(button_key: str, count: int) -> bool:
-    """Click via SendInput at the CURRENT cursor position."""
+    """Click via SendInput at the CURRENT cursor position. On
+    darwin the click goes through the platform backend's input
+    engine instead."""
+    if not _is_windows() and _darwin_backend() is not None:
+        return _backend_click(button_key, count)
     pair = _SENDINPUT_BUTTONS.get(button_key)
     if pair is None:
         return False

@@ -24,6 +24,22 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["VYUK_PLATFORM"] = "darwin"
 
+
+def teardown_module():
+    """Undo the module-level VYUK_PLATFORM=darwin above: it is
+    only needed while this file's tests import main, and leaking
+    it into later test modules makes get_backend() serve a
+    MacBackend on Linux — which starves the stubbed Windows
+    paths (desktopdetect's fake elements) and the fake ImageGrab
+    (desktopreach's GrabScope). The backend cache is reset too:
+    get_backend() caches the MacBackend the moment any test in
+    this file asks for it, and restoring the env alone would not
+    drop it."""
+    os.environ.pop("VYUK_PLATFORM", None)
+    from core.platform import reset_backend_cache
+
+    reset_backend_cache()
+
 from PySide6.QtGui import QFontDatabase  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 

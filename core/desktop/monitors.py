@@ -704,12 +704,75 @@ def resolve_for_action(reference, nx, ny, backend=None, current=None):
 
 
 def _live_enumerate():
-    """Live Windows monitor table (device, rect, work rect,
-    primary, effective-DPI scale). Raises on non-Windows or API
-    failure — :func:`read_table` turns that into an honest note.
+    """Live monitor table (device, rect, work rect,
+    primary, effective-DPI scale). Raises on API failure —
+    :func:`read_table` turns that into an honest note.
     A monitor whose DPI cannot be read stays in the table with
     scale None (listed, and refusing actions) rather than being
-    silently dropped, which would renumber every shorthand."""
+    silently dropped, which would renumber every shorthand.
+
+    Mac Phase 4a: when a macOS backend serves this process (a
+    real Mac, or VYUK_PLATFORM=darwin under test) the displays
+    come from it — the Windows display APIs below do not exist
+    there. The table entries are shaped exactly like the
+    Windows ones, so the scale gate and the click ladder read
+    them the same way on both platforms."""
+    try:
+        from ..platform import get_backend as _get_backend
+
+        _backend = _get_backend()
+    except Exception:  # noqa: BLE001 — seam failure: Windows path
+        _backend = None
+    if _backend is not None and getattr(_backend, "name", "") == "darwin":
+        try:
+            displays = _backend.list_displays()
+        except Exception as e:  # noqa: BLE001 — unreadable: no table
+            raise RuntimeError(
+                "Could not read the monitor list: %s" % e) from e
+        if not displays:
+            raise RuntimeError(
+                "Could not read the monitor list: no displays reported")
+        monitors = []
+        for d in displays or []:
+            try:
+                left = int(d["left"])
+                top = int(d["top"])
+                width = int(d["width"])
+                height = int(d["height"])
+                index = int(d.get("index", len(monitors)))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if width <= 0 or height <= 0:
+                continue
+            try:
+                scale_x = float(d["scale_x"])
+                scale_y = float(d["scale_y"])
+            except (KeyError, TypeError, ValueError):
+                scale_x = scale_y = None
+            if scale_x is not None and scale_x <= 0:
+                scale_x = None
+            if scale_y is not None and scale_y <= 0:
+                scale_y = None
+            monitors.append({
+                "monitor_id": "display %d" % index,
+                "device": "display %d" % index,
+                "left": left,
+                "top": top,
+                "width": width,
+                "height": height,
+                "work_left": left,
+                "work_top": top,
+                "work_right": left + width - 1,
+                "work_bottom": top + height - 1,
+                "primary": bool(d.get("primary")),
+                "scale_x": scale_x,
+                "scale_y": scale_y,
+                "hmonitor": index,
+            })
+        if not monitors:
+            raise RuntimeError(
+                "Could not read the monitor list: no displays reported")
+        return monitors
     import ctypes
     import sys
     from ctypes import wintypes

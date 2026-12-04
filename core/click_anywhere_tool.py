@@ -1274,29 +1274,42 @@ def visible_click(x, y):
     """The VISIBLE click (D-8): the physical cursor moves to the
     point via the SendInput hub (`_sendinput_move`,
     core/desktop/cursor_input.py:288) and the click goes through
-    the hub — NOT via `el.click_input()`. Returns (ok, detail).
-    Off Windows (or with no hub) the click is honestly
-    unavailable, never silently faked."""
+    the hub — NOT via `el.click_input()`. On darwin the hub
+    drives the platform backend's input engine instead (Phase
+    4b), and a failure carries the backend's own receipt (e.g.
+    the Accessibility Settings path) in the reason. Returns
+    (ok, detail). Off Windows (or with no hub) the click is
+    honestly unavailable, never silently faked."""
     try:
         from .desktop.cursor_input import (
-            _sendinput_move as _move, _sendinput_click as _click)
+            _sendinput_move as _move, _sendinput_click as _click,
+            last_backend_receipt as _last_receipt)
     except Exception:  # noqa: BLE001
         try:
             from core.desktop.cursor_input import (
                 _sendinput_move as _move,
-                _sendinput_click as _click)
+                _sendinput_click as _click,
+                last_backend_receipt as _last_receipt)
         except Exception:  # noqa: BLE001 — no hub here
             return False, {"reason": ("the SendInput hub is not "
                                       "available on this machine — "
                                       "no click was made")}
     try:
         if not _move(int(x), int(y)):
-            return False, {"reason": ("the cursor could not be moved "
-                                      "to (%d, %d)" % (int(x), int(y)))}
+            reason = ("the cursor could not be moved "
+                      "to (%d, %d)" % (int(x), int(y)))
+            receipt = _last_receipt()
+            if receipt:
+                reason += " — %s" % receipt
+            return False, {"reason": reason}
         if not _click("left", 1):
-            return False, {"reason": ("the cursor moved to (%d, %d) "
-                                      "but the click did not land"
-                                      % (int(x), int(y)))}
+            reason = ("the cursor moved to (%d, %d) "
+                      "but the click did not land"
+                      % (int(x), int(y)))
+            receipt = _last_receipt()
+            if receipt:
+                reason += " — %s" % receipt
+            return False, {"reason": reason}
     except Exception as exc:  # noqa: BLE001 — hub failure: no click
         return False, {"reason": "the visible click failed: %s" % exc}
     return True, {"point": (int(x), int(y)), "visible": True}
@@ -2254,13 +2267,114 @@ def resolve_click_point(x, y, *, space="physical", table_fn=None):
     return _validate_physical(x, y, table)
 
 
+def _darwin_backend():
+    """The serving platform backend when it is the macOS one (a
+    real Mac, or VYUK_PLATFORM=darwin under test), else None.
+    Never raises — a missing backend is 'no Mac engine', not an
+    error."""
+    try:
+        from .platform import get_backend as _get_backend
+    except Exception:  # noqa: BLE001 — dual-import trap
+        try:
+            from core.platform import get_backend as _get_backend
+        except Exception:  # noqa: BLE001 — no backend here
+            return None
+    try:
+        backend = _get_backend()
+    except Exception:  # noqa: BLE001 — seam failure: no backend
+        return None
+    if backend is None or getattr(backend, "name", "") != "darwin":
+        return None
+    return backend
+
+
+def _mac_list_windows():
+    """The Mac window list for bring-to-front: [{handle, title,
+    left, top, width, height}] from the platform backend's
+    enum_window_rects (CG window numbers as handles, rects in
+    true pixels, frontmost first). Returns the {"ok",
+    "windows", "reason"} shape pywinctl_wrapper.list_windows
+    returns, so bring_window_at_point_to_front reads it the
+    same way on both platforms. Never raises."""
+    backend = _darwin_backend()
+    if backend is None:
+        return {"ok": False, "windows": [],
+                "reason": "no platform backend on this machine"}
+    try:
+        rects = backend.enum_window_rects()
+    except Exception as exc:  # noqa: BLE001 — list failure: no list
+        return {"ok": False, "windows": [],
+                "reason": ("the window list could not be read (%s)"
+                           % exc)}
+    if rects is None:
+        return {"ok": False, "windows": [],
+                "reason": ("the window list is not available on "
+                           "this system")}
+    windows = []
+    for row in rects or []:
+        try:
+            hwnd, title, left, top, right, bottom = row
+            windows.append({
+                "handle": hwnd, "title": title,
+                "left": int(left), "top": int(top),
+                "width": int(right) - int(left),
+                "height": int(bottom) - int(top),
+            })
+        except (TypeError, ValueError):
+            continue
+    return {"ok": True, "windows": windows, "reason": ""}
+
+
+def _mac_focus_window(handle):
+    """Focus a Mac window by CG window number: re-list rects,
+    find the handle, focus by title through the backend's
+    window_control (which verifies by reading the foreground
+    back), and return the {"ok", "reason"} shape
+    pywinctl_wrapper.focus returns. A window that died between
+    list and focus is a named failure, never a focus at a stale
+    handle. Never raises."""
+    backend = _darwin_backend()
+    if backend is None:
+        return {"ok": False,
+                "reason": "no platform backend on this machine"}
+    try:
+        rects = backend.enum_window_rects()
+    except Exception as exc:  # noqa: BLE001 — list failure: no focus
+        return {"ok": False,
+                "reason": ("the window list could not be read (%s)"
+                           % exc)}
+    title = None
+    for row in rects or []:
+        try:
+            if int(row[0]) == int(handle):
+                title = row[1]
+                break
+        except (TypeError, ValueError, IndexError):
+            continue
+    if title is None:
+        return {"ok": False,
+                "reason": ("window_disappeared: the window no "
+                           "longer exists")}
+    try:
+        receipt = backend.window_control("focus", title)
+    except Exception as exc:  # noqa: BLE001 — focus failure: no click
+        return {"ok": False,
+                "reason": ("the window could not be brought forward "
+                           "(%s)" % exc)}
+    if isinstance(receipt, str) and receipt.startswith("Focused window:"):
+        return {"ok": True, "reason": ""}
+    return {"ok": False,
+            "reason": str(receipt or "the window did not come forward")}
+
+
 def bring_window_at_point_to_front(x, y, *, list_fn=None, focus_fn=None):
     """Bring the topmost window containing (x, y) to the front,
     before a visible click lands. The window list is
     topmost-first, so the first containing window is the one the
     user sees; its handle is activated and the activation is
     read back (pywinctl_wrapper.focus refuses when Windows
-    refuses the activation).
+    refuses the activation; on Mac the backend's window_control
+    verifies the same way).
 
     Returns (attempted, ok, detail). ``attempted`` is False when
     no window engine is available (Linux, offscreen) or no
@@ -2270,17 +2384,20 @@ def bring_window_at_point_to_front(x, y, *, list_fn=None, focus_fn=None):
     is covered and the click would land on the wrong window.
     """
     if list_fn is None:
-        try:
-            from .desktop.pywinctl_wrapper import (
-                list_windows as _list)
-        except Exception:  # noqa: BLE001 — dual-import trap
+        if _darwin_backend() is not None:
+            list_fn = _mac_list_windows
+        else:
             try:
-                from core.desktop.pywinctl_wrapper import (
+                from .desktop.pywinctl_wrapper import (
                     list_windows as _list)
-            except Exception:  # noqa: BLE001 — no engine here
-                return False, False, {
-                    "reason": "no window engine on this machine"}
-        list_fn = _list
+            except Exception:  # noqa: BLE001 — dual-import trap
+                try:
+                    from core.desktop.pywinctl_wrapper import (
+                        list_windows as _list)
+                except Exception:  # noqa: BLE001 — no engine here
+                    return False, False, {
+                        "reason": "no window engine on this machine"}
+            list_fn = _list
     try:
         listed = list_fn()
     except Exception as exc:  # noqa: BLE001 — list failure: skip
@@ -2309,16 +2426,19 @@ def bring_window_at_point_to_front(x, y, *, list_fn=None, focus_fn=None):
             "reason": "no window contains the point — nothing to "
                       "bring forward"}
     if focus_fn is None:
-        try:
-            from .desktop.pywinctl_wrapper import focus as _focus
-        except Exception:  # noqa: BLE001 — dual-import trap
+        if _darwin_backend() is not None:
+            focus_fn = _mac_focus_window
+        else:
             try:
-                from core.desktop.pywinctl_wrapper import (
-                    focus as _focus)
-            except Exception:  # noqa: BLE001 — no engine here
-                return False, False, {
-                    "reason": "no window engine on this machine"}
-        focus_fn = _focus
+                from .desktop.pywinctl_wrapper import focus as _focus
+            except Exception:  # noqa: BLE001 — dual-import trap
+                try:
+                    from core.desktop.pywinctl_wrapper import (
+                        focus as _focus)
+                except Exception:  # noqa: BLE001 — no engine here
+                    return False, False, {
+                        "reason": "no window engine on this machine"}
+            focus_fn = _focus
     try:
         focused = focus_fn(target["handle"])
     except Exception as exc:  # noqa: BLE001 — focus failure: no click
@@ -2607,7 +2727,28 @@ def capture_grounding_shot(*, max_dim=_VISION_MAX_DIM, capture_fn=None):
     tree uses) and encodes it JPEG at quality 80, longest side
     capped at ``max_dim``. A ``capture_fn`` seam (tests) returns
     the same tuple directly. Never raises: a failed capture is
-    (None, reason), never pixels."""
+    (None, reason), never pixels.
+
+    The sensitive-window denylist is checked FIRST, before any
+    capture — including before a ``capture_fn`` seam. The
+    desktop observation gates its own capture (perception
+    adapter), but the foreground can change between that
+    observation and this vision rung; a later capture of a
+    password manager, authenticator or banking window must
+    still be refused. On Mac the probe runs through the Phase 3
+    backend (Phase 4c: process from foreground_process_name,
+    title from foreground_title). An unknown foreground is NOT
+    blocked — the guard says so, not this function."""
+    try:
+        from . import capture_guard as _guard
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core import capture_guard as _guard
+    try:
+        blocked = _guard.foreground_capture_block()
+    except Exception:  # noqa: BLE001 — guard must not sink vision
+        blocked = None
+    if blocked:
+        return None, blocked
     if capture_fn is not None:
         try:
             return capture_fn()

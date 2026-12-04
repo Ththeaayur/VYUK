@@ -706,6 +706,51 @@ class MacNative:
         except Exception:  # noqa: BLE001 — unknown size
             return None
 
+    def list_displays(self):
+        """``[{index, left, top, width, height, scale_x, scale_y,
+        primary}]`` — every display in true pixels, top-left
+        origin, or [] when the displays cannot be read. Never
+        raises.
+
+        Mac Phase 4a: the monitor-table source for the click
+        ladder (``monitors.read_table``) and the capture owner's
+        ``outputs()`` on darwin. Built from the NSScreen bounds
+        (Quartz points, bottom-left origin) converted with the
+        same flip-Y + main-scale math as the foreground rect;
+        the display whose bounds match the main display is
+        primary (index 0 when none matches). Mixed-scale
+        multi-display setups use the MAIN display's scale for
+        every display (the Phase 3 known approximation —
+        per-display ``backingScaleFactor`` is not read here)."""
+        try:
+            bounds = self._display_bounds_points()
+            main = self._main_bounds_points()
+            if not bounds or main is None:
+                return []
+            scale = self._main_scale() or 1.0
+            main_h = float(main[3])
+            main_xywh = tuple(int(v) for v in main)
+            displays = []
+            for i, rect in enumerate(bounds):
+                pixels = ax_window_bounds_to_pixels(rect, main_h, scale)
+                if pixels is None:
+                    continue
+                left, top, right, bottom = pixels
+                displays.append({
+                    "index": i,
+                    "left": int(left), "top": int(top),
+                    "width": int(right - left),
+                    "height": int(bottom - top),
+                    "scale_x": float(scale), "scale_y": float(scale),
+                    "primary": (tuple(int(v) for v in rect)
+                                == main_xywh),
+                })
+            if displays and not any(d["primary"] for d in displays):
+                displays[0]["primary"] = True
+            return displays
+        except Exception:  # noqa: BLE001 — unknown displays
+            return []
+
     def virtual_bounds(self):
         """(left, top, right, bottom) INCLUSIVE top-left-origin
         pixels of the virtual desktop (all displays), or None.
@@ -1147,6 +1192,52 @@ class MacNative:
         self._window_titles = titles
         return windows
 
+    def list_windows_rects(self):
+        """``[(window_number, title, left, top, right, bottom)]``
+        for titled on-screen layer-0 windows, frontmost first —
+        rects in true pixels, top-left origin. Mac Phase 4b: the
+        bring-to-front source for the click ladder (the plain
+        ``list_windows`` pairs carry no rect, so the ladder could
+        not tell which window covers a point). Same filtering as
+        ``list_windows``; a window whose bounds cannot be read is
+        skipped rather than listed with a guessed rect. Never
+        raises; [] when the list cannot be read."""
+        try:
+            entries = self._window_list_entries()
+            main = self._main_bounds_points()
+            if main is None:
+                return []
+            scale = self._main_scale() or 1.0
+            windows = []
+            for entry in entries:
+                layer = self._entry_layer(entry)
+                if layer is not None and layer != 0:
+                    continue
+                onscreen = _window_info_value(
+                    entry, ("kCGWindowIsOnscreen", "IsOnscreen"))
+                if onscreen is False:
+                    continue
+                number = self._entry_number(entry)
+                if number is None:
+                    continue
+                title = self._entry_title(entry)
+                if title is None:
+                    continue
+                rect = ax_window_bounds_to_pixels(
+                    _window_info_value(
+                        entry, ("kCGWindowBounds", "Bounds")),
+                    main[3], scale)
+                if rect is None:
+                    continue
+                left, top, right, bottom = (int(v) for v in rect)
+                if right <= left or bottom <= top:
+                    continue
+                windows.append((number, title, left, top,
+                                right, bottom))
+            return windows
+        except Exception:  # noqa: BLE001 — unknown list
+            return []
+
     def _cg_entry_for_pid_title(self, pid, title, bounds_points=None):
         """The live window-list entry for an app PID + title, or
         None. With several same-title windows the AX bounds
@@ -1574,9 +1665,13 @@ class MacNative:
     def windows(self, method, *args, **kw):
         """The ``_os_windows`` seam: ``(handled, result)``.
 
-        ``list_windows`` → ``[(hwnd, title)]``; ``foreground`` →
+        ``list_windows`` → ``[(hwnd, title)]``;
+        ``list_windows_rects`` → ``[(hwnd, title, left, top,
+        right, bottom)]`` in true pixels (Phase 4b);
+        ``foreground`` →
         the foreground dict or None; ``screen_size`` → ``(w, h)``
-        pixels; ``focus``/``minimize``/``maximize``/``close`` take
+        pixels; ``displays`` → the Phase 4a display list (true
+        pixels, top-left origin); ``focus``/``minimize``/``maximize``/``close`` take
         the hwnd and return the receipt string; ``terminate``
         takes the app name and returns the count closed. Unknown
         methods are unhandled (``(False, None)``) so the caller
@@ -1586,6 +1681,10 @@ class MacNative:
         method = (method or "").strip()
         if method == "list_windows":
             return True, self.list_windows()
+        if method == "list_windows_rects":
+            return True, self.list_windows_rects()
+        if method == "displays":
+            return True, self.list_displays()
         if method == "foreground":
             return True, self.foreground()
         if method == "screen_size":

@@ -198,6 +198,113 @@ def merge_ocr_marks(marks, ocr_words, cap: int = _MARKS_CAP):
     return merged
 
 
+def _flatten_tree_dicts(root):
+    """[(name, control_type, rect, usable)] in walk order from a
+    backend AX tree dict (the _common.py shape: rects are true
+    pixels, enabled/visible are bools or unknown). Unknown
+    enabled/visible reads as usable — only positively-known bad
+    state skips a control, the same rule as _control_usable."""
+    triples = []
+
+    def _walk(node):
+        if not isinstance(node, dict):
+            return
+        name = str(node.get("name") or "").strip()
+        ctype = str(node.get("control_type") or "").strip()
+        rect = node.get("rect")
+        try:
+            rect = (tuple(int(v) for v in rect)
+                    if rect is not None else None)
+            if rect is not None and len(rect) != 4:
+                rect = None
+        except (TypeError, ValueError):
+            rect = None
+        usable = (node.get("enabled") is not False
+                  and node.get("visible") is not False)
+        triples.append((name, ctype, rect, usable))
+        for child in node.get("children") or []:
+            _walk(child)
+
+    _walk(root)
+    return triples
+
+
+def _marks_from_triples(triples, cap: int = _MARKS_CAP):
+    """Marks from normalized (name, control_type, rect, usable)
+    triples in walk order — the named pass, then the unnamed
+    pass, with the same dedupe, cap and id rules as the
+    pywinauto walk. Pure: the walk source (pywinauto elements
+    or a backend AX tree) only decides the triples."""
+    marks: list = []
+    seen = set()
+    for name, ctype, rect, usable in triples:
+        if len(marks) >= cap:
+            break
+        if not name:
+            continue
+        if ctype not in _INTERACTIVE_TYPES:
+            continue
+        if rect is None or rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue
+        if not usable:
+            continue
+        key = (name, ctype, rect)
+        if key in seen:
+            continue
+        seen.add(key)
+        marks.append({
+            "id": len(marks) + 1,
+            "name": name,
+            "control_type": ctype,
+            "rect": rect,
+            "source": "uia",
+        })
+    # Desktop programme, F-06 layer 3 — unnamed interactive
+    # controls: a second pass over the SAME triples, so no new
+    # scan is needed. A control qualifies only when it is
+    # nameless AND usable AND bounded AND of an unnamed-mark
+    # type (interactive + Custom); its rect must not already be
+    # covered by a named mark, so one control never yields two
+    # marks. Unnamed marks are appended AFTER the named pass
+    # (named ids are untouched). Every unnamed mark discloses
+    # its layer: source "uia_unnamed", key "layer" = "unnamed",
+    # and a positional name ("Unnamed Button at (x,y)").
+    # Non-interactive nameless elements (Pane, Text, Window)
+    # earn nothing — and a surface with no UIA children at all
+    # (a bare canvas, a game frame) earns no mark from this
+    # layer either: that is the honest limit, not a fabricated
+    # coordinate.
+    named_rects = {m["rect"] for m in marks}
+    unseen = set()
+    for name, ctype, rect, usable in triples:
+        if len(marks) >= cap:
+            break
+        if name:
+            continue
+        if ctype not in _UNNAMED_MARK_TYPES:
+            continue
+        if rect is None or rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue
+        if rect in named_rects:
+            continue
+        key = (ctype, rect)
+        if key in unseen:
+            continue
+        if not usable:
+            continue
+        unseen.add(key)
+        cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+        marks.append({
+            "id": len(marks) + 1,
+            "name": (f"Unnamed {ctype} at ({cx},{cy})"),
+            "control_type": ctype,
+            "rect": rect,
+            "source": "uia_unnamed",
+            "layer": "unnamed",
+        })
+    return marks
+
+
 def enumerate_marks(window_title: str = "", ocr_words=None,
                     cap: int = _MARKS_CAP):
     """Enumerate the visible interactive controls of a window as a
@@ -206,7 +313,12 @@ def enumerate_marks(window_title: str = "", ocr_words=None,
     marks is a list of {"id", "name", "control_type", "rect",
     "source"} dicts — id 1-based in walk order, rect a true-pixel
     (left, top, right, bottom) tuple, source "uia" (or "ocr" for
-    merged OCR boxes, see merge_ocr_marks). Desktop programme,
+    merged OCR boxes, see merge_ocr_marks). On darwin the walk
+    source is the platform backend's AX tree
+    (uia_tree_dict) — the same triples, the same passes, the
+    same mark shapes; on Windows it is this module's own
+    descendant walk (_descendants / _element_facts /
+    _control_usable). Desktop programme,
     F-06 layer 3: unnamed marks follow the named pass with
     continuing ids, source "uia_unnamed" and key "layer" =
     "unnamed" — a nameless, usable, bounded interactive-or-Custom
@@ -230,97 +342,58 @@ def enumerate_marks(window_title: str = "", ocr_words=None,
         return [], blocked
     marks: list = []
     note = ""
-    unavailable = _unavailable()
-    if unavailable:
-        note = unavailable
-    else:
+    backend = _routed_backend()
+    served = False
+    if backend is not None and getattr(backend, "name", "") == "darwin":
+        # Mac Phase 4c: the AX tree is the marks source — the
+        # pywinauto walk below cannot run here, and the
+        # _unavailable() message would be wrong (UIA's Mac
+        # equivalent is the backend's AX tree, and it is live).
+        # The branch only activates when a tree dict is actually
+        # served: None is ambiguous (frameworks absent, the
+        # Accessibility grant missing, or an unreadable window),
+        # and the legacy path below is the pre-Phase-4 answer
+        # for all three — never worse than baseline. (A test
+        # file that leaks VYUK_PLATFORM=darwin into the process
+        # — test_mac_phase1_gui.py sets it at import time — is
+        # why this guard matters: without it the leak alone
+        # would route every marks walk at the backend and starve
+        # the stubbed Windows path.)
         try:
-            win, _desc = _uia_window(str(window_title or ""))
-        except Exception as e:  # noqa: BLE001
-            win, note = None, f"Could not connect to the target window: {e}"
-        if win is not None:
-            elements, failure = _descendants(win)
-            if failure is not None:
-                note = failure
-            else:
-                seen = set()
-                for el in elements:
-                    if len(marks) >= cap:
-                        break
-                    facts = _element_facts(el)
-                    if facts is None or not facts["name"]:
-                        continue
-                    if facts["control_type"] not in _INTERACTIVE_TYPES:
-                        continue
-                    rect = _element_rect(el)
-                    if rect is None or rect[2] <= rect[0] or rect[3] <= rect[1]:
-                        continue
-                    usable, _reason = _control_usable(el, facts)
-                    if not usable:
-                        continue
-                    key = (facts["name"], facts["control_type"], rect)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    marks.append({
-                        "id": len(marks) + 1,
-                        "name": facts["name"],
-                        "control_type": facts["control_type"],
-                        "rect": rect,
-                        "source": "uia",
-                    })
-                # Desktop programme, F-06 layer 3 — unnamed
-                # interactive controls: a second pass over the SAME
-                # walk, so no new scan is needed. A control
-                # qualifies only when it is nameless AND usable AND
-                # bounded AND of an unnamed-mark type (interactive
-                # + Custom); its rect must not already be covered
-                # by a named mark, so one control never yields two
-                # marks. Unnamed marks are appended AFTER the named
-                # pass (named ids are untouched) and BEFORE the OCR
-                # merge below, so an OCR word inside an unnamed
-                # control's rect is dropped the same way words
-                # inside named rects are — UIA grounds that spot.
-                # Every unnamed mark discloses its layer: source
-                # "uia_unnamed", key "layer" = "unnamed", and a
-                # positional name ("Unnamed Button at (x,y)").
-                # Non-interactive nameless elements (Pane, Text,
-                # Window) earn nothing — and a surface with no UIA
-                # children at all (a bare canvas, a game frame)
-                # earns no mark from this layer either: that is
-                # the honest limit, not a fabricated coordinate.
-                named_rects = {m["rect"] for m in marks}
-                unseen = set()
-                for el in elements:
-                    if len(marks) >= cap:
-                        break
-                    facts = _element_facts(el)
-                    if facts is None or facts["name"]:
-                        continue
-                    if facts["control_type"] not in _UNNAMED_MARK_TYPES:
-                        continue
-                    rect = _element_rect(el)
-                    if rect is None or rect[2] <= rect[0] or rect[3] <= rect[1]:
-                        continue
-                    if rect in named_rects:
-                        continue
-                    key = (facts["control_type"], rect)
-                    if key in unseen:
-                        continue
-                    usable, _reason = _control_usable(el, facts)
-                    if not usable:
-                        continue
-                    unseen.add(key)
-                    cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
-                    marks.append({
-                        "id": len(marks) + 1,
-                        "name": (f"Unnamed {facts['control_type']} "
-                                 f"at ({cx},{cy})"),
-                        "control_type": facts["control_type"],
-                        "rect": rect,
-                        "source": "uia_unnamed",
-                        "layer": "unnamed",
-                    })
+            root = backend.uia_tree_dict(str(window_title or ""))
+        except Exception:  # noqa: BLE001 — tree failure: legacy path
+            root = None
+        if isinstance(root, dict):
+            served = True
+            if root.get("truncated"):
+                note = ("Partial tree — the window has more controls "
+                        "than shown here; a control may be missing "
+                        "from the marks table.")
+            marks = _marks_from_triples(_flatten_tree_dicts(root), cap)
+    if not served:
+        unavailable = _unavailable()
+        if unavailable:
+            note = unavailable
+        else:
+            try:
+                win, _desc = _uia_window(str(window_title or ""))
+            except Exception as e:  # noqa: BLE001
+                win, note = None, f"Could not connect to the target window: {e}"
+            if win is not None:
+                elements, failure = _descendants(win)
+                if failure is not None:
+                    note = failure
+                else:
+                    triples = []
+                    for el in elements:
+                        facts = _element_facts(el)
+                        if facts is None:
+                            continue
+                        triples.append((
+                            facts["name"], facts["control_type"],
+                            _element_rect(el),
+                            _control_usable(el, facts)[0]))
+                    marks = _marks_from_triples(triples, cap)
     if ocr_words:
         marks = merge_ocr_marks(marks, ocr_words, cap=cap)
     try:

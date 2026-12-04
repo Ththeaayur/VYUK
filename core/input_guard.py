@@ -431,8 +431,22 @@ SHELL_FOREGROUND_CLASSES = frozenset({
 def _foreground_process_name() -> str | None:
     """Process name owning the foreground window, or None when it
     can't be determined (non-Windows, headless, API failure).
-    Windows-only via ctypes + psutil; never raises. Seam: suites
-    monkeypatch this function."""
+    Windows-only via ctypes + psutil; on darwin the serving
+    platform backend answers instead (Mac Phase 4c — this is
+    what makes capture_guard's process denylist work on Mac:
+    without it only the title keywords could match). Never
+    raises. Seam: suites monkeypatch this function."""
+    try:
+        from .platform import get_backend as _get_backend
+
+        _backend = _get_backend()
+    except Exception:  # noqa: BLE001 — seam failure: Windows path
+        _backend = None
+    if _backend is not None and getattr(_backend, "name", "") == "darwin":
+        try:
+            return _backend.foreground_process_name()
+        except Exception:  # noqa: BLE001 — unknown foreground
+            return None
     if not _is_windows():
         return None
     try:
