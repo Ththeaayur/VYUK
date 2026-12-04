@@ -127,8 +127,9 @@ _PIP_REPAIR_SPECS = {
     # test_dependencies_declared.py, test_gaps30.py). A
     # repair must never install an undeclared package, so a
     # "Dependency: dotenv" FAIL gets no repair and the card
-    # says why. (The _DEPS row below still FAILs on a missing
-    # dotenv — pre-existing, flagged for a parent ruling.)
+    # says why. D1: the _DEPS row below is now WARN-only for
+    # the same reason — a missing optional library the product
+    # never imports must not FAIL the whole doctor run.
     "psutil": "psutil>=5.9.0",
     "pyperclip": "pyperclip>=1.8.2",
     "cv2": "opencv-python-headless>=4.9.0",
@@ -287,7 +288,7 @@ _DEPS = [
     ("google.genai", "google-genai>=2.0.0", True), ("PySide6", "PySide6>=6.6.0", True),
     ("sounddevice", "sounddevice>=0.5.0", True), ("numpy", "numpy>=1.26.0", True),
     ("PIL", "pillow>=10.0.0", True), ("websockets", "websockets>=13.0", True),
-    ("dotenv", "python-dotenv>=1.0.0", True), ("psutil", "psutil>=5.9.0", True),
+    ("dotenv", "python-dotenv>=1.0.0", False), ("psutil", "psutil>=5.9.0", True),
     ("pyperclip", "pyperclip>=1.8.2", True),
     ("cv2", "opencv-python-headless>=4.9.0", False),
     ("pytesseract", "pytesseract (+ the Tesseract binary)", False),
@@ -2043,11 +2044,13 @@ def check_mic_drops(audio=None):
 
 def check_world():
     """Your world (core/google_services.py, v2.4; write tools v5.2):
-    Google Calendar + Gmail — read, plus send/create behind the
-    in-app confirm popup. An unconnected Google account is a normal state,
-    never a FAIL — this check only FAILs if the module itself is
-    broken. PASS = connected; WARN = not connected yet, or the Google
-    libraries aren't installed.
+    Google Calendar (read + create) and Gmail (send only — mail
+    reading is NOT part of the free product: no gmail.readonly
+    scope) — behind the in-app confirm popup. An unconnected
+    Google account is a normal state, never a FAIL — this check
+    only FAILs if the module itself is broken. PASS = connected;
+    WARN = not connected yet, or the Google libraries aren't
+    installed.
 
     v5.57.1 (item 4) audit note: every segment below is already
     guarded (import, find_spec loop, is_connected), so no line
@@ -2079,7 +2082,12 @@ def check_world():
                "open core/google_services.py — is_connected() reads data/google_token.json and must never raise")
         return
     if connected and not missing:
-        report("PASS", "Your world", "Google connected — VYUK can read your calendar and mail, and send or add events only with your approval")
+        # D3: the old sentence said VYUK can "read your calendar
+        # and mail" — mail reading is NOT in the free product
+        # (no gmail.readonly scope, deliberately). Calendar read
+        # + send mail + add events is what a connected account
+        # actually grants.
+        report("PASS", "Your world", "Google connected — VYUK can read your calendar, send mail and add events, only with your approval")
     elif connected and missing:
         report("WARN", "Your world", f"a Google token is saved, but the Google libraries are not installed ({', '.join(missing)}) — calendar/mail tools can't run until they're installed",
                "pip install -r requirements.txt  (adds google-api-python-client + google-auth-oauthlib)")
@@ -2087,8 +2095,12 @@ def check_world():
         report("WARN", "Your world", f"Google libraries not installed ({', '.join(missing)}) — the calendar/mail tools stay unavailable until they're installed",
                "pip install -r requirements.txt  (adds google-api-python-client + google-auth-oauthlib)")
     else:
+        # D3: the old fix told the user to "paste your Google
+        # Cloud client ID/secret" — Phase 0 removed the BYOK
+        # paste-key UI, so there is nowhere to paste them. The
+        # release build signs in with VYUK's own codes.
         report("WARN", "Your world", "Google not connected yet (optional) — calendar and mail tools will say how to connect",
-               "open Settings → Your world, paste your Google Cloud client ID/secret, and press Connect Google")
+               "open Settings → Your world and press Connect Google")
 
 
 def check_secrets_storage():
@@ -2098,7 +2110,15 @@ def check_secrets_storage():
     (keyring / DPAPI / machine key); WARN — in plain words — when
     the backend is "none-plaintext": there is no way to protect
     the secrets here, and the user should know they sit on disk
-    readable rather than be told a comforting fiction."""
+    readable rather than be told a comforting fiction.
+
+    S2: the verdict also reports the backend ACTUALLY stored in
+    the envelopes (token files + .env secret values), not just
+    the backend protect_bytes would choose now — the two can
+    differ (a token saved on a machine with keyring, read back
+    on one without), and a stored none-plaintext envelope means
+    a secret is STILL on disk readable even though the current
+    backend is fine."""
     _register_package()
     try:
         store = importlib.import_module(
@@ -2109,6 +2129,31 @@ def check_secrets_storage():
                f"could not load core.secrets_store ({type(e).__name__}: {e})",
                "open core/secrets_store.py — the Google token and the .env API keys are protected through it")
         return
+    # S2: the backends actually stored, best-effort — a file
+    # that is absent or unreadable simply contributes nothing.
+    stored: set[str] = set()
+    for _name in ("google_token.json", "gemini_token.json"):
+        try:
+            _raw = (ROOT / "data" / _name).read_text(encoding="utf-8")
+            _b = store.envelope_backend(_raw)
+            if _b:
+                stored.add(_b)
+        except OSError:
+            pass  # absent/unreadable token file — nothing stored
+    try:
+        _env = ROOT / ".env"
+        if _env.is_file():
+            for _line in _env.read_text(
+                    encoding="utf-8").splitlines():
+                _line = _line.strip()
+                if not _line or _line.startswith("#") or "=" not in _line:
+                    continue
+                _value = _line.split("=", 1)[1]
+                _b = store.envelope_backend(_value)
+                if _b:
+                    stored.add(_b)
+    except OSError:
+        pass  # unreadable .env — stored detail is best-effort
     if backend == "none-plaintext":
         report("WARN", "Secrets at rest",
                "WARNING: no protection backend is available on this "
@@ -2117,10 +2162,22 @@ def check_secrets_storage():
                "keys in .env can be read by anyone who can read those "
                "files",
                "make the app folder writable (the machine-key file .vyuk_secret_key lives beside .env), or run on Windows (DPAPI) — see core/secrets_store.py")
+    elif "none-plaintext" in stored:
+        report("WARN", "Secrets at rest",
+               f"secrets backend now: {backend} — but some stored "
+               "secrets are still PLAINTEXT envelopes (written "
+               "before a backend was available), so they can be "
+               "read by anyone who can read those files",
+               "re-save the affected secrets (reconnect Google, or "
+               "re-enter the key in Settings) so they are stored "
+               "protected")
     else:
-        report("PASS", "Secrets at rest",
-               f"secrets backend: {backend} — the Google token and "
-               f"the secret .env keys are stored protected")
+        detail = (f"secrets backend: {backend} — the Google token and "
+                  "the secret .env keys are stored protected")
+        if stored:
+            detail += (" (stored envelopes use: "
+                       + ", ".join(sorted(stored)) + ")")
+        report("PASS", "Secrets at rest", detail)
 
 
 def data_egress_lines():

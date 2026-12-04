@@ -90,15 +90,23 @@ def bundled_oauth_codes(codes_file: str | Path | None = None,
                 continue
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 — malformed = missing
-            return None
+            # A14: a malformed FIRST candidate must not abort the
+            # search — a later candidate may hold a good file
+            # (e.g. a stale copy beside the exe and a good one in
+            # _internal). The old code returned None here, so one
+            # bad file anywhere earlier in the search order killed
+            # the whole lookup.
+            continue
         if not isinstance(data, dict):
-            return None
+            continue
         client_id = str(data.get("client_id") or "").strip()
         client_secret = str(data.get("client_secret") or "").strip()
         if client_id and client_secret:
             return {"client_id": client_id,
                     "client_secret": client_secret}
-        return None
+        # A14: a dict without both keys is a malformed candidate,
+        # not the end of the search — keep looking.
+        continue
     return None
 
 

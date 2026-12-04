@@ -117,6 +117,60 @@ def _scope_missing_message(action: str) -> str:
     )
 
 
+_GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+
+
+def _mail_read_missing_message() -> str:
+    """The mail-read scope state's sentence (B1): the sign-in is
+    real, but it was granted without gmail.readonly — which is
+    RESTRICTED (paid annual CASA assessment) and deliberately NOT
+    in the free product's default scope set. No reconnect with
+    the one-tap sign-in can ever grant it; only the Advanced
+    BYOK path (your own Google Cloud project) can. The tools
+    must surface this instead of attempting the call and
+    reporting a transient failure."""
+    return (
+        "Mail reading isn't part of the free sign-in — Google only "
+        "grants it to your own Cloud project. To read mail, connect "
+        "through Settings → Your world → Advanced."
+    )
+
+
+def _resolve_read_service(api: str, version: str, required_scope: str):
+    """(service, state, detail) for the READ tools that need a
+    scope the default sign-in does not grant (B1): _resolve_service
+    plus the "scope" state. When the stored sign-in's granted
+    scopes are known and the required scope is absent, the call
+    is refused up front with the scope sentence — the API is never
+    attempted, so a 403 can never be misread as "try again".
+    When the granted scopes can't be determined (older token
+    files), the read proceeds and the API's own refusal is
+    classified instead (_is_scope_error)."""
+    service, state, detail = _resolve_service(api, version)
+    if service is None:
+        return None, state, detail
+    creds = _load_credentials()
+    granted = _granted_scopes(creds) if creds is not None else None
+    if granted is not None and required_scope not in granted:
+        return None, "scope", required_scope
+    return service, "ok", ""
+
+
+def _mail_read_service_or_failure(thing: str):
+    """(service, failure_message) for the Gmail READ tools — the
+    read taxonomy's four states phrase exactly as before (via
+    _failure_message); the scope state gets the mail-read
+    sentence (Advanced BYOK), never a false "not connected" and
+    never a transient "couldn't read just now"."""
+    service, state, detail = _resolve_read_service(
+        "gmail", "v1", _GMAIL_READ_SCOPE)
+    if service is not None:
+        return service, ""
+    if state == "scope":
+        return None, _mail_read_missing_message()
+    return None, _failure_message(state, detail, thing)
+
+
 def _granted_scopes(creds):
     """The scopes the stored sign-in was ACTUALLY granted, as a set —
     or None when that can't be determined (older token files, odd

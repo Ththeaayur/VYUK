@@ -297,8 +297,14 @@ class TokenLifecycleTests(unittest.TestCase):
             Exception("connection timed out")))
         self.assertFalse(_gst._is_unrecoverable_refresh_error(
             Exception("500 Internal Server Error")))
-        self.assertFalse(_gst._is_unrecoverable_refresh_error(
+        # A4: a dead client (deleted/rotated secret) is
+        # unrecoverable too — retrying it forever is the bug.
+        self.assertTrue(_gst._is_unrecoverable_refresh_error(
             Exception("invalid_client: bad client")))
+        self.assertTrue(_gst._is_unrecoverable_refresh_error(
+            Exception("unauthorized_client: not authorized")))
+        self.assertTrue(_gst._is_unrecoverable_refresh_error(
+            Exception("deleted_client: client deleted")))
 
     @unittest.skipUnless(_GOOGLE_AUTH, "google-auth unavailable")
     def test_invalid_grant_deletes_the_token_file(self):

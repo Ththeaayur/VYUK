@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QRadioButton,
@@ -531,6 +532,31 @@ class PagesMixin:
         if test is not None:
             test.setVisible(signed_in)
 
+    def _confirm_account_replacement(self) -> bool:
+        """True when a Google sign-in may proceed (A10). When an
+        account is already connected, asks on the GUI thread
+        whether to replace it — a second sign-in REPLACES the
+        first (no multi-account support). The wording is the
+        shared one from core/google_signin.replacement_warning_
+        text, so the onboarding pages and the Settings world
+        card cannot drift apart. True when nothing is connected
+        (nothing to replace) or the user says Yes."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                google_signin as _signin)
+
+            current = _signin.current_account_email()
+            if not current:
+                return True
+            text = _signin.replacement_warning_text(current)
+        except Exception:  # noqa: BLE001 — no address = no warning
+            return True
+        answer = QMessageBox.question(
+            self, "Connect Google", text,
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
     def _signin_google(self):
         """\"Continue with Google\" (round-3 OAuth build): runs the
         installed-app OAuth flow on a worker thread (it opens the
@@ -544,6 +570,13 @@ class PagesMixin:
         validation below still checks the Gemini token only;
         the Google-services page reports the calendar side."""
         if getattr(self, "_ob_signin_running", False):
+            return
+        # A10: warn BEFORE starting the flow (on the GUI thread):
+        # a second sign-in REPLACES the first, and the warning
+        # names the account it would replace — the Settings world
+        # card already warns this way; the onboarding page did
+        # not, so a re-sign-in here looked silent.
+        if not self._confirm_account_replacement():
             return
         self._ob_signin_running = True
         btn = getattr(self, "ob_btn_signin", None)
@@ -894,6 +927,11 @@ class PagesMixin:
         connect_all() returns _NO_CODES at once — no browser
         opens (see the OAuth spike's no-codes leg)."""
         if getattr(self, "_ob_google_running", False):
+            return
+        # A10: same pre-flow replacement warning as _signin_google
+        # above — this is the second onboarding entry point to the
+        # ONE consent, and it warned no more than the first did.
+        if not self._confirm_account_replacement():
             return
         self._ob_google_running = True
         btn = getattr(self, "_google_connect_btn", None)

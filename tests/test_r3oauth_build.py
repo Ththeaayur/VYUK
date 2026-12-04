@@ -670,7 +670,11 @@ class OAuthResolveTests(_TokenMixin):
         self.assertEqual(kind, "oauth_expired")
         self.assertIsNone(value)
 
-    def test_resolve_key_when_no_sign_in(self):
+    def test_resolve_none_when_no_sign_in_even_with_legacy_key(self):
+        # A11: the legacy ("key", api_key) fallback is gone —
+        # a stale api_key in .env must not silently become the
+        # cloud brain's auth. No Google sign-in means no auth,
+        # whatever the legacy key holds.
         oauth = _flat_oauth()
         import core.config as _flat_config
 
@@ -679,8 +683,8 @@ class OAuthResolveTests(_TokenMixin):
             kind, value = oauth.resolve_auth()
         finally:
             _flat_config.config.api_key = ""
-        self.assertEqual(kind, "key")
-        self.assertEqual(value, "AIzaSyFAKEKEY")
+        self.assertIsNone(kind)
+        self.assertIsNone(value)
 
     def test_resolve_none_when_neither(self):
         oauth = _flat_oauth()

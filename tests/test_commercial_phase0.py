@@ -255,8 +255,20 @@ class BuildGateTests(unittest.TestCase):
             [sys.executable, script],
             capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual(proc.returncode, 0)
+        # O1: the old gate accepted any non-blank value — "id" /
+        # "secret" passed and shipped a dead sign-in button. Real
+        # shapes are required now; placeholders are refused.
         env["GEMINI_OAUTH_CLIENT_ID"] = "id"
         env["GEMINI_OAUTH_CLIENT_SECRET"] = "secret"
+        proc = subprocess.run(
+            [sys.executable, script, "--require"],
+            capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("placeholder", proc.stdout)
+        env["GEMINI_OAUTH_CLIENT_ID"] = (
+            "123456789012-abcdefghijklmnopqrstuvwxyz123456"
+            ".apps.googleusercontent.com")
+        env["GEMINI_OAUTH_CLIENT_SECRET"] = "GOCSPX-abcdefghij1234567890"
         proc = subprocess.run(
             [sys.executable, script, "--require"],
             capture_output=True, text=True, env=env, timeout=30)

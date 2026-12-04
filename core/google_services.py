@@ -19,9 +19,11 @@ user's own OAuth consent:
   calendar, plus ``gmail.send`` (send only: no read, no delete).
   gmail.readonly is RESTRICTED (paid annual CASA assessment) and
   is NOT in the default — the one-tap sign-in cannot read or
-  search mail. There is still NO delete anywhere: no delete scope
-  is requested and no function here deletes mail or events. Both
-  write tools are additionally behind the executor's human confirm
+  search mail. There is still NO mail delete anywhere: no delete
+  scope is requested and no function here deletes mail. Calendar
+  events CAN be cancelled (cancel_event calls events().delete()
+  — B10: the old docstring claimed no delete anywhere, which
+  was false for events). Both write tools are additionally behind the executor's human confirm
   gate (core/funnel/tools_registry.py) — a send or a create never
   happens on the model's word alone. A token granted before the
   write scopes existed is fully valid for reading yet Google will
@@ -104,6 +106,9 @@ from .google_services_services import (
     _gmail_service_or_none,
     _failure_message,
     _service_or_failure,
+    _mail_read_missing_message,
+    _mail_read_service_or_failure,
+    _resolve_read_service,
     _scope_missing_message,
     _granted_scopes,
     _resolve_write_service,

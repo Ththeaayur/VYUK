@@ -8,7 +8,7 @@ from email.header import decode_header, make_header
 from email.utils import parsedate_to_datetime, parseaddr
 from pathlib import Path
 from .google_services_helpers import GMAIL_SEND_SCOPE, _MONTHS, _short  # INTENTIONAL (B25): shared names
-from .google_services_services import _is_scope_error, _scope_missing_message, _service_or_failure, _write_service_or_failure  # INTENTIONAL (B25): service family
+from .google_services_services import _is_scope_error, _mail_read_missing_message, _mail_read_service_or_failure, _scope_missing_message, _service_or_failure, _write_service_or_failure  # INTENTIONAL (B25): service family
 from .google_services_calendar import _local_tz  # INTENTIONAL (B25): _message_time converts to local time; calendar does not import gmail, so no cycle
 from . import injection  # INTENTIONAL (B25): module-level injection, as in the old module
 from .connector_sync import (  # GAPS-7: the shared sync engine
@@ -124,7 +124,7 @@ def _list_messages(svc, query: str, limit: int):
 
 def unread_email(limit: int = 8) -> str:
     """The unread mail waiting in the inbox, newest-listed first."""
-    svc, failure = _service_or_failure("gmail", "your mail")
+    svc, failure = _mail_read_service_or_failure("your mail")
     if svc is None:
         return failure
     try:
@@ -133,8 +133,21 @@ def unread_email(limit: int = 8) -> str:
         limit = 8
     try:
         listing = _list_messages(svc, "is:unread", limit)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — B2: a scope refusal
+        # is not transient; retrying can never help.
+        if _is_scope_error(e):
+            return _mail_read_missing_message()
         return f"Couldn't read your mail just now ({_short(e)})."
+    # B2 (follow-up): a scope refusal arrives through the
+    # partial-listing path, not the except path — paginate turns
+    # a failed page into an incomplete listing (the error rides
+    # in listing["error"]), so the except above never sees it. A
+    # scope error is permanent, never a transient page failure:
+    # say so up front instead of "couldn't load the rest".
+    if (not listing.get("complete", True)
+            and _is_scope_error(
+                Exception(str(listing.get("error") or "")))):
+        return _mail_read_missing_message()
     stubs = listing.get("messages") or []
     if not stubs:
         # A failed first page is a read failure, never "inbox
@@ -214,7 +227,7 @@ def unread_count(limit: int = 50) -> int:
     a number). UI Phase 1 (2026-11-24): the Home greeting's
     unread clause needs a count, and unread_email returns prose.
     """
-    svc, _failure = _service_or_failure("gmail", "your mail")
+    svc, _failure = _mail_read_service_or_failure("your mail")
     if svc is None:
         return 0
     try:
@@ -284,7 +297,7 @@ def search_email(query: str, limit: int = 6,
 
     Every result carries its message id; include_body also
     reads each message's full text (#25)."""
-    svc, failure = _service_or_failure("gmail", "your mail")
+    svc, failure = _mail_read_service_or_failure("your mail")
     if svc is None:
         return failure
     query = (query or "").strip()
@@ -296,8 +309,17 @@ def search_email(query: str, limit: int = 6,
         limit = 6
     try:
         listing = _list_messages(svc, query, limit)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — B2: scope, not transient.
+        if _is_scope_error(e):
+            return _mail_read_missing_message()
         return f"Couldn't search your mail just now ({_short(e)})."
+    # B2 (follow-up): same partial-listing route as unread_email
+    # — a scope refusal rides in listing["error"], never the
+    # except above. Permanent, not transient: say so up front.
+    if (not listing.get("complete", True)
+            and _is_scope_error(
+                Exception(str(listing.get("error") or "")))):
+        return _mail_read_missing_message()
     stubs = listing.get("messages") or []
     if not stubs:
         # A failed first page is a read failure, never "no emails
@@ -344,7 +366,7 @@ def recent_messages(limit: int = 20) -> list[dict]:
     "nothing to show". A partial page walk still returns whatever
     messages did land.
     """
-    svc, _failure = _service_or_failure("gmail", "your mail")
+    svc, _failure = _mail_read_service_or_failure("your mail")
     if svc is None:
         return []
     try:
@@ -404,7 +426,7 @@ def message_body(message_id: str) -> str:
     message_id = str(message_id or "").strip()
     if not message_id:
         return ""
-    svc, _failure = _service_or_failure("gmail", "your mail")
+    svc, _failure = _mail_read_service_or_failure("your mail")
     if svc is None:
         return ""
     try:
@@ -546,11 +568,15 @@ def _unsnooze(message_id: str, path=None):
 
 def _fetch_message_meta(svc, message_id: str):
     """{subject, sender, thread_id} for one message, or None when
-    Gmail can't show it."""
+    Gmail can't show it — or {"__scope_error__": True} when the
+    fetch was refused for a missing scope (B2: the caller must not
+    report that as "I couldn't find that message")."""
     try:
         msg = (svc.users().messages().get(
             userId="me", id=message_id, format="metadata").execute())
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return {"__scope_error__": True}
         return None
     headers = (msg.get("payload") or {}).get("headers") or []
     return {
@@ -594,7 +620,7 @@ def snooze_email(message_id: str = "", until: str = "") -> str:
             "I couldn't understand that time — say \"tomorrow\", a "
             "date like 2026-11-23, or an ISO time.",
             "snooze time unparseable")
-    svc, failure = _service_or_failure("gmail", "your mail")
+    svc, failure = _mail_read_service_or_failure("your mail")
     if svc is None:
         return _outcome.failed(failure, "gmail service unavailable")
     meta = _fetch_message_meta(svc, message_id)
@@ -602,6 +628,9 @@ def snooze_email(message_id: str = "", until: str = "") -> str:
         return _outcome.failed(
             "I couldn't find that message — check the message id.",
             "message not found")
+    if meta.get("__scope_error__"):
+        return _outcome.failed(
+            _mail_read_missing_message(), "scope missing")
     rows = _load_snoozed()
     now = datetime.datetime.now().astimezone()
 
@@ -744,7 +773,7 @@ def download_attachment(message_id: str = "", filename: str = "",
     if not message_id:
         return ("I need to know which email the attachment is on — "
                 "give me its message id.")
-    svc, failure = _service_or_failure("gmail", "your mail")
+    svc, failure = _mail_read_service_or_failure("your mail")
     if svc is None:
         return failure
     try:
@@ -754,7 +783,9 @@ def download_attachment(message_id: str = "", filename: str = "",
             .get(userId="me", id=message_id, format="full")
             .execute()
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — B2: scope, not transient.
+        if _is_scope_error(e):
+            return _mail_read_missing_message()
         return f"Couldn't read your mail just now ({_short(e)})."
     attachments: list[dict] = []
     _collect_attachments((msg or {}).get("payload") or {}, attachments)
@@ -806,7 +837,9 @@ def download_attachment(message_id: str = "", filename: str = "",
                  id=chosen["attachment_id"])
             .execute()
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — B2: scope, not transient.
+        if _is_scope_error(e):
+            return _mail_read_missing_message()
         return f"Couldn't download that attachment just now ({_short(e)})."
     data_field = (blob or {}).get("data") or ""
     try:
@@ -917,7 +950,12 @@ def send_email(to: str = "", subject: str = "", body: str = "",
     svc, failure = _write_service_or_failure(
         "gmail", "your mail", GMAIL_SEND_SCOPE, "sending")
     if svc is None:
-        return failure
+        # B7 (F-F501): no mail was sent — the service could not be
+        # built — so the verdict is failed, not a plain string the
+        # receipts would read "succeeded", as create_event already
+        # does for its service-unavailable path.
+        from . import tool_outcome as _outcome  # R1b: seam wiring
+        return _outcome.failed(failure, "gmail service unavailable")
     message = EmailMessage()
     message["To"] = to
     message["Subject"] = subject
@@ -946,10 +984,16 @@ def send_email(to: str = "", subject: str = "", body: str = "",
     try:
         sent = svc.users().messages().send(
             userId="me", body=payload).execute()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — B7 (F-F501): a failed
+        # send must be an _outcome.failed, never a plain string
+        # the receipts would audit as success.
+        from . import tool_outcome as _outcome  # R1b: seam wiring
         if _is_scope_error(e):
-            return _scope_missing_message("sending")
-        return f"Couldn't send that email just now ({_short(e)})."
+            return _outcome.failed(
+                _scope_missing_message("sending"), "scope missing")
+        return _outcome.failed(
+            f"Couldn't send that email just now ({_short(e)}).",
+            "send failed")
     mid = (sent or {}).get("id") or ""
     result = f"Email sent to {to} — '{subject or '(no subject)'}'"
     if mid:

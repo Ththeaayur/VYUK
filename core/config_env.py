@@ -33,12 +33,15 @@ value.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from core.config_spec import (
     CONFIG_VERSION_KEY,
     ENV_ALIAS,
+    ENV_KEY_FOR_FIELD,
     FIELD_FOR_ENV_KEY,
+    SECRET_FIELDS,
 )
 
 # The same value as core/config.py's PROJECT_ROOT — both files
@@ -84,20 +87,20 @@ def _project_root() -> Path:
 # programme item 14): these — and only these — are stored in .env
 # as core/secrets_store envelopes instead of plaintext (see
 # load_env_file's migration and _write_env's protection below).
-# The set is deliberately explicit, not pattern-matched: a new
-# secret key joins by being named here, and a key that merely
-# SOUNDS secret but is an identifier (GOOGLE_CLIENT_ID — a public
-# client identifier, not a credential) stays plaintext on purpose.
+# C1: derived from the spec (SECRET_FIELDS — the ConfigSpec
+# fields marked secret=True — mapped through
+# ENV_KEY_FOR_FIELD), never hand-listed again: the hand list
+# drifted once already (GEMINI_OAUTH_CLIENT_SECRET was secret in
+# the spec but missing here, so it landed in .env as plaintext)
+# and again (RUSTIC_PASSWORD was secret in the spec but missing
+# here). A key that merely SOUNDS secret but is an identifier
+# (GOOGLE_CLIENT_ID — a public client identifier, not a
+# credential) is not secret=True in the spec, so it stays
+# plaintext on purpose.
 SECRET_ENV_KEYS = frozenset({
-    "GEMINI_API_KEY",
-    "GROQ_API_KEY",
-    "GOOGLE_CLIENT_SECRET",
-    # Commercial Phase 0 (2026-12-02): GEMINI_OAUTH_CLIENT_SECRET
-    # is secret=True in core/config_spec.py but was missing here,
-    # so it would have been stored in .env as plaintext. A desktop
-    # OAuth client secret is extractable from any desktop binary
-    # by design — that does not make plaintext storage acceptable.
-    "GEMINI_OAUTH_CLIENT_SECRET",
+    ENV_KEY_FOR_FIELD[field]
+    for field in SECRET_FIELDS
+    if field in ENV_KEY_FOR_FIELD
 })
 
 # Secret keys still found in PLAINTEXT in .env at load time,
@@ -167,7 +170,10 @@ def _protect_env_value(key: str, value: str) -> str:
     store = _secrets_module()
     if store is None or store.looks_protected(value):
         return value
-    return store.protect_text(value)
+    # S3: the envelope is keyed to the .env key, so re-saving
+    # the same secret overwrites its keyring entry instead of
+    # minting a new one per save.
+    return store.protect_text(value, key_id=f"env:{key}")
 
 
 def _unprotect_env_value(key: str, value: str) -> str | None:
@@ -188,6 +194,37 @@ def _unprotect_env_value(key: str, value: str) -> str | None:
         return None
 
 
+def _strip_one_quote_pair(val: str) -> str:
+    """Strips at most ONE matched surrounding quote pair (C5):
+    '"abc"' -> abc, "'abc'" -> abc, but '""abc""' -> '"abc"' —
+    the old .strip('"').strip("'") stripped ALL leading/trailing
+    quote characters, so a value that legitimately starts or
+    ends with a quote lost it, and '""x""' lost two pairs. A
+    lone leading quote with no matching trailing one is left
+    alone (malformed .env — preserve the data, don't eat it)."""
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+        return val[1:-1]
+    return val
+
+
+def _chmod_0600(path) -> None:
+    """Best-effort chmod 0600 (C2): a file holding secret
+    envelopes must not be world-readable where the platform
+    supports it. Also tightens the Windows ACL (S4) — the
+    helper is a no-op off Windows and never raises."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass  # best-effort tightening; never a failure mode
+    store = _secrets_module()
+    if store is not None:
+        try:
+            store.tighten_windows_file_acl(path)
+        except Exception:  # noqa: BLE001 — best-effort only
+            pass
+
+
 # Simple .env loader to avoid strict dependency issues if python-dotenv is not installed
 def load_env_file():
     env_path = _project_root() / ".env"
@@ -202,7 +239,7 @@ def load_env_file():
             if "=" in line:
                 key, val = line.split("=", 1)
                 key = key.strip()
-                val = val.strip().strip('"').strip("'")
+                val = _strip_one_quote_pair(val)
                 if not key:
                     continue
                 # GAPS-21 (C-V8): an unknown key is recorded,
@@ -306,7 +343,13 @@ def _write_env(updates: dict[str, str]):
         stripped = line.strip()
         matched = None
         for key in updates:
-            if stripped.startswith(f"{key}="):
+            # C4: the key may have whitespace before the '=' —
+            # "KEY = value" is a valid .env line, and the old
+            # startswith(f"{key}=") missed it, so the update
+            # appended a duplicate instead of replacing. The
+            # regex also anchors on the '=', so a longer key
+            # sharing this prefix (KEY2) can never match KEY.
+            if re.match(rf"{re.escape(key)}\s*=", stripped):
                 matched = key
                 break
         if matched is None:
@@ -320,14 +363,34 @@ def _write_env(updates: dict[str, str]):
             new_lines.append(f"{key}={value}\n")
 
     tmp_path = env_path.with_name(env_path.name + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.writelines(new_lines)
-        f.flush()
+    # C3: a stale .env.tmp from a crashed earlier write must not
+    # survive — unlink it first (also so the O_EXCL create below
+    # can't pick up a leftover's looser mode).
+    try:
+        tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass  # best-effort; os.open(O_EXCL) below will complain
+    # C2: the temp file is created mode 0600 BEFORE any bytes
+    # are written (the old code wrote with default permissions
+    # and never chmodded at all); the final .env is chmodded
+    # 0600 after the replace, best-effort on both.
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(new_lines)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass  # fsync is a durability nicety, never a failure mode
+    except Exception:
         try:
-            os.fsync(f.fileno())
+            tmp_path.unlink(missing_ok=True)
         except OSError:
-            pass  # fsync is a durability nicety, never a failure mode
+            pass
+        raise
     os.replace(tmp_path, env_path)
+    _chmod_0600(env_path)
 
 
 def _flush_secret_migration() -> None:
@@ -363,7 +426,7 @@ def _stored_env_file_value(key: str) -> str | None:
             continue
         k, val = line.split("=", 1)
         if k.strip() == key:
-            return val.strip().strip('"').strip("'")
+            return _strip_one_quote_pair(val)
     return None
 
 
@@ -384,5 +447,5 @@ def _read_env_file_dict() -> dict[str, str]:
         k, val = line.split("=", 1)
         k = k.strip()
         if k:
-            out[k] = val.strip().strip('"').strip("'")
+            out[k] = _strip_one_quote_pair(val)
     return out

@@ -101,18 +101,38 @@ def _save_token_text(text: str, token_name="google_token.json") -> None:
     envelope of the token JSON, via the same tmp + os.replace
     atomic-write discipline as before. Round-3 OAuth build: the
     file is also chmod 0600 (best-effort — a token file must not
-    be world-readable where the platform supports it)."""
+    be world-readable where the platform supports it). The temp
+    file is created with mode 0600 — after unlinking any stale
+    temp file, so a leftover's looser mode can't survive —
+    BEFORE any bytes are written (A12): the old code wrote the
+    temp file with default permissions and only chmodded the
+    final path, leaving a world-readable window on a shared
+    umask. The envelope is keyed to the token name (S3), so
+    re-saving the same token overwrites its keyring entry
+    instead of minting a new one per refresh."""
     from . import secrets_store
 
     path = _token_path(token_name)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(secrets_store.protect_text(text), encoding="utf-8")
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass  # best-effort; os.open(O_EXCL) below will complain
+    protected = secrets_store.protect_text(
+        text, key_id=f"token:{token_name}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, protected.encode("utf-8"))
+    finally:
+        os.close(fd)
+    secrets_store.tighten_windows_file_acl(tmp)
     os.replace(tmp, path)
     try:
         os.chmod(path, 0o600)
     except Exception:  # noqa: BLE001 — perms are best-effort
         pass
+    secrets_store.tighten_windows_file_acl(path)
 
 
 def _read_token_text(token_name="google_token.json") -> str | None:
@@ -212,11 +232,18 @@ def _run_flow(client_config: dict, scopes=None):
       and can pick the account, instead of a silent re-grant.
     - include_granted_scopes="true" — a reconnect adds the new
       scopes to the old grant instead of replacing it.
-    - access_type="offline" — authorization_url() sets it by
-      default; it is what makes Google issue a refresh token.
+    - access_type="offline" — passed explicitly (A9), not left
+      to the library default (google-auth-oauthlib 1.5.0 does
+      default to it in authorization_url, verified against the
+      installed library — but the default is the whole reason a
+      refresh token is issued, so it is stated, not assumed).
       Without it the sign-in works once and then dies at the
       first expiry, which is exactly the failure the old flow
       assumed away.
+    - timeout_seconds=600 — the consent wait is bounded (A9):
+      if the user closes the browser tab, the flow raises
+      WSGITimeoutError after 10 minutes instead of blocking
+      the worker thread forever on "Waiting for Google…".
     """
     from google_auth_oauthlib.flow import InstalledAppFlow
 
@@ -226,7 +253,8 @@ def _run_flow(client_config: dict, scopes=None):
     )
     return flow.run_local_server(
         host="127.0.0.1", port=0, prompt="consent",
-        include_granted_scopes="true")
+        include_granted_scopes="true", access_type="offline",
+        timeout_seconds=600)
 
 
 def connect(client_config=None, scopes=None, token_name="google_token.json",
@@ -278,20 +306,60 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
     return connected_ok if connected_ok is not None else _CONNECTED_OK
 
 
-def disconnect(token_name="google_token.json", disconnected_ok=None) -> str:
-    """Removes the local token, and asks Google to revoke it too
-    (best-effort — a failed revocation never blocks the disconnect;
-    the local delete is what stops VYUK)."""
-    path = _token_path(token_name)
-    token_value = ""
+# The two token files of the merged one-tap sign-in (A1):
+# the Gemini brain and Calendar/Mail hold the SAME credential,
+# saved to both files at once (core/google_signin.connect_all).
+_OTHER_TOKEN_FILE = {
+    "google_token.json": "gemini_token.json",
+    "gemini_token.json": "google_token.json",
+}
+
+
+def _read_refresh_token(token_name="google_token.json") -> str:
+    """The stored refresh token for one token file, or "" when
+    there is none / the file can't be read."""
     try:
         text = _read_token_text(token_name)
         data = json.loads(text) if text is not None else None
         if isinstance(data, dict):
-            token_value = data.get("refresh_token") or data.get("token") or ""
+            return str(data.get("refresh_token") or "")
     except Exception:  # noqa: BLE001
-        pass
-    if token_value:
+        return ""
+    return ""
+
+
+def _other_token_shares_refresh(token_name="google_token.json") -> bool:
+    """True when the OTHER token file holds the same refresh token
+    as this one — the merged one-tap sign-in saved one credential
+    to both files, so revoking here would silently kill the other
+    side too."""
+    other = _OTHER_TOKEN_FILE.get(token_name)
+    if other is None:
+        return False
+    mine = _read_refresh_token(token_name)
+    if not mine:
+        return False
+    return _read_refresh_token(other) == mine
+
+
+def disconnect(token_name="google_token.json", disconnected_ok=None) -> str:
+    """Removes the local token, and asks Google to revoke it too
+    (best-effort — a failed revocation never blocks the disconnect;
+    the local delete is what stops VYUK).
+
+    A1 (shared refresh token): the merged one-tap sign-in saves
+    ONE credential to BOTH token files, so the two files hold the
+    same refresh token. Revoking it here would silently kill the
+    other side — signing out of the cloud brain would disconnect
+    Calendar/Mail, and vice versa — contradicting the documented
+    independence of the two disconnects. When the other file
+    holds the same refresh token, this side deletes its local
+    file WITHOUT revoking, and says so: the other side stays
+    connected until it is disconnected too."""
+    path = _token_path(token_name)
+    token_value = _read_refresh_token(token_name)
+    shared = bool(token_value) and _other_token_shares_refresh(token_name)
+    if token_value and not shared:
         try:
             import urllib.parse
             import urllib.request
@@ -307,6 +375,12 @@ def disconnect(token_name="google_token.json", disconnected_ok=None) -> str:
         path.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001
         pass
+    if shared:
+        return (
+            "Disconnected this part of VYUK — your other Google "
+            "connection uses the same sign-in, so it stays "
+            "connected until you disconnect it too."
+        )
     return disconnected_ok if disconnected_ok is not None else _DISCONNECTED_OK
 
 
@@ -339,7 +413,24 @@ def _credentials_from_token_text(credentials_cls, text: str, scopes=None,
     constructor call, in the token's own directory."""
     info_loader = getattr(credentials_cls, "from_authorized_user_info",
                           None)
-    _scopes = list(scopes) if scopes is not None else SCOPES
+    # When no scope set is passed, keep the scopes the token file
+    # itself records (the set granted at consent time) instead of
+    # silently re-stamping the default SCOPES: a BYOK token saved
+    # with gmail.readonly must still carry it after a refresh
+    # re-save, or the read-scope gate would wrongly block it.
+    # An explicit scopes argument (Gemini sign-in, tests) wins.
+    if scopes is not None:
+        _scopes = list(scopes)
+    else:
+        _scopes = list(SCOPES)
+        try:
+            saved = json.loads(text)
+            stored = saved.get("scopes") if isinstance(saved, dict) else None
+            if isinstance(stored, list) and stored and all(
+                    isinstance(s, str) for s in stored):
+                _scopes = list(stored)
+        except Exception:  # noqa: BLE001 — unparseable = default
+            pass
     if callable(info_loader):
         return info_loader(json.loads(text), _scopes)
     import tempfile
@@ -347,6 +438,13 @@ def _credentials_from_token_text(credentials_cls, text: str, scopes=None,
     fd, tmp_name = tempfile.mkstemp(
         dir=str(_token_path(token_name).parent), suffix=".token.tmp")
     try:
+        # A13: restrict the temp file the moment it exists — the
+        # old code wrote the plaintext token into it with default
+        # permissions and only unlinked it afterwards.
+        try:
+            os.fchmod(fd, 0o600)
+        except Exception:  # noqa: BLE001 — perms are best-effort
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
         return credentials_cls.from_authorized_user_file(tmp_name, _scopes)
@@ -357,6 +455,19 @@ def _credentials_from_token_text(credentials_cls, text: str, scopes=None,
             pass
 
 
+_UNRECOVERABLE_REFRESH_ERRORS = (
+    "invalid_grant",       # revoked by the user, or a Testing-mode
+                           # token past its 7 days
+    "invalid_client",      # the OAuth client itself is gone/wrong —
+                           # e.g. the 3 Dec 2026 secret rotation
+                           # (old client secret disabled, then
+                           # deleted) leaves frozen builds bundling
+                           # the old secret failing refresh this way
+    "unauthorized_client",
+    "deleted_client",
+)
+
+
 def _is_unrecoverable_refresh_error(exc: Exception) -> bool:
     """True when a refresh failure can never heal by retrying.
 
@@ -364,14 +475,26 @@ def _is_unrecoverable_refresh_error(exc: Exception) -> bool:
     refresh token is dead — revoked by the user at
     myaccount.google.com, or expired because the OAuth app is
     still in Testing (Google kills Testing refresh tokens after
-    7 days). Retrying it, and keeping the file, only produces
-    the same failure forever while Settings shows "Connected".
-    Network errors, timeouts and 5xx responses are NOT
-    unrecoverable — the token may be fine and the next attempt
-    may succeed, so the file stays.
+    7 days). ``invalid_client`` / ``unauthorized_client`` /
+    ``deleted_client`` are equally unrecoverable — the client
+    itself is dead, not the token — and this is the live scenario
+    after the 3 Dec secret rotation. Retrying any of them, and
+    keeping the file, only produces the same failure forever
+    while Settings shows "Connected". Network errors, timeouts
+    and 5xx responses are NOT unrecoverable — the token may be
+    fine and the next attempt may succeed, so the file stays.
     """
     text = str(exc).lower()
-    return "invalid_grant" in text
+    return any(marker in text for marker in _UNRECOVERABLE_REFRESH_ERRORS)
+
+
+def _is_client_error(exc: Exception) -> bool:
+    """True when the refresh failed because the OAuth CLIENT is
+    dead (invalid/unauthorized/deleted client) rather than the
+    token — the fix may be an app update, not just a re-sign-in."""
+    text = str(exc).lower()
+    return any(marker in text for marker in (
+        "invalid_client", "unauthorized_client", "deleted_client"))
 
 
 def _delete_token_file(token_name="google_token.json") -> None:
@@ -421,21 +544,51 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
 
             creds.refresh(partial(
                 Request(), timeout=GOOGLE_AUTH_REFRESH_TIMEOUT_S))
-            _save_credentials(creds, token_name)
+            try:
+                _save_credentials(creds, token_name)
+            except Exception as save_e:  # noqa: BLE001 — A8: the
+                # refresh SUCCEEDED; only the re-save failed. The
+                # old code let this land in the generic except
+                # below, which discarded the valid refreshed
+                # credentials and misreported "auth". Return the
+                # refreshed credentials with the save failure as a
+                # warning — the next load refreshes again.
+                return creds, "ok", (
+                    "The sign-in was refreshed, but VYUK couldn't "
+                    "save the refreshed sign-in — it will need "
+                    "refreshing again next time. "
+                    f"({_auth_detail(save_e)})")
     except ImportError as e:  # noqa: BLE001 — google.auth missing mid-refresh
         return None, "libs_missing", _auth_detail(e)
     except Exception as e:  # noqa: BLE001 — rejected / revoked / corrupt
         _log_credential_failure(e)
         if _is_unrecoverable_refresh_error(e):
             _delete_token_file(token_name)
-            return None, "auth", (
+            detail = (
                 "The stored Google sign-in was revoked or expired "
                 "beyond recovery, so it has been removed — sign in "
-                f"again. ({_auth_detail(e)})")
+                "again.")
+            if _is_client_error(e):
+                detail += (
+                    " If signing in again fails the same way, the "
+                    "app's Google client has changed — update or "
+                    "reinstall VYUK.")
+            return None, "auth", f"{detail} ({_auth_detail(e)})"
         return None, "auth", _auth_detail(e)
     if creds is None:
         _log_credential_failure(ValueError("stored sign-in read as empty"))
         return None, "auth", "the stored sign-in couldn't be read"
+    if creds.expired and not creds.refresh_token:
+        # A7: an expired credential with no refresh token used to
+        # fall through to "ok" while is_connected() for the same
+        # file returns False — callers then used a dead access
+        # token. An expired token with nothing to refresh from is
+        # an auth failure, not a working sign-in.
+        _log_credential_failure(
+            ValueError("stored sign-in expired with no refresh token"))
+        return None, "auth", (
+            "The stored Google sign-in has expired and has no "
+            "refresh token — sign in again.")
     return creds, "ok", ""
 
 

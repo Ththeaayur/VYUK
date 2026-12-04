@@ -135,6 +135,95 @@ def current_account_email() -> str | None:
     return None
 
 
+def replacement_warning_text(email: str) -> str:
+    """The account-replacement warning text (A10): a second
+    sign-in REPLACES the first — no multi-account support — and
+    the warning names the account it would replace. Pure text
+    (no Qt): the UI entry points (Settings → Your world, the
+    onboarding pages) show it on the GUI thread BEFORE starting
+    the worker-thread flow."""
+    return (
+        f"VYUK is already connected to Google as {email}.\n\n"
+        "Signing in again will replace that account — the "
+        "calendar and mail sending will move to the new "
+        "account. Continue?"
+    )
+
+
+# Scope → the capability it grants, for the connect-time
+# granted-scope check (A3): a narrowed/partial grant is named
+# in plain words instead of surfacing later as a send-time
+# failure. The three OIDC short names share one capability
+# with userinfo.email / userinfo.profile (A6).
+_SCOPE_CAPABILITIES = {
+    "https://www.googleapis.com/auth/generative-language.retriever":
+        "the Gemini cloud brain",
+    "https://www.googleapis.com/auth/userinfo.email":
+        "your Google account identity",
+    "https://www.googleapis.com/auth/userinfo.profile":
+        "your Google account identity",
+    "openid": "your Google account identity",
+    "email": "your Google account identity",
+    "profile": "your Google account identity",
+    "https://www.googleapis.com/auth/calendar.events.readonly":
+        "reading your calendar",
+    "https://www.googleapis.com/auth/calendar.events":
+        "creating and changing calendar events",
+    "https://www.googleapis.com/auth/gmail.send":
+        "sending mail",
+}
+
+
+def _missing_capabilities(granted) -> list[str]:
+    """The capabilities the granted scopes do NOT cover, in
+    VYUK_SCOPES order, deduplicated. [] when nothing is missing
+    or when the grant can't be determined (None — don't guess)."""
+    if granted is None:
+        return []
+    try:
+        granted_set = {str(s) for s in granted}
+    except Exception:  # noqa: BLE001 — unusable = don't guess
+        return []
+    missing: list[str] = []
+    for scope in VYUK_SCOPES:
+        if scope not in granted_set:
+            capability = _SCOPE_CAPABILITIES.get(scope, scope)
+            if capability not in missing:
+                missing.append(capability)
+    return missing
+
+
+def _restore_token_files(previous: dict) -> None:
+    """Rolls both token files back to their pre-save contents
+    (A2): `previous` maps filename → raw file text, or None when
+    the file did not exist. Best-effort — a failed rollback is
+    reported by the caller, never raised."""
+    for name, old in previous.items():
+        try:
+            path = _token._token_path(name)
+            if old is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(old, encoding="utf-8")
+        except Exception:  # noqa: BLE001 — rollback is best-effort
+            pass
+
+
+def _snapshot_token_files() -> dict:
+    """The current raw contents of both token files (A2) — the
+    rollback baseline for the dual save. Raw text, so a restore
+    is exact (protected envelopes included)."""
+    previous: dict = {}
+    for name in (GEMINI_TOKEN_FILENAME, GOOGLE_TOKEN_FILENAME):
+        try:
+            path = _token._token_path(name)
+            previous[name] = (
+                path.read_text(encoding="utf-8") if path.exists() else None)
+        except Exception:  # noqa: BLE001 — unreadable = absent
+            previous[name] = None
+    return previous
+
+
 def connect_all(reconnect: bool = False) -> str:
     """Runs the ONE Google consent and saves it to both token
     files. Opens the system browser for Google's consent page;
@@ -158,13 +247,38 @@ def connect_all(reconnect: bool = False) -> str:
         return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
     except Exception as e:  # noqa: BLE001
         return f"Couldn't connect to Google ({_auth_detail(e)})."
+    # A3: verify the grant before saving. With
+    # OAUTHLIB_RELAX_TOKEN_SCOPE=1 a narrowed/partial grant used
+    # to be accepted as fully connected, and the missing scope
+    # only surfaced later at send-time. google-auth records what
+    # the server actually granted (creds.granted_scopes); when it
+    # is available, name the missing capabilities. When it is not
+    # available, don't guess — the save proceeds as before.
+    missing = _missing_capabilities(
+        getattr(creds, "granted_scopes", None))
+    # A2: the dual save is atomic — snapshot both files first;
+    # if the second save fails (or the saved files don't verify),
+    # the first is rolled back, so the two files can never
+    # disagree about which account is signed in. The old code
+    # saved Gemini first, then Google, with no rollback: a failed
+    # second save left Gemini signed in as the new account while
+    # Google still held the old one.
+    previous = _snapshot_token_files()
     try:
         _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
         _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
     except Exception as e:  # noqa: BLE001
+        _restore_token_files(previous)
         return (
             "Google said yes, but VYUK couldn't save the sign-in "
-            f"({_auth_detail(e)})."
+            f"({_auth_detail(e)}) — no sign-in was kept."
+        )
+    if not (_token.is_connected(GEMINI_TOKEN_FILENAME)
+            and _token.is_connected(GOOGLE_TOKEN_FILENAME)):
+        _restore_token_files(previous)
+        return (
+            "Google said yes, but the saved sign-in didn't verify "
+            "— no sign-in was kept. Try connecting again."
         )
     email = current_account_email()
     base = _RECONNECTED_OK if reconnect else _CONNECTED_OK
@@ -178,6 +292,13 @@ def connect_all(reconnect: bool = False) -> str:
         base += (
             f" This replaced the previously connected Google "
             f"account ({previous_email})."
+        )
+    if missing:
+        base += (
+            " Note: Google granted only part of what VYUK asked "
+            f"for — {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} "
+            "not connected. Reconnect Google in Settings to grant "
+            "the missing permission."
         )
     return base
 

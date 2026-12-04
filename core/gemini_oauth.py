@@ -63,6 +63,19 @@ from . import google_services_token as _token
 # Spike finding 1: exactly these six scopes. The bare
 # generative-language scope is invalid (Google 400 invalid_scope);
 # cloud-platform is NEVER requested.
+#
+# A6 — count reconciliation (the spike comment used to say "six"
+# with no mapping, which looked like a scope was dropped):
+# VYUK asks for NINE scope strings (the nine in
+# core/google_signin.VYUK_SCOPES: these six plus
+# calendar.events.readonly, calendar.events, gmail.send). The
+# Google verification checklist (docs/google-verification/
+# console-checklist.md) lists SEVEN rows — the openid row covers
+# THREE strings (openid, email, profile), so 9 strings = 7 rows.
+# The bare "email" and "profile" aliases are REQUIRED, not
+# redundant: the token exchange fails without all six (spike),
+# so they must never be "cleaned up" as duplicates of the
+# userinfo.* URLs.
 GEMINI_SCOPES = [
     "https://www.googleapis.com/auth/generative-language.retriever",
     "https://www.googleapis.com/auth/userinfo.email",
@@ -273,18 +286,25 @@ def resolve_auth():
     ("oauth_expired", None) when a token file exists but the
     sign-in is unusable (expired beyond refresh, revoked, or
     unreadable) — the caller reports "sign-in expired", NOT
-    "no API key"; ("key", api_key) for the legacy key path;
-    (None, None) when neither is available."""
+    "no API key"; (None, None) when there is no usable sign-in.
+
+    A11: the legacy ("key", api_key) fallback is GONE. VYUK is
+    an OAuth-only product (Tier 2 removed the BYOK paste-key
+    UI); a stale api_key left in .env from an old install must
+    not silently become the cloud brain's auth — the live
+    session now requires a Google sign-in, full stop. The
+    ("key", …) factory (build_key_client /
+    build_client_for_auth) still exists and is still tested, but
+    nothing in the product resolves to it any more. Note: the
+    TEXT cloud path (core/voice_agent.py, core/prompt_tune.py)
+    still reads config.api_key directly — closing that door is
+    a separate change to the text-path auth flow, not this
+    one-liner."""
     if is_signed_in():
         creds = get_credentials()
         if creds is not None:
             return ("oauth", creds)
         return ("oauth_expired", None)
-    from .config import config
-
-    key = (getattr(config, "api_key", "") or "").strip()
-    if key:
-        return ("key", key)
     return (None, None)
 
 
@@ -316,7 +336,27 @@ def build_bearer_client(creds=None):
         api_key=_BEARER_PLACEHOLDER,
         http_options=types.HttpOptions(api_version=LIVE_API_VERSION),
     )
-    headers = client._api_client._http_options.headers
+    try:
+        headers = client._api_client._http_options.headers
+    except AttributeError:
+        # A15: the private header surface moved in a newer SDK —
+        # fall back to the public HttpOptions(headers=...) path
+        # instead of crashing on the private attribute.
+        client = genai.Client(
+            api_key=_BEARER_PLACEHOLDER,
+            http_options=types.HttpOptions(
+                api_version=LIVE_API_VERSION,
+                headers={"Authorization": f"Bearer {token}"}),
+        )
+        try:
+            headers = client._api_client._http_options.headers
+        except AttributeError:
+            # No reachable header surface on this SDK: the public
+            # path is the only option — return the client as
+            # built (the Bearer header was passed at construction;
+            # a dummy key header, if the SDK still adds one,
+            # would fail at call time, not here).
+            return client
     headers.pop("x-goog-api-key", None)
     headers["Authorization"] = f"Bearer {token}"
     if "x-goog-api-key" in headers or "Authorization" not in headers:

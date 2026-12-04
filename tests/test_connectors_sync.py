@@ -138,21 +138,32 @@ class _Base(unittest.TestCase):
         self._old_state_path = cs.sync_state_path
         cs.sync_state_path = lambda: self._state_path
         self._old_gmail = gmail._service_or_failure
+        self._old_gmail_read = gmail._mail_read_service_or_failure
         self._old_cal = cal._service_or_failure
         self._old_sync = syncmod._service_or_failure
+        self._old_sync_read = syncmod._mail_read_service_or_failure
 
     def tearDown(self):
         cs.sync_state_path = self._old_state_path
         gmail._service_or_failure = self._old_gmail
+        gmail._mail_read_service_or_failure = self._old_gmail_read
         cal._service_or_failure = self._old_cal
         syncmod._service_or_failure = self._old_sync
+        syncmod._mail_read_service_or_failure = self._old_sync_read
         self._tmp.cleanup()
 
     def _gmail_service(self, fake):
         gmail._service_or_failure = lambda k, t: (fake, "")
+        # Tier 3: the Gmail read tools go through the mail-read
+        # gate (_mail_read_service_or_failure), not the plain
+        # seam — the fake service must be installed there too.
+        # (The gate takes one argument — the thing being read —
+        # unlike the two-argument plain seam.)
+        gmail._mail_read_service_or_failure = lambda t: (fake, "")
         syncmod._service_or_failure = lambda k, t: (
             (fake, "") if k == "gmail"
             else (None, "Google isn't connected yet."))
+        syncmod._mail_read_service_or_failure = lambda t: (fake, "")
 
     def _calendar_service(self, fake):
         cal._service_or_failure = lambda k, t: (fake, "")
@@ -422,7 +433,15 @@ class GmailWiringTests(_Base):
 
         self._gmail_service(_Bad(0, calls))
         out = gmail.unread_email(limit=8)
-        self.assertIn("Couldn't read your mail", out)
+        # Tier 3 B2 follow-up: a 403 insufficientPermissions is a
+        # SCOPE refusal, not a transient read failure — it is
+        # reported honestly as the mail-read scope sentence (and
+        # still never retried: exactly one list call). The old
+        # assertion pinned the transient wording ("Couldn't read
+        # your mail"), which misled the user into retrying a
+        # refusal that can never succeed.
+        self.assertIn("Mail reading isn't part of the free sign-in",
+                      out)
         self.assertEqual(len(calls), 1)
 
     def test_failed_first_page_is_a_failure_not_inbox_zero(self):
@@ -605,6 +624,9 @@ class SyncToolTests(_Base):
 
     def test_unconnected_source_reports_its_own_failure(self):
         syncmod._service_or_failure = lambda k, t: (
+            None, "Google isn't connected yet.")
+        # Tier 3: the mail leg goes through the mail-read gate.
+        syncmod._mail_read_service_or_failure = lambda t: (
             None, "Google isn't connected yet.")
         out = syncmod.sync_updates(sources="both")
         self.assertIn("Mail: Google isn't connected", out)

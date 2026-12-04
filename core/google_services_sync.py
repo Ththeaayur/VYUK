@@ -36,9 +36,10 @@ import datetime
 from . import injection
 from .connector_sync import (SyncState, describe_partial)
 from .google_services_calendar import (
-    _fetch_events_paged, _format_event)
+    _describe_raw_event, _fetch_events_paged, _format_event)
 from .google_services_gmail import _list_messages, _render_message
-from .google_services_services import _service_or_failure
+from .google_services_services import (
+    _mail_read_service_or_failure, _service_or_failure)
 
 _GMAIL_KEY = "gmail_unread"
 _CALENDAR_KEY = "calendar_upcoming"
@@ -85,12 +86,14 @@ def _sync_gmail(svc, state: SyncState, full: bool) -> str:
     new = [s for s in stubs if (s.get("id") or "") not in seen_ids]
     body_lines: list[str] = []
     failed = 0
+    failed_ids: set[str] = set()
     for stub in new:
         rendered = _render_message(svc, stub, today)
         if rendered:
             body_lines.extend(rendered)
         else:
             failed += 1
+            failed_ids.add(str(stub.get("id") or ""))
     if since_display:
         head = f"New mail since {since_display}: "
     else:
@@ -109,12 +112,16 @@ def _sync_gmail(svc, state: SyncState, full: bool) -> str:
         return "\n".join(lines)
     # Complete: advance the watermark — one day of overlap, so a
     # message dated yesterday that arrives today is still caught,
-    # and the seen ids drop it from the re-fetch.
+    # and the seen ids drop it from the re-fetch. B5: a message
+    # that failed to render is NOT added to seen_ids — the old
+    # code stored every listed id, so a failed render was
+    # forgotten forever and never reported again.
     now_iso = datetime.datetime.now(
         datetime.timezone.utc).isoformat()
     new_since = (today - datetime.timedelta(days=1)).strftime(
         "%Y/%m/%d")
-    ids = [(s.get("id") or "") for s in stubs]
+    ids = [(s.get("id") or "") for s in stubs
+           if (s.get("id") or "") not in failed_ids]
     ok, err = state.put(_GMAIL_KEY, {
         "last_sync": now_iso,
         "since_date": new_since,
@@ -152,21 +159,36 @@ def _sync_calendar(svc, state: SyncState, full: bool) -> str:
     since_display = _display_since(last_sync)
     now = datetime.datetime.now().astimezone()
     end = now + datetime.timedelta(days=_CALENDAR_WINDOW_DAYS)
+    # B9: the watermark timestamp is captured BEFORE the fetch —
+    # the old code captured it after, so an edit landing between
+    # the fetch and the save fell after updatedMin next sync but
+    # was never fetched, and was never reported.
+    now_iso = datetime.datetime.now(
+        datetime.timezone.utc).isoformat()
+    # B6: showDeleted, so cancellations appear instead of silently
+    # vanishing from `known`.
     items, report = _fetch_events_paged(
-        svc, now, end, updated_min=last_sync or None)
+        svc, now, end, updated_min=last_sync or None,
+        show_deleted=True)
     today = now.date()
     new = []
+    cancelled = []
     for ev in items:
         eid = str(ev.get("id") or "")
         if not eid:
             continue
         updated = str(ev.get("updated") or "")
         if eid not in known or known.get(eid) != updated:
-            new.append(ev)
+            if str(ev.get("status") or "").strip().lower() == "cancelled":
+                cancelled.append(ev)
+            else:
+                new.append(ev)
     if since_display:
         head = f"New calendar events since {since_display}: "
     else:
         head = "New calendar events (first sync): "
+    cancelled_lines = [
+        f"• Cancelled — {_describe_raw_event(ev)}" for ev in cancelled]
     if not report.get("complete", True):
         # Partial: report what did land, do NOT advance the
         # watermark — the next sync retries the same window.
@@ -177,19 +199,19 @@ def _sync_calendar(svc, state: SyncState, full: bool) -> str:
                 "calendar",
                 "\n".join(_format_event(ev, today, True)
                           for ev in new)))
+        if cancelled_lines:
+            lines.append("\n".join(cancelled_lines))
         lines.append("(The sync was incomplete, so the watermark did "
                      "not advance — the next sync retries the same "
                      "window.)")
         return "\n".join(lines)
-    now_iso = datetime.datetime.now(
-        datetime.timezone.utc).isoformat()
     known_new = {str(ev.get("id") or ""): str(ev.get("updated") or "")
                  for ev in items if ev.get("id")}
     ok, err = state.put(_CALENDAR_KEY, {
         "last_sync": now_iso,
         "known": known_new,
     })
-    if not new:
+    if not new and not cancelled:
         line = head.rstrip(": ") + " — nothing new."
         line = line.replace("New calendar events since",
                             "No new calendar events since").replace(
@@ -197,10 +219,16 @@ def _sync_calendar(svc, state: SyncState, full: bool) -> str:
             "No new calendar events")
         lines = [line]
     else:
-        lines = [head + f"{len(new)} new."]
-        lines.append(injection.wrap_untrusted(
-            "calendar",
-            "\n".join(_format_event(ev, today, True) for ev in new)))
+        summary = f"{len(new)} new"
+        if cancelled:
+            summary += f", {len(cancelled)} cancelled"
+        lines = [head + summary + "."]
+        if new:
+            lines.append(injection.wrap_untrusted(
+                "calendar",
+                "\n".join(_format_event(ev, today, True) for ev in new)))
+        if cancelled_lines:
+            lines.append("\n".join(cancelled_lines))
     if not ok:
         lines.append(
             f"(Couldn't save the sync state ({err}) — the next sync "
@@ -226,7 +254,11 @@ def sync_updates(sources: str = "both", full: bool = False) -> str:
     state = SyncState()
     sections: list[str] = []
     if sources in ("mail", "both"):
-        svc, failure = _service_or_failure("gmail", "your mail")
+        # B1: the mail leg goes through the read gate — a default
+        # sign-in has no gmail.readonly, so sync reports the
+        # Advanced BYOK sentence for mail instead of attempting
+        # reads that can only 403.
+        svc, failure = _mail_read_service_or_failure("your mail")
         if svc is None:
             sections.append("Mail: " + failure)
         else:
