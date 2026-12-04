@@ -41,6 +41,9 @@
 # the gap:
 #   pywinauto   (win32-only hard dep, v5.48 item 25 — a Linux venv
 #               cannot hold it; pin from the Windows build machine)
+#   pyobjc      (darwin-only hard dep, D-MAC-7 / Mac Phase 3a — a
+#               Linux venv cannot hold it; pin from the Mac build
+#               machine)
 #   pycaw       (win32-only hard dep, v5.48 item 25 — same reason)
 #   comtypes    (win32-only hard dep, v5.54 — pin from Windows)
 #   dxcam       (win32-only, B-D5 — pin from Windows)

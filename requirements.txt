@@ -74,6 +74,27 @@ comtypes>=1.4.0; sys_platform == 'win32'
 # (~214 KB). $0, commercial use permitted. Lazy-imported;
 # degrades honestly to engine_unavailable off Windows.
 dxcam>=0.3.0; sys_platform == 'win32'
+# D-MAC-7 / Mac Phase 3a (2026-12-04) — pyobjc, the macOS
+# Python↔ObjC bridge, behind core/platform/_macos_native.py
+# (Quartz CGWindowListCreateImage screen capture +
+# CGPreflightScreenCaptureAccess denial detection, AppKit
+# NSScreen multi-display geometry + NSBitmapImageRep fallback;
+# ApplicationServices for the Phase 3b/3c AXUIElement seams).
+# DYNAMIC (D-V4): loaded via importlib.import_module("Quartz" /
+# "AppKit" / "ApplicationServices") inside
+# MacNative._load_frameworks — no static import anywhere, so the
+# module imports cleanly headless on Linux/Windows with no Mac
+# libraries installed; absence degrades capture honestly to the
+# unavailable sentence. Licence: MIT (PyPI classifier "License
+# :: OSI Approved :: MIT License", author Ronald Oussoren;
+# latest 13.1 at time of writing). $0, commercial use permitted.
+# Floor >=10.0: the 10.x line exists (10.3.1 ships cp312 wheels);
+# the field Mac runs macOS 15 Sequoia+ (D-MAC-1), so any 10.x+
+# pyobjc covers it. Darwin-only marker, following the win32
+# markers above — the Windows installer never sees it. No pin
+# in requirements.lock yet: a Linux venv cannot hold it (see the
+# UNRESOLVED note there); pin from the Mac build machine.
+pyobjc>=10.0; sys_platform == 'darwin'
 # B-D6 (2026-11-09) — aiortc WebRTC voice/video calls behind
 # core/desktop/call_control.py (peer-to-peer calls, DTLS-SRTP
 # media, caller-supplied signalling — aiortc provides none).
@@ -654,6 +675,8 @@ keyring>=25,<26
 # every third-party import is either declared above or listed
 # here. Entries give the import name, the dist where it
 # differs, and the call site.
+#   AppKit (dist pyobjc) — core/platform/_macos_native.py, NSScreen multi-display union + backingScaleFactor + NSBitmapImageRep TIFF fallback; darwin-only, lazy via importlib; absence falls back to the main display / skips the fallback.
+#   ApplicationServices (dist pyobjc) — core/platform/_macos_native.py, loaded best-effort for the Phase 3b/3c AXUIElement seams; darwin-only, lazy via importlib; absence is tolerated in 3a.
 #   apprise — core/reach.py:184, notification dispatch (BSD-2-Clause; pin >=1.0,<2.0 recorded in reach.py); absence reports the channel not-configured.
 #   av (dist av) — TRANSITIVE with aiortc: core/desktop/call_control.py:347,396 function-level from av import AudioFrame/VideoFrame; aiortc requires av for audio, no separate declaration.
 #   curl_cffi (dist curl-cffi) — core/curl_cffi_lane.py:89, TLS-fingerprint HTTP lane; absence reports the lane engine_unavailable.
@@ -672,6 +695,7 @@ keyring>=25,<26
 #   pypdf — core/brain/course_grounding.py et al., PDF reading; absence returns an install hint (see the commented optional line above).
 #   pyqtgraph — gui/overview_panel.py:31, optional chart widget; omission documented as policy there; absence falls back to the plain widget.
 #   pyvda — core/desktop/desktop_pilots.py, virtual-desktop helpers; absence refuses the pilots honestly.
+#   Quartz (dist pyobjc) — core/platform/_macos_native.py, CGWindowListCreateImage / CGPreflightScreenCaptureAccess / CGDisplayBounds; darwin-only, lazy via importlib; absence refuses capture honestly.
 #   serial (dist pyserial) — core/dv_serial_v577.py:283,301, serial-port transport (lazy adapter); absence reports the transport unavailable.
 #   speech_recognition (dist SpeechRecognition) — core/voice/wake_word.py, speech recognition; absence leaves that recogniser path unavailable.
 #   superqt — gui/superqt_widgets.py:15, optional Qt widgets; omission documented as policy there; absence uses the plain Qt widgets.

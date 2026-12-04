@@ -22,14 +22,21 @@ NOT used):
     only public API is AVFoundation's
     +[AVCaptureDevice authorizationStatusForMediaType:], an
     Objective-C class method that needs the ObjC runtime (pyobjc,
-    Phase 3). Until then the microphone honestly reports
-    'unknown' with that reason — never faked.
+    Phase 3). Phase 3d adds that path (``_probe_microphone_pyobjc``):
+    the AVFoundation module is imported lazily, the status enum
+    maps authorized→granted, denied/restricted→denied, not
+    determined→unknown ("not yet asked"); when AVFoundation cannot
+    be reached the microphone honestly keeps the Phase 1 'unknown'
+    and its reason — never faked. The prompting request-access
+    variant PROMPTS, so it is never called here; requesting
+    belongs to Phase 6.
 """
 
 from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import importlib
 import sys
 
 # (key, label, TCC service, why VYUK needs it)
@@ -126,6 +133,65 @@ def _probe_bool(key):
                       "on first use")
 
 
+# Mac Phase 3d — the microphone probe via AVFoundation (pyobjc).
+#
+# AVAuthorizationStatus values (AVFoundation/AVCaptureDevice.h):
+# NotDetermined = 0, Restricted = 1, Denied = 2, Authorized = 3.
+_AV_AUTHORIZATION_NOT_DETERMINED = 0
+_AV_AUTHORIZATION_RESTRICTED = 1
+_AV_AUTHORIZATION_DENIED = 2
+_AV_AUTHORIZATION_AUTHORIZED = 3
+
+# The exact "not yet asked" detail, kept in one place so the
+# inventory row and any later caller agree.
+_MIC_NOT_YET_ASKED_DETAIL = (
+    "unknown — not yet asked; macOS has not prompted for the "
+    "microphone yet, so VYUK asks on first use")
+
+
+def _probe_microphone_pyobjc():
+    """(state, detail) for the microphone via AVFoundation's
+    +[AVCaptureDevice authorizationStatusForMediaType:], or None
+    when AVFoundation cannot be reached (the caller then keeps
+    the existing ctypes-era unknown). Never raises, never
+    prompts: the prompting request-access variant is never
+    called — requesting belongs to Phase 6. The module is
+    imported lazily (``importlib`` consults ``sys.modules``, so
+    tests inject a fake AVFoundation there); nothing is cached,
+    so a removed fake stops being used."""
+    try:
+        avf = importlib.import_module("AVFoundation")
+    except Exception:  # noqa: BLE001 — no pyobjc AVFoundation is a verdict input
+        return None
+    cls = getattr(avf, "AVCaptureDevice", None)
+    if cls is None:
+        return None
+    fn = getattr(cls, "authorizationStatusForMediaType_", None)
+    if fn is None:
+        return None
+    media_type = getattr(avf, "AVMediaTypeAudio", "soun")
+    try:
+        status = int(fn(media_type))
+    except Exception as exc:  # noqa: BLE001 — a failing probe is unknown, never a denial
+        return "unknown", (f"probe failed — {type(exc).__name__}: "
+                           f"{exc}")
+    if status == _AV_AUTHORIZATION_AUTHORIZED:
+        return "granted", ("granted — the system reports this TCC "
+                           "grant as on")
+    if status == _AV_AUTHORIZATION_DENIED:
+        return "denied", ("not granted — VYUK will ask for this grant "
+                          "on first use")
+    if status == _AV_AUTHORIZATION_RESTRICTED:
+        return "denied", ("restricted — the system restricts "
+                          "microphone access (for example, parental "
+                          "controls or device management), so VYUK "
+                          "cannot ask for it")
+    if status == _AV_AUTHORIZATION_NOT_DETERMINED:
+        return "unknown", _MIC_NOT_YET_ASKED_DETAIL
+    return "unknown", (f"unknown — AVFoundation reported an "
+                       f"unrecognised authorisation status ({status})")
+
+
 def permission_inventory(platform=None):
     """The TCC grants VYUK needs and each one's current state.
 
@@ -146,17 +212,24 @@ def permission_inventory(platform=None):
             })
             continue
         if key == "microphone":
-            # No no-prompt probe via plain ctypes (see the module
-            # docstring): report unknown and say why, never fake it.
+            # Phase 3d: the pyobjc probe (AVFoundation) when it can
+            # be reached; otherwise the Phase 1 unknown and its
+            # reason, unchanged — never faked.
+            probed = _probe_microphone_pyobjc()
+            if probed is not None:
+                state, detail = probed
+            else:
+                state, detail = (
+                    "unknown",
+                    "unknown — no no-prompt probe exists via "
+                    "plain ctypes; the only public API is "
+                    "AVFoundation's "
+                    "authorizationStatusForMediaType, an "
+                    "Objective-C method that needs pyobjc "
+                    "(Phase 3); VYUK asks on first use instead")
             items.append({
                 "key": key, "label": label, "service": service,
-                "why": why, "state": "unknown",
-                "detail": "unknown — no no-prompt probe exists via "
-                          "plain ctypes; the only public API is "
-                          "AVFoundation's "
-                          "authorizationStatusForMediaType, an "
-                          "Objective-C method that needs pyobjc "
-                          "(Phase 3); VYUK asks on first use instead",
+                "why": why, "state": state, "detail": detail,
             })
             continue
         state, detail = _probe_bool(key)
@@ -206,6 +279,54 @@ def mic_denied_hint(platform=None) -> str | None:
     if plat != "darwin":
         return None
     return _MIC_DENIED_HINT_DARWIN
+
+
+# Mac Phase 3a — the screen-recording-denied sentence, in one place,
+# mirroring the microphone one above: the grab refuses with the
+# EXACT Settings path ("System Settings → Privacy & Security →
+# Screen Recording → VYUK"), because a denied grant yields a
+# wallpaper-only frame on modern macOS and the user must know
+# where to fix it. Non-macOS returns None and callers keep their
+# existing wording.
+_SCREEN_RECORDING_DENIED_HINT_DARWIN = (
+    "macOS has Screen Recording off for VYUK, so the screen "
+    "cannot be read — open System Settings → Privacy & Security → "
+    "Screen Recording and turn on VYUK.")
+
+
+def screen_recording_denied_hint(platform=None) -> str | None:
+    """The screen-recording-denied sentence for `platform`, or
+    None when the platform has no Mac-specific sentence (callers
+    keep their existing wording). `platform` is a test seam (None
+    = sys.platform), following mic_denied_hint()."""
+    plat = _effective_platform(platform)
+    if plat != "darwin":
+        return None
+    return _SCREEN_RECORDING_DENIED_HINT_DARWIN
+
+
+# Mac Phase 3b — the accessibility-denied sentence, in one place,
+# mirroring the microphone/screen-recording ones above: AX window
+# control (focus/minimise/maximise/close) is silently dropped by
+# the OS without the Accessibility grant, so the refusal names
+# the EXACT Settings path ("System Settings → Privacy & Security →
+# Accessibility → VYUK"). Non-macOS returns None and callers keep
+# their existing wording.
+_ACCESSIBILITY_DENIED_HINT_DARWIN = (
+    "macOS has Accessibility off for VYUK, so window control "
+    "cannot be delivered — open System Settings → Privacy & "
+    "Security → Accessibility and turn on VYUK.")
+
+
+def accessibility_denied_hint(platform=None) -> str | None:
+    """The accessibility-denied sentence for `platform`, or None
+    when the platform has no Mac-specific sentence (callers keep
+    their existing wording). `platform` is a test seam (None =
+    sys.platform), following mic_denied_hint()."""
+    plat = _effective_platform(platform)
+    if plat != "darwin":
+        return None
+    return _ACCESSIBILITY_DENIED_HINT_DARWIN
 
 
 def mic_error_is_permission_denial(error) -> bool:
