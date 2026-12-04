@@ -20,11 +20,17 @@ def _fact_json(category: str, key: str, default: dict) -> dict:
     return dict(default)
 
 
-def _save_fact_json(category: str, key: str, data: dict) -> None:
+def _save_fact_json(category: str, key: str, data: dict) -> bool:
+    """Persist a JSON fact; True only when the write landed.
+
+    False (never a raise) when the store is unavailable or the
+    write didn't land — callers must not claim a save they
+    can't prove."""
     try:
-        memory_store.save_fact(category, key, json.dumps(data))
+        return bool(memory_store.save_fact(
+            category, key, json.dumps(data)))
     except Exception:  # noqa: BLE001 — the game must not crash on it
-        pass
+        return False
 
 
 def _user_first_name() -> str | None:

@@ -55,13 +55,16 @@ _NOT_WINDOWS = "this system is not Windows, so nothing was changed."
 def _run(args: list[str], timeout: int = 15) -> tuple[int, str, str]:
     """Run a command, capturing output. Returns (returncode, stdout, stderr);
     returncode is -1 when the command could not be started at all and -2 on
-    timeout, with the reason in stderr. Never raises."""
+    timeout, with the reason in stderr. Never raises.
+    B-21: stdin is /dev/null, so a prompting child fails visibly
+    instead of hanging until the timeout."""
     kwargs: dict = {
         "capture_output": True,
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
         "timeout": timeout,
+        "stdin": subprocess.DEVNULL,
     }
     if _is_windows():
         kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW — no console flash
@@ -201,13 +204,27 @@ def _load_layouts(path: Path) -> tuple[dict, int, bool]:
 
 def _save_layouts(path: Path, layouts: dict) -> str | None:
     """Persist layouts (temp file + os.replace, the house pattern).
-    None on success, else the error text."""
+    None on success, else the error text. B-20: the temp name is
+    unique (mkstemp, O_EXCL) — the old fixed "<name>.tmp" let two
+    concurrent saves interleave into one file."""
     try:
+        import tempfile
+
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(layouts, indent=2, ensure_ascii=False),
-                       encoding="utf-8")
-        os.replace(tmp, path)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=path.name + ".", suffix=".tmp",
+            dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(layouts, indent=2,
+                                    ensure_ascii=False))
+            os.replace(tmp_name, path)
+        except OSError:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return None
     except OSError as e:
         return str(e)
@@ -440,6 +457,27 @@ def save_window_layout(name: str) -> str:
         return "No visible windows with titles are open right now, so there is nothing to save."
     path = _layouts_path()
     layouts, dropped, corrupt = _load_layouts(path)
+    if corrupt:
+        # B-13: the old code treated a corrupt layouts file as
+        # empty and saved over it, destroying every saved layout.
+        # Back the corrupt file up first (timestamped, never
+        # overwriting an earlier backup); if the backup itself
+        # fails, refuse to save rather than destroy the file.
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = path.with_name(f"{path.name}.corrupt-{stamp}")
+        try:
+            shutil.copy2(path, backup)
+        except OSError as e:
+            return (f"Could not save layout '{key}' — the saved "
+                    f"layouts file is unreadable (corrupt), and "
+                    f"backing it up first failed ({e}), so nothing "
+                    "was overwritten. Fix or delete the file and "
+                    "try again.")
+        corrupt_note = (f" Note: the previous layouts file was "
+                        f"unreadable, so it was backed up to "
+                        f"{backup} before this save.")
+    else:
+        corrupt_note = ""
     windows = [{
         "title": w["title"], "left": w["left"], "top": w["top"],
         "width": w["width"], "height": w["height"],
@@ -460,7 +498,7 @@ def save_window_layout(name: str) -> str:
     if len(current) > _MAX_WINDOWS:
         result += (f" Only the first {_MAX_WINDOWS} windows were saved; "
                    f"{len(current) - _MAX_WINDOWS} were left out.")
-    return result + _store_note(dropped, corrupt)
+    return result + corrupt_note + _store_note(dropped, corrupt)
 
 
 def restore_window_layout(name: str) -> str:

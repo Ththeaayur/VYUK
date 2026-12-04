@@ -10,7 +10,9 @@ from .skills_media_helpers import (
     _NOT_WINDOWS,
     _RECORD_RATE,
     _human_size,
+    _is_darwin,
     _is_windows,
+    _non_clobbering,
 )
 
 
@@ -94,7 +96,11 @@ def record_audio(seconds: int, filename: str = "") -> str:
         name += ".wav"
     out_dir = _DATA_DIR / "recordings"
     out_dir.mkdir(parents=True, exist_ok=True)
-    dest = out_dir / name
+    # Tier 7 A-M3: a caller-supplied filename that already exists
+    # used to destroy the earlier recording (and even the default
+    # timestamped name collides within the same second). A taken
+    # name gets a suffixed sibling and the result names the real file.
+    dest = _non_clobbering(out_dir / name)
     # v5.48 (programme item 21): the capture indicator brackets
     # the live recording — started before the microphone opens,
     # ended in a finally so a failed recording still clears it.
@@ -224,6 +230,50 @@ def _session_label(session) -> str:
         return "Unknown app"
 
 
+def _app_volume_darwin(app_name: str = "", level: int | None = None,
+                       mute: bool | None = None) -> str:
+    """The darwin leg of ``app_volume`` (Mac Phase 6, Group A;
+    D-MAC-9): macOS has no per-app audio sessions, so every mode
+    reports or changes the MASTER volume instead. The D-MAC-9
+    note is said once per session — the wrapper's shared flag,
+    consumed by whichever surface the user hits first (list,
+    read, or set) — never per call. A failed read or set does
+    not spend the note, so the next attempt still says it."""
+    if level is None and mute is None:
+        # List mode and read mode are the same answer on a Mac:
+        # there is no per-app list and no per-app level — only
+        # the master volume, whatever app was named.
+        master = _volume_control.master_volume()
+        if not master["ok"]:
+            return master["reason"]
+        state = "muted" if master["muted"] else f"{master['volume']}%"
+        text = f"Master volume is {state}."
+        note = _volume_control._mac_master_only_note()
+        return f"{text} {note}" if note else text
+    # Set mode: coerce the level the way the old tool did (a "40"
+    # string becomes 40), then let the wrapper own the range
+    # refusal, the master substitution, and the read-back
+    # comparison.
+    if level is not None:
+        try:
+            level = int(level)
+        except (TypeError, ValueError):
+            return "Volume level must be a whole number between 0 and 100."
+    result = _volume_control.set_app_volume(
+        name=(app_name or "").strip(), level=level, mute=mute)
+    if not result["ok"]:
+        return result["reason"]
+    bits = []
+    if level is not None:
+        bits.append(f"set to {result['volume']}%")
+    if mute is not None:
+        bits.append("muted" if result["muted"] else "unmuted")
+    text = "Master volume " + " and ".join(bits) + "."
+    if result["reason"]:
+        text += " " + result["reason"]
+    return text
+
+
 def app_volume(app_name: str = "", level: int | None = None, mute: bool | None = None) -> str:
     """Read or set ONE app's volume (not the master volume).
 
@@ -249,6 +299,13 @@ def app_volume(app_name: str = "", level: int | None = None, mute: bool | None =
     voice path speaks; it holds no matching or setting logic of
     its own.
 
+    Mac Phase 6, Group A (D-MAC-9): on macOS there are no
+    per-app sessions at all, so every mode reports or changes
+    the MASTER volume instead (``_app_volume_darwin``), and the
+    master-only note is said once per session — the wrapper's
+    shared flag — never per call. An injected fake backend is
+    the engine under test, so the darwin leg never runs for it.
+
     Rejected alternatives: keeping the old substring-multi-match
     loop (the loophole itself — it changed EVERY match); turning
     the wrapper's failure dicts back into success prose (a lie in
@@ -256,6 +313,8 @@ def app_volume(app_name: str = "", level: int | None = None, mute: bool | None =
     path (breaks the registry allow-list).
     """
     backend = _volume_backend
+    if backend is None and _is_darwin():
+        return _app_volume_darwin(app_name, level, mute)
     if backend is None and not _is_windows():
         return f"Per-app volume uses Windows audio sessions — {_NOT_WINDOWS}"
     needle = (app_name or "").strip()

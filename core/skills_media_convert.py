@@ -457,13 +457,30 @@ def split_pdf(path: str, pages: str, output_dir: str = "") -> str:
                 "the output files as suspect.")
     # R1b: re-read every part file — writer.write returning does
     # not prove the parts landed on disk.
+    # Tier 7 A-L18: existence alone is not verification — a part
+    # written truncated/corrupt still passed. Re-open each part
+    # with pypdf and check its page count matches the spec, as
+    # pdf_split_by_text already does.
     from . import tool_outcome as _outcome  # R1b: seam wiring
 
-    for final, _count in written_files:
+    for final, count in written_files:
         ok, evidence = _outcome.file_written(final)
         if not ok:
             return (f"The split wrote {len(written_files)} part file(s) "
                     f"but one could not be confirmed: {evidence}. "
+                    "Treat the output files as suspect.")
+        try:
+            part = pypdf.PdfReader(str(final))
+            part_pages = len(part.pages)
+        except Exception as e:  # noqa: BLE001
+            return (f"The split wrote {len(written_files)} part file(s) "
+                    f"but '{final.name}' could not be re-opened to "
+                    f"verify it: {e}. Treat the output files as "
+                    "suspect.")
+        if part_pages != count:
+            return (f"The split wrote {len(written_files)} part file(s) "
+                    f"but '{final.name}' holds {part_pages} page(s) "
+                    f"instead of the {count} the spec asked for. "
                     "Treat the output files as suspect.")
     lines = [f"Split '{target.name}' ({total} pages) into "
              f"{len(written_files)} file(s) in {out_dir}:"]

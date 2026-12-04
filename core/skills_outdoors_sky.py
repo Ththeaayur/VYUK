@@ -70,16 +70,53 @@ def uv_advice(uv_index) -> str:
 _RAIN_RE = re.compile(r"(\d{1,3})\s*%")
 _RAIN_MAX = 8
 _RAIN_CONTEXT_CHARS = 20
+# D-13: a percentage only counts as a rain chance when a rain
+# word is nearby — humidity, cloud cover and the like used to
+# be presented as rain chances too. "Nearby" means within
+# _RAIN_PROXIMITY_CHARS, in the same sentence, with no other
+# percentage in between: in "Rain 40%, humidity 80%" the 80%
+# must not inherit the rain word that belongs to the 40%.
+_RAIN_PROXIMITY_CHARS = 40
+_RAIN_WORD_RE = re.compile(
+    r"rain|shower|precip|chance|drizzle|storm|thunder",
+    re.IGNORECASE)
+
+
+def _is_rain_chance(source: str, match) -> bool:
+    """True when a rain word belongs to this percentage: within
+    _RAIN_PROXIMITY_CHARS, with no sentence break and no other
+    percentage between the word and the figure."""
+    start = max(0, match.start() - _RAIN_PROXIMITY_CHARS)
+    end = min(len(source), match.end() + _RAIN_PROXIMITY_CHARS)
+    window = source[start:end]
+    for word in _RAIN_WORD_RE.finditer(window):
+        word_start = start + word.start()
+        word_end = start + word.end()
+        if word_end <= match.start():
+            between = source[word_end:match.start()]
+        else:
+            between = source[match.end():word_start]
+        if any(ch in between for ch in ".!?\n"):
+            continue
+        if "%" in between:
+            continue
+        return True
+    return False
 
 
 def rain_from_forecast(forecast_text: str = "") -> str:
-    """Pull every rain-chance percentage out of a forecast text."""
+    """Pull the rain-chance percentages out of a forecast text.
+
+    Only percentages near a rain word count as rain chances;
+    other percentages (humidity, cloud cover, …) are reported
+    separately instead of being presented as rain."""
     source = str(forecast_text or "")
     if not source.strip():
         return ("Paste the forecast text and I'll pick the rain "
                 "chances out of it — I look for figures like "
                 "'40%'.")
     finds = []
+    others = []
     for match in _RAIN_RE.finditer(source):
         pct = int(match.group(1))
         raw_start = match.start() - _RAIN_CONTEXT_CHARS
@@ -96,21 +133,38 @@ def rain_from_forecast(forecast_text: str = "") -> str:
             if sep in context:
                 context = context.rsplit(sep, 1)[1]
         context = context.strip(" ,;:—-·•")
-        finds.append((pct, context))
-    if not finds:
+        if _is_rain_chance(source, match):
+            finds.append((pct, context))
+        else:
+            others.append((pct, context))
+    if not finds and not others:
         return ("No rain chances found in that text — I look "
                 "for figures like '40%', and there were none.")
-    lines = [f"Rain chances in that text ({len(finds)}):"]
-    for pct, context in finds[:_RAIN_MAX]:
-        where = context if context else "unspecified point"
-        lines.append(f"• {where} — {pct}%")
-    if len(finds) > _RAIN_MAX:
-        lines.append(f"(Only the first {_RAIN_MAX} are shown — "
-                     f"there were {len(finds)} percentages in "
-                     "all.)")
-    wettest_pct, wettest_where = max(finds, key=lambda f: f[0])
-    where = wettest_where if wettest_where else "an unspecified point"
-    lines.append(f"Wettest point: {wettest_pct}% at {where}.")
+    lines = []
+    if finds:
+        lines.append(f"Rain chances in that text ({len(finds)}):")
+        for pct, context in finds[:_RAIN_MAX]:
+            where = context if context else "unspecified point"
+            lines.append(f"• {where} — {pct}%")
+        if len(finds) > _RAIN_MAX:
+            lines.append(f"(Only the first {_RAIN_MAX} are shown — "
+                         f"there were {len(finds)} rain chances in "
+                         "all.)")
+        wettest_pct, wettest_where = max(finds, key=lambda f: f[0])
+        where = wettest_where if wettest_where else "an unspecified point"
+        lines.append(f"Wettest point: {wettest_pct}% at {where}.")
+    else:
+        lines.append("No rain chances found in that text.")
+    if others:
+        shown = others[:_RAIN_MAX]
+        lines.append(
+            f"Other percentages in the text ({len(others)}), not "
+            "rain chances:")
+        for pct, context in shown:
+            where = context if context else "unspecified point"
+            lines.append(f"• {where} — {pct}%")
+        if len(others) > _RAIN_MAX:
+            lines.append(f"(Only the first {_RAIN_MAX} are shown.)")
     return "\n".join(lines)
 
 

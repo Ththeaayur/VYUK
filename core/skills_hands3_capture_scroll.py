@@ -12,9 +12,9 @@ imports cleanly in any order — facade-first or standalone.
 import time
 from pathlib import Path
 
-_NOT_WINDOWS = "this system is not Windows, so nothing was changed."
+from .config import DATA_DIR as _DATA_DIR
 
-_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+_NOT_WINDOWS = "this system is not Windows, so nothing was changed."
 _BASELINE_NAME = "screen_diff_baseline.png"
 
 _TYPE_CLIPBOARD_CAP = 2000
@@ -30,8 +30,13 @@ def _input_blocked():
         from .desktop.control import _input_blocked as shared_check  # Phase 3 D4a: control hub moved to core/desktop/
 
         return shared_check()
-    except Exception:  # noqa: BLE001 — a broken failsafe must not
-        return None  # disable the hands wholesale (house convention)
+    except Exception:  # noqa: BLE001 — B-27: a broken failsafe fails
+        # CLOSED, not open. If the check itself cannot be loaded,
+        # the hands must not act — returning None here used to
+        # mean "free to act" with no kill-switch at all.
+        return ("The input failsafe check couldn't be loaded, so "
+                "hands tools are paused — nothing was moved, typed "
+                "or clicked.")
 
 
 
@@ -454,6 +459,23 @@ def _resolve_capture_monitor(spec):
 
 
 
+def _capture_block_reason() -> str | None:
+    """B-02: the sensitive-window denylist, checked before any grab
+    in this module. Returns the honest refusal reason, else None.
+    Mirrors the Tier 5 grab-seam pattern (screen_capture.py):
+    the built-in denylist (core/capture_guard.
+    foreground_capture_block) runs first; a broken guard never
+    blocks — an unknown foreground is not "sensitive"."""
+    try:
+        from .capture_guard import foreground_capture_block
+    except Exception:  # noqa: BLE001 — a broken guard never blocks
+        return None
+    try:
+        return foreground_capture_block()
+    except Exception:  # noqa: BLE001 — a broken guard never blocks
+        return None
+
+
 def _grab_screen_image(monitor_rect=None):
     """(PIL Image, error): the full virtual desktop, RGB — or,
     when monitor_rect (left, top, right, bottom in true screen
@@ -464,7 +486,13 @@ def _grab_screen_image(monitor_rect=None):
     virtual origin, so no second grab implementation exists.
     GAPS-19: the no-rect branch is the same seam now (it used
     to grab the primary monitor only); both branches go through
-    the capture owner via _grab_image."""
+    the capture owner via _grab_image.
+    B-02: the sensitive-window denylist is checked before any
+    grab — a password-manager / banking / private-browsing
+    foreground is never captured, on either branch."""
+    blocked = _capture_block_reason()
+    if blocked is not None:
+        return None, blocked
     if monitor_rect is not None:
         try:
             from .desktop.vision import _grab_image  # Phase 3 D4c: vision hub moved to core/desktop/
@@ -516,9 +544,13 @@ def _baseline_sidecar_path():
 
 
 
-def _write_baseline_sidecar(monitor) -> None:
-    """Record a monitor dict beside the baseline PNG. Best-effort:
-    a failed write must not sink the baseline save itself."""
+def _write_baseline_sidecar(monitor) -> str | None:
+    """Record a monitor dict beside the baseline PNG. None on
+    success, else the error text — B-37: a failed write used to
+    be swallowed ("best effort"), so a monitor-scoped save could
+    succeed on the PNG and then be refused at compare time as a
+    legacy baseline. The caller surfaces the failure in the save
+    reply instead of claiming a clean save."""
     try:
         import json
 
@@ -534,8 +566,9 @@ def _write_baseline_sidecar(monitor) -> None:
         path = _baseline_sidecar_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record), encoding="utf-8")
-    except Exception:  # noqa: BLE001 — best effort only
-        pass
+        return None
+    except Exception as e:  # noqa: BLE001 — reported, not swallowed
+        return str(e)
 
 
 
@@ -605,7 +638,20 @@ def screen_diff(action: str = "compare", monitor: str = "") -> str:
         except Exception as e:  # noqa: BLE001
             return f"Captured the screen but could not save the baseline: {e}"
         if target is not None:
-            _write_baseline_sidecar(target)
+            sidecar_error = _write_baseline_sidecar(target)
+            if sidecar_error is not None:
+                # B-37: the PNG saved but its monitor record did
+                # not — a later compare would refuse it as a legacy
+                # baseline, so say so now instead of claiming a
+                # clean save.
+                return (f"Saved the baseline screen picture{mon_note} "
+                        f"({image.width}×{image.height}) to "
+                        f"{baseline_path}, but I couldn't record "
+                        "which monitor it belongs to "
+                        f"({sidecar_error}) — a later compare may "
+                        "refuse it as a pre-monitor baseline. Save a "
+                        "fresh baseline once the monitor record can "
+                        "be written.")
         else:
             # A no-monitor save supersedes any monitor baseline:
             # leaving the old sidecar would wrongly constrain
@@ -722,7 +768,12 @@ def _grab_desktop_frame():
     """(PIL Image, error): one all-screens desktop frame via
     vision's all-screens grab — the single frame the focus
     search crops per candidate rect, so no candidate is ever
-    brought forward just to be read (DESK-03)."""
+    brought forward just to be read (DESK-03). B-02: the
+    sensitive-window denylist is checked before the grab, like
+    every other grab seam in this module."""
+    blocked = _capture_block_reason()
+    if blocked is not None:
+        return None, blocked
     try:
         from .desktop.vision import _grab_image  # Phase 3 D4c: vision hub moved to core/desktop/
 
@@ -770,10 +821,7 @@ def _ocr_words_in_rect(frame, rect, monitors=None):
         from .voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/
 
         if not local_assets.configure_pytesseract(pytesseract):
-            return None, ("Text reading isn't set up on this machine "
-                          "yet — the OCR engine that comes with VYUK "
-                          "isn't in place. It arrives with the "
-                          "installer; nothing for you to download.")
+            return None, local_assets.tesseract_missing_reason()
         from .desktop.control import _ocr_image_words  # Phase 3 D4a: control hub moved to core/desktop/
 
         words, _note = _ocr_image_words(

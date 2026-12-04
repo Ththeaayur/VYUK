@@ -1,6 +1,7 @@
 # Explain-diff group: regex, cron, semver, diff.
 import difflib
 import re
+import time
 # INTENTIONAL: caps shared with the convert group live in helpers;
 # this module imports the four it uses (bare-name rule, section 2 P3).
 from .skills_dev_helpers import (
@@ -14,6 +15,92 @@ from .skills_dev_helpers import (
 # ---------------------------------------------------------------------------
 
 _FLAG_MAP = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL}
+
+_REGEX_TIMEOUT_SECONDS = 5.0  # B-15: wall-clock budget for one match run
+
+
+def _has_nested_quantifier(pattern: str) -> bool:
+    """True when a quantifier applies to a group whose body already
+    contains a quantifier — the nested-quantifier family
+    ((a+)+, (a*)*, (a+)*, (a{2,3})+ ...) that can backtrack
+    catastrophically: the engine tries every way of splitting the
+    repeated text between the inner and outer repetitions, which
+    is exponential in the run length. Escapes, character classes
+    (where + * ? are literals) and lazy markers (+? *? ??) are
+    honoured, so (\\d+)-(\\d+) and ([a-z+])+ do not trip it."""
+    text = pattern or ""
+    n = len(text)
+    i = 0
+    stack: list[bool] = []  # per open group: body holds a quantifier?
+    in_class = False
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            i += 1
+            continue
+        if ch == "(":
+            stack.append(False)
+            i += 1
+            continue
+        if ch == ")":
+            has_inner = stack.pop() if stack else False
+            j = i + 1
+            quantified = False
+            if j < n and text[j] in "+*":
+                quantified = True
+                j += 1
+            elif j < n and text[j] == "{":
+                end = text.find("}", j)
+                if end != -1 and re.fullmatch(
+                        r"\{\d*(,\d*)?\}", text[j:end + 1]):
+                    quantified = True
+                    j = end + 1
+            if j < n and text[j] == "?" and quantified:
+                j += 1  # lazy marker, not a quantifier
+            if quantified:
+                if has_inner:
+                    return True
+                if stack:
+                    stack[-1] = True
+            elif stack:
+                stack[-1] = stack[-1] or has_inner
+            i = j
+            continue
+        if ch in "+*":
+            if stack:
+                stack[-1] = True
+            i += 1
+            if i < n and text[i] == "?":
+                i += 1  # lazy marker
+            continue
+        if ch == "{":
+            end = text.find("}", i)
+            if end != -1 and re.fullmatch(
+                    r"\{\d*(,\d*)?\}", text[i:end + 1]):
+                if stack:
+                    stack[-1] = True
+                i = end + 1
+                if i < n and text[i] == "?":
+                    i += 1  # lazy marker
+                continue
+            i += 1
+            continue
+        if ch == "?":
+            if stack:
+                stack[-1] = True
+            i += 1
+            continue
+        i += 1
+    return False
 
 
 def regex_test(pattern: str = "", text: str = "",
@@ -44,7 +131,34 @@ def regex_test(pattern: str = "", text: str = "",
             haystack = haystack[:_REGEX_TEXT_CAP]
             notes.append(f"(Only the first {_REGEX_TEXT_CAP} "
                          "characters of the text were searched.)")
-        matches = list(compiled.finditer(haystack))
+        # B-15: two budgets, because Python's `re` has no step
+        # budget of its own. (1) A nested quantifier ((a+)+,
+        # (a*)* ...) is refused outright — a thread timeout cannot
+        # interrupt it anyway: the C `re` engine never releases
+        # the GIL during a match, so the calling thread starves
+        # (verified: a worker thread in catastrophic backtracking
+        # blocks the main thread indefinitely). (2) The match loop
+        # itself runs iteratively with a wall-clock check between
+        # matches, so a slow-but-not-catastrophic pattern answers
+        # "took too long" instead of grinding through 20,000
+        # characters of matches.
+        if _has_nested_quantifier(pat):
+            return (f"That pattern looks like it could backtrack "
+                    f"catastrophically — /{pat}/ applies a "
+                    "quantifier to a group that already contains "
+                    "one (like '(a+)+'), so matching can take "
+                    "exponentially long. Rewrite it without the "
+                    "nested repetition (e.g. 'a+' instead of "
+                    "'(a+)+') and try again.")
+        deadline = time.monotonic() + _REGEX_TIMEOUT_SECONDS
+        matches = []
+        for match in compiled.finditer(haystack):
+            matches.append(match)
+            if time.monotonic() > deadline:
+                return (f"That pattern took too long to test (over "
+                        f"{_REGEX_TIMEOUT_SECONDS:.0f} seconds on "
+                        f"{len(haystack)} characters) — try a "
+                        "simpler pattern, or anchor it.")
         if not matches:
             return (f"No matches — /{pat}/ doesn't appear in "
                     "that text." + (" " + " ".join(notes) if notes
@@ -156,6 +270,12 @@ def _cron_field(text: str, field_index: int):
                 problem = check(number)
                 if problem:
                     return problem
+            # B-29: the step branch never checked end < start (the
+            # plain-range branch does), so '5-2/2' silently
+            # produced an empty schedule and was mis-explained.
+            if end < start:
+                return (f"The {label} field is off: the range "
+                        f"{start}–{end} runs backwards.")
             return ("step", (start, end, step))
         start = atom(base_part.strip())
         if start is None:

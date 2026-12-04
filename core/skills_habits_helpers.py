@@ -7,6 +7,7 @@ Dependency bottom of the split: helpers <- tracking, mind <- review.
 
 import datetime
 import json
+import time
 
 # INTENTIONAL: _MAX_NOTE_CHARS moved here from the habits section of
 # the old module because two impl groups use it (habit_track in
@@ -91,11 +92,15 @@ def _read_screen_time():
 
 
 def _unique_key(category: str, base: str) -> str:
-    """base, or base with a counter suffix, that isn't taken in
-    the category — repeated logs never overwrite each other."""
-    candidate = base
+    """A key that isn't taken in the category — repeated logs
+    never overwrite each other.
+
+    D-17: the key carries a high-resolution timestamp, so two
+    concurrent adds can never both pass the existence check and
+    land on the same key (the old check-then-save could)."""
+    candidate = f"{base}|{time.time_ns()}"
     suffix = 1
     while _store().get_fact(category, candidate) is not None:
         suffix += 1
-        candidate = f"{base}|{suffix}"
+        candidate = f"{base}|{time.time_ns()}|{suffix}"
     return candidate

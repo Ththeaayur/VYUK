@@ -286,7 +286,15 @@ def strip_image_metadata(path: str, output: str = "") -> str:
     # info dict, so no EXIF, ICC profile or text chunk can ride
     # along. A palette is image data, not metadata — keep it, or
     # palette images would lose their colours.
-    clean = Image.frombytes(oriented.mode, oriented.size, oriented.tobytes())
+    # Tier 7 A-L5: the rebuild used to sit outside any try — an
+    # exotic mode that frombytes rejects raised out of the handler
+    # instead of returning an honest error (only the save was
+    # guarded). It is guarded now, like the save.
+    try:
+        clean = Image.frombytes(oriented.mode, oriented.size, oriented.tobytes())
+    except Exception as e:  # noqa: BLE001
+        return (f"'{target.name}' couldn't be rebuilt without its "
+                f"metadata: {e}. Nothing was written.")
     if oriented.mode == "P":
         try:
             palette = oriented.getpalette()

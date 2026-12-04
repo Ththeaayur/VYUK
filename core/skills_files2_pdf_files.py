@@ -284,7 +284,12 @@ def shred_file(path: str, passes: int = 1) -> str:
         passes = int(passes)
     except (TypeError, ValueError):
         return "Passes must be a whole number (1–3)."
-    passes = max(1, min(3, passes))
+    # Tier 7 A-L16: out-of-range passes are refused, not silently
+    # clamped — a caller asking for 99 passes should know they got
+    # 3, or rather that they didn't get what they asked for.
+    if not 1 <= passes <= 3:
+        return (f"Passes must be a whole number (1–3) — {passes} is "
+                "outside that range, so nothing was shredded.")
     try:
         with open(target, "r+b") as handle:
             for _ in range(passes):
@@ -512,7 +517,14 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
 
     deleted = 0
     dirs_removed = 0
-    if mirror_delete and extras:
+    # Tier 7 A-H2: when the source scan stopped at the cap, the
+    # extras list is INCOMPLETE — files past the cap were never
+    # inventoried, so their destination copies would look like
+    # extras and be deleted as if removed from the source. The
+    # delete pass is skipped entirely then (dry run included: a
+    # "would delete" count from an incomplete list is the same
+    # lie), and the report says so below.
+    if mirror_delete and extras and not cap_hit:
         for rel in extras:
             # B20: the per-delete yield point — a Stop pressed
             # mid-delete ends the loop here; deleted files are
@@ -578,7 +590,15 @@ def sync_folder(source: str, destination: str, mirror_delete: bool = False,
             f"before being replaced, so they can be recovered: "
             f"{shown_rescue}{more_rescue}.")
     if mirror_delete:
-        if deleted:
+        if cap_hit:
+            lines.append(
+                "Mirror delete SKIPPED: the source scan stopped at "
+                f"the {_SYNC_MAX_FILES}-file cap, so the extras list "
+                "is incomplete — files past the cap were never "
+                "inventoried and their destination copies would "
+                "look like extras. Nothing was deleted; sync a "
+                "smaller source, or run without mirror_delete.")
+        elif deleted:
             lines.append(
                 f"Mirror delete ON: "
                 f"{'would remove' if dry_run else 'removed'} {deleted} "

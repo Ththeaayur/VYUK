@@ -51,7 +51,7 @@ def register_all(registry) -> None:
     """Register every Skills pack tool on a ToolRegistry-like object."""
     registry.register(
         name="list_installed_apps",
-        description="List the apps winget lists as installed on this PC (name, version, package id). Optionally filter by part of an app's name. Use when the user asks what's installed, or before uninstalling something. To remove one, uninstall_app; to see which have updates waiting, list_app_updates.",
+        description="List the apps winget lists as installed on this PC (name, version, package id). Optionally filter by part of an app's name. Windows only — winget has no macOS equivalent. Use when the user asks what's installed, or before uninstalling something. To remove one, uninstall_app; to see which have updates waiting, list_app_updates.",
         parameters={
             "type": "object",
             "properties": {
@@ -64,7 +64,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="uninstall_app",
-        description="Uninstall an app by name via winget — the removal is verified against winget's installed list (an app winget doesn't manage falls back to the uninstaller Windows has on record for it). This removes software from the PC, so it requires confirm=true.",
+        description="Uninstall an app by name via winget — the removal is verified against winget's installed list (an app winget doesn't manage falls back to the uninstaller Windows has on record for it). This removes software from the PC, so it requires confirm=true. Windows only — winget has no macOS equivalent.",
         parameters={
             "type": "object",
             "properties": {
@@ -77,7 +77,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="print_file",
-        description="Print a file on the default printer (documents, PDFs, images — whatever Windows can print for that file type). Check or change the printer first with list_printers and set_default_printer.",
+        description="Print a file on the default printer (documents, PDFs, images — whatever the system can print for that file type; lp on macOS). Check or change the printer first with list_printers and set_default_printer.",
         parameters={
             "type": "object",
             "properties": {
@@ -89,7 +89,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="read_pdf_text",
-        description="Read the words out of a PDF file and return them as text (first pages only; scanned-image PDFs have no readable text). Use when the user asks what's in a PDF, or wants it summarised. Pass start_page to begin at a later page (1-based) — handy for reading a long PDF in chunks with max_pages.",
+        description="Read the words out of a PDF file and return them as text (first pages only; scanned-image PDFs have no readable text). Use when the user asks what's in a PDF, or wants it summarised. Pass start_page to begin at a later page (1-based) — handy for reading a long PDF in chunks with max_pages. Works the same on macOS (pypdf).",
         parameters={
             "type": "object",
             "properties": {
@@ -103,7 +103,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="speak_text",
-        description="Read a piece of text aloud right now in the PC's built-in system voice (not VYUK's own voice). Use when the user asks to hear a specific passage, document, or message read out. Up to 1000 characters per call.",
+        description="Read a piece of text aloud right now in the PC's built-in system voice (not VYUK's own voice). Use when the user asks to hear a specific passage, document, or message read out. Up to 1000 characters per call. On macOS it uses the built-in `say` command.",
         parameters={
             "type": "object",
             "properties": {
@@ -115,7 +115,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="eject_drive",
-        description="Safely eject a removable drive (USB stick, external drive, memory card) so it can be unplugged without corrupting files. Give the drive letter, like 'E'. See the drives and their letters with drive_info.",
+        description="Safely eject a removable drive (USB stick, external drive, memory card) so it can be unplugged without corrupting files. Give the drive letter, like 'E' (on macOS, the volume name or disk id, like 'My USB' or 'disk2'). See the drives and their letters with drive_info.",
         parameters={
             "type": "object",
             "properties": {
@@ -127,7 +127,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="set_focus_assist",
-        description="Turn Windows Focus Assist (do-not-disturb) on or off. When on, pop-up notifications are muted; alarms still get through. This is Windows' own muting — VYUK's spoken notices are controlled in Settings, under Notices.",
+        description="Turn Windows Focus Assist (do-not-disturb) on or off. When on, pop-up notifications are muted; alarms still get through. Windows only — macOS Focus modes have no switch VYUK can use. This is Windows' own muting — VYUK's spoken notices are controlled in Settings, under Notices.",
         parameters={
             "type": "object",
             "properties": {
@@ -139,7 +139,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="find_files",
-        description="Search for files by name across the usual places (home folder, Desktop, Documents, Downloads) or inside a chosen folder, and return their full paths and sizes. Plain words match part of a name; '*' patterns work too. Optional min_size_kb / max_size_kb keep only files in a size range (the result says how many matches the filter dropped), and newest_first sorts by modification time instead of name.",
+        description="Search for files by name across the usual places (home folder, Desktop, Documents, Downloads) or inside a chosen folder, and return their full paths and sizes. Plain words match part of a name; '*' patterns work too. Optional min_size_kb / max_size_kb keep only files in a size range (the result says how many matches the filter dropped), and newest_first sorts by modification time instead of name. Works the same on macOS — a plain filesystem walk.",
         parameters={
             "type": "object",
             "properties": {
@@ -156,7 +156,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="monitor_control",
-        description="Work with multiple screens: 'list' shows every monitor with its size and position; 'move_window' moves a window (matched by part of its title) onto the monitor with the given number from the list. To move a window onto a monitor by name, move_window_to_monitor.",
+        description="Work with multiple screens: 'list' shows every monitor with its size and position; 'move_window' moves a window (matched by part of its title) onto the monitor with the given number from the list. On macOS, 'list' works (system_profiler); 'move_window' refuses — there is no move action on macOS. To move a window onto a monitor by name, move_window_to_monitor.",
         parameters={
             "type": "object",
             "properties": {

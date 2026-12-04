@@ -25,10 +25,26 @@ from .skills_files5_helpers import (
 
 _RECIPES = ("rename_by_date", "move_pdfs", "zip_folder")
 _DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}_")
-_WATCHES: dict[str, str] = {}   # resolved folder path -> recipe name
+_WATCHES: dict[str, str] = {}   # watch key (resolved, case-normalised) -> recipe name
 
 
-def _cook_rename_by_date(root: Path, cancel_token=None) -> list[str]:
+def _watch_key(root: Path) -> str:
+    """The _WATCHES key for a folder: resolved and case-normalised.
+
+    Tier 7 A-L15: `C:\\Photos` vs `c:\\photos`, a trailing slash or
+    a symlinked spelling must arm and look up the SAME watch —
+    before, arm stored str(root) and run_once looked up str(root)
+    with no resolve()/normalisation, so equivalent spellings
+    missed each other."""
+    try:
+        resolved = root.resolve()
+    except OSError:
+        resolved = root
+    return os.path.normcase(str(resolved))
+
+
+def _cook_rename_by_date(root: Path, cancel_token=None,
+                         dry_run: bool = False) -> list[str]:
     """Prefix each file with its modified date (YYYY-MM-DD_).
 
     B20: ``cancel_token`` is checked per file — a Stop pressed
@@ -36,6 +52,10 @@ def _cook_rename_by_date(root: Path, cancel_token=None) -> list[str]:
     which returns the cancelled dict). Renames are atomic
     per file, so already-renamed files stand and the rest
     are untouched.
+
+    Tier 7 A-M8: with dry_run the same walk runs but nothing is
+    renamed — the planned changes are listed instead, so a
+    confirmed miscall (wrong folder) can be caught first.
     """
     from .funnel.tool_cancel import ToolCancelled
 
@@ -55,6 +75,10 @@ def _cook_rename_by_date(root: Path, cancel_token=None) -> list[str]:
                 entry.stat().st_mtime).strftime("%Y-%m-%d")
             dest = entry.with_name(f"{stamp}_{entry.name}")
             final = _non_clobbering(dest)
+            if dry_run:
+                changes.append(
+                    f"would rename '{entry.name}' → '{final.name}'")
+                continue
             os.rename(entry, final)
             if final.exists():
                 changes.append(f"renamed '{entry.name}' → '{final.name}'")
@@ -63,12 +87,16 @@ def _cook_rename_by_date(root: Path, cancel_token=None) -> list[str]:
     return changes
 
 
-def _cook_move_pdfs(root: Path, cancel_token=None) -> list[str]:
+def _cook_move_pdfs(root: Path, cancel_token=None,
+                    dry_run: bool = False) -> list[str]:
     """Move the folder's PDFs into a 'PDFs' subfolder.
 
     B20: ``cancel_token`` is checked per file (see
     _cook_rename_by_date — same contract: atomic moves,
     ToolCancelled on a stop).
+
+    Tier 7 A-M8: dry_run lists the planned moves without moving
+    anything (see _cook_rename_by_date).
     """
     from .funnel.tool_cancel import ToolCancelled
 
@@ -84,6 +112,11 @@ def _cook_move_pdfs(root: Path, cancel_token=None) -> list[str]:
             if (not entry.is_file() or entry.is_symlink()
                     or entry.suffix.lower() != ".pdf"):
                 continue
+            if dry_run:
+                final = _non_clobbering(pdf_dir / entry.name)
+                changes.append(
+                    f"would move '{entry.name}' → 'PDFs/{final.name}'")
+                continue
             pdf_dir.mkdir(parents=True, exist_ok=True)
             final = _non_clobbering(pdf_dir / entry.name)
             os.rename(entry, final)
@@ -94,7 +127,8 @@ def _cook_move_pdfs(root: Path, cancel_token=None) -> list[str]:
     return changes
 
 
-def _cook_zip_folder(root: Path, cancel_token=None) -> list[str]:
+def _cook_zip_folder(root: Path, cancel_token=None,
+                     dry_run: bool = False) -> list[str]:
     """Zip the folder's top-level files into '<folder>_files.zip'.
 
     B20: ``cancel_token`` is checked per member — a Stop
@@ -125,6 +159,9 @@ def _cook_zip_folder(root: Path, cancel_token=None) -> list[str]:
             continue
     if not members:
         return []
+    if dry_run:
+        return [f"would zip {len(members)} file(s) into "
+                f"'{final.name}' (no archive was created)"]
     with zipfile.ZipFile(final, "w", zipfile.ZIP_DEFLATED) as archive:
         for entry in members:
             if cancel_token is not None and cancel_token.cancelled:
@@ -145,7 +182,8 @@ _COOKERS = {
 }
 
 
-def _run_recipe(root: Path, recipe: str, cancel_token=None) -> str:
+def _run_recipe(root: Path, recipe: str, cancel_token=None,
+                dry_run: bool = False) -> str:
     """Run one recipe on one folder and report what ACTUALLY changed.
 
     B20: a cooker stopped by the token raises ToolCancelled —
@@ -153,12 +191,16 @@ def _run_recipe(root: Path, recipe: str, cancel_token=None) -> str:
     the cancelled DICT (a string return would wrap as success).
     The already-applied changes stand (atomic per file) and are
     named in the message; the rest never ran.
+
+    Tier 7 A-M8: with dry_run the cookers only plan — the result
+    lists what WOULD change and nothing on disk moves.
     """
     from .funnel.tool_cancel import ToolCancelled
     from .funnel.tool_result import cancelled_result
 
     try:
-        changes = _COOKERS[recipe](root, cancel_token=cancel_token)
+        changes = _COOKERS[recipe](root, cancel_token=cancel_token,
+                                    dry_run=dry_run)
     except ToolCancelled as exc:
         return cancelled_result(
             f"The '{recipe}' recipe on '{root}' was cancelled at "
@@ -167,17 +209,26 @@ def _run_recipe(root: Path, recipe: str, cancel_token=None) -> str:
     except Exception as e:  # noqa: BLE001
         return f"The '{recipe}' recipe failed on '{root}': {e}"
     if not changes:
+        if dry_run:
+            return (f"Dry run — '{recipe}' on '{root}' would change "
+                    "nothing (no files matched, or everything was "
+                    "already in place). Nothing was renamed, moved "
+                    "or zipped.")
         return (f"Ran '{recipe}' on '{root}' — nothing needed changing "
                 "(no files matched, or everything was already in place).")
     shown = changes[:20]
     extra = (f" …and {len(changes) - len(shown)} more change(s)"
              if len(changes) > len(shown) else "")
+    if dry_run:
+        return (f"Dry run — '{recipe}' on '{root}' would make "
+                f"{len(changes)} change(s); nothing was changed: "
+                + "; ".join(shown) + extra + ".")
     return (f"Ran '{recipe}' on '{root}' — {len(changes)} change(s), "
             f"each verified on disk: " + "; ".join(shown) + extra + ".")
 
 
 def folder_watch_cook(action: str, folder: str = "", recipe: str = "",
-                      cancel_token=None) -> str:
+                      cancel_token=None, dry_run: bool = False) -> str:
     """Arm/disarm a folder recipe watch, report status, or cook now.
 
     B20: ``cancel_token`` is threaded to _run_recipe — a Stop
@@ -185,6 +236,11 @@ def folder_watch_cook(action: str, folder: str = "", recipe: str = "",
     DICT. When cooking every armed watch, a cancelled watch
     stops the run (the remaining watches are not cooked after
     a stop).
+
+    Tier 7 A-M8: dry_run=true with run_once previews the recipe —
+    the result lists exactly what WOULD change and nothing on
+    disk moves. Arm + run_once is still the two-step; the preview
+    is the check before the confirmed run.
     """
     action = (action or "status").strip().lower()
     recipe = (recipe or "").strip().lower()
@@ -211,7 +267,7 @@ def folder_watch_cook(action: str, folder: str = "", recipe: str = "",
                 return "No folder watches are armed, so nothing was disarmed."
             _WATCHES.clear()
             return "Disarmed all folder watches for this session."
-        key = str(Path(str(folder)).expanduser())
+        key = _watch_key(Path(str(folder)).expanduser())
         gone = _WATCHES.pop(key, None)
         if gone is None:
             return f"'{key}' wasn't armed — nothing was disarmed."
@@ -223,7 +279,7 @@ def folder_watch_cook(action: str, folder: str = "", recipe: str = "",
         if not recipe:
             return ("Arming needs a recipe: rename_by_date, move_pdfs "
                     "or zip_folder.")
-        _WATCHES[str(root)] = recipe
+        _WATCHES[_watch_key(root)] = recipe
         return (f"Armed: '{root}' will be cooked with '{recipe}' when "
                 "you say run_once. Honest limit: the watch lives in "
                 "this session's memory only — no background daemon "
@@ -234,12 +290,13 @@ def folder_watch_cook(action: str, folder: str = "", recipe: str = "",
             root = _existing_folder(folder, "folder to cook")
             if isinstance(root, str):
                 return root
-            rec = recipe or _WATCHES.get(str(root), "")
+            rec = recipe or _WATCHES.get(_watch_key(root), "")
             if not rec:
                 return (f"No recipe given for '{root}' and no watch "
                         "is armed on it — name one of: "
                         "rename_by_date, move_pdfs, zip_folder.")
-            return _run_recipe(root, rec, cancel_token=cancel_token)
+            return _run_recipe(root, rec, cancel_token=cancel_token,
+                               dry_run=dry_run)
         if not _WATCHES:
             return ("Nothing to cook — no folder was named and no "
                     "watches are armed.")
@@ -248,7 +305,8 @@ def folder_watch_cook(action: str, folder: str = "", recipe: str = "",
         _results = []
         for watched, rec in sorted(_WATCHES.items()):
             _one = _run_recipe(Path(watched), rec,
-                               cancel_token=cancel_token)
+                               cancel_token=cancel_token,
+                               dry_run=dry_run)
             if isinstance(_one, dict) \
                     and _one.get("status") == "cancelled":
                 return _one

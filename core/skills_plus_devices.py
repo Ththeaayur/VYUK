@@ -6,6 +6,18 @@ import subprocess
 # helpers module (plan section 2 P3(c)); imported here so each
 # moved function resolves its bare names in this module.
 from .skills_plus_helpers import _NOT_WINDOWS, _is_windows
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — diskutil for eject, system_profiler
+# for the display list. Moving a window between displays has no
+# backend action on macOS yet, so move_window refuses honestly.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    _parse_sp_displays,
+    diskutil_eject,
+    diskutil_info,
+    system_profiler_json,
+)
 
 # ---------------------------------------------------------------------------
 # DRIVES — eject a removable drive safely
@@ -13,10 +25,17 @@ from .skills_plus_helpers import _NOT_WINDOWS, _is_windows
 
 
 def eject_drive(drive: str) -> str:
-    """Ask Windows to eject a removable drive (e.g. 'E' or 'E:')."""
+    """Ask Windows to eject a removable drive (e.g. 'E' or 'E:').
+
+    Mac: the same ask via ``diskutil eject`` — the drive is named
+    by its volume name or disk id (e.g. 'My USB' or 'disk2'), and
+    the eject is verified by reading the disk list back: gone
+    means ejected, still there means still in use."""
     raw = (drive or "").strip()
     if not raw:
         return "Ejecting needs a drive, like 'E'."
+    if _is_macos():
+        return _eject_drive_mac(raw)
     if not _is_windows():
         return f"Ejecting a drive the safe way is a Windows action here — {_NOT_WINDOWS}"
     letter = raw[0].upper()
@@ -76,6 +95,57 @@ def eject_drive(drive: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _eject_drive_mac(raw: str) -> str:
+    """The macOS side of eject_drive (see its docstring)."""
+    info = diskutil_info(raw)
+    if info is None:
+        return (f"There is no drive '{raw}' right now — give a volume "
+                "name (e.g. 'My USB') or a disk id (e.g. 'disk2').")
+    ok, detail = diskutil_eject(raw)
+    if not ok:
+        return (f"macOS refused to eject '{raw}'"
+                + (f" — {detail}" if detail else "")
+                + ". A program may still be using the drive; close it and try again.")
+    # R1b: the eject is a request — poll until the volume leaves,
+    # and say so honestly when it does not.
+    import time as _time
+
+    for _attempt in range(4):
+        if diskutil_info(raw) is None:
+            return (f"Ejected '{raw}' safely — it is no longer listed.")
+        _time.sleep(0.5)
+    return (f"Eject requested for '{raw}'. The request was accepted, "
+            "but the drive is still present — a program may still be "
+            "using it. Wait for the 'safe to remove' note before "
+            "unplugging it.")
+
+
+def _monitor_control_mac(act: str, title_substring: str,
+                         monitor_index: int) -> str:
+    """The macOS side of monitor_control (see its docstring)."""
+    if act == "move_window":
+        return _mac_refusal(
+            "Moving a window to another display",
+            "the Mac platform backend exposes no move-a-window-to-a-"
+            "display action, and a synthetic drag would place the "
+            "window by guesswork, not by a real move. Listing the "
+            "displays works — use action='list' to see them.")
+    data = system_profiler_json("SPDisplaysDataType")
+    if data is None:
+        return "Could not read the monitor list: system_profiler didn't answer."
+    displays = _parse_sp_displays(data)
+    if not displays:
+        return "No monitors were reported by macOS."
+    lines = []
+    for i, display in enumerate(displays, start=1):
+        tag = " (main screen)" if display["main"] else ""
+        res = display["resolution"] or "unknown resolution"
+        lines.append(f"• Monitor {i}{tag}: {res} — {display['name']}")
+    return (f"Monitors ({len(displays)}):\n" + "\n".join(lines)
+            + "\n(Resolutions are the UI resolutions — a Retina "
+              "display's backing pixels are higher.)")
+
+
 def _monitor_rects() -> list[dict]:
     """Enumerate monitors via user32 (Windows): index, rect, primary, device."""
     import ctypes
@@ -106,6 +176,10 @@ def _monitor_rects() -> list[dict]:
             monitors.append({
                 "left": r.left, "top": r.top,
                 "width": r.right - r.left, "height": r.bottom - r.top,
+                # D-02: the landing check in monitor_control reads
+                # right/bottom — store the edges here instead of
+                # making every reader re-derive them.
+                "right": r.right, "bottom": r.bottom,
                 "primary": bool(info.dwFlags & 1),
                 "device": info.szDevice,
             })
@@ -119,10 +193,19 @@ def _monitor_rects() -> list[dict]:
 
 
 def monitor_control(action: str, title_substring: str = "", monitor_index: int = 0) -> str:
-    """List monitors, or move a window (by title) onto a chosen monitor."""
+    """List monitors, or move a window (by title) onto a chosen monitor.
+
+    Mac: ``list`` reads the displays from system_profiler (UI
+    resolution — Retina backing pixels are not shown, and the
+    result says so). ``move_window`` refuses: the Mac platform
+    backend exposes no move-a-window-to-a-display action, and
+    moving a window by synthetic drag would be a guess, not a
+    move."""
     act = (action or "").strip().lower()
     if act not in ("list", "move_window"):
         return f"Unknown monitor action: '{action}'. Use one of: list, move_window."
+    if _is_macos():
+        return _monitor_control_mac(act, title_substring, monitor_index)
     if not _is_windows():
         return f"Monitor control uses Windows display APIs — {_NOT_WINDOWS}"
     try:

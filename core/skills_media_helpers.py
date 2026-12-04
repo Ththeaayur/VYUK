@@ -6,8 +6,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-
-_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# Tier 7 A-M9: the data dir is the config's, not a tree-relative
+# one — frozen, config.DATA_DIR is %LOCALAPPDATA%/VYUK/data, so
+# screenshots/recordings stop landing in _internal/data/ (wiped on
+# reinstall). (The frozen handling itself lives in config.py —
+# Tier 3's fix; this is the seam that lets it flow through here.)
+from .config import DATA_DIR as _DATA_DIR
 
 
 _RECORD_RATE = 44100
@@ -15,6 +19,10 @@ _RECORD_RATE = 44100
 
 def _is_windows() -> bool:
     return sys.platform.startswith("win")
+
+
+def _is_darwin() -> bool:
+    return sys.platform == "darwin"
 
 
 def _human_size(num_bytes: int) -> str:
@@ -79,6 +87,21 @@ def _apply_exif_orientation(image):
         return ImageOps.exif_transpose(image)
     except Exception:  # noqa: BLE001 — orientation must never break a save
         return image
+
+
+def _non_clobbering(dest: Path) -> Path:
+    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
+    the first variant that doesn't exist yet. Never the taken name.
+    Tier 7 A-M1/M2/M3: the media pack's shared never-overwrite
+    helper (the same shape skills_media_convert keeps locally)."""
+    if not dest.exists():
+        return dest
+    counter = 2
+    while True:
+        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
+        if not candidate.exists():
+            return candidate
+        counter += 1
 
 
 def _save_screenshot(image, kind: str) -> Path:

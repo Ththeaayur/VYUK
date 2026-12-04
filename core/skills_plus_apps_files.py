@@ -2,6 +2,7 @@
 from pathlib import Path
 import fnmatch
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -11,6 +12,13 @@ import time
 # helpers module (plan section 2 P3(c)); imported here so each
 # moved function resolves its bare names in this module.
 from .skills_plus_helpers import _NOT_WINDOWS, _human_size, _is_windows
+# Mac Phase 6 Group D: the darwin branch routes through the shared
+# Mac seam (core/skills_mac.py) — CUPS (lp/lpq) for printing.
+# list_installed_apps / uninstall_app route through winget, which
+# refuses on macOS with its Mac reason (see
+# skills_system_apps_startup._engine_unavailable_prose); find_files
+# and read_pdf_text are portable and already work on macOS.
+from .skills_mac import _is_macos, lp_print, lpq_has_file
 
 # ---------------------------------------------------------------------------
 # APPS — what's installed, and removing an app through its own uninstaller
@@ -366,8 +374,10 @@ def uninstall_app(name: str, confirm: bool = False, cancel_token=None) -> str:
                     "so it can't be removed this way — it may be a portable app "
                     "(just delete its folder) or a Store app (use Windows Settings).")
         if not quiet and "msiexec" in command.lower() and "/i" in command.lower():
-            # An MSI "modify" string (/I{GUID}) becomes a real uninstall (/X{GUID}).
-            command = command.replace("/I{", "/X{").replace("/i{", "/X{")
+            # An MSI "modify" string (/I{GUID}, or /I {GUID} with a
+            # space) becomes a real uninstall (/X{GUID}).
+            command = re.sub(r"/I\s*\{", "/X{", command,
+                             flags=re.IGNORECASE)
         # Gaps batch (P1-12): a registry string is NEVER handed to a
         # shell. Parse it into argv, validate the executable, and
         # launch the list with shell=False. The exact target is shown
@@ -426,6 +436,11 @@ def print_file(path: str):
     print_job_queued). When the queue cannot be read, or no job
     appears, the result says so honestly instead of claiming the
     file printed.
+
+    Mac: the same shape over CUPS — ``lp`` submits the job and
+    ``lpq`` is read back to confirm a job for this file actually
+    queued. A submit lp accepts but lpq cannot confirm is
+    unverified, never claimed.
     """
     if not path or not str(path).strip():
         return "Printing needs the path of a file."
@@ -434,6 +449,18 @@ def print_file(path: str):
         return f"File not found: {target}"
     if not target.is_file():
         return f"That's a folder, not a file — printing needs a file: {target}"
+    if _is_macos():
+        ok, detail = lp_print(str(target))
+        if not ok:
+            return f"Could not print '{target.name}': {detail}"
+        if lpq_has_file(target.name):
+            return (f"Sent '{target.name}' to the default printer — "
+                    "confirmed: a job for this file is in the print queue.")
+        return (f"Sent '{target.name}' to the default printer (lp "
+                f"accepted the job{' — request ' + detail if detail else ''}). "
+                "I couldn't confirm a job for this file in the queue, "
+                "so if nothing prints, check the printer is on and "
+                "has paper.")
     if not _is_windows() or not hasattr(os, "startfile"):
         return ("Printing uses the Windows 'print' action for the file type — "
                 f"{_NOT_WINDOWS}")

@@ -60,6 +60,24 @@ def _coerce_int(value, default: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, n))
 
 
+def _coerce_int_noted(value, default: int, lo: int, hi: int,
+                      label: str) -> tuple[int, str]:
+    """(_coerce_int(value, ...), note-or-""): the note names a
+    silent clamp or a non-numeric fallback, so the result can say
+    what was actually used. Tier 7 A-L12: beats_per_bar=99 used
+    to be silently treated as 32 with no note in the result."""
+    try:
+        raw = int(float(value))
+    except (TypeError, ValueError):
+        return default, (f"({label} wasn't a number, so {default} "
+                         "was used.)")
+    clamped = max(lo, min(hi, raw))
+    if clamped != raw:
+        return clamped, (f"({label} was {raw}, outside {lo}–{hi}, "
+                         f"so {clamped} was used.)")
+    return clamped, ""
+
+
 def _fmt_num(value: float) -> str:
     """'1,299.5' / '100' — plain number formatting."""
     text = f"{value:,.2f}"
@@ -132,7 +150,8 @@ def metronome_bpm(bpm, beats_per_bar: int = 4, bars: int = 0) -> str:
     if tempo > 999:
         return ("That's faster than any metronome goes — give me "
                 "a tempo of 999 bpm or below.")
-    per_bar = _coerce_int(beats_per_bar, 4, 1, 32)
+    per_bar, per_bar_note = _coerce_int_noted(beats_per_bar, 4, 1, 32,
+                                               "beats_per_bar")
     bar_count = _coerce_int(bars, 0, 0, 100000)
     ms = 60000.0 / tempo
     lines = [f"At {_fmt_num(tempo)} bpm, each beat lasts "
@@ -150,6 +169,8 @@ def metronome_bpm(bpm, beats_per_bar: int = 4, bars: int = 0) -> str:
                      f"{'s' if bar_count != 1 else ''} of "
                      f"{per_bar} beats is {total_beats} beats — "
                      f"{span} in total.")
+    if per_bar_note:
+        lines.append(per_bar_note)
     return " ".join(lines)
 
 
@@ -321,6 +342,25 @@ def interval_name(note_a: str = "", note_b: str = "") -> str:
     if midi_a is not None and midi_b is not None \
             and 0 < midi_b - midi_a <= 12:
         semis = midi_b - midi_a
+    elif midi_a is not None and midi_b is not None \
+            and midi_b - midi_a > 12:
+        # Tier 7 A-L1: a span over an octave used to fall back to
+        # the pitch-class difference, so C4→D5 was reported as "a
+        # major 2nd — 2 semitones apart" instead of the compound
+        # interval it is. Name the compound interval with its true
+        # semitone count.
+        semis = midi_b - midi_a
+        octaves, rem = divmod(semis, 12)
+        a_name = str(note_a).strip()
+        b_name = str(note_b).strip()
+        if rem == 0:
+            return (f"{a_name} up to {b_name} is {octaves} octave"
+                    f"{'s' if octaves != 1 else ''} up — {semis} "
+                    "semitones apart.")
+        return (f"{a_name} up to {b_name} is a compound "
+                f"{_INTERVALS[rem]} ({octaves} octave"
+                f"{'s' if octaves != 1 else ''} up) — {semis} "
+                "semitones apart.")
     else:
         semis = (pc_b - pc_a) % 12
     name = _INTERVALS[semis]
@@ -329,7 +369,8 @@ def interval_name(note_a: str = "", note_b: str = "") -> str:
     if semis == 0:
         return (f"{a_name} to {b_name} is a unison — the same "
                 "pitch, 0 semitones apart.")
-    return (f"{a_name} up to {b_name} is a {name} — "
+    article = "an" if name == "octave" else "a"
+    return (f"{a_name} up to {b_name} is {article} {name} — "
             f"{semis} semitone{'s' if semis != 1 else ''} apart.")
 
 
@@ -372,10 +413,18 @@ def tempo_terms(bpm=0, term: str = "") -> str:
                 break
         if hit is None:
             known = ", ".join(name for name, *_ in _TEMPO_BANDS)
-            return (f"I don't know a tempo word '{term}' — "
-                    f"the ones I know are: {known}.")
-        lines.append(f"{hit[0]} is traditionally about "
-                     f"{hit[1]} beats per minute.")
+            unknown_note = (f"I don't know a tempo word '{term}' — "
+                            f"the ones I know are: {known}.")
+            if lines:
+                # Tier 7 A-L9: a valid bpm answer was already in
+                # hand — keep it and add the unknown-term note
+                # instead of dropping the bpm answer entirely.
+                lines.append(unknown_note)
+            else:
+                return unknown_note
+        else:
+            lines.append(f"{hit[0]} is traditionally about "
+                         f"{hit[1]} beats per minute.")
     if not lines:
         return ("Give me a tempo in bpm and I'll name it, or a "
                 "tempo word like 'Andante' and I'll give its "
@@ -426,15 +475,17 @@ def song_length_beats(seconds, bpm,
     if tempo is None or tempo <= 0:
         return ("The tempo has to be a number of beats per "
                 "minute above zero.")
-    per_bar = _coerce_int(beats_per_bar, 4, 1, 32)
+    per_bar, per_bar_note = _coerce_int_noted(beats_per_bar, 4, 1, 32,
+                                               "beats_per_bar")
     beats = secs * tempo / 60.0
     bars = beats / per_bar
+    note = f" {per_bar_note}" if per_bar_note else ""
     return (f"A {_fmt_num(secs)}-second song at "
             f"{_fmt_num(tempo)} bpm holds {_fmt_num(beats)} "
             f"beats — at {per_bar} beats per bar that's "
             f"{bars:.1f} bars. (Maths: {_fmt_num(secs)} s × "
             f"{_fmt_num(tempo)} beats a minute ÷ 60 = "
-            f"{_fmt_num(beats)} beats.)")
+            f"{_fmt_num(beats)} beats.){note}")
 
 
 # ---------------------------------------------------------------------------
@@ -566,11 +617,25 @@ def practice_log(action: str, instrument: str = "",
                                     candidate) is not None:
                 suffix += 1
                 candidate = f"{key} ({suffix})"
-            _store().save_fact(_PRACTICE_CATEGORY, candidate,
-                               json.dumps(payload))
+            # Tier 7 A-M5: save_fact's bool is the write's own
+            # verdict — ignored before, so a save that neither
+            # raised nor landed still reported "Logged". The
+            # re-read below is the second check: the new session
+            # must actually appear in the log.
+            landed = bool(_store().save_fact(
+                _PRACTICE_CATEGORY, candidate,
+                json.dumps(payload)))
             sessions, _broken = _load_sessions()
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the session: {e}"
+        present = any(
+            s["date"] == today
+            and s["instrument"].lower() == name.lower()
+            and s["minutes"] == length
+            for s in sessions)
+        if not landed or not present:
+            return ("I tried to log that session but couldn't "
+                    "confirm it stuck — nothing was claimed.")
         today_total = sum(s["minutes"] for s in sessions
                           if s["date"] == today)
         return (f"Logged {_fmt_num(length)} minutes of {name} "

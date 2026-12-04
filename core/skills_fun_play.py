@@ -152,25 +152,39 @@ def music_trivia(action: str = "start", answer: str = "") -> str:
         aliases = tune[1] if tune else ()
         if _title_matches(guess, title, aliases):
             right += 1
-            _save_fact_json("fun", "music_trivia_score",
-                            {"right": right, "wrong": wrong})
-            _save_fact_json("fun", "music_trivia_current", {})
+            saved_score = _save_fact_json(
+                "fun", "music_trivia_score",
+                {"right": right, "wrong": wrong})
+            saved_current = _save_fact_json(
+                "fun", "music_trivia_current", {})
+            note = ("" if saved_score and saved_current else
+                    " (Note: I couldn't save the updated score, "
+                    "so it may read lower next time.)")
             return (f"That's right — it was '{title}'. Score so "
                     f"far: {right} right, {wrong} wrong. Start "
-                    "another whenever you like.")
+                    f"another whenever you like.{note}")
         wrong += 1
-        _save_fact_json("fun", "music_trivia_score",
-                        {"right": right, "wrong": wrong})
+        saved_score = _save_fact_json(
+            "fun", "music_trivia_score",
+            {"right": right, "wrong": wrong})
+        note = ("" if saved_score else
+                " (Note: I couldn't save the updated score, so it "
+                "may read lower next time.)")
         return (f"Not '{guess}' — that's a miss (score: {right} "
                 f"right, {wrong} wrong). The tune is still open: "
-                "guess again, or start a fresh one.")
+                f"guess again, or start a fresh one.{note}")
     # start: pick the next tune (day + attempts keeps it rotating)
     current = _fact_json("fun", "music_trivia_current", {})
     replacing = str(current.get("title", "")).strip()
     attempts = right + wrong
     tune = _TUNES[(date.today().toordinal() + attempts) % len(_TUNES)]
     title, _aliases, notes = tune
-    _save_fact_json("fun", "music_trivia_current", {"title": title})
+    saved_current = _save_fact_json(
+        "fun", "music_trivia_current", {"title": title})
+    save_note = ("" if saved_current else
+                 " (Note: I couldn't save which tune this is, so I "
+                 "may not be able to check your guess — start "
+                 "again if I forget it.)")
     lead = (f"Replacing the tune you hadn't guessed yet. "
             if replacing else "")
     score_line = (f" Score so far: {right} right, {wrong} wrong."
@@ -179,13 +193,13 @@ def music_trivia(action: str = "start", answer: str = "") -> str:
         return (f"{lead}Playing a tune now — the first phrase of "
                 f"a very well-known traditional song. What is it? "
                 f"Answer with music_trivia(action='answer', "
-                f"answer='...').{score_line}")
+                f"answer='...').{score_line}{save_note}")
     return (f"{lead}I couldn't play the tune aloud on this "
             f"machine, so here it is in note names instead: "
             f"{_note_names(notes)} — the first phrase of a very "
             f"well-known traditional song. What is it? Answer with "
             f"music_trivia(action='answer', answer='...')."
-            f"{score_line}")
+            f"{score_line}{save_note}")
 
 
 

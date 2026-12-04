@@ -4,6 +4,7 @@ Moved verbatim from core/skills_network.py (WI-FI, INTERNET and
 BLUETOOTH sections), plus the section's module-level names.
 """
 
+import os
 import re
 import socket
 import tempfile
@@ -157,11 +158,30 @@ def connect_wifi(ssid: str, password: str = "", confirm: bool = False) -> str:
     xml = _build_wifi_profile_xml(name, password)
     tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".xml", prefix="nova_wifi_", delete=False, encoding="utf-8"
-        ) as fh:
+        # C-L10: the temp profile holds the Wi-Fi password in
+        # cleartext, so create it owner-only (0600) instead of
+        # %TEMP%'s default ACLs, and on Windows strip inherited
+        # permissions best-effort. It is still removed in the
+        # finally below; a killed/crashed process could leave it
+        # behind — that residual risk is unavoidable while netsh
+        # needs a file, so the file is also given a distinctive
+        # prefix (nova_wifi_) for the user to spot and delete.
+        fd, tmp_name = tempfile.mkstemp(
+            suffix=".xml", prefix="nova_wifi_", text=True)
+        tmp_path = Path(tmp_name)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        if _is_windows() and os.environ.get("USERNAME"):
+            try:
+                _run(["icacls", str(tmp_path), "/inheritance:r",
+                      "/grant:r", f"{os.environ['USERNAME']}:F"],
+                     timeout=10)
+            except Exception:  # noqa: BLE001 — best-effort only
+                pass
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(xml)
-            tmp_path = Path(fh.name)
         try:
             rc, out = _run(["netsh", "wlan", "add", "profile",
                             f"filename={tmp_path}", "user=current"], timeout=20)
@@ -336,6 +356,18 @@ _HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$")
 
 def _valid_host(host: str) -> bool:
     h = (host or "").strip()
+    # C-L3: accept IPv6 literals and a single trailing dot
+    # (a fully-qualified name's root dot), which the old regex
+    # rejected outright.
+    if h.endswith("."):
+        h = h[:-1]
+    if ":" in h:
+        import ipaddress
+        try:
+            ipaddress.ip_address(h)
+            return True
+        except ValueError:
+            return False
     return bool(h) and len(h) <= 253 and bool(_HOST_RE.match(h)) and ".." not in h
 
 
@@ -412,8 +444,16 @@ def dns_lookup(host: str, reverse: bool = False) -> str:
             return (f"'{host}' isn't an IP address, so there's nothing to "
                     "reverse-lookup. Give me an IPv4 or IPv6 address, or "
                     "drop reverse=true to resolve a host name instead.")
+        # C-M12 (same bound as the forward lookup): gethostbyaddr
+        # has no timeout of its own either.
+        import concurrent.futures
         try:
-            name, aliases, _addrs = socket.gethostbyaddr(target)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                name, aliases, _addrs = pool.submit(
+                    socket.gethostbyaddr, target).result(timeout=10)
+        except concurrent.futures.TimeoutError:
+            return (f"No host name is on record for {target}: the "
+                    "name server didn't answer within 10 seconds.")
         except Exception as e:  # noqa: BLE001
             return (f"No host name is on record for {target}: {e}")
         lines = [f"{target} belongs to {name}."]
@@ -423,8 +463,17 @@ def dns_lookup(host: str, reverse: bool = False) -> str:
     if not _valid_host(target):
         return (f"'{host}' doesn't look like a valid host name "
                 "(letters, digits, dots and dashes only).")
+    # C-M12: getaddrinfo has no timeout of its own — resolve in a
+    # worker thread and bound the wait, so a dead/slow resolver
+    # cannot block the handler indefinitely.
+    import concurrent.futures
     try:
-        infos = socket.getaddrinfo(target, None)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            infos = pool.submit(socket.getaddrinfo,
+                                target, None).result(timeout=10)
+    except concurrent.futures.TimeoutError:
+        return (f"Could not resolve '{target}': the name server "
+                "didn't answer within 10 seconds.")
     except Exception as e:  # noqa: BLE001
         return f"Could not resolve '{target}': {e}"
     v4, v6 = [], []
@@ -477,16 +526,33 @@ def ip_renew(confirm: bool = False) -> str:
                 "and needs confirm=true. Ask again with confirmation.")
     if not _is_windows():
         return f"Releasing/renewing an IP this way uses ipconfig — {_NOT_WINDOWS}"
+    released = False
     try:
         rel_rc, rel_out = _run(["ipconfig", "/release"], timeout=30)
+        # C-M10: remember that the release already happened — if
+        # the renew below fails, the PC is left with NO address.
+        released = rel_rc == 0
         rc, out = _run(["ipconfig", "/renew"], timeout=60)
     except Exception as e:  # noqa: BLE001
+        if released:
+            return (f"Could not renew the IP address: {e}. The "
+                    "release already went through, so this PC "
+                    "currently has NO IP address — restart the "
+                    "Wi-Fi adapter (or run ipconfig /renew) to get "
+                    "one back.")
         return f"Could not renew the IP address: {e}"
     if rc != 0:
         release_note = ""
         if rel_rc != 0:
             release_note = (f" The release step also reported trouble: "
                             f"{rel_out or 'ipconfig failed'}.")
+        elif released:
+            # C-M10: the address was already released before the
+            # renew failed — say so plainly.
+            release_note = (" The release already went through, so "
+                            "this PC currently has NO IP address "
+                            "until the adapter is restarted or the "
+                            "address is renewed.")
         return (f"Renewing the IP address ran into trouble: {out or 'ipconfig failed'}. "
                 f"If the connection didn't come back, restart the Wi-Fi adapter.{release_note}")
     m = re.search(r"IPv4 Address[. ]*:\s*([0-9.]+)", out)

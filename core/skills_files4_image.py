@@ -3,6 +3,12 @@
 import math
 from pathlib import Path
 
+# Tier 7 A-L17: the batch image tools used to load every image in
+# the folder with no count/size cap — hundreds of huge images
+# held as RGBA could exhaust memory. The first 200 (disclosed)
+# are processed; the rest are left alone.
+_BATCH_IMAGE_CAP = 200
+
 # INTENTIONAL: cross-part names — the image group resolves these bare
 # names in the helpers module's globals (bare-name rule, plan section 2 P3),
 # not in the facade's.
@@ -140,6 +146,11 @@ def make_sprite_sheet(folder: str, columns: int = 0, output_path: str = "") -> s
         return (f"No images found in '{root}' — a sprite sheet needs at "
                 "least one PNG, JPEG, GIF, BMP, WEBP or TIFF file "
                 "directly in that folder.")
+    # Tier 7 A-L17: cap how many images are loaded (and held as
+    # RGBA) in one sheet — disclosed in the result.
+    total_candidates = len(candidates)
+    capped = total_candidates > _BATCH_IMAGE_CAP
+    candidates = candidates[:_BATCH_IMAGE_CAP]
     loaded: list = []
     skipped: list[str] = []
     for candidate in candidates:
@@ -190,6 +201,10 @@ def make_sprite_sheet(folder: str, columns: int = 0, output_path: str = "") -> s
             "keeps its own size, centred in its cell with transparent "
             "padding — nothing was scaled or cropped."
             f"{_suffix_note(dest, final)}")
+    if capped:
+        line += (f" Only the first {_BATCH_IMAGE_CAP} of "
+                 f"{total_candidates} image(s) were used — the folder "
+                 "holds more than the sheet cap.")
     if skipped:
         line += (f" Skipped {len(skipped)} file(s) that couldn't be "
                  f"read as images: {', '.join(skipped[:5])}"
@@ -249,6 +264,11 @@ def batch_watermark(folder: str, text: str, output_folder: str = "",
         return (f"No images found in '{root}' — nothing to watermark. "
                 "I look for PNG, JPEG, GIF, BMP, WEBP and TIFF files "
                 "directly in that folder.")
+    # Tier 7 A-L17: cap the batch (disclosed in the result) — see
+    # make_sprite_sheet.
+    total_candidates = len(candidates)
+    capped = total_candidates > _BATCH_IMAGE_CAP
+    candidates = candidates[:_BATCH_IMAGE_CAP]
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -286,6 +306,10 @@ def batch_watermark(folder: str, text: str, output_folder: str = "",
             f"with '{text}'{settings} into {out_dir} — the copies went there "
             "under the originals' names (suffixed where a name was "
             "already taken). The originals in '{root}' are untouched.")
+    if capped:
+        line += (f" Only the first {_BATCH_IMAGE_CAP} of "
+                 f"{total_candidates} image(s) were stamped — the "
+                 "folder holds more than the batch cap.")
     if skipped:
         line += (f" Skipped {len(skipped)} file(s) that couldn't be "
                  f"stamped: {', '.join(skipped[:5])}"

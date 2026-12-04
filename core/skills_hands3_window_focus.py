@@ -68,9 +68,14 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
         if frame_err:
             return frame_err
         checked = skipped_minimised = skipped_no_rect = 0
+        skipped_denylisted = 0
         occluded_total = 0
         matches = []  # (hwnd, title, trusted centres)
         front_rects = []  # rects of non-minimised windows in front
+        try:
+            from .capture_guard import window_capture_block
+        except Exception:  # noqa: BLE001 — a broken guard never blocks
+            window_capture_block = None
         for hwnd, title in windows:
             if checked >= _MAX_FOCUS_WINDOWS:
                 break
@@ -89,6 +94,18 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
                 # pixels can hide a later candidate's text.
                 front_rects.append(rect)
                 continue
+            if window_capture_block is not None:
+                # B-02: a sensitive window (password manager,
+                # authenticator, banking, private browsing) is
+                # never OCR'd — its text is not read at all. Its
+                # rect still counts as "in front": its pixels can
+                # hide a later candidate's text.
+                blocked = window_capture_block(
+                    _process_name_of(hwnd), title)
+                if blocked is not None:
+                    skipped_denylisted += 1
+                    front_rects.append(rect)
+                    continue
             checked += 1
             words, err = _ocr_words_in_rect(frame, rect, monitors)
             if err:
@@ -109,6 +126,10 @@ def focus_window_by_text(text: str, title_hint: str = "") -> str:
         if skipped_no_rect:
             tail += (f" {skipped_no_rect} window(s) couldn't be "
                      "measured and weren't checked.")
+        if skipped_denylisted:
+            tail += (f" {skipped_denylisted} window(s) on the "
+                     "sensitive-window denylist (password managers, "
+                     "banking, private browsing) weren't read at all.")
         if hint:
             tail += (f" Only windows with '{title_hint.strip()}' in "
                      "the title were checked.")
@@ -355,9 +376,9 @@ _CHEATSHEET_APPS_LINE = ("Chrome, Edge, Firefox, VS Code, Notepad, "
                          "Slack, Discord, Zoom, Spotify and VLC")
 
 
-def _foreground_process_name():
-    """Exe basename (lowercase) of the foreground window's process,
-    or None. Windows only; best-effort, never raises."""
+def _process_name_of(hwnd):
+    """Exe basename (lowercase) of one window's process, or None.
+    Windows only; best-effort, never raises."""
     if not _is_windows():
         return None
     try:
@@ -365,14 +386,11 @@ def _foreground_process_name():
         from ctypes import wintypes
 
         user32 = _user32()
-        kernel32 = ctypes.windll.kernel32
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd:
-            return None
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if not pid.value:
             return None
+        kernel32 = ctypes.windll.kernel32
         handle = kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED
         if not handle:
             return None
@@ -387,6 +405,21 @@ def _foreground_process_name():
             kernel32.CloseHandle(handle)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _foreground_process_name():
+    """Exe basename (lowercase) of the foreground window's process,
+    or None. Windows only; best-effort, never raises."""
+    if not _is_windows():
+        return None
+    try:
+        user32 = _user32()
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return _process_name_of(hwnd)
 
 
 def _format_shortcuts(pairs) -> str:

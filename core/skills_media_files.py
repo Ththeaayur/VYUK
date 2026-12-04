@@ -199,6 +199,19 @@ def batch_rename(folder: str, find: str, replace: str, confirm: bool = False,
     if not needle:
         return "Batch rename needs the text to find in the file names."
     swap = replace or ""
+    # Tier 7 A-M4: a `replace` (or `find`) containing a path
+    # separator would rename files OUT of the folder — e.g.
+    # replace="..\\evil" moves a file to the parent directory on
+    # Windows ("../" on Linux). File names can't contain a
+    # separator, so refusing is free: no legitimate rename is lost.
+    if "/" in needle or "\\" in needle:
+        return ("The text to find can't contain '/' or '\\' — file "
+                "names never do, and a separator there would move "
+                "files out of the folder instead of renaming them.")
+    if "/" in swap or "\\" in swap:
+        return ("The replacement text can't contain '/' or '\\' — "
+                "that would move files out of the folder instead "
+                "of renaming them inside it.")
     try:
         files = sorted((p for p in base.iterdir() if p.is_file()),
                        key=lambda p: p.name.lower())

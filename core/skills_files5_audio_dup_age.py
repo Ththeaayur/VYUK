@@ -40,6 +40,17 @@ def _read_wav(target: Path, np):
             "nframes": handle.getnframes(),
             "comptype": handle.getcomptype(),
         }
+        # Tier 7 A-L4: a malformed WAV with 0 channels (or a 0
+        # sample rate) used to reach `data.size // channels` and
+        # raise ZeroDivisionError out of the handler — past every
+        # caller's except clause. Refuse it here as a ValueError,
+        # which the callers already catch and report honestly.
+        if params["channels"] <= 0:
+            raise ValueError(
+                "WAV has no audio channels (nchannels is 0)")
+        if params["framerate"] <= 0:
+            raise ValueError(
+                "WAV has no sample rate (framerate is 0)")
         raw = handle.readframes(params["nframes"])
     if params["comptype"] != "NONE":
         raise ValueError(f"compressed WAV ({params['comptype']}) isn't supported")
@@ -446,7 +457,10 @@ def duplicate_photo_finder(folder: str) -> str:
     header = (f"Checked {len(hashed)} readable image(s) under "
               f"'{root}' by perceptual hash (8×8 average hash; images "
               f"within {_AHASH_MAX_DISTANCE} of 64 hash bits count "
-              "as near-duplicates).")
+              "as near-duplicates). Groups chain transitively: a "
+              "photo joins a group when it is within the threshold "
+              "of ANY member, so two photos in one group can differ "
+              "by more than the threshold from each other.")
     notes = ""
     if over_cap:
         notes += (f" Note: the scan stopped at the "

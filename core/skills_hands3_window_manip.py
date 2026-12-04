@@ -27,7 +27,12 @@ def _is_windows() -> bool:
 def _user32():
     """ctypes user32 (Windows only), with the cursor module's
     DPI-awareness applied first so rectangles are true pixels.
-    Raises on non-Windows — callers guard with _is_windows()."""
+    Raises RuntimeError (honest Windows-only refusal) on non-Windows —
+    callers guard with _is_windows()."""
+    if not _is_windows():
+        raise RuntimeError(
+            "Windows user32 APIs are only available on Windows — "
+            "this system is not Windows.")
     import ctypes
 
     try:
@@ -255,6 +260,15 @@ def window_snap(position: str) -> str:
             if zoomed is False:
                 return (f"Sent maximise to '{title}', but it does not "
                         "appear maximised — the app may refuse resizing.")
+            if zoomed is None:
+                # B-04: the old code only treated False as failure,
+                # so a verification that never ran (None) fell
+                # through to "Maximised ..." — success requires the
+                # read-back to actually say True.
+                return (f"Sent maximise to '{title}', but the "
+                        "maximised state couldn't be read back to "
+                        "confirm it took — check the window before "
+                        "relying on it.")
             return (f"Maximised '{title}' on monitor {mon['index']} "
                     f"({mon['width']}×{mon['height']}).")
         # A maximised or minimised window must be restored before
@@ -270,15 +284,23 @@ def window_snap(position: str) -> str:
                                    right - left, bottom - top, SWP_NOZORDER):
             return f"Windows refused to move '{title}'."
         actual = _window_rect(hwnd)
-        if actual is not None:
-            al, at, ar, ab = actual
-            if (abs(al - left) > 2 or abs(at - top) > 2
-                    or abs(ar - right) > 2 or abs(ab - bottom) > 2):
-                return (f"I asked Windows to snap '{title}' to the {pos} "
-                        f"of monitor {mon['index']}, but it actually sits "
-                        f"at ({al}, {at})–({ar}, {ab}) instead of "
-                        f"({left}, {top})–({right}, {bottom}) — the app "
-                        "may enforce its own size or position.")
+        if actual is None:
+            # B-05: the old code skipped the mismatch check entirely
+            # when the read-back failed, then claimed the exact
+            # target coordinates — a failed read-back is unconfirmed,
+            # never a success.
+            return (f"I asked Windows to snap '{title}' to the {pos} "
+                    f"of monitor {mon['index']}, but its position "
+                    "couldn't be read back to confirm it landed "
+                    "there — check the window before relying on it.")
+        al, at, ar, ab = actual
+        if (abs(al - left) > 2 or abs(at - top) > 2
+                or abs(ar - right) > 2 or abs(ab - bottom) > 2):
+            return (f"I asked Windows to snap '{title}' to the {pos} "
+                    f"of monitor {mon['index']}, but it actually sits "
+                    f"at ({al}, {at})–({ar}, {ab}) instead of "
+                    f"({left}, {top})–({right}, {bottom}) — the app "
+                    "may enforce its own size or position.")
         where = "left half" if pos == "left" else \
             "right half" if pos == "right" else f"{pos} quarter"
         return (f"Snapped '{title}' to the {where} of monitor "
@@ -391,15 +413,22 @@ def move_window_to_monitor(monitor: str = "next") -> str:
         if was_zoomed:
             user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE on the new screen
         actual = _window_rect(hwnd)
-        if actual is not None:
-            acx, acy = _centre(actual)
-            if not (target["left"] <= acx < target["right"]
-                    and target["top"] <= acy < target["bottom"]):
-                al, at, ar, ab = actual
-                return (f"I asked Windows to move '{title}' to monitor "
-                        f"{target['index']}, but it actually sits at "
-                        f"({al}, {at})–({ar}, {ab}), which is not on "
-                        "that screen — the move did not take.")
+        if actual is None:
+            # B-05: same shape as the snap branch — a failed
+            # read-back used to fall through to "Moved ...", claiming
+            # a landing that was never observed.
+            return (f"I asked Windows to move '{title}' to monitor "
+                    f"{target['index']}, but its position couldn't be "
+                    "read back to confirm it landed there — check the "
+                    "window before relying on it.")
+        acx, acy = _centre(actual)
+        if not (target["left"] <= acx < target["right"]
+                and target["top"] <= acy < target["bottom"]):
+            al, at, ar, ab = actual
+            return (f"I asked Windows to move '{title}' to monitor "
+                    f"{target['index']}, but it actually sits at "
+                    f"({al}, {at})–({ar}, {ab}), which is not on "
+                    "that screen — the move did not take.")
         note = " and maximised there" if was_zoomed else ""
         return (f"Moved '{title}' from monitor {current['index']} to "
                 f"monitor {target['index']} ({target['device']}, "
@@ -443,7 +472,7 @@ def window_pin_toggle_all() -> str:
         if not pinned:
             return ("No always-on-top windows right now — nothing is "
                     "pinned above the other windows.")
-        unpinned, refused = [], []
+        unpinned, refused, unconfirmed = [], [], []
         for hwnd, title in pinned:
             ok = user32.SetWindowPos(hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0,
                                      SWP_FLAGS)
@@ -453,8 +482,14 @@ def window_pin_toggle_all() -> str:
                              & _WS_EX_TOPMOST)
             except Exception:  # noqa: BLE001
                 still = None
-            if ok and still is not True:
+            if ok and still is False:
                 unpinned.append(title)
+            elif still is None:
+                # B-06: the old code counted an unreadable window
+                # (still is None) as unpinned — a read-back that
+                # never ran proves nothing. It is unconfirmed, not
+                # unpinned and not refused.
+                unconfirmed.append(title)
             else:
                 refused.append(title)
         lines = []
@@ -465,6 +500,11 @@ def window_pin_toggle_all() -> str:
             lines.append(f"Unpinned {len(unpinned)} always-on-top "
                          f"window(s): {shown}{extra}. They'll now "
                          "layer like normal windows.")
+        if unconfirmed:
+            shown = ", ".join(f"'{t}'" for t in unconfirmed[:10])
+            lines.append(f"Couldn't confirm whether these unpinned: "
+                         f"{shown} — their state couldn't be read "
+                         "back, so check them before relying on it.")
         if refused:
             shown = ", ".join(f"'{t}'" for t in refused[:10])
             lines.append(f"Windows refused to unpin: {shown}.")

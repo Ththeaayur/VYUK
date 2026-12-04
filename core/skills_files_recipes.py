@@ -121,13 +121,14 @@ def register_all(registry) -> None:
     """Register every Files & Media III pack tool on a ToolRegistry-like object."""
     registry.register(
         name="folder_watch_cook",
-        description="Run or remember a folder tidy-up recipe: rename_by_date prefixes each file with its modified date, move_pdfs files PDFs into a 'PDFs' subfolder, zip_folder archives the folder's files into one zip inside it. Actions: arm (remember folder+recipe for this session only — no background daemon), disarm, status, run_once (cook now, reporting exactly what changed on disk).",
+        description="Run or remember a folder tidy-up recipe: rename_by_date prefixes each file with its modified date, move_pdfs files PDFs into a 'PDFs' subfolder, zip_folder archives the folder's files into one zip inside it. Actions: arm (remember folder+recipe for this session only — no background daemon), disarm, status, run_once (cook now, reporting exactly what changed on disk). With dry_run=true, run_once only previews — it lists exactly what would change and moves nothing.",
         parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["arm", "disarm", "status", "run_once"], "description": "'arm', 'disarm', 'status' (default) or 'run_once'"},
                 "folder": {"type": "string", "description": "Full path of the folder (not needed for status)"},
                 "recipe": {"type": "string", "description": "One of: rename_by_date, move_pdfs, zip_folder"},
+                "dry_run": {"type": "boolean", "description": "With run_once: preview only — list exactly what would change without renaming, moving or zipping anything (default false)"},
             },
             "required": ["action"],
         },
