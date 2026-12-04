@@ -673,10 +673,36 @@ class TestUiP6Gui(WindowBase):
             _pump(0.3)
             self.window._refresh_activity_tabs()
             _pump(0.5)
-            card = self.window.findChild(
+            # The refresh rebuilds the Activity list: the previous
+            # cards are deleteLater'd, and the harness's
+            # processEvents() does not flush deferred deletes — so
+            # a stale card from the baseline ledger (t3) can still
+            # be a child here, and findChild returns the FIRST
+            # match, i.e. the stale card, not this test's t-p6
+            # card (Group A spy: _resolve_pending was called with
+            # ("t3", True)). Flush the deferred deletes first,
+            # then select the card by task_id, not by order.
+            import shiboken6 as _sb
+            from PySide6.QtCore import (
+                QCoreApplication as _QCA, QEvent as _QE)
+            for _stale in list(self.window.findChildren(
+                    QWidget, "activityApprovalCard")):
+                if _sb.isValid(_stale):
+                    try:
+                        _QCA.sendPostedEvents(
+                            _stale, _QE.Type.DeferredDelete)
+                    except Exception:  # noqa: BLE001 — already gone
+                        pass
+            _pump(0.2)
+            cards = [c for c in self.window.findChildren(
                 QWidget, "activityApprovalCard")
-            self.assertIsNotNone(
-                card, "no approval card for the paused task")
+                if _sb.isValid(c)
+                and getattr(c, "_task_id", None) == "t-p6"]
+            self.assertEqual(
+                len(cards), 1,
+                "expected exactly one approval card for t-p6, got "
+                f"{len(cards)}")
+            card = cards[0]
             allow = card.findChild(QPushButton, "approvalAllowBtn")
             self.assertIsNotNone(allow, "no Allow once button")
             # Tab-walk from the card to the Allow button (bounded):
@@ -699,9 +725,8 @@ class TestUiP6Gui(WindowBase):
             _pump(3.0)
             self.window._refresh_activity_tabs()
             _pump(0.5)
-            import shiboken6 as _sb
-            from PySide6.QtCore import (
-                QCoreApplication as _QCA, QEvent as _QE)
+            # _sb / _QCA / _QE were imported above (same flush
+            # shape as the card selection).
             for _stale in list(self.window.findChildren(
                     QWidget, "activityApprovalCard")):
                 if _sb.isValid(_stale):

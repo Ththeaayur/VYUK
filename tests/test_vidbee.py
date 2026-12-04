@@ -14,6 +14,7 @@ from core import media_chat as mc
 from core import audio_localise as al
 from core import prompt_tune as pt
 from core.catalogue_snapshot import GROUP_MEMBERS
+from core.funnel import tools_gate as tools_gate_mod
 from core.funnel.tools_gate import _needs_confirmation
 from core.funnel.tools_gate_readclass import _is_read_class
 from core.funnel.tools_registry import tools as _registry
@@ -91,6 +92,13 @@ class _FakeAlStore:
 
 class TestMediaChat(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P1): the gate verdicts below are for a
+        # user-started session — without this the provenance lock
+        # gates the free-by-design actions and the assertions fail.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
         self.tmp = tempfile.mkdtemp(prefix="test_vidbee_")
         self._old_data = mc.DATA_DIR
         mc.DATA_DIR = self.tmp

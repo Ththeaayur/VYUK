@@ -288,8 +288,11 @@ class TestW8Chains(unittest.TestCase):
         entries = [{"kind": "tool", "ts": "2026-11-01T00:00:00",
                     "data": {"tool": "get_weather", "error": "timed out",
                              "status": "failed"}}]
-        with mock.patch.object(audit_chain, "read",
-                               return_value=entries):
+        # Tier 8 fixes Group C: live_failure_records reads via
+        # audit_chain.read_trusted (loophole batch 6 #12 — verified
+        # prefix only), so mocking read never affected it.
+        with mock.patch.object(audit_chain, "read_trusted",
+                               return_value={"entries": entries}):
             records = w8.live_failure_records()
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["tool"], "get_weather")

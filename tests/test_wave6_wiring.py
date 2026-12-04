@@ -466,6 +466,14 @@ class TestMissionToolsWired(_Wave6Base):
              "workflows_json": json.dumps([workflow])}))
 
     def test_brief_plan_board_journal_through_execute(self):
+        # Tier 8 (P2): mission_journal_append is confirm-gated,
+        # so the funnel refuses it at _exec_confirm without an
+        # approving handler. Scoped to this test via the class's
+        # own _approve() helper (tearDown clears the handler):
+        # the sibling test_run_job_refuses_without_a_handler_*
+        # pins the fail-closed-with-no-handler behaviour, so no
+        # handler may be registered in setUp.
+        self._approve()
         workflow = self._workflow()
         brief = self._brief(workflow)
         self.assertEqual(brief["goal"], "Run the sounds workflow")

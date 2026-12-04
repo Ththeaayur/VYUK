@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 
 import core.audio_localise as al
 import core.prompt_tune as pt
+from core.funnel import tools_gate as tools_gate_mod
 
 FAKE_KEY = "test-videolingo-fake-key-12345"
 
@@ -104,6 +105,13 @@ TRANSLATIONS = ["Bonjour le monde", "Ceci est un test", "Au revoir"]
 
 class TestAudioLocalise(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P1): the gate verdicts below are for a
+        # user-started session — without this the provenance lock
+        # gates the free-by-design actions and the assertions fail.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
         self.tmp = tempfile.mkdtemp(prefix="test_videolingo_")
         self._old_data = al.DATA_DIR
         al.DATA_DIR = self.tmp

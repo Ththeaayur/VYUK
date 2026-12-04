@@ -30,6 +30,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from core import confirm_gate
 from core import status_strip
 from core.status_strip import (
     get_status_strip_sink,
@@ -170,10 +171,17 @@ class TestRegistration(unittest.TestCase):
 
 class TestToolLogic(unittest.TestCase):
     def setUp(self):
+        # Tier 8 (P2): status_strip is confirm-gated, so the
+        # funnel refuses it at _exec_confirm without an approving
+        # handler and the end-to-end test never reaches the sink.
+        # The sibling tests call the tool function directly, not
+        # through the funnel, so they are unaffected.
+        confirm_gate.register_handler(lambda *a, **k: True)
         self._prev = get_status_strip_sink()
         set_status_strip_sink(None)
 
     def tearDown(self):
+        confirm_gate.clear_handler()
         set_status_strip_sink(self._prev)
 
     def test_no_sink_is_honest(self):

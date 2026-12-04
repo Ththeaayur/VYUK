@@ -1280,11 +1280,18 @@ class TestSkillsPage(P2WindowBase):
                      if _has_ink(px, y0, y1)]
             _lo = min(_cols) if _cols else None
             _hi = max(_cols) if _cols else None
-            if _lo is None or _lo - x0 > 3:
+            # Tier 8 fixes Group C: the allowance is the 4 px of
+            # padding plus 1 px of rounding (see the comment
+            # above) — the old >3 failed whole labels. Live
+            # offscreen, whole labels read exactly 4 px (the
+            # padding; there is no LCD fringe offscreen to pull
+            # the ink in), while a genuinely clipped thin glyph
+            # ('I'/'l') pulls the gap to 8+ px.
+            if _lo is None or _lo - x0 > 5:
                 failures.append(
                     f"{label!r}: first glyph not painted "
                     f"(ink starts {_lo}, rect starts {x0})")
-            if _hi is None or x1 - _hi > 3:
+            if _hi is None or x1 - _hi > 5:
                 failures.append(
                     f"{label!r}: last glyph not painted "
                     f"(ink ends {_hi}, rect ends {x1})")
@@ -1356,10 +1363,18 @@ class TestSkillsPage(P2WindowBase):
         # pending_approvals_count() now, so they agree — and a
         # paused GOAL with a pending approval does not move
         # either (goals are not coordinator tasks).
+        from gui.pending_approval import pending_approvals_count
         from voice_assistant.core.gui_facade import TaskLedger
         w = self.window
         ledger = TaskLedger()
         ledger._ensure_loaded()
+        # Tier 8 fixes Group C: the baseline data/ already has
+        # ONE pending approval (t3, paused with a pending
+        # approval), so the badge never reads 1 after the probes
+        # add a second countable record. Assert the DELTA: the
+        # verifying probe adds exactly one, the goal probe adds
+        # none — that is what this test is really about.
+        _baseline = pending_approvals_count(ledger=ledger)
         ledger._records["t-p2-badge"] = {
             "task_id": "t-p2-badge", "title": "P2 badge probe",
             "state": "verifying",
@@ -1383,9 +1398,11 @@ class TestSkillsPage(P2WindowBase):
         ledger._save()
         try:
             _show(w, 1)
-            self.assertIn("(1)", w._activity_pending_btn.text())
+            self.assertIn(f"({_baseline + 1})",
+                          w._activity_pending_btn.text())
             w._refresh_sidebar_badges()
-            self.assertEqual(w._badge_activity.text(), "1")
+            self.assertEqual(w._badge_activity.text(),
+                             str(_baseline + 1))
             self.assertFalse(w._badge_activity.isHidden())
         finally:
             ledger._ensure_loaded()

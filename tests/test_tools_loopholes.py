@@ -48,7 +48,14 @@ from core import tool_outcome as outcome_mod
 from core.funnel import tool_operations as ops_mod
 from core.funnel import tools_gate as _tools_gate
 from core.funnel import tools_registry as registry_mod
-from core.funnel import tools_registry_exec_dispatch as dispatch_mod
+
+try:
+    from _budget_isolation import restore_budget, snapshot_budget
+except ImportError:  # run as a package module instead of top-level
+    from tests._budget_isolation import (  # type: ignore
+        restore_budget,
+        snapshot_budget,
+    )
 
 Outcome = outcome_mod.Outcome
 
@@ -58,6 +65,23 @@ _TREEROOT = Path(__file__).resolve().parent.parent
 def _fresh_registry():
     reg = registry_mod.ToolRegistry()
     return reg
+
+
+def setUpModule():
+    # The budget rule (tests/_budget_isolation.py): snapshot the
+    # process-global tool-call budget, then open a clean window for
+    # this module's funnel executes (TestDispatchOutcome's probe
+    # dispatches + TestAdjustVolumeHedge's adjust_volume call), so
+    # they neither trip on earlier suites' dispatches nor leak into
+    # later ones. This replaces TestDispatchOutcome's old inline
+    # _budget_check no-op patch on both the registry and dispatch
+    # modules — the copy the helper's own docstring warns drifts.
+    global _BUDGET_SNAPSHOT
+    _BUDGET_SNAPSHOT = snapshot_budget()
+
+
+def tearDownModule():
+    restore_budget(_BUDGET_SNAPSHOT)
 
 
 class TestOutcomeSemantics(unittest.TestCase):
@@ -167,17 +191,9 @@ class TestDispatchOutcome(unittest.TestCase):
         super().setUp()
         _tools_gate.set_session_provenance("user")
         ops_mod.set_store({})
-        self._bp = mock.patch.object(
-            registry_mod, "_budget_check", lambda name, is_read: None)
-        self._bp2 = mock.patch.object(
-            dispatch_mod, "_budget_check", lambda name, is_read: None)
-        self._bp.start()
-        self._bp2.start()
 
     def tearDown(self):
         _tools_gate.set_session_provenance("unknown")
-        self._bp2.stop()
-        self._bp.stop()
         ops_mod.reset_store()
         super().tearDown()
 

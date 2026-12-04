@@ -239,15 +239,26 @@ class StatusTests(_DiskIndexTestCase):
 
 class FunnelTests(_DiskIndexTestCase):
     def test_index_search_status_through_funnel(self):
-        self._seed()
-        built = _registry.execute(
-            "index_files", {"folders": str(self.src)})
-        self.assertIn("3 new", str(built), built)
-        found = _registry.execute(
-            "search_indexed_files", {"query": "invoice total"})
-        self.assertIn("invoice.txt", str(found), found)
-        status = _registry.execute("disk_index_status", {})
-        self.assertIn("3 file(s)", str(status), status)
+        # Tier 8 (P2): index_files is confirm-gated, so the funnel
+        # refuses it at _exec_confirm without an approving handler
+        # and the index/search code under test never runs. Scoped
+        # to this test only; the allowlist leg in this file belongs
+        # to Group C and is left untouched.
+        from core import confirm_gate
+
+        confirm_gate.register_handler(lambda *a, **k: True)
+        try:
+            self._seed()
+            built = _registry.execute(
+                "index_files", {"folders": str(self.src)})
+            self.assertIn("3 new", str(built), built)
+            found = _registry.execute(
+                "search_indexed_files", {"query": "invoice total"})
+            self.assertIn("invoice.txt", str(found), found)
+            status = _registry.execute("disk_index_status", {})
+            self.assertIn("3 file(s)", str(status), status)
+        finally:
+            confirm_gate.clear_handler()
 
     def test_trust_classification(self):
         self.assertEqual(_FREE_BY_DESIGN.get("index_files"), "app-state")
@@ -316,9 +327,15 @@ class NoWhooshTests(unittest.TestCase):
                 imported.update(a.name.split(".")[0] for a in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
+        # Tier 8 fixes Group C: core/disk_index.py now also
+        # imports threading, functools, document_memory and memory
+        # (all stdlib or tree modules, verified live by AST) — the
+        # intent (no third-party/Whoosh dep) still holds.
         self.assertTrue(
             imported <= {"json", "os", "sqlite3", "time", "pathlib",
-                         "__future__", "config", "skills_plus_apps_files"},
+                         "__future__", "config", "skills_plus_apps_files",
+                         "threading", "functools", "document_memory",
+                         "memory"},
             imported)
 
     def test_fts5_available_both_interpreters(self):
