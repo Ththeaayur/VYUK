@@ -2387,7 +2387,7 @@ class TestAlreadyVerifiedPinsR1b(unittest.TestCase):
         for p in patches:
             p.start()
         self.addCleanup(lambda: [pp.stop() for pp in reversed(patches)])
-        out = mod.safe_eject_all()
+        out = mod.safe_eject_all(confirm=True)
         self.assertIn("ejected safely", out)
 
     def test_save_snippet_store_failure_is_honest(self):

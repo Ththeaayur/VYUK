@@ -417,7 +417,7 @@ class TestCensusUnmoved(unittest.TestCase):
             (self.totals["total"], self.totals["read"],
              self.totals["effectful"], self.totals["confirm_gated"],
              self.totals["already_verified_in_handler"]),
-            (772, 386, 386, 170, 320))  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+            (772, 386, 386, 171, 320))  # Tier 7 Group B (2026-12-04): 170 -> 171 — mic_control joins the confirm gate (B-01). Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
 
     def test_params_grouped_closed(self):
         total_params = sum(
@@ -428,7 +428,7 @@ class TestCensusUnmoved(unittest.TestCase):
             1 for d in self.decls.values()
             if d.get("parameters", {}).get("additionalProperties")
             is False)
-        self.assertEqual(total_params, 2126)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(total_params, 2139)  # Tier 7 Group B (2026-12-04): 2126 -> 2139 — 11 new confirm params (B-01 mic_control, B-17 set_process_priority, B-14 firewall/hibernate/fast-startup/task-scheduler/VPN/restore-point x2/eject, B-11 wifi start). Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
         self.assertEqual(grouped, 772)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue
         self.assertEqual(closed, 771)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
 

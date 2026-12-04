@@ -108,7 +108,7 @@ class TestFamilyMap(unittest.TestCase):
         self.assertEqual(read_n, 386)  # INTENTIONAL; Stage 0 features batch 2 (Group E, 2026-11-22): 383 -> 384 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
         self.assertEqual(len(self.census) - read_n, 386)  # INTENTIONAL; Stage 0 features batch 2 (Group E, 2026-11-22): 375 -> 378 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
         self.assertEqual(
-            sum(1 for e in self.census if e.get("confirm_gated")), 170)  # Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+            sum(1 for e in self.census if e.get("confirm_gated")), 171)  # Tier 7 Group B (2026-12-04): 170 -> 171 — mic_control joins the confirm gate (B-01). Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
 
     def test_sibling_still_comms_calendar(self):
         # Control: the fix moves one tool; its calendar siblings stay.
