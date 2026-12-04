@@ -37,6 +37,17 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — the Mac startup inventory, the
+# system_profiler GPU probe, softwareupdate for update status.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    _parse_sp_gpus,
+    softwareupdate_pending,
+    system_profiler_json,
+)
+
 # ---------------------------------------------------------------------------
 # Helpers (each pack carries its own copies — the house convention)
 # ---------------------------------------------------------------------------
@@ -142,8 +153,14 @@ def _is_heavyweight(item: dict) -> bool:
 
 
 def startup_impact() -> str:
-    """Weigh what starts at sign-in: counts by source, heavyweights flagged."""
-    if not _is_windows():
+    """Weigh what starts at sign-in: counts by source, heavyweights flagged.
+
+    Mac: the same weigh over the Mac startup inventory (Login Items
+    + LaunchAgents) — the inventory shape is shared, so only the
+    wording changes ('sign in to macOS', not 'start with Windows')."""
+    if _is_macos():
+        pass  # the Mac inventory is read below, same as Windows
+    elif not _is_windows():
         return ("Startup impact is a Windows sign-in report — this "
                 "system is not Windows, so there is no sign-in "
                 "inventory to weigh.")
@@ -162,8 +179,9 @@ def startup_impact() -> str:
     for item in enabled:
         groups.setdefault(str(item.get("source", "unknown")), []).append(item)
     heavy = [i for i in enabled if _is_heavyweight(i)]
+    os_word = "macOS" if _is_macos() else "Windows"
     lines = [
-        f"{len(enabled)} program(s) start with Windows"
+        f"{len(enabled)} program(s) start with {os_word}"
         + (f", {len(heavy)} of them heavyweight." if heavy
            else ", none of them known heavyweights.")
     ]
@@ -192,7 +210,17 @@ def startup_impact() -> str:
 # ENVIRONMENT BACKUP — the environment, secrets redacted (writes a file)
 # ---------------------------------------------------------------------------
 
-_SECRET_KEY_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|AUTH")
+# B-03: the secret-name set is shared with env_var
+# (core/skills_system_env_disk.py::_SECRET_NAME_PARTS) — the old
+# local list (KEY|TOKEN|SECRET|PASSWORD|AUTH) missed CREDENTIAL
+# (and PRIVATE), so a variable like DB_CREDENTIAL was written in
+# cleartext into a file described as "safe to share". One set,
+# two readers; a name added in one place is redacted in both.
+from .skills_system_env_disk import (
+    _SECRET_NAME_PARTS as _ENV_SECRET_NAME_PARTS,
+)
+
+_SECRET_KEY_RE = re.compile("|".join(_ENV_SECRET_NAME_PARTS))
 _REDACTED = "•••"
 
 
@@ -232,7 +260,7 @@ def env_backup(folder: str = "") -> str:
             final.write_text(json.dumps(payload, indent=2, sort_keys=True),
                              encoding="utf-8")
         except OSError as e:
-            return f"Couldn't write the environment backup to {dest}: {e}"
+            return f"Couldn't write the environment backup to {final}: {e}"
         lines = [
             f"Environment backed up to {final} — "
             f"{len(snapshot)} variable(s)."
@@ -241,7 +269,7 @@ def env_backup(folder: str = "") -> str:
         if redacted:
             lines.append(
                 f"{redacted} value(s) whose names look like secrets "
-                "(matching KEY, TOKEN, SECRET, PASSWORD or AUTH) "
+                f"(matching {', '.join(_ENV_SECRET_NAME_PARTS)}) "
                 f"were redacted to '{_REDACTED}' — the backup is "
                 "safe to share for troubleshooting.")
         else:
@@ -284,7 +312,14 @@ def disk_speed_test(folder: str = "", megabytes: int = 64) -> str:
             return f"'{folder}' isn't a folder I can test in."
     else:
         target_dir = Path(tempfile.gettempdir())
-    scratch = target_dir / f"visor_speedtest_{os.getpid()}.tmp"
+    # B-19: the scratch file gets a unique name (mkstemp creates
+    # with O_EXCL, so it can never clobber a pre-existing file of
+    # the same name) — the old pid-only name overwrote any stale
+    # file, or a user file, sitting in a user-chosen folder.
+    fd, scratch_name = tempfile.mkstemp(
+        prefix="visor_speedtest_", suffix=".tmp", dir=str(target_dir))
+    os.close(fd)
+    scratch = Path(scratch_name)
     total = mb * _DISK_CHUNK
     block = os.urandom(_DISK_CHUNK)
     try:
@@ -406,14 +441,30 @@ def _gpu_from_lspci() -> list[str]:
     return found
 
 
+def _gpu_from_system_profiler() -> list[str]:
+    """Graphics adapters from ``system_profiler SPDisplaysDataType``,
+    or []. Apple Silicon reports unified memory (no separate VRAM
+    figure) — that is stated, not invented."""
+    data = system_profiler_json("SPDisplaysDataType")
+    if data is None:
+        return []
+    return _parse_sp_gpus(data)
+
+
 def gpu_info() -> str:
-    """Graphics card name, VRAM and driver — from whichever source answers."""
+    """Graphics card name, VRAM and driver — from whichever source answers.
+
+    Mac: nvidia-smi first (an eGPU can still answer it), then
+    system_profiler — the Windows video-controller record and
+    lspci never answer on macOS."""
     try:
-        for probe in (_gpu_from_nvidia_smi,
-                      _gpu_from_windows if _is_windows() else None,
-                      _gpu_from_lspci):
-            if probe is None:
-                continue
+        probes = [_gpu_from_nvidia_smi]
+        if _is_macos():
+            probes.append(_gpu_from_system_profiler)
+        else:
+            probes.append(_gpu_from_windows)
+        probes.append(_gpu_from_lspci)
+        for probe in probes:
             try:
                 found = probe()
             except Exception:  # noqa: BLE001 — try the next source
@@ -426,9 +477,9 @@ def gpu_info() -> str:
                 return "\n".join(lines)
         return ("I couldn't read the graphics card on this system — "
                 "none of the usual sources (nvidia-smi, the Windows "
-                "video-controller record, lspci) had an answer. "
-                "Device Manager (Windows) or System Information "
-                "will know.")
+                "video-controller record, lspci, system_profiler) had "
+                "an answer. Device Manager (Windows) or System "
+                "Information (macOS) will know.")
     except Exception as e:  # noqa: BLE001 — handlers never raise
         return f"I couldn't read the graphics card: {e}"
 
@@ -455,6 +506,36 @@ def _winreg_value(winreg_module, root, path: str, name: str):
         return None
 
 
+def _windows_update_status_mac() -> str:
+    """The macOS side of windows_update_status: pending macOS
+    updates from ``softwareupdate --list``."""
+    pending = softwareupdate_pending()
+    if pending is None:
+        return ("Couldn't read the macOS update status — "
+                "softwareupdate didn't answer.")
+    count, titles, needs_restart = pending
+    lines = []
+    if count == 0:
+        lines.append("No macOS updates are pending — the Mac is up "
+                     "to date as far as Software Update can see.")
+    else:
+        lines.append(f"{count} macOS update{'s are' if count != 1 else ' is'} "
+                     "waiting to be installed:")
+        for title in titles[:5]:
+            lines.append(f"• {title}")
+        if count > 5:
+            lines.append(f"…and {count - 5} more.")
+    if needs_restart:
+        lines.append("A restart IS pending for at least one of them — "
+                     "it won't finish installing until this Mac restarts.")
+    else:
+        lines.append("No restart is pending for updates.")
+    lines.append("(macOS doesn't publish a 'last checked for updates' "
+                 "time through softwareupdate, so there is no "
+                 "last-check time to report.)")
+    return "\n".join(lines)
+
+
 def windows_update_status() -> str:
     """Last successful update search + whether a restart is pending.
 
@@ -469,7 +550,15 @@ def windows_update_status() -> str:
     would be a fake yield point. If a future version ever
     gains a slow call (a live update search), that call is
     where the token belongs.
+
+    Mac: the same question over ``softwareupdate --list`` —
+    which macOS updates are pending, and whether any of them
+    needs a restart. macOS does not publish a 'last successful
+    check' time through softwareupdate, so the result says
+    that instead of inventing one.
     """
+    if _is_macos():
+        return _windows_update_status_mac()
     if not _is_windows():
         return ("Windows Update is a Windows feature — this system "
                 "is not Windows, so there is no update status to "
@@ -532,14 +621,13 @@ def register_all(registry) -> None:
     """Register every System III pack tool on a ToolRegistry-like object."""
     registry.register(
         name="startup_impact",
-        description="Weigh the sign-in load: everything that starts with Windows (the same inventory list_startup_programs reads — registry Run keys for this user and all users, and both Startup folders), counted and grouped by source, with the well-known heavyweights flagged by name (Teams, OneDrive, Adobe updaters, Steam, Discord, Spotify and friends) and a plain verdict on whether sign-in is light or crowded. Disabled entries VYUK is keeping are counted separately since they don't start. Windows only. Use when the user says sign-in is slow or asks what's dragging startup. Read-only — switching things off is set_startup_program.",
+        description="Weigh the sign-in load: everything that starts at sign-in (the same inventory list_startup_programs reads — registry Run keys for this user and all users, and both Startup folders on Windows; Login Items and LaunchAgents on macOS), counted and grouped by source, with the well-known heavyweights flagged by name (Teams, OneDrive, Adobe updaters, Steam, Discord, Spotify and friends) and a plain verdict on whether sign-in is light or crowded. Disabled entries VYUK is keeping are counted separately since they don't start. Use when the user says sign-in is slow or asks what's dragging startup. Read-only — switching things off is set_startup_program.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=startup_impact,
     )
     registry.register(
         name="env_backup",
-        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD or AUTH — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else.",
-        parameters={
+        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD, AUTH, CREDENTIAL or PRIVATE — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else. Works the same on macOS — it reads the process environment, not the registry.",        parameters={
             "type": "object",
             "properties": {
                 "folder": {"type": "string",
@@ -551,7 +639,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="disk_speed_test",
-        description="A quick storage speed check: writes a scratch file of random data (64 MB by default, up to 256 MB) into a folder (the system temp folder unless one is given), timing the write with a flush to disk, then times reading it back, and reports write/read MB/s with a plain verdict (fast SSD, modest, slow). The scratch file is ALWAYS deleted before the tool returns, pass or fail. Use when the user asks how fast their disk is or whether storage is the bottleneck. Writes and removes one temp file; nothing else changes.",
+        description="A quick storage speed check: writes a scratch file of random data (64 MB by default, up to 256 MB) into a folder (the system temp folder unless one is given), timing the write with a flush to disk, then times reading it back, and reports write/read MB/s with a plain verdict (fast SSD, modest, slow). The scratch file is ALWAYS deleted before the tool returns, pass or fail. Use when the user asks how fast their disk is or whether storage is the bottleneck. Writes and removes one temp file; nothing else changes. Works the same on macOS — a plain file write/read in the folder.",
         parameters={
             "type": "object",
             "properties": {
@@ -566,13 +654,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="gpu_info",
-        description="Graphics card details: name, video memory and driver version, from whichever source answers first — nvidia-smi for NVIDIA cards, the Windows video-controller record (Win32_VideoController) on Windows, or lspci on Linux. Multiple adapters are all listed. Use when the user asks what GPU they have, how much VRAM, or whether a game/app's requirements are met. If no source answers it says so honestly instead of guessing. Read-only. For the whole-PC inventory use hardware_info; for live usage use get_system_info.",
+        description="Graphics card details: name, video memory and driver version, from whichever source answers first — nvidia-smi for NVIDIA cards, the Windows video-controller record (Win32_VideoController) on Windows, lspci on Linux, or system_profiler on macOS. Multiple adapters are all listed. Use when the user asks what GPU they have, how much VRAM, or whether a game/app's requirements are met. If no source answers it says so honestly instead of guessing. Read-only. For the whole-PC inventory use hardware_info; for live usage use get_system_info.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=gpu_info,
     )
     registry.register(
         name="windows_update_status",
-        description="Windows Update status from the registry: when Windows last successfully checked for updates, and whether a restart is pending to finish installing them (the component-servicing and Windows Update reboot flags). Windows only — on anything else it says so plainly. Use when the user asks whether updates are stuck, pending, or waiting on a restart. Read-only: it checks nothing in, installs nothing, and never restarts anything.",
+        description="Update status: on Windows, when Windows last successfully checked for updates and whether a restart is pending (from the registry); on macOS, which macOS updates are pending and whether any needs a restart (from softwareupdate). Use when the user asks whether updates are stuck, pending, or waiting on a restart. Read-only: it checks nothing in, installs nothing, and never restarts anything.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=windows_update_status,
     )

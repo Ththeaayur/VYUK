@@ -82,10 +82,17 @@ def _save_quote(quote: str, author: str, tag: str) -> str:
                                 candidate) is not None:
             suffix += 1
             candidate = f"{key} ({suffix})"
-        _store().save_fact(
-            _QUOTES_CATEGORY, candidate,
-            json.dumps({"quote": quote, "author": author,
-                        "tag": tag, "saved": today}))
+        # C-M3: check the write landed before claiming the save.
+        if not _store().save_fact(
+                _QUOTES_CATEGORY, candidate,
+                json.dumps({"quote": quote, "author": author,
+                            "tag": tag, "saved": today})):
+            return ("I tried to save that quote but couldn't "
+                    "confirm it stuck — nothing was claimed.")
+        if _store().get_fact(_QUOTES_CATEGORY,
+                             candidate) is None:
+            return ("I tried to save that quote but couldn't "
+                    "confirm it stuck — nothing was claimed.")
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the quote: {e}"
     return ("Saved to the quote vault: "

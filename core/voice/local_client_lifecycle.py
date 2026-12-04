@@ -4,6 +4,7 @@
 import asyncio
 import gc
 import json
+import sys
 import threading
 import time
 import urllib.request
@@ -23,6 +24,19 @@ from .local_client_render import _gpu_load_suspect, _write_llama_load_state
 from .local_client_budgets import _clear_active_tokenizer, _set_active_tokenizer
 from .local_client_vad import NoiseFloorEstimator
 from .local_client_vlm import _format_action_trace
+
+
+def gpu_offload_failure_line(error, platform=None) -> str:
+    """The console line for a failed GPU-offload llama load (Mac
+    Phase 2). On macOS the offload IS Metal, so a failed
+    n_gpu_layers=-1 says "Metal offload unavailable" — never the
+    generic "GPU offload" that leaves a Mac user wondering which
+    GPU path failed. Elsewhere the old generic line is kept
+    byte-identical. `platform` is a test seam (None =
+    sys.platform)."""
+    plat = platform if platform is not None else sys.platform
+    engine = "Metal offload" if plat == "darwin" else "GPU offload"
+    return f"[LocalBrain] {engine} unavailable ({error}) — CPU mode"
 
 
 class LocalLiveSessionLifecycleMixin:
@@ -97,7 +111,7 @@ class LocalLiveSessionLifecycleMixin:
         # local_client_classifier.ENTRY_PROFILE).
         self._active_profile = None
         self._kokoro_child = None   # KokoroChild (isolated Kokoro subprocess, B-R1-3s), cached
-        self._last_tts_rung: str | None = None  # B-R1-3s: the TTS rung that spoke last ("kokoro"/"piper"/"sapi"), None when none did
+        self._last_tts_rung: str | None = None  # B-R1-3s: the TTS rung that spoke last ("kokoro"/"piper"/"sapi"/"nsspeech"), None when none did
         self._kokoro_blend_warned = False  # B-R1-3s: the blend-drop note prints once per session
         self._piper_voice = None    # PiperVoice, lazily loaded + cached
         self._piper_voice_path: str | None = None
@@ -209,7 +223,7 @@ class LocalLiveSessionLifecycleMixin:
         if errors:
             # v5.25: a failed VOICE download must never kill the
             # brain. Kokoro is one voice in a chain (Kokoro → Piper
-            # → Windows SAPI → text-only — see _speak), so when the
+            # → Windows SAPI (NSSpeech on macOS) → text-only — see _speak), so when the
             # brain model itself is on disk, a voice-only failure
             # (the Kokoro model / voice bank lines) degrades the
             # voice and the session proceeds. Before this, ANY
@@ -365,7 +379,7 @@ class LocalLiveSessionLifecycleMixin:
             self._llama = _build(-1)
             print("[LocalBrain] GPU offload on (n_gpu_layers=-1)")
         except Exception as e:  # noqa: BLE001 — fall back, never fail the load
-            print(f"[LocalBrain] GPU offload unavailable ({e}) — CPU mode")
+            print(gpu_offload_failure_line(e))
             self._llama = _build(0)
             print("[LocalBrain] CPU mode (n_gpu_layers=0)")
         _set_active_tokenizer(self._llama)  # v5.43 (B3)

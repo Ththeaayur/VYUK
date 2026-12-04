@@ -780,10 +780,11 @@ class GeminiLiveSessionLifecycleMixin:
         network failure aborts immediately with the real error — the
         fallback chain must never mask those."""
         # Round-3 OAuth build (2026-11-21): the session's auth
-        # resolution — a stored Google sign-in wins over the legacy
-        # key; an unusable sign-in reports SIGN_IN_EXPIRED, never
+        # resolution — a stored Google sign-in is the ONLY auth
+        # (the legacy key fallback in resolve_auth is gone, A11);
+        # an unusable sign-in reports SIGN_IN_EXPIRED, never
         # MISSING_API_KEY (the user HAS an auth method, it just
-        # needs renewing); neither available is MISSING_API_KEY,
+        # needs renewing); no sign-in at all is MISSING_API_KEY,
         # as before.
         auth_kind, auth_value = resolve_auth()
         if auth_kind == "oauth_expired":

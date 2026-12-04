@@ -36,11 +36,25 @@ def quiz_me() -> str:
         card = rng.choice(cards)
         others = [c for c in cards if c["front"] != card["front"]]
         distractors = rng.sample(others, 3)
-        options = [card["back"]] + [d["back"] for d in distractors]
-        rng.shuffle(options)
-        letter = _QUIZ_LETTERS[options.index(card["back"])]
-        _state_set("quiz_answer", letter)
-        _state_set("quiz_front", card["front"])
+        # C-M6: keep the correct option's identity while shuffling —
+        # options.index(card["back"]) returns the FIRST identical
+        # text, which may be a distractor's slot when two cards
+        # share a back, and the right answer would grade wrong.
+        pool = [(card["back"], True)] + [
+            (d["back"], False) for d in distractors]
+        rng.shuffle(pool)
+        options = [back for back, _correct in pool]
+        letter = _QUIZ_LETTERS[
+            [correct for _back, correct in pool].index(True)]
+        # C-M4: never show a question whose pending state didn't land.
+        if not _state_set("quiz_answer", letter):
+            return ("I built a quiz question but couldn't save its "
+                    "answer, so I won't show one you can't answer "
+                    "— try again.")
+        if not _state_set("quiz_front", card["front"]):
+            return ("I built a quiz question but couldn't save it "
+                    "as the pending question, so I won't show one "
+                    "you can't answer — try again.")
     except Exception as e:  # noqa: BLE001
         return f"Couldn't build a quiz question: {e}"
     lines = [f"Quiz: which of these matches '{card['front']}'?"]
@@ -216,7 +230,11 @@ def spelling_bee() -> str:
     word, definition, example = _BEE_WORDS[
         today.toordinal() % len(_BEE_WORDS)]
     try:
-        _state_set("bee_word", word)
+        # C-M4: never show a word whose pending state didn't land.
+        if not _state_set("bee_word", word):
+            return ("I picked a spelling word but couldn't save it "
+                    "as the pending word, so I won't show one you "
+                    "can't answer — try again.")
     except Exception as e:  # noqa: BLE001
         return f"Couldn't start the spelling bee: {e}"
     gapped = re.sub(re.escape(word), "_____", example,
@@ -323,7 +341,13 @@ def typing_test(action: str = "start", typed_text: str = "",
         sentence = _TYPING_SENTENCES[
             today.toordinal() % len(_TYPING_SENTENCES)]
         try:
-            _state_set("typing_sentence", sentence)
+            # C-M4: never show a sentence whose pending state
+            # didn't land.
+            if not _state_set("typing_sentence", sentence):
+                return ("I picked a typing sentence but couldn't "
+                        "save it as the pending one, so I won't "
+                        "show one you can't be scored on — try "
+                        "again.")
         except Exception as e:  # noqa: BLE001
             return f"Couldn't start the typing test: {e}"
         return (f"Type this sentence exactly:\n{sentence}\n"

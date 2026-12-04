@@ -6,7 +6,8 @@ inheritance, so the class surface is unchanged: every
 tool's handler, signature and registration is identical.
 """
 
-from .funnel.pack_registration import _record_pack_failure  # Phase 3 F2b: pack_registration moved to core/funnel/
+from .funnel.pack_registration import (
+    _record_pack_failure, _registered_since, _tool_names)  # Phase 3 F2b: pack_registration moved to core/funnel/
 
 
 class HandsPacksMixin:
@@ -30,12 +31,13 @@ class HandsPacksMixin:
         Each is wired in isolation: a broken module must never take
         the rest of the registry down with it."""
         for module_name in ("skills_system", "skills_media", "skills_network"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}", fromlist=["register_all"])
                 module.register_all(self)
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] Mega skills module {module_name} failed to register: {e}")
-                _record_pack_failure("_register_mega_tools", module_name, e)
+                _record_pack_failure("_register_mega_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_meeting_tools(self):
         """Registers the meeting pack (core/meeting.py, R7-4 meetily
@@ -366,6 +368,7 @@ class HandsPacksMixin:
         registry down."""
         for module_name in ("skills_desktop_prefs", "skills_system_monitor",
                             "skills_smart"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -373,7 +376,7 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] More-hands module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_hands2_tools", module_name, e)
+                _record_pack_failure("_register_hands2_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_hands3_tools(self):
         """Registers the "More depth" expansion (v5.5): four packs —
@@ -386,6 +389,7 @@ class HandsPacksMixin:
         broken pack never takes the registry down."""
         for module_name in ("skills_system_inventory", "skills_network_diag",
                             "skills_files_ops", "skills_smart_encode"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -393,7 +397,7 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] More-depth module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_hands3_tools", module_name, e)
+                _record_pack_failure("_register_hands3_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_hands4_tools(self):
         """Registers the "Wider reach" expansion (v5.11): six packs —
@@ -413,6 +417,7 @@ class HandsPacksMixin:
         for module_name in ("skills_screen_capture", "skills_desktop_layouts",
                             "skills_media_convert", "skills_productivity",
                             "skills_network_wake_shares", "skills_system_tuning"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -420,7 +425,7 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] Wider-reach module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_hands4_tools", module_name, e)
+                _record_pack_failure("_register_hands4_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_hands5_tools(self):
         """Registers the v5.12 expansion: six packs —
@@ -439,6 +444,7 @@ class HandsPacksMixin:
         for module_name in ("skills_text", "skills_display_settings",
                             "skills_files_inspect", "skills_network_web_diag",
                             "skills_smart_chance", "skills_desktop_tiling"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -446,7 +452,7 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] v5.12 module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_hands5_tools", module_name, e)
+                _record_pack_failure("_register_hands5_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_play_tools(self):
         """Registers the v5.13 "Edit, play, create" wave: three
@@ -461,6 +467,7 @@ class HandsPacksMixin:
         seeded original melodies as WAV, writing prompts)."""
         for module_name in ("skills_photo", "skills_games",
                             "skills_creative"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -468,7 +475,7 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] v5.13 module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_play_tools", module_name, e)
+                _record_pack_failure("_register_play_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_create2_tools(self):
         """Registers the v5.14 "Creativity, deepened" wave:
@@ -484,6 +491,7 @@ class HandsPacksMixin:
         four original styles at any seed (hash-regression proven)."""
         for module_name in ("skills_creative_generate", "skills_photo_effects",
                             "skills_studio"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -491,7 +499,7 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] v5.14 module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_create2_tools", module_name, e)
+                _record_pack_failure("_register_create2_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_nose_tools(self):
         """Registers the v5.20 NOSE pack: core/skills_nose.py
@@ -532,6 +540,7 @@ class HandsPacksMixin:
         for module_name in ("skills_files_media_ops", "skills_productivity_tools",
                             "skills_system_bench", "skills_web_research",
                             "skills_creative_play"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -539,7 +548,7 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] v5.21 module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_hands6_tools", module_name, e)
+                _record_pack_failure("_register_hands6_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_s4_tools(self):
         """Registers the Phase-2 section-4 wave (v5.30): seven
@@ -570,6 +579,7 @@ class HandsPacksMixin:
                             "skills_productivity_day", "skills_web_watch",
                             "skills_files_recipes", "skills_system_health",
                             "skills_fun"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -577,5 +587,5 @@ class HandsPacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] v5.30 module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_s4_tools", module_name, e)
+                _record_pack_failure("_register_s4_tools", module_name, e, partial=_registered_since(self, _before))
 

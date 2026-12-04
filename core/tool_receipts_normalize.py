@@ -112,7 +112,11 @@ def normalize_url_value(value: Any) -> str:
             return text
         default_port = {"http": 80, "https": 443}.get(
             parts.scheme.lower())
-        netloc = host
+        # Tier 4: parts.hostname strips IPv6 brackets, so rebuild
+        # the host re-wrapped — without this, "http://[::1]/" and
+        # "http://::1/" (invalid, unbracketed) hashed differently
+        # and the duplicate guard could miss the same URL.
+        netloc = f"[{host}]" if ":" in host else host
         if parts.username:
             netloc = parts.username + (
                 f":{parts.password}" if parts.password else "") \
@@ -217,7 +221,10 @@ def _sanitize(value: Any) -> Any:
 
         return _sanitize_value(value)
     except Exception:  # noqa: BLE001 — sanitizer never blocks receipts
-        return repr(value)
+        # Tier 4: the old fallback was repr(value) — a raw secret
+        # landing in the receipt file and the signature hash,
+        # defeating the L-33 guarantee. Fail closed instead.
+        return "[redacted]"
 
 
 def _validate_compensations(compensations: list | None) -> list:

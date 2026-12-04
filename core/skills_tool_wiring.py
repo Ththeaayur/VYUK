@@ -80,6 +80,14 @@ def personal_skills_tool(args, base=None, library_root=None,
 
     if action == "inspect":
         steps = lib.read_steps(name)
+        # Tier 7 (L20): steps are skill-authored data, never
+        # instructions — an instruction-shaped step is returned
+        # framed as something the skill SAID, the same framing
+        # the memory path uses, so the model cannot mistake it
+        # for a directive. The note below stays too.
+        from .memory.memory import as_user_note, instruction_shaped
+        steps = [as_user_note(step) if instruction_shaped(step)
+                 else step for step in steps]
         scan = _sg.scan_skill_dir(skill_dir) if skill_dir.is_dir() \
             else {"class": None, "rejected": "skill directory does not exist"}
         return {"ok": True, "action": "inspect", "name": name,
@@ -97,7 +105,62 @@ def personal_skills_tool(args, base=None, library_root=None,
         errors = [f.message for f in validation.findings
                   if getattr(f, "severity", "") == "error"]
         scan = _sg.scan_skill_dir(skill_dir)
-        verdict = _sg.admit_skill(skill_dir)
+        # Tier 7 (M5): the gate's trust parameters are no longer
+        # left at their defaults — the trust store / kill list
+        # verdicts are consulted here, so the kill-list and
+        # untrusted-key refusal paths are actually exercised at
+        # admit time. A skill whose signed manifest verifies
+        # against a trusted key admits as signed; anything else
+        # admits unsigned, and a revoked key refuses outright.
+        from . import skill_signing as _ss
+        from .config import DATA_DIR as _DATA_DIR
+        _trust_path = (trust_store_path if trust_store_path is not None
+                       else _DATA_DIR / "skill_trust_store.json")
+        _kill_path = (kill_list_path if kill_list_path is not None
+                      else _DATA_DIR / "skill_kill_list.json")
+        _trusted_ids: list[str] = []
+        _revoked_ids: list[str] = []
+        _signed_by_vyuk = False
+        _signing_key_id = None
+        try:
+            _store = _ss.load_trust_store(_trust_path)
+            for _kid, _entry in _store.items():
+                if not isinstance(_entry, dict) \
+                        or _entry.get("trusted") is not True:
+                    continue
+                _raw = _entry.get("public_key_hex")
+                if not isinstance(_raw, str):
+                    continue
+                try:
+                    _pub = bytes.fromhex(_raw)
+                except ValueError:
+                    continue
+                if len(_pub) != 32:
+                    continue
+                try:
+                    _canonical = _ss.key_id_for_public_key(_pub)
+                except Exception:  # noqa: BLE001 — unusable key
+                    continue
+                _trusted_ids.append(_canonical)
+                try:
+                    _ok, _reasons = _ss.verify_signed_manifest(
+                        skill_dir, _pub)
+                except Exception:  # noqa: BLE001 — unverified
+                    _ok = False
+                if _ok and _signing_key_id is None:
+                    _signed_by_vyuk = True
+                    _signing_key_id = _canonical
+        except Exception:  # noqa: BLE001 — unreadable store trusts nothing
+            _trusted_ids = []
+        try:
+            _revoked_ids = list(_ss.load_kill_list(_kill_path).keys())
+        except Exception:  # noqa: BLE001 — unreadable kill list
+            _revoked_ids = []
+        verdict = _sg.admit_skill(
+            skill_dir, signed_by_vyuk=_signed_by_vyuk,
+            signing_key_id=_signing_key_id,
+            trusted_key_ids=_trusted_ids,
+            revoked_key_ids=_revoked_ids)
         if errors or scan.get("rejected") or not verdict.get("admitted"):
             reasons = list(errors)
             if scan.get("rejected"):
@@ -141,8 +204,19 @@ def personal_skills_tool(args, base=None, library_root=None,
                 "error": "inputs must be a JSON list of integers."}
     from . import skill_runtime as _sr
     from .config import DATA_DIR as _DATA_DIR
+    # Tier 7 (L21): a caller/brain-supplied fuel budget, within
+    # the runtime's cap (the runtime refuses out-of-range
+    # values, never silently clamps them).
+    _fuel = _sr._DEFAULT_FUEL
+    if args.get("fuel") is not None:
+        try:
+            _fuel = int(args.get("fuel"))
+        except (TypeError, ValueError):
+            return {"ok": False, "action": "run", "name": name,
+                    "error": "fuel must be a whole number of WASM "
+                    "fuel units."}
     result = _sr.run_wasm_skill(
-        skill_dir, raw_inputs,
+        skill_dir, raw_inputs, fuel=_fuel,
         trust_store_path=(trust_store_path if trust_store_path is not None
                           else _DATA_DIR / "skill_trust_store.json"),
         kill_list_path=(kill_list_path if kill_list_path is not None

@@ -104,6 +104,23 @@ def _eval_node(node):
                 raise _MathRefused(
                     f"power exponents are capped at {_MAX_EXPONENT} "
                     "— that one would explode")
+            # C-L2: estimate the result's size BEFORE powering —
+            # (10**999)**999 passes the exponent cap yet forces a
+            # ~1M-digit int into existence before the size guard.
+            if (isinstance(left, (int, float))
+                    and isinstance(right, (int, float))
+                    and right > 0 and abs(left) > 1):
+                import math
+                try:
+                    est_digits = right * math.log10(abs(left)) + 1
+                except (OverflowError, ValueError):
+                    # log10 can't even represent the base: the
+                    # result is far past the size cap.
+                    raise _MathRefused(
+                        "the result is too large to show")
+                if est_digits >= _MAX_RESULT_DIGITS:
+                    raise _MathRefused(
+                        "the result is too large to show")
             result = left ** right
         elif isinstance(op, ast.Add):
             result = left + right
@@ -532,8 +549,15 @@ def world_clock(city: str = "") -> str:
             return "\n".join(lines)
         parts = [p.strip() for p in city.split(",") if p.strip()]
         if len(parts) > 1:
-            return "\n".join("• " + _one_city_line(p, now_utc)
-                              for p in parts[:8])
+            shown = parts[:8]
+            lines = ["• " + _one_city_line(p, now_utc)
+                     for p in shown]
+            # C-L5: say so when cities past the 8 shown were dropped.
+            if len(parts) > 8:
+                lines.append(
+                    f"(Only the first 8 of {len(parts)} cities "
+                    "shown — ask again for the rest.)")
+            return "\n".join(lines)
         line = _one_city_line(city, now_utc)
         zone_name, problem = _resolve_zone(city)
         if problem:
@@ -602,20 +626,26 @@ def _write_clipboard(text: str) -> bool:
     for exe, argv in candidates:
         if shutil.which(exe):
             try:
-                subprocess.run(argv, input=payload,
-                               stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=5)
-                return True
+                result = subprocess.run(
+                    argv, input=payload,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=5)
+                # C-H4: a failing clipboard tool (e.g. xclip with no
+                # X display) exits non-zero — never report that as
+                # a successful copy.
+                if result.returncode == 0:
+                    return True
             except Exception:  # noqa: BLE001 — try the next tool
                 continue
     if sys.platform.startswith("win") and shutil.which("powershell"):
         try:
-            subprocess.run(
+            result = subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
                  "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
                 input=payload, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, timeout=10)
-            return True
+            # C-H4: same exit-code check as the tools above.
+            return result.returncode == 0
         except Exception:  # noqa: BLE001
             pass
     return False
@@ -627,7 +657,12 @@ def generate_password(length=16, symbols=True) -> str:
         n = int(length)
     except (TypeError, ValueError):
         n = 16
+    requested = n
     n = max(_MIN_PASSWORD, min(_MAX_PASSWORD, n))
+    # C-L14: say so when the requested length was clamped.
+    clamp_note = (f" (you asked for {requested}, which I clamped "
+                  f"to the {_MIN_PASSWORD}–{_MAX_PASSWORD} range)"
+                  if requested != n else "")
     if isinstance(symbols, str):
         symbols = symbols.strip().lower() in ("true", "yes", "1", "on")
     classes = [string.ascii_lowercase, string.ascii_uppercase,
@@ -647,8 +682,8 @@ def generate_password(length=16, symbols=True) -> str:
                 "On Linux, installing xclip or xsel gives me one; "
                 "then ask again.")
     return (f"Generated a {n}-character password and put it on your "
-            "clipboard — paste it where you need it; it isn't shown "
-            "here or saved.")
+            f"clipboard — paste it where you need it; it isn't shown "
+            f"here or saved.{clamp_note}")
 
 
 # ---------------------------------------------------------------------------

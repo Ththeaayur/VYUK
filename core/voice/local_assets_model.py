@@ -56,9 +56,30 @@ def bundled_assets_dir() -> Path | None:
         if candidate.is_dir():
             return candidate
     if getattr(sys, "frozen", False):
-        candidate = Path(sys.executable).resolve().parent / "assets"
+        exe_dir = Path(sys.executable).resolve().parent
+        # Mac Phase 2 (D-MAC-8): the frozen .app layout is not the
+        # Windows layout. On Windows the spec relayouts assets to
+        # <exe_dir>/assets; on macOS the .app bundle puts the
+        # executable at Contents/MacOS/vyuk, and PyInstaller datas
+        # land in Contents/Resources/ (or _internal/ beside the
+        # executable, depending on the Mac spec's relayout — Phase
+        # 7). Try the Windows layout first (a relayout Mac build
+        # may use it too), then the .app candidates, first existing
+        # directory wins. Non-darwin behaviour is unchanged: the
+        # darwin candidates are only tried on darwin. Finding
+        # nothing here falls through to the package-root check
+        # below, exactly as before.
+        candidate = exe_dir / "assets"
         if candidate.is_dir():
             return candidate
+        if sys.platform == "darwin":
+            for mac_candidate in (
+                    exe_dir / "_internal" / "assets",
+                    exe_dir.parent / "Resources" / "assets",
+                    exe_dir.parent / "Resources" / "_internal" / "assets",
+            ):
+                if mac_candidate.is_dir():
+                    return mac_candidate
     package_root = _package_root()
     if package_root is not None:
         for base in (package_root, package_root.parent):
@@ -269,11 +290,26 @@ def model_path() -> Path:
     """Where the built-in LLM file lives — the RESOLVED path every
     consumer (model_ready(), the llama load, the doctor) reads.
 
-    v4.0: a bundled GGUF (shipped inside the install) wins — it is
-    read-only install content, verified at build time. Otherwise the
-    EFFECTIVE model (v3.2 — the explicit pick, else a tier already on
-    disk, else the RAM-sized tier; see effective_model()) under
-    data/models, exactly as before."""
+    Commercial Phase 2: a DOWNLOADED copy of the effective model
+    wins over the bundled one. v4.0 made the bundled GGUF win
+    unconditionally, which silently broke the upgrade path the
+    installer plan promises: a Lite-bundled install whose user
+    picked Balanced in Settings would download the 2.5 GB file
+    into data/models and then keep loading the bundled Lite
+    forever, because the load path reads this function. The
+    bundled copy is now the FLOOR a fresh install starts from,
+    not a ceiling: the effective file (explicit pick, else a tier
+    already on disk, else the RAM-sized tier — see
+    effective_model()) serves from data/ as soon as it clears
+    the readiness floor, and the bundled copy serves only while
+    it has not landed yet — so the Lite brain keeps working
+    during a bigger-brain download and hands over on the next
+    local connect. With no downloaded copy the behaviour is
+    exactly as before (bundled, else the effective path under
+    data/models)."""
+    downloaded = MODELS_DIR / effective_model_file()
+    if _size(downloaded) > MIN_MODEL_BYTES:
+        return downloaded
     bundled = bundled_model_path()
     if bundled is not None:
         return bundled

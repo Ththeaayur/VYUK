@@ -18,6 +18,18 @@ from pathlib import Path
 # rather than duplicating them.
 from .skills_system_helpers import (
     _NOT_WINDOWS, _human_size, _is_windows, _run, _tail)
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — launchctl for the user environment,
+# diskutil for disk health; the registry has no macOS equivalent.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    diskutil_info,
+    diskutil_list,
+    launchctl_env_list,
+    launchctl_getenv,
+    launchctl_setenv,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -49,13 +61,23 @@ def _env_value_shown(name: str, value: str) -> str:
 
 def env_var(action: str = "list", name: str = "", value: str = "",
             confirm: bool = False) -> str:
-    """List/get/set THIS USER's environment variables (HKCU\\Environment)."""
+    """List/get/set THIS USER's environment variables (HKCU\\Environment).
+
+    Mac: the launchd user environment (``launchctl export`` /
+    ``getenv`` / ``setenv``) — the variables GUI apps inherit at
+    launch. ``set`` is session-only: it applies to apps launched
+    from now on and does NOT survive a logout (a persistent
+    variable belongs in the shell profile, which VYUK does not
+    edit). Secret-named values are masked the same way as on
+    Windows."""
     act = (action or "list").strip().lower()
     if act not in ("list", "get", "set"):
         return f"Unknown environment action: '{action}'. Use one of: list, get, set."
     if act == "set" and not confirm:
         return ("Setting an environment variable changes what new programs see "
                 "and needs confirm=true. Ask again with confirmation.")
+    if _is_macos():
+        return _env_var_mac(act, name, value, confirm)
     if not _is_windows():
         return f"User environment variables live in the Windows registry — {_NOT_WINDOWS}"
     import winreg
@@ -124,14 +146,33 @@ def env_var(action: str = "list", name: str = "", value: str = "",
                 stored_value = str(stored_raw)
             except OSError:
                 stored_value = None
+        broadcast_ok = True
         try:  # tell running apps politely; harmless if it fails
             import ctypes
 
+            # B-32: SendMessageTimeoutW needs argtypes — without
+            # them the str lParam may not be marshalled as LPWSTR
+            # and the broadcast may silently never happen. The
+            # result is checked, and a failure is disclosed in the
+            # reply instead of swallowed by a bare except: pass.
+            user32 = ctypes.windll.user32
+            user32.SendMessageTimeoutW.argtypes = [
+                ctypes.c_void_p,   # HWND (HWND_BROADCAST)
+                ctypes.c_uint,     # Msg (WM_SETTINGCHANGE)
+                ctypes.c_void_p,   # WPARAM
+                ctypes.c_wchar_p,  # LPARAM ("Environment")
+                ctypes.c_uint,     # fuFlags (SMTO_ABORTIFHUNG)
+                ctypes.c_uint,     # uTimeout (ms)
+                ctypes.POINTER(ctypes.c_ulong),  # lpdwResult
+            ]
+            user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
             result = ctypes.c_ulong(0)
-            ctypes.windll.user32.SendMessageTimeoutW(
-                0xFFFF, 0x001A, 0, "Environment", 2, 5000, ctypes.byref(result))
+            sent = user32.SendMessageTimeoutW(
+                0xFFFF, 0x001A, 0, "Environment", 2, 5000,
+                ctypes.byref(result))
+            broadcast_ok = bool(sent)
         except Exception:  # noqa: BLE001
-            pass
+            broadcast_ok = False
         if stored_value is None:
             return (f"Tried to set the user environment variable '{var}', "
                     "but reading it back from the registry failed, so the "
@@ -144,10 +185,15 @@ def env_var(action: str = "list", name: str = "", value: str = "",
                     f"'{_env_value_shown(var, new_value)}'.")
         old_shown = (_env_value_shown(var, old_value)
                      if old_value is not None else "(not set before)")
+        broadcast_note = (
+            "" if broadcast_ok else
+            " (Note: the broadcast telling running apps about the "
+            "change didn't go through — new programs still pick it "
+            "up on their next start.)")
         return (f"User environment variable set: {var}: {old_shown} -> "
                 f"{_env_value_shown(var, new_value)} (read back from the registry to confirm). "
                 "Programs pick it up the next time they start; VYUK and already-open "
-                "apps keep the old value until restarted.")
+                f"apps keep the old value until restarted.{broadcast_note}")
     except OSError as e:
         return f"Could not {act} the environment variable: {e}"
 
@@ -190,8 +236,80 @@ def _format_reg_value(data, vtype: int) -> str:
     return text[:200]
 
 
+def _env_var_mac(action: str, name: str, value: str, confirm: bool) -> str:
+    """The macOS side of env_var: the launchd user environment."""
+    if action == "list":
+        entries = launchctl_env_list()
+        if entries is None:
+            return ("Couldn't read the user environment — launchctl "
+                    "didn't answer.")
+        if not entries:
+            return "No user environment variables are set."
+        cap = 50
+        lines = []
+        for n, v in sorted(entries.items())[:cap]:
+            shown = _env_value_shown(n, v)
+            if shown == v and len(v) > 120:
+                shown = f"{v[:120]}… [truncated: showing 120 of {len(v)} characters]"
+            lines.append(f"• {n} = {shown}")
+        suffix = (f"\n... and {len(entries) - cap} more"
+                  if len(entries) > cap else "")
+        return (f"User environment variables ({len(entries)}):\n"
+                + "\n".join(lines) + suffix
+                + "\n(These are the launchd environment variables — "
+                  "what GUI apps inherit when they launch.)")
+    var = (name or "").strip()
+    if not var:
+        return f"Give the variable name to {action}."
+    if action == "get":
+        data = launchctl_getenv(var)
+        if data is None:
+            return f"The user environment variable '{var}' is not set."
+        shown = _env_value_shown(var, data)
+        if shown != data and not confirm:
+            return (f"{var} = {shown}. The full value is masked because "
+                    "the name suggests a secret; ask again with "
+                    "confirm=true to reveal it.")
+        return f"{var} = {data}"
+    # set — session-only, verified by reading back.
+    new_value = str(value or "")
+    old_value = launchctl_getenv(var)
+    if not launchctl_setenv(var, new_value):
+        return (f"Couldn't set the user environment variable '{var}' — "
+                "launchctl refused the change.")
+    stored_value = launchctl_getenv(var)
+    if stored_value is None:
+        return (f"Tried to set the user environment variable '{var}', "
+                "but reading it back from launchctl failed, so the "
+                "change couldn't be confirmed. Check it with "
+                "action='get' before relying on it.")
+    if stored_value != new_value:
+        return (f"The user environment variable '{var}' did not keep "
+                f"the value that was written: it now reads "
+                f"'{_env_value_shown(var, stored_value)}' instead of "
+                f"'{_env_value_shown(var, new_value)}'.")
+    old_shown = (_env_value_shown(var, old_value)
+                 if old_value is not None else "(not set before)")
+    return (f"User environment variable set: {var}: {old_shown} -> "
+            f"{_env_value_shown(var, new_value)} (read back from launchctl to confirm). "
+            "It applies to apps launched from now on and does NOT survive a logout — "
+            "for a permanent variable, add it to the shell profile instead.")
+
+
 def registry_read(path: str, value_name: str = "") -> str:
-    """READ-ONLY registry lookup: one value, or a key's values listed."""
+    """READ-ONLY registry lookup: one value, or a key's values listed.
+
+    Mac: refused — there is no Windows registry on macOS. The
+    closest analogue, the ``defaults`` database (app preferences),
+    is not a registry: registry paths (HKCU/HKLM/...) have no
+    mapping into it, so a lookup would be a guess, not a read."""
+    if _is_macos():
+        return _mac_refusal(
+            "The Windows registry",
+            "macOS has no registry. App preferences live in the "
+            "``defaults`` database, but registry paths (HKCU, HKLM, "
+            "HKCR) have no mapping into it, so there is nothing "
+            "here to look up.")
     if not _is_windows():
         return f"The registry only exists on Windows — {_NOT_WINDOWS}"
     raw = (path or "").strip()
@@ -246,7 +364,13 @@ def registry_read(path: str, value_name: str = "") -> str:
 
 
 def disk_health() -> str:
-    """Physical disk model / type / health via PowerShell's Get-PhysicalDisk."""
+    """Physical disk model / type / health via PowerShell's Get-PhysicalDisk.
+
+    Mac: the same three facts from ``diskutil`` — model/media name,
+    SSD vs spinning disk, and the SMART status (``diskutil info``
+    reports 'Verified' / 'Failing' / 'Not Supported')."""
+    if _is_macos():
+        return _disk_health_mac()
     if not _is_windows():
         return f"Disk health reads Windows storage data — {_NOT_WINDOWS}"
     command = ("Get-PhysicalDisk | Select-Object FriendlyName, MediaType, "
@@ -276,7 +400,36 @@ def disk_health() -> str:
 _TEMP_SKIP_AGE_SECONDS = 7 * 24 * 3600
 
 
+def _disk_health_mac() -> str:
+    """The macOS side of disk_health: diskutil list + info."""
+    disks = diskutil_list()
+    if disks is None:
+        return "Could not read disk health — diskutil didn't answer."
+    if not disks:
+        return "macOS reported no physical disks."
+    lines = []
+    for disk in disks[:4]:
+        info = diskutil_info(disk["device"])
+        if info is None:
+            lines.append(f"• {disk['device']} ({disk['name']}) — "
+                         "couldn't be read.")
+            continue
+        name = info["media_name"] or disk["name"]
+        kind = "SSD" if info["solid_state"].lower() == "yes" else (
+            "hard drive" if info["solid_state"].lower() == "no"
+            else "unknown type")
+        size = f", {disk['size']}" if disk.get("size") else ""
+        smart = info["smart"] or "unknown"
+        lines.append(f"• {name} — {kind}{size}, health: {smart}")
+    return "Physical disks:\n" + "\n".join(lines)
+
+
 def _temp_dir_paths() -> list[Path]:
+    # Mac: only the system temp dir ($TMPDIR via tempfile) — there
+    # is no C:\Windows\Temp to add, and listing it would be a
+    # Windows path on a Mac.
+    if _is_macos():
+        return [Path(tempfile.gettempdir())]
     paths: list[Path] = []
     user_temp = os.environ.get("TEMP") or tempfile.gettempdir()
     paths.append(Path(user_temp))
@@ -317,8 +470,13 @@ def _measure_temp_dirs(dirs: list[Path], now: float, skip_age_seconds: float | N
 
 
 def clean_temp_files(confirm: bool = False, days: int = 7) -> str:
-    """Report temp-folder junk, or (confirm=true) delete files older than `days` days."""
-    if not _is_windows():
+    """Report temp-folder junk, or (confirm=true) delete files older than `days` days.
+
+    Mac: the same walk over the macOS temp dir only ($TMPDIR) —
+    the Windows C:\\Windows\\Temp path does not exist here."""
+    if _is_macos():
+        pass  # the darwin temp-dir list comes from _temp_dir_paths
+    elif not _is_windows():
         return f"Temp cleanup here targets the Windows temp folders — {_NOT_WINDOWS}"
     import time
 
@@ -513,8 +671,11 @@ def find_duplicates(folder: str, limit_groups: int = 10, min_size_kb: int = 0) -
         min_kb = 0
     min_bytes = min_kb * 1024
     scan_cap = 3000
-    files = _iter_scanned_files(base, scan_cap)
-    truncated = len(files) >= scan_cap
+    files, scan_stats = _iter_scanned_files_with_stats(base, scan_cap)
+    # B-23: truncation is the iterator's cap_reached flag, not
+    # len(files) >= scan_cap — a folder holding exactly 3000 files
+    # used to be reported as truncated when nothing was cut.
+    truncated = scan_stats["cap_reached"]
     sized: dict[int, list[Path]] = {}
     oversized_files = 0
     oversized_bytes = 0

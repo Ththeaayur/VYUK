@@ -22,6 +22,9 @@ explicit path; no vault writes.
 """
 
 import json
+import os
+import sys
+import tempfile
 from collections import deque
 
 
@@ -54,10 +57,14 @@ class PeopleGraph:
             raise GraphError(
                 "edge provenance is required: only user-stated "
                 "edges may be recorded, never inferred ones")
+        edge = {"a": a, "b": b, "type": edge_type,
+                "provenance": provenance}
+        if edge in self.edges:
+            # Exact duplicate edge: skip the append (C-8).
+            return edge
         self.nodes.add(a)
         self.nodes.add(b)
-        self.edges.append({"a": a, "b": b, "type": edge_type,
-                           "provenance": provenance})
+        self.edges.append(edge)
         return self.edges[-1]
 
     def neighbours(self, person):
@@ -137,18 +144,49 @@ class PeopleGraph:
 
     @classmethod
     def from_json(cls, data):
+        # Guard a non-dict top level (C-7): a list/scalar cannot
+        # be a graph, so fail loudly instead of AttributeError
+        # on data.get.
+        if not isinstance(data, dict):
+            raise GraphError("graph JSON must be an object, "
+                             f"got {type(data).__name__}")
         graph = cls()
-        for edge in data.get("edges", []):
-            graph.add_edge(edge["a"], edge["b"], edge["type"],
-                           edge["provenance"])
-        for node in data.get("nodes", []):
-            graph.nodes.add(str(node))
+        edges = data.get("edges", [])
+        if isinstance(edges, list):
+            for edge in edges:
+                try:
+                    if not isinstance(edge, dict):
+                        raise GraphError("edge is not an object")
+                    graph.add_edge(edge["a"], edge["b"],
+                                   edge["type"], edge["provenance"])
+                except (GraphError, KeyError, TypeError,
+                        AttributeError) as exc:
+                    # One bad edge must not fail the whole load
+                    # (C-7): skip it and report it.
+                    print(f"social_people_graph: skipping bad edge "
+                          f"{edge!r}: {exc}", file=sys.stderr)
+        nodes = data.get("nodes", [])
+        if isinstance(nodes, list):
+            for node in nodes:
+                graph.nodes.add(str(node))
         return graph
 
 
 def save_graph(graph, path):
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(graph.to_json(), handle, indent=1, sort_keys=True)
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".people-graph-",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(graph.to_json(), handle, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 

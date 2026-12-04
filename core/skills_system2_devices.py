@@ -11,6 +11,26 @@ from .skills_system2_helpers import (
     _run,
     _tail,
 )
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — launchctl for scheduled jobs,
+# lpstat/lpoptions for printers, scutil for VPN, pmset for the
+# screen timeout. Restore points have no macOS equivalent.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    launchctl_disable,
+    launchctl_enable,
+    launchctl_job_state,
+    launchctl_kickstart,
+    launchctl_list,
+    lpstat_printers,
+    lpoptions_default,
+    pmset_custom,
+    pmset_set,
+    scutil_nc_list,
+    scutil_nc_start,
+    scutil_nc_stop,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -61,8 +81,12 @@ def _newest_restore_point() -> tuple[str, float] | None:
 
 
 def create_restore_point(description: str = "VYUK restore point",
-                         cancel_token=None) -> str:
+                         cancel_token=None, confirm: bool = False) -> str:
     """Create a Windows system restore point (needs an admin context).
+
+    B-14: creating one needs confirm=true in-handler — it is a
+    system-level change, and a direct handler call must not run it
+    unchecked.
 
     B20: ``cancel_token`` ends the Checkpoint-Computer run
     promptly on Stop; a cancelled run returns the cancelled
@@ -70,8 +94,25 @@ def create_restore_point(description: str = "VYUK restore point",
     point was actually created when stopped is unknown — the
     message says to check the restore-point list, never a
     claim either way.
+
+    Mac: refused — macOS has no System Restore. Time Machine
+    keeps file backups (and ``tmutil snapshot`` makes a local
+    snapshot), but neither rolls the system, drivers and
+    registry back the way a restore point does, so there is
+    nothing here to create.
     """
     desc = _clean_restore_description(description)
+    if not confirm:
+        return ("Creating a restore point needs confirm=true — it "
+                "changes system state, so ask again with "
+                "confirmation.")
+    if _is_macos():
+        return _mac_refusal(
+            "System restore points",
+            "macOS has no System Restore. Time Machine keeps file "
+            "backups, but it does not roll the system back the way "
+            "a restore point does, so there is no restore point "
+            "here to create.")
     if not _is_windows():
         return f"Restore points are a Windows feature — {_NOT_WINDOWS}"
     command = f"Checkpoint-Computer -Description '{desc}'"
@@ -92,7 +133,12 @@ def create_restore_point(description: str = "VYUK restore point",
         newest = _newest_restore_point()
         if newest is not None:
             seen_desc, seen_at = newest
-            fresh = seen_at >= started - 300  # slack for clock skew
+            # B-26: the old 300 s slack accepted a point created up
+            # to 5 minutes BEFORE the call (e.g. a manual one, or a
+            # same-minute timestamped description). A few seconds
+            # covers real clock skew; anything older is not this
+            # call's point.
+            fresh = seen_at >= started - 5  # slack for clock skew
             if fresh and seen_desc.strip().lower() == desc.lower():
                 return (f"Restore point created and confirmed: '{desc}' "
                         "(it's the newest point in the list).")
@@ -121,13 +167,13 @@ def create_restore_point(description: str = "VYUK restore point",
 # ---------------------------------------------------------------------------
 
 
-def _query_task_status(name: str) -> str | None:
+def _query_task_status(name: str, cancel_token=None) -> str | None:
     """The named task's Status column via schtasks /Query (CSV), or
     None when the query fails or its output can't be read. The CSV
     shape mirrors the list branch: name, next run, status."""
     rc, out, _err = _run(
         ["schtasks", "/Query", "/TN", name, "/FO", "CSV", "/NH"],
-        timeout=60)
+        timeout=60, cancel_token=cancel_token)
     if rc != 0 or not out.strip():
         return None
     try:
@@ -160,20 +206,102 @@ def _parse_task_rows(out: str, include_microsoft: bool = False) -> list[tuple[st
     return tasks
 
 
+def _task_scheduler_control_mac(action: str, name: str,
+                                include_microsoft: bool) -> str:
+    """The macOS side of task_scheduler_control: user-domain
+    launchd jobs. ``list`` shows label + status (launchctl does
+    not publish a next-run time, and the result says so);
+    ``run`` kickstarts the job; ``enable``/``disable`` toggle
+    it, verified by re-reading its state. System daemons are
+    refused — they live in the root domain."""
+    if action == "list":
+        jobs = launchctl_list()
+        if jobs is None:
+            return ("Couldn't list the scheduled jobs — launchctl "
+                    "didn't answer.")
+        if not jobs:
+            return "No user scheduled jobs (launchd agents) found."
+        cap = 30
+        lines = [f"Scheduled jobs ({len(jobs)} launchd job(s) in "
+                 "your user domain):"]
+        for job in jobs[:cap]:
+            state = "RUNNING" if job["running"] else "stopped"
+            lines.append(f"• {job['label']} — status: {state}")
+        if len(jobs) > cap:
+            lines.append(f"…showing the first {cap} of {len(jobs)} jobs.")
+        lines.append("(launchctl doesn't publish a next-run time, so "
+                     "none is shown — the status is live.)")
+        return "\n".join(lines)
+    wanted = (name or "").strip()
+    if not wanted:
+        return (f"Tell me which job to {action}, e.g. name='com.example.job' — "
+                "use action='list' to see the job labels.")
+    state = launchctl_job_state(wanted)
+    if state is None:
+        return (f"No launchd job named '{wanted}' in your user domain. "
+                "Use action='list' to see the exact labels — system "
+                "daemons (the root domain) can't be changed from here.")
+    if action == "run":
+        if not launchctl_kickstart(wanted):
+            return (f"Couldn't start the job '{wanted}' — launchctl "
+                    "refused the kickstart.")
+        seen = launchctl_job_state(wanted)
+        if seen is not None and seen["running"]:
+            return (f"Started scheduled job '{wanted}' (launchctl "
+                    "confirms it is running).")
+        return (f"Started scheduled job '{wanted}' — launchctl "
+                "accepted the run request. (A job that finishes "
+                "immediately shows as not running right after.)")
+    if action in ("enable", "disable"):
+        ok = (launchctl_enable(wanted) if action == "enable"
+              else launchctl_disable(wanted))
+        if not ok:
+            return (f"Couldn't {action} the job '{wanted}' — launchctl "
+                    "refused the change.")
+        verb = "Enabled" if action == "enable" else "Disabled"
+        # Verify: enable/disable flips the Disabled flag, which
+        # launchctl list does not show directly — re-read the job
+        # to confirm it still exists (a gone job is a failed
+        # change, not a silent one).
+        seen = launchctl_job_state(wanted)
+        if seen is None:
+            return (f"{verb} scheduled job '{wanted}' (launchctl "
+                    "accepted the change; I couldn't read the job "
+                    "back to confirm).")
+        return (f"{verb} scheduled job '{wanted}' (confirmed — "
+                "launchctl still lists the job).")
+    return f"Unknown scheduled-task action: '{action}'."
+
+
 def task_scheduler_control(action: str = "list", name: str = "",
-                           include_microsoft: bool = False) -> str:
+                           include_microsoft: bool = False,
+                           cancel_token=None,
+                           confirm: bool = False) -> str:
     """List the user's scheduled tasks, or run/enable/disable one.
     include_microsoft (list only, default false) also shows the
-    built-in \\Microsoft\\ tasks the list normally hides."""
+    built-in \\Microsoft\\ tasks the list normally hides.
+    B-14: run / enable / disable need confirm=true in-handler.
+    B-18: cancel_token threads through every schtasks call, so a
+    Stop ends a long query promptly.
+    Mac: the same actions over user-domain launchd jobs —
+    list (label + live status), run (kickstart), enable/disable
+    (launchctl enable/disable), each verified by re-reading the
+    job. launchctl publishes no next-run time."""
     act = (action or "list").strip().lower()
     if act not in ("list", "run", "enable", "disable"):
         return (f"Unknown scheduled-task action: '{action}'. "
                 "Use one of: list, run, enable, disable.")
+    if act != "list" and not confirm:
+        return (f"Scheduled-task '{act}' needs confirm=true — it "
+                "runs or changes a task on this PC, so ask again "
+                "with confirmation.")
+    if _is_macos():
+        return _task_scheduler_control_mac(act, name, include_microsoft)
     if not _is_windows():
         return f"Scheduled tasks are a Windows feature — {_NOT_WINDOWS}"
     if act == "list":
         rc, out, err = _run(["schtasks", "/Query", "/FO", "CSV", "/NH"],
-                            timeout=60)
+                            timeout=60, cancel_token=cancel_token)
         if rc != 0:
             return (f"Couldn't list scheduled tasks: "
                     f"{_tail(err or out) or 'schtasks failed.'}")
@@ -212,12 +340,12 @@ def task_scheduler_control(action: str = "list", name: str = "",
     else:
         args = ["schtasks", "/Change", "/TN", wanted, "/DISABLE"]
         done = None
-    rc, out, err = _run(args, timeout=60)
+    rc, out, err = _run(args, timeout=60, cancel_token=cancel_token)
     if rc == 0 and act in ("enable", "disable"):
         # Verify (audit m7): /Change's exit code is the request being
         # accepted — read the task's Status back and report what it
         # actually says now.
-        status = _query_task_status(wanted)
+        status = _query_task_status(wanted, cancel_token=cancel_token)
         verb = "Enabled" if act == "enable" else "Disabled"
         if status is None:
             return (f"{verb} scheduled task '{wanted}' (schtasks "
@@ -267,7 +395,23 @@ def _default_printer_name() -> str | None:
 
 
 def list_printers() -> str:
-    """Every installed printer, with the default marked. Read-only."""
+    """Every installed printer, with the default marked. Read-only.
+
+    Mac: the same list from CUPS (``lpstat -p -d``) — printers
+    are a system service on both platforms, only the query
+    changes."""
+    if _is_macos():
+        result = lpstat_printers()
+        if result is None:
+            return "Couldn't list printers: lpstat didn't answer."
+        printers, default = result
+        if not printers:
+            return "No printers installed on this Mac."
+        lines = [f"Printers ({len(printers)}):"]
+        for pname in printers:
+            lines.append(f"• {pname}"
+                         + (" (default)" if pname == default else ""))
+        return "\n".join(lines)
     if not _is_windows():
         return f"Printer management here uses Windows printing — {_NOT_WINDOWS}"
     command = _PRINTER_LIST_PS
@@ -286,11 +430,39 @@ def list_printers() -> str:
 
 
 def set_default_printer(name: str) -> str:
-    """Make an installed printer the default via winspool.drv."""
+    """Make an installed printer the default via winspool.drv.
+
+    Mac: the same change via ``lpoptions -d``, verified by
+    reading the default back from ``lpstat -d``."""
     wanted = (name or "").strip()
     if not wanted:
         return ("Tell me which printer should become the default — "
                 "use list_printers to see the installed names.")
+    if _is_macos():
+        result = lpstat_printers()
+        if result is None:
+            return "Couldn't change the default printer: lpstat didn't answer."
+        printers, _default = result
+        if wanted not in printers:
+            return (f"No printer named '{wanted}' is installed — use "
+                    "list_printers to see the installed names.")
+        if not lpoptions_default(wanted):
+            return (f"Couldn't set '{wanted}' as the default printer — "
+                    "lpoptions refused the change.")
+        result = lpstat_printers()
+        actual = result[1] if result is not None else None
+        if actual is not None and actual.lower() == wanted.lower():
+            return (f"Default printer is now '{wanted}' "
+                    "(confirmed — it comes back flagged as the "
+                    "default in the printer list).")
+        if actual is not None:
+            return (f"macOS accepted '{wanted}' as the default "
+                    f"printer, but the printer list still flags "
+                    f"'{actual}' as the default — the change "
+                    "didn't take.")
+        return (f"Default printer set to '{wanted}' — macOS "
+                "accepted the change, but I couldn't read the "
+                "printer list back to confirm it took.")
     if not _is_windows():
         return f"Default-printer changes are a Windows feature — {_NOT_WINDOWS}"
     try:
@@ -331,54 +503,110 @@ def set_default_printer(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def vpn_control(action: str = "status", name: str = "") -> str:
-    """Status / connect / disconnect for saved Windows VPN connections."""
+def _vpn_status(cancel_token=None) -> str:
+    """What rasdial reports right now: 'No VPN connection is
+    active right now.', 'VPN connected: <names>.' or an honest
+    'couldn't read' line. The status branch of vpn_control and
+    the connect/disconnect verification both read through here,
+    so a connect/disconnect is never claimed on rasdial's exit
+    code alone (B-10)."""
+    rc, out, err = _run(["rasdial"], timeout=30,
+                        cancel_token=cancel_token)
+    text = out or err
+    if "no connections" in text.lower():
+        return "No VPN connection is active right now."
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if "connected to" in text.lower():
+        names = []
+        seen_marker = False
+        for ln in lines:
+            if ln.lower().startswith("connected to"):
+                seen_marker = True
+                continue
+            if seen_marker:
+                if ln.lower().startswith("command completed"):
+                    break
+                names.append(ln)
+        if names:
+            return f"VPN connected: {', '.join(names)}."
+    preview = "\n".join(lines[:5]) if lines else "no output"
+    return ("Couldn't confidently read the VPN status from rasdial. "
+            f"It said:\n{preview}")
+
+
+def vpn_control(action: str = "status", name: str = "",
+                cancel_token=None, confirm: bool = False) -> str:
+    """Status / connect / disconnect for saved Windows VPN connections.
+    B-14: connect / disconnect need confirm=true in-handler —
+    they reroute the machine's traffic. B-18: cancel_token
+    threads through every rasdial call (connect allows 90 s).
+    Mac: the same actions over the VPN services in System Settings
+    (``scutil --nc list/start/stop``). Only services with saved
+    credentials can connect — scutil can't prompt here either."""
     act = (action or "status").strip().lower()
     if act not in ("status", "connect", "disconnect"):
         return (f"Unknown VPN action: '{action}'. "
                 "Use one of: status, connect, disconnect.")
+    if act != "status" and not confirm:
+        return (f"VPN '{act}' needs confirm=true — it changes how "
+                "this PC's traffic is routed, so ask again with "
+                "confirmation.")
+    if _is_macos():
+        return _vpn_control_mac(act, name)
     if not _is_windows():
         return f"rasdial VPN connections are a Windows feature — {_NOT_WINDOWS}"
     if act == "status":
-        rc, out, err = _run(["rasdial"], timeout=30)
-        text = out or err
-        if "no connections" in text.lower():
-            return "No VPN connection is active right now."
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if "connected to" in text.lower():
-            names = []
-            seen_marker = False
-            for ln in lines:
-                if ln.lower().startswith("connected to"):
-                    seen_marker = True
-                    continue
-                if seen_marker:
-                    if ln.lower().startswith("command completed"):
-                        break
-                    names.append(ln)
-            if names:
-                return f"VPN connected: {', '.join(names)}."
-        preview = "\n".join(lines[:5]) if lines else "no output"
-        return ("Couldn't confidently read the VPN status from rasdial. "
-                f"It said:\n{preview}")
+        return _vpn_status(cancel_token=cancel_token)
     if act == "disconnect":
-        rc, out, err = _run(["rasdial", "/disconnect"], timeout=30)
+        rc, out, err = _run(["rasdial", "/disconnect"], timeout=30,
+                            cancel_token=cancel_token)
         text = out or err
         if "no connections" in text.lower():
             return "No VPN was connected, so nothing was disconnected."
         if rc == 0:
-            return "VPN disconnected (rasdial confirmed)."
+            # B-10: rasdial's exit code is the request being
+            # accepted — re-read the status and report what it
+            # actually shows now.
+            after = _vpn_status(cancel_token=cancel_token)
+            if after == "No VPN connection is active right now.":
+                return ("VPN disconnected (confirmed — rasdial now "
+                        "reports no active connection).")
+            if after.startswith("VPN connected:"):
+                return (f"rasdial reported the disconnect, but the "
+                        f"status still shows {after} — the "
+                        "disconnect didn't take.")
+            return (f"rasdial reported the disconnect, but I "
+                    f"couldn't read the VPN status back to confirm "
+                    f"it took: {after}")
         return f"Couldn't disconnect the VPN: {_tail(text) or 'rasdial failed.'}"
     wanted = (name or "").strip()
     if not wanted:
         return ("Tell me which saved VPN connection to dial, "
                 "e.g. name='Office VPN'. Only connections with saved "
                 "credentials can connect — rasdial can't prompt here.")
-    rc, out, err = _run(["rasdial", wanted], timeout=90)
+    rc, out, err = _run(["rasdial", wanted], timeout=90,
+                        cancel_token=cancel_token)
     text = out or err
     if rc == 0:
-        return (f"Connected to VPN '{wanted}' — rasdial completed the "
-                "connection.")
+        # B-10: re-read the status — the exit code alone never
+        # proves the tunnel is up.
+        after = _vpn_status(cancel_token=cancel_token)
+        if after.startswith("VPN connected:") \
+                and wanted.lower() in after.lower():
+            return (f"Connected to VPN '{wanted}' — confirmed: "
+                    f"{after}")
+        if after == "No VPN connection is active right now.":
+            return (f"rasdial completed for '{wanted}', but no VPN "
+                    "connection is active now — the connection "
+                    "didn't take.")
+        if after.startswith("VPN connected:"):
+            return (f"rasdial completed for '{wanted}', but the "
+                    f"status shows {after} — a different connection "
+                    "than the one asked for, so check before "
+                    "trusting it.")
+        return (f"rasdial completed for '{wanted}', but I couldn't "
+                f"read the VPN status back to confirm it took: "
+                f"{after}")
     return (f"Couldn't connect to VPN '{wanted}': "
             f"{_tail(text) or 'rasdial failed.'}")
 
@@ -388,7 +616,104 @@ def vpn_control(action: str = "status", name: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 
-def _read_video_idle_seconds() -> tuple[int, int] | None:
+def _vpn_control_mac(act: str, name: str) -> str:
+    """The macOS side of vpn_control (see its docstring)."""
+    if act == "status":
+        services = scutil_nc_list()
+        if services is None:
+            return "Couldn't read the VPN status — scutil didn't answer."
+        if not services:
+            return "No VPN services are configured on this Mac."
+        connected = [s for s in services if s["status"] == "Connected"]
+        if connected:
+            names = ", ".join(s["name"] for s in connected)
+            return f"VPN connected: {names}."
+        lines = ["No VPN connection is active right now. Configured services:"]
+        for svc in services:
+            lines.append(f"• {svc['name']} — {svc['status']}")
+        return "\n".join(lines)
+    wanted = (name or "").strip()
+    if not wanted:
+        return ("Tell me which saved VPN service to connect or disconnect, "
+                "e.g. name='Office VPN'. Only services with saved "
+                "credentials can connect — scutil can't prompt here.")
+    services = scutil_nc_list()
+    if services is None:
+        return "Couldn't read the VPN services — scutil didn't answer."
+    match = next((s for s in services
+                  if s["name"].lower() == wanted.lower()
+                  or wanted.lower() in s["name"].lower()), None)
+    if match is None:
+        names = ", ".join(s["name"] for s in services) if services else "none configured"
+        return (f"No VPN service named '{wanted}' — configured services: "
+                f"{names}.")
+    target = match["name"]
+    if act == "disconnect":
+        ok, detail = scutil_nc_stop(target)
+        if ok:
+            return f"VPN disconnected ('{target}' — scutil confirmed)."
+        return f"Couldn't disconnect the VPN '{target}': {detail or 'scutil failed.'}"
+    ok, detail = scutil_nc_start(target)
+    if ok:
+        return (f"Connected to VPN '{target}' — scutil completed the "
+                "connection.")
+    return (f"Couldn't connect to VPN '{target}': "
+            f"{detail or 'scutil failed.'}")
+
+
+def _set_screen_timeout_mac(mins: int, scope: str) -> str:
+    """The macOS side of set_screen_timeout (see its docstring)."""
+    targets = []
+    if scope in ("battery", "both"):
+        targets.append(("on battery", "b", "battery"))
+    if scope in ("plugged", "both"):
+        targets.append(("when plugged in", "c", "ac"))
+    failures = []
+    done_labels = []
+    for label, flag, _profile in targets:
+        ok, detail = pmset_set(flag, "displaysleep", str(mins))
+        if ok:
+            done_labels.append(label)
+        else:
+            failures.append(f"{label}: {detail}")
+    amount = "never turn off" if mins == 0 else f"turn off after {mins} minute(s)"
+    if failures and not done_labels:
+        return ("Couldn't set the screen timeout — "
+                + "; ".join(failures)
+                + " (Changing pmset settings needs administrator "
+                  "privileges — run VYUK as an administrator, or "
+                  "change it in System Settings → Lock Screen.)")
+    if failures:
+        return (f"Screen set to {amount} {' and '.join(done_labels)}, but "
+                "one change failed — " + "; ".join(failures))
+    # Verify: read the stored per-source values back.
+    custom = pmset_custom()
+    if custom is None:
+        return (f"Screen timeout set: {amount} ({' and '.join(done_labels)}). "
+                "pmset accepted the change (I couldn't read the values "
+                "back to confirm).")
+    per_scope = {"on battery": "battery", "when plugged in": "ac"}
+    mismatched = []
+    for label in done_labels:
+        profile = per_scope[label]
+        raw = custom.get(profile, {}).get("displaysleep")
+        try:
+            seen = int(raw) if raw is not None else None
+        except ValueError:
+            seen = None
+        if seen != mins:
+            mismatched.append(
+                f"{label} now reads "
+                f"{_timeout_phrase(seen * 60) if seen is not None else 'unreadable'}")
+    if mismatched:
+        return (f"Screen timeout: pmset accepted the change, but the "
+                "read-back doesn't match — " + "; ".join(mismatched)
+                + ". The change may not have taken.")
+    return (f"Screen timeout set and confirmed: {amount} "
+            f"({' and '.join(done_labels)}) — read back from pmset.")
+
+
+def _read_video_idle_seconds(cancel_token=None) -> tuple[int, int] | None:
     """(ac_seconds, dc_seconds) for the display-off setting, read
     back with powercfg /query, or None when it can't be read.
 
@@ -400,7 +725,7 @@ def _read_video_idle_seconds() -> tuple[int, int] | None:
 
     rc, out, _err = _run(
         ["powercfg", "/query", "SCHEME_CURRENT", "SUB_VIDEO", "VIDEOIDLE"],
-        timeout=30)
+        timeout=30, cancel_token=cancel_token)
     if rc != 0:
         return None
     values = re.findall(r":\s*0x([0-9a-fA-F]+)", out or "")
@@ -421,8 +746,18 @@ def _timeout_phrase(seconds: int) -> str:
     return f"turn off after {seconds} second(s)"
 
 
-def set_screen_timeout(minutes: int, on: str = "both") -> str:
-    """Set how long the display stays on before turning off."""
+def set_screen_timeout(minutes: int, on: str = "both",
+                       cancel_token=None) -> str:
+    """Set how long the display stays on before turning off.
+    B-18: cancel_token threads through the powercfg calls, so a
+    Stop ends the change promptly. (Deliberate exemption: this
+    tool has no in-handler confirm check — see the v5.9 note in
+    tool_classification.py.)
+    Mac: the same setting via ``pmset displaysleep`` (per power
+    source: battery / AC / both), verified by reading the stored
+    values back with ``pmset -g custom``. Changing pmset settings
+    needs administrator privileges — a non-admin VYUK gets that
+    refusal from pmset itself, reported honestly."""
     try:
         mins = int(minutes)
     except (TypeError, ValueError):
@@ -435,6 +770,8 @@ def set_screen_timeout(minutes: int, on: str = "both") -> str:
     if scope not in ("battery", "plugged", "both"):
         return (f"Unknown scope: '{on}'. "
                 "Use 'battery', 'plugged' or 'both'.")
+    if _is_macos():
+        return _set_screen_timeout_mac(mins, scope)
     if not _is_windows():
         return f"Screen timeout via powercfg is a Windows feature — {_NOT_WINDOWS}"
     targets = []
@@ -446,7 +783,7 @@ def set_screen_timeout(minutes: int, on: str = "both") -> str:
     done_labels = []
     for label, setting in targets:
         rc, out, err = _run(["powercfg", "/change", setting, str(mins)],
-                            timeout=30)
+                            timeout=30, cancel_token=cancel_token)
         if rc == 0:
             done_labels.append(label)
         else:
@@ -460,7 +797,7 @@ def set_screen_timeout(minutes: int, on: str = "both") -> str:
                 "one change failed — " + "; ".join(failures))
     # Verify (audit m6): read the stored VIDEOIDLE values back and
     # report what Windows actually holds now, per scope changed.
-    readback = _read_video_idle_seconds()
+    readback = _read_video_idle_seconds(cancel_token=cancel_token)
     if readback is None:
         return (f"Screen timeout set: {amount} ({' and '.join(done_labels)}). "
                 "powercfg accepted the change (I couldn't read the value "

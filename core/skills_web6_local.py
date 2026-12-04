@@ -35,8 +35,10 @@ def download_eta() -> str:
     partials = [p for p in files
                 if p.name.lower().endswith(_PARTIAL_SUFFIXES)]
     candidate = None
+    is_partial = False
     if partials:
         candidate = max(partials, key=lambda p: p.stat().st_mtime)
+        is_partial = True
     else:
         newest = max(files, key=lambda p: p.stat().st_mtime)
         if time.time() - newest.stat().st_mtime < 15 * 60:
@@ -55,6 +57,15 @@ def download_eta() -> str:
     except OSError as e:
         return f"I couldn't measure {candidate.name}: {e}"
     rate = (size2 - size1) / 2.0
+    # C-L11: a plain (non-partial) file that isn't growing is
+    # probably not a download at all — say so plainly instead of
+    # reporting a just-saved screenshot as a stalled download.
+    if not is_partial and rate <= 0:
+        return (f"No download is in progress — the newest file in "
+                f"Downloads is {candidate.name}, but it isn't "
+                f"growing, and it has no partial-download suffix, "
+                f"so it may just be a recently saved file rather "
+                f"than a download.")
     lines = [f"{candidate.name} — {_size_words(size2)} so far."]
     if rate > 0:
         lines.append(f"It's still growing, at about "
@@ -108,10 +119,15 @@ def _profile_pref_files() -> list[tuple[str, Path]]:
             continue
         profiles = [root / "Default"]
         try:
+            # C-L12: scan every profile folder — "Profile *" misses
+            # "Guest Profile" and "System Profile", whose grants
+            # would otherwise never be reported.
             profiles += sorted(root.glob("Profile *"))
+            profiles += [root / "Guest Profile",
+                         root / "System Profile"]
         except OSError:
             pass
-        for profile in profiles[:4]:
+        for profile in profiles:
             prefs = profile / "Preferences"
             if prefs.is_file():
                 found.append((f"{label} ({profile.name})", prefs))

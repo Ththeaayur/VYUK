@@ -52,6 +52,10 @@ def _run(args: list[str], timeout: int = 60,
         "encoding": "utf-8",
         "errors": "replace",
         "timeout": timeout,
+        # B-21: stdin is /dev/null — a prompting child must fail
+        # visibly instead of hanging until the timeout (the
+        # system2/system3 helpers already do this).
+        "stdin": subprocess.DEVNULL,
     }
     if _is_windows():
         kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW — no console flash

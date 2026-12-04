@@ -84,7 +84,7 @@ def register_all(registry) -> None:
     """Register every System & Apps II pack tool on a ToolRegistry-like object."""
     registry.register(
         name="top_processes",
-        description="List the processes using the most memory or CPU right now, heaviest first, each with its name, PID and figure — e.g. 'name (PID 1234) — 412 MB' or 'name (PID 1234) — 23% CPU'. CPU figures come from a short sampling look (a snapshot, not a trend); the memory view also totals what all readable processes hold between them. Use when the user asks what's slowing the PC down or what's eating memory. (This is the one process leaderboard — it absorbed the retired cpu_top and ram_top in v5.30.) Read-only.",
+        description="List the processes using the most memory or CPU right now, heaviest first, each with its name, PID and figure — e.g. 'name (PID 1234) — 412 MB' or 'name (PID 1234) — 23% CPU'. CPU figures come from a short sampling look (a snapshot, not a trend); the memory view also totals what all readable processes hold between them. Use when the user asks what's slowing the PC down or what's eating memory. (This is the one process leaderboard — it absorbed the retired cpu_top and ram_top in v5.30.) Read-only. Works the same on macOS (psutil).",
         parameters={
             "type": "object",
             "properties": {
@@ -99,7 +99,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="search_file_contents",
-        description="Search inside the user's text files for a word or phrase (case-insensitive) and return file:line matches with snippets. Defaults to the Documents folder and text-like extensions (.txt .md .py .log .json .csv .ini). Scans at most 600 files and returns at most 40 matches by default — pass max_matches (up to 200) to return more per search. The result always says how many files were scanned and if a cap stopped the search. Read-only.",
+        description="Search inside the user's text files for a word or phrase (case-insensitive) and return file:line matches with snippets. Defaults to the Documents folder and text-like extensions (.txt .md .py .log .json .csv .ini). Scans at most 600 files and returns at most 40 matches by default — pass max_matches (up to 200) to return more per search. The result always says how many files were scanned and if a cap stopped the search. Read-only. Works the same on macOS — a plain text scan.",
         parameters={
             "type": "object",
             "properties": {
@@ -114,7 +114,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="index_files",
-        description="Build or refresh a persistent, ranked search index over the text files in folders you choose (plain-text types: .txt .md .py .log .json .csv .ini). The index lives in VYUK's own data folder and is searched by search_indexed_files — it makes 'find the file that says X' fast instead of scanning every file each time. Indexing is incremental (only changed files are re-read); pass rebuild=true for a full re-index. Nothing is indexed until you name the folders, and nothing leaves the machine. Indexing also feeds document memory — text, Office and PDF files are stored as passages in the knowledge store, searchable by meaning with search_documents and listed with list_documents; images are skipped (OCR unavailable). Say 'remember this folder' to index a folder. Effectful (writes VYUK's own index).",
+        description="Build or refresh a persistent, ranked search index over the text files in folders you choose (plain-text types: .txt .md .py .log .json .csv .ini). The index lives in VYUK's own data folder and is searched by search_indexed_files — it makes 'find the file that says X' fast instead of scanning every file each time. Indexing is incremental (only changed files are re-read); pass rebuild=true for a full re-index. Nothing is indexed until you name the folders, and nothing leaves the machine. Indexing also feeds document memory — text, Office and PDF files are stored as passages in the knowledge store, searchable by meaning with search_documents and listed with list_documents; images are skipped (OCR unavailable). Say 'remember this folder' to index a folder. Effectful (writes VYUK's own index). Works the same on macOS — the index is a local SQLite file.",
         parameters={
             "type": "object",
             "properties": {
@@ -127,7 +127,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="search_indexed_files",
-        description="Search the indexed files for words or a phrase and return the best matches first, ranked by relevance, with a snippet from each file. Only finds files that were indexed with index_files — if nothing is indexed yet it says so and points at the live scan (search_file_contents). Read-only.",
+        description="Search the indexed files for words or a phrase and return the best matches first, ranked by relevance, with a snippet from each file. Only finds files that were indexed with index_files — if nothing is indexed yet it says so and points at the live scan (search_file_contents). Read-only. Works the same on macOS — it reads the local SQLite index.",
         parameters={
             "type": "object",
             "properties": {
@@ -140,7 +140,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="disk_index_status",
-        description="What the disk search index holds: the folders tracked, how many files are indexed, the index size, and when it was last built. Read-only.",
+        description="What the disk search index holds: the folders tracked, how many files are indexed, the index size, and when it was last built. Read-only. Works the same on macOS — it reads the local SQLite index.",
         parameters={
             "type": "object",
             "properties": {},
@@ -150,7 +150,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="system_event_log",
-        description="Read recent entries from the Windows event log (System or Application channel), filtered to errors (critical+error), warnings, or all levels. Entries come back worst-first (critical before error before warning) with each entry's severity, time, source and message, and the header states the time window covered. Pass hours to only see entries from the last N hours. Use when the user asks why something crashed or whether Windows has been reporting problems. Read-only.",
+        description="Read recent entries from the system event log — the Windows event log (System or Application channel) on Windows, the unified log on macOS (both channels are the same stream there) — filtered to errors (critical+error), warnings, or all levels. Entries come back worst-first (critical before error before warning) with each entry's severity, time, source and message, and the header states the time window covered. Pass hours to only see entries from the last N hours. Use when the user asks why something crashed or whether Windows has been reporting problems. Read-only.",
         parameters={
             "type": "object",
             "properties": {
@@ -169,12 +169,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="create_restore_point",
-        description="Create a Windows system restore point with the given description, so the user can roll the PC back to this moment. Windows requires an admin/elevated context and allows only one restore point per 24 hours; the result says plainly when either of those blocks it.",
-        parameters={
+        description="Create a Windows system restore point with the given description, so the user can roll the PC back to this moment. Windows only — macOS has no System Restore. Windows requires an admin/elevated context and allows only one restore point per 24 hours; the result says plainly when either of those blocks it. Creating a restore point needs confirm=true.",        parameters={
             "type": "object",
             "properties": {
                 "description": {"type": "string",
                                 "description": "Label for the restore point (default 'VYUK restore point')"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to create the restore point"},
             },
             "required": [],
         },
@@ -182,7 +183,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="task_scheduler_control",
-        description="Work with Windows scheduled tasks. action='list' shows the user's own tasks (built-in Microsoft tasks hidden, at most 30 shown with the total disclosed); pass include_microsoft=true to list the built-in Microsoft tasks too. action='run' starts a task now; 'enable'/'disable' switch a task's schedule on or off — those need the exact task name from the list. Some tasks need an admin context to change; the result surfaces Windows' own error when so.",
+        description="Work with scheduled tasks — Windows Task Scheduler on Windows, launchd jobs on macOS. action='list' shows the user's own tasks (built-in Microsoft tasks hidden, at most 30 shown with the total disclosed); pass include_microsoft=true to list the built-in Microsoft tasks too. action='run' starts a task now; 'enable'/'disable' switch a task's schedule on or off — those need the exact task name from the list. Running, enabling or disabling a task needs confirm=true. Some tasks need an admin context to change; the result surfaces Windows' own error when so.",
         parameters={
             "type": "object",
             "properties": {
@@ -193,6 +194,8 @@ def register_all(registry) -> None:
                          "description": "Exact task name for run/enable/disable, e.g. '\\MyTask'"},
                 "include_microsoft": {"type": "boolean",
                          "description": "For list: also show built-in Microsoft tasks (default false)"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to run, enable or disable a task; list needs no confirmation"},
             },
             "required": [],
         },
@@ -200,13 +203,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="list_printers",
-        description="List every printer installed on this PC, marking which one is the default. Read-only. Change the default with set_default_printer; send a document to a printer with print_file.",
+        description="List every printer installed on this PC, marking which one is the default. Read-only. On macOS the list comes from CUPS (lpstat). Change the default with set_default_printer; send a document to a printer with print_file.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=list_printers,
     )
     registry.register(
         name="set_default_printer",
-        description="Make an already-installed printer the Windows default printer. The name must match an installed printer exactly — use list_printers first if unsure. Print a document with print_file.",
+        description="Make an already-installed printer the default printer (Windows; lpoptions on macOS). The name must match an installed printer exactly — use list_printers first if unsure. Print a document with print_file.",
         parameters={
             "type": "object",
             "properties": {
@@ -219,8 +222,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="vpn_control",
-        description="Check or change saved Windows VPN connections (rasdial). action='status' reports whether a VPN is connected and to what; 'connect' dials a saved connection by name (only works when its credentials are already saved — rasdial cannot prompt); 'disconnect' hangs up.",
-        parameters={
+        description="Check or change saved VPN connections — rasdial on Windows, scutil on macOS. action='status' reports whether a VPN is connected and to what; 'connect' dials a saved connection by name (only works when its credentials are already saved — rasdial cannot prompt); 'disconnect' hangs up. Connecting or disconnecting needs confirm=true, and the result is confirmed by re-reading the VPN status afterwards.",        parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string",
@@ -228,6 +230,8 @@ def register_all(registry) -> None:
                            "description": "What to do (default status)"},
                 "name": {"type": "string",
                          "description": "Saved connection name for action='connect'"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to connect or disconnect; status needs no confirmation"},
             },
             "required": [],
         },
@@ -235,7 +239,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="set_screen_timeout",
-        description="Set how many minutes before Windows turns the display off, on battery, when plugged in, or both. minutes=0 means never turn the screen off; the maximum is 600. For putting the whole PC to sleep, power_control.",
+        description="Set how many minutes before the display turns off, on battery, when plugged in, or both (powercfg on Windows; pmset on macOS — changing pmset needs an administrator). minutes=0 means never turn the screen off; the maximum is 600. For putting the whole PC to sleep, power_control.",
         parameters={
             "type": "object",
             "properties": {

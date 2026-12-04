@@ -15,10 +15,30 @@ from .local_client_pcm import (_BARGE_FADE_SAMPLES, _CROSSFADE_SAMPLES, _float_t
 from .local_client_verbal import (_speech_text, _ssmd_display)
 
 
+def _tts_chain_names(backend: str, platform=None) -> tuple[str, ...]:
+    """The TTS rung names for `backend`, in try order (Mac Phase 2).
+
+    The last rung is the OS system voice: SAPI on Windows,
+    NSSpeech on macOS (pyttsx3's darwin driver — the mirror of
+    SAPI, wired in local_client_voices._speak_nsspeech), SAPI
+    elsewhere by the old default (it returns False off win32, so
+    the chain still ends text-only there). `platform` is a test
+    seam (None = sys.platform). Windows chains are byte-identical
+    to before this helper existed."""
+    import sys as _sys
+
+    plat = platform if platform is not None else _sys.platform
+    system_rung = "nsspeech" if plat == "darwin" else "sapi"
+    if backend == "ollama":
+        return ("piper", system_rung)
+    return ("kokoro", "piper", system_rung)
+
+
 class LocalLiveSessionSpeechMixin:
     # ------------------------------------------------------------------ #
     # Speech out: backend-dependent chain — builtin: Kokoro → Piper →
-    # Windows SAPI → text-only; ollama: Piper → SAPI → text-only
+    # Windows SAPI (NSSpeech on macOS) → text-only; ollama: Piper →
+    # SAPI (NSSpeech on macOS) → text-only
     #
     # B-R1-3s: the rung that spoke is RECORDED (self._last_tts_rung),
     # never guessed afterwards. A Kokoro failure that falls to Piper
@@ -27,7 +47,7 @@ class LocalLiveSessionSpeechMixin:
     # ------------------------------------------------------------------ #
     async def _speak_via_chain(self, text: str, chain) -> str | None:
         """Try each TTS provider in order; return the winning rung
-        name ("kokoro" / "piper" / "sapi"), or None when no voice
+        name ("kokoro" / "piper" / "sapi" / "nsspeech"), or None when no voice
         spoke. Records self._last_tts_rung and prints one short
         line naming the rung — a Kokoro failure that falls to
         Piper is a NAMED fallback, never a silent swap."""
@@ -175,15 +195,19 @@ class LocalLiveSessionSpeechMixin:
                 # when a PCM provider enqueues it via _play_pcm.
                 self._karaoke_pending = (0, 1, pairs[0][0])
             if self._backend == "ollama":
-                chain = (self._speak_piper, self._speak_sapi)
+                chain = tuple(getattr(self, f"_speak_{name}")
+                              for name in _tts_chain_names("ollama"))
             else:
-                chain = (self._speak_kokoro, self._speak_piper, self._speak_sapi)
+                chain = tuple(getattr(self, f"_speak_{name}")
+                              for name in _tts_chain_names("builtin"))
             if await self._speak_via_chain(text, chain):
                 return
             if not self._no_tts_noted:
                 self._no_tts_noted = True
+                _system_rung = ("NSSpeech" if sys.platform == "darwin"
+                                else "SAPI")
                 print("[LocalBrain] No local voice available (no Kokoro or "
-                      "Piper voice, no SAPI) — running text-only. See "
+                      f"Piper voice, no {_system_rung}) — running text-only. See "
                       "TROUBLESHOOTING.md §17.")
         finally:
             self._speaking = False
@@ -546,7 +570,9 @@ class LocalLiveSessionSpeechMixin:
                     self._join_tail = None  # barge-in: tail is discarded
             return True
 
-        # No PCM voice: SAPI speaks directly, so stream it per chunk.
+        # No PCM voice: the system voice speaks directly, so stream
+        # it per chunk — SAPI on Windows, NSSpeech on macOS (Mac
+        # Phase 2: the mirror of the SAPI block, same shape).
         if sys.platform == "win32":
             try:
                 import pyttsx3  # noqa: F401 — presence check, as in _speak_sapi
@@ -559,6 +585,33 @@ class LocalLiveSessionSpeechMixin:
                 if not self._speaking or not self._running:
                     break
                 await self._speak_sapi(spoken)
+            return True
+        if sys.platform == "darwin":
+            try:
+                import pyttsx3  # noqa: F401 — presence check, as in _speak_nsspeech
+            except ImportError:
+                return False
+            # Mac Phase 6, Group A: the rung is claimed ONLY when
+            # it actually spoke — a _speak_nsspeech that declines
+            # (no voice for the chunk's language) or fails must
+            # not read as "Spoke via nsspeech", and a reply none
+            # of whose chunks spoke returns False so the caller
+            # falls through to the whole-text chain (which ends
+            # text-only with NSSpeech named). The Windows SAPI
+            # block above still claims before speaking; that is
+            # the same shape, owed on the Windows side, not
+            # changed here.
+            spoke_any = False
+            for _raw, spoken in sentences:
+                if not self._speaking or not self._running:
+                    break
+                if await self._speak_nsspeech(spoken):
+                    spoke_any = True
+            if not spoke_any:
+                return False
+            # B-R1-3s: NSSpeech is the rung that speaks here.
+            self._last_tts_rung = "nsspeech"
+            print("[LocalBrain] Spoke via nsspeech")
             return True
         return False
 

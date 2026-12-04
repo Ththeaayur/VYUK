@@ -14,6 +14,16 @@ from .skills_system6_helpers import (
     _save_json,
     _state_path,
 )
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — airport -I for Wi-Fi signal,
+# softwareupdate for pending updates. disk_write_hogs is psutil
+# and already works on macOS.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    airport_signal_pct,
+    softwareupdate_pending,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -30,7 +40,12 @@ def _wifi_state_path():
 def _signal_pct():
     """Current Wi-Fi signal as a percentage, via the network
     pack's netsh parse; None when it can't be read (not Windows,
-    adapter off, not connected)."""
+    adapter off, not connected).
+
+    Mac: the same percentage from ``airport -I`` (RSSI → %,
+    the same shape as netsh's signal %)."""
+    if _is_macos():
+        return airport_signal_pct()
     if not _is_windows():
         return None
     from . import skills_network
@@ -83,9 +98,14 @@ def _wifi_report_lines(state: dict) -> list[str]:
     return lines
 
 
-def wifi_dead_spot_map(action: str = "report", room: str = "") -> str:
+def wifi_dead_spot_map(action: str = "report", room: str = "",
+                       confirm: bool = False) -> str:
     """Walk-around Wi-Fi signal log: start / add_reading / stop /
-    report."""
+    report.
+    B-11: starting a new walk wipes the previous map, so when
+    readings already exist it needs confirm=true — the old code
+    overwrote the file and only disclosed the cleared count
+    afterwards."""
     act = (action or "report").strip().lower()
     if act not in ("start", "add_reading", "stop", "report"):
         return (f"Unknown Wi-Fi map action: '{action}'. Use "
@@ -97,6 +117,12 @@ def wifi_dead_spot_map(action: str = "report", room: str = "") -> str:
     readings = state.get("readings") or []
 
     if act == "start":
+        if readings and not confirm:
+            return (f"Starting a new Wi-Fi walk would clear the "
+                    f"previous map ({len(readings)} reading"
+                    f"{'s' if len(readings) != 1 else ''}) — it "
+                    "needs confirm=true. Ask again with confirmation "
+                    "to clear it, or 'report' to see the map first.")
         fresh = {"session_started": _now(), "readings": []}
         # F-02: the save result used to be ignored, so a failed
         # write still reported a started (and cleared) walk. A
@@ -120,6 +146,11 @@ def wifi_dead_spot_map(action: str = "report", room: str = "") -> str:
                     "add_reading with room 'Kitchen'.")
         signal = _signal_pct()
         if signal is None:
+            if _is_macos():
+                return ("I couldn't read the Wi-Fi signal just now — "
+                        "that reading needs the airport tool and a "
+                        "connected Wi-Fi adapter. No reading was "
+                        "saved.")
             return ("I couldn't read the Wi-Fi signal just now — "
                     "that reading needs Windows (netsh) and a "
                     "connected Wi-Fi adapter. No reading was "
@@ -244,7 +275,20 @@ def disk_write_hogs(seconds: int = 5) -> str:
 
 def _pending_updates() -> tuple[int, list[str]] | None:
     """(count, titles) of waiting software updates via the
-    Windows Update session, or None when the check itself fails."""
+    Windows Update session, or None when the check itself fails.
+
+    Mac: the same pair from ``softwareupdate --list``. The
+    restart flag rides along in _MAC_REBOOT_PENDING (one
+    softwareupdate run serves both this and _reboot_pending —
+    the command is slow, so it is never run twice per call)."""
+    global _MAC_REBOOT_PENDING
+    if _is_macos():
+        pending = softwareupdate_pending()
+        if pending is None:
+            return None
+        count, titles, needs_restart = pending
+        _MAC_REBOOT_PENDING = needs_restart
+        return count, titles
     command = (
         "$s = New-Object -ComObject Microsoft.Update.Session; "
         "$r = $s.CreateUpdateSearcher().Search("
@@ -258,10 +302,26 @@ def _pending_updates() -> tuple[int, list[str]] | None:
     return len(titles), titles
 
 
+# One softwareupdate run per planner call: _pending_updates fills
+# this, _reboot_pending reads it. None = not yet asked this call.
+_MAC_REBOOT_PENDING: bool | None = None
+
+
 def _reboot_pending() -> bool:
     """Whether Windows has already flagged a restart as owed
     (component servicing or Windows Update) — the registry flags
-    windows_update_status reads too."""
+    windows_update_status reads too.
+
+    Mac: whether any pending update needs a restart (from the
+    same softwareupdate run _pending_updates just made). When
+    _pending_updates has not run yet in this call, the answer is
+    read fresh — the planner always calls _pending_updates
+    first, so this is a fallback, not a second run in practice."""
+    if _is_macos():
+        if _MAC_REBOOT_PENDING is not None:
+            return _MAC_REBOOT_PENDING
+        pending = softwareupdate_pending()
+        return bool(pending and pending[2])
     if not _is_windows():
         return False
     try:
@@ -350,8 +410,14 @@ def _window_words(start: datetime) -> str:
 
 def update_restart_planner() -> str:
     """Check pending updates and propose (only propose) a restart
-    window."""
-    if not _is_windows():
+    window.
+
+    Mac: the same plan over pending macOS updates (softwareupdate)
+    — the calendar check and the 2–4 AM proposal are portable."""
+    if _is_macos():
+        global _MAC_REBOOT_PENDING
+        _MAC_REBOOT_PENDING = None
+    elif not _is_windows():
         return ("Restart planning for Windows Update only "
                 f"applies on Windows — {_NOT_WINDOWS}")
     pending = _pending_updates()
@@ -363,7 +429,7 @@ def update_restart_planner() -> str:
     lines: list[str] = []
     if pending is None:
         lines.append("I couldn't check the update queue itself "
-                     "(the Windows Update session didn't answer), "
+                     "(the update service didn't answer), "
                      "so treat the count as unknown.")
     elif pending[0]:
         count, titles = pending
@@ -375,6 +441,9 @@ def update_restart_planner() -> str:
             lines.append(f"…and {count - 5} more.")
     if reboot_owed:
         lines.append("A restart is also already flagged as owed "
+                     "— some earlier update won't finish until "
+                     "this Mac restarts." if _is_macos() else
+                     "A restart is also already flagged as owed "
                      "— some earlier update won't finish until "
                      "this PC restarts.")
     busy = _calendar_busy()

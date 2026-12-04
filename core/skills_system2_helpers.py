@@ -85,12 +85,17 @@ _SEP = "\x1f"  # unit separator: fields in PowerShell output ride on this,
                # never on localised labels or column spacing (v4.7 rule).
 
 
-def _ps_structured(command: str, timeout: int = 60) -> tuple[int, list[list[str]], str]:
+def _ps_structured(command: str, timeout: int = 60,
+                   cancel_token=None) -> tuple[int, list[list[str]], str]:
     """Run a PowerShell command whose output lines are fields joined by
     _SEP, and return (returncode, parsed rows, stderr). Parsing is purely
-    structural — no localised header or label is ever matched."""
+    structural — no localised header or label is ever matched.
+
+    B-18: ``cancel_token`` is threaded to _run (the system3
+    helpers' copy already did this; this one did not), so a Stop
+    pressed while the command runs ends it at the next poll."""
     rc, out, err = _run(["powershell", "-NoProfile", "-Command", command],
-                        timeout=timeout)
+                        timeout=timeout, cancel_token=cancel_token)
     rows: list[list[str]] = []
     for line in (out or "").splitlines():
         if line.strip():

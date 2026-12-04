@@ -178,6 +178,18 @@ class LocalLiveSessionMicMixin:
             self._drain_speech_queue()
         except Exception:  # noqa: BLE001
             pass
+        # Phase 9b: a bare "stop" also halts a running on-screen
+        # game session (stop_game_session's summary is logged, not
+        # spoken — "Stopped." below is the only confirmation).
+        # Best-effort and silent: a broken game stop must never
+        # break the cancel.
+        try:
+            from ..skills_games import (game_session_active,
+                                        stop_game_session)
+            if game_session_active():
+                stop_game_session()
+        except Exception:  # noqa: BLE001 — the cancel must not break
+            pass
         if self.on_transcript:
             self.on_transcript("assistant", "Stopped.")
         memory_store.log_message("assistant", "Stopped.")

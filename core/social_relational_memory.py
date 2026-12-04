@@ -26,11 +26,27 @@ Rules, enforced in code:
 
 import json
 import os
+import sys
+import tempfile
+import threading
+import time
 from datetime import date, timedelta
 
-DEFAULT_STORE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..", "data", "social_relational_v573.json")
+try:
+    from core.config import DATA_DIR
+except Exception:  # noqa: BLE001 — standalone import; keep old path
+    DATA_DIR = None
+
+if DATA_DIR is not None:
+    DEFAULT_STORE = os.path.join(str(DATA_DIR),
+                                 "social_relational_v573.json")
+else:  # pragma: no cover - fallback only when core.config unimportable
+    DEFAULT_STORE = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..", "data", "social_relational_v573.json")
+
+# Module-level lock around every load-modify-save (C-3).
+_STORE_LOCK = threading.Lock()
 
 PILOT_DOMAINS = ("food", "music", "leisure")
 INFERRED_TTL_DAYS = 90
@@ -41,25 +57,79 @@ def default_store_path():
     return os.path.normpath(DEFAULT_STORE)
 
 
+def _quarantine_corrupt(path):
+    """Move a corrupt store aside (timestamped, never delete),
+    mirroring core/memory/memory.py _quarantine_corrupt_db."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = f"{path}.corrupt-{stamp}"
+    counter = 1
+    while os.path.exists(candidate):
+        counter += 1
+        candidate = f"{path}.corrupt-{stamp}-{counter}"
+    try:
+        os.replace(path, candidate)
+    except OSError:
+        return None
+    return candidate
+
+
+def _fresh_store():
+    return {"turning_points": [], "archived_turning_points": [],
+            "preferences": []}
+
+
 def _load(path):
     if not os.path.exists(path):
-        return {"turning_points": [], "archived_turning_points": [],
-                "preferences": []}
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
+        return _fresh_store()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError, UnicodeDecodeError):
+        # Corrupt/unreadable file: quarantine it, never delete,
+        # and return a fresh store (C-4).
+        _quarantine_corrupt(path)
+        return _fresh_store()
+    if not isinstance(data, dict):
+        _quarantine_corrupt(path)
+        return _fresh_store()
     for key in ("turning_points", "archived_turning_points",
                 "preferences"):
-        data.setdefault(key, [])
+        if not isinstance(data.get(key), list):
+            data[key] = []
     return data
 
 
 def _save(path, data):
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=1, sort_keys=True)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".social_relational-",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _next_id(prefix, entries):
+    """Next id as max(existing numeric ids) + 1 (C-2): ids are
+    never reused after a sweep archives (or deletes) entries."""
+    highest = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw = str(entry.get("id", ""))
+        if raw.startswith(prefix + "-"):
+            try:
+                highest = max(highest, int(raw[len(prefix) + 1:]))
+            except ValueError:
+                continue
+    return f"{prefix}-{highest + 1}"
 
 
 def _parse_day(text):
@@ -81,13 +151,16 @@ def add_turning_point(store_path, person, date_text, event,
         raise ValueError("a turning point needs an event and "
                          "his significance for it")
     _parse_day(date_text)
-    data = _load(store_path)
-    entry = {"id": f"tp-{len(data['turning_points']) + 1}",
-             "person": person, "date": date_text, "event": event,
-             "significance": significance, "pinned": bool(pinned),
-             "milestone": bool(milestone)}
-    data["turning_points"].append(entry)
-    _save(store_path, data)
+    with _STORE_LOCK:
+        data = _load(store_path)
+        entry = {"id": _next_id(
+            "tp", data["turning_points"]
+            + data["archived_turning_points"]),
+                 "person": person, "date": date_text, "event": event,
+                 "significance": significance, "pinned": bool(pinned),
+                 "milestone": bool(milestone)}
+        data["turning_points"].append(entry)
+        _save(store_path, data)
     return entry
 
 
@@ -102,22 +175,34 @@ def sweep_old_turning_points(store_path, today):
     than 180 days. Pinned and milestone episodes are NEVER
     swept. Archived, never deleted. Returns archived ids."""
     today_d = _parse_day(today)
-    data = _load(store_path)
-    kept, archived = [], []
-    for entry in data["turning_points"]:
-        age = (today_d - _parse_day(entry["date"])).days
-        if age > EPISODE_DECAY_DAYS and not entry["pinned"] \
-                and not entry["milestone"]:
-            archived.append(entry)
-        else:
-            kept.append(entry)
-    data["turning_points"] = kept
-    for entry in archived:
-        entry["archived_on"] = today_d.isoformat()
-        data["archived_turning_points"].append(entry)
-    if archived:
-        _save(store_path, data)
-    return [e["id"] for e in archived]
+    with _STORE_LOCK:
+        data = _load(store_path)
+        kept, archived = [], []
+        for entry in data["turning_points"]:
+            try:
+                if not isinstance(entry, dict):
+                    raise ValueError("turning point is not an object")
+                age = (today_d - _parse_day(entry["date"])).days
+                pinned = entry.get("pinned", False)
+                milestone = entry.get("milestone", False)
+            except (ValueError, TypeError, AttributeError) as exc:
+                # One bad entry must not abort the sweep (C-5):
+                # keep it (never delete) and report it.
+                print(f"social_relational_memory: skipping malformed "
+                      f"turning point {entry!r}: {exc}", file=sys.stderr)
+                kept.append(entry)
+                continue
+            if age > EPISODE_DECAY_DAYS and not pinned and not milestone:
+                archived.append(entry)
+            else:
+                kept.append(entry)
+        data["turning_points"] = kept
+        for entry in archived:
+            entry["archived_on"] = today_d.isoformat()
+            data["archived_turning_points"].append(entry)
+        if archived:
+            _save(store_path, data)
+    return [e["id"] for e in archived if isinstance(e, dict)]
 
 
 # --- Preference evolution pilot (CP-5.2 / CP-5.4 / CP-5.5) ---
@@ -135,27 +220,29 @@ def record_preference(store_path, person, domain, preference,
         raise ValueError(f"source must be user_told/inferred, "
                          f"got {source!r}")
     _parse_day(observed_date)
-    data = _load(store_path)
-    entry = {"id": f"pref-{len(data['preferences']) + 1}",
-             "person": person, "domain": domain,
-             "preference": preference, "source": source,
-             "observed_date": observed_date,
-             "last_evidence_date": observed_date,
-             "evidence": evidence}
-    data["preferences"].append(entry)
-    _save(store_path, data)
+    with _STORE_LOCK:
+        data = _load(store_path)
+        entry = {"id": _next_id("pref", data["preferences"]),
+                 "person": person, "domain": domain,
+                 "preference": preference, "source": source,
+                 "observed_date": observed_date,
+                 "last_evidence_date": observed_date,
+                 "evidence": evidence}
+        data["preferences"].append(entry)
+        _save(store_path, data)
     return entry
 
 
 def re_evidence_preference(store_path, preference_id, today):
     """Re-evidence refreshes an inferred preference's 90-day
     clock. User-told preferences need no refresh."""
-    data = _load(store_path)
-    for entry in data["preferences"]:
-        if entry["id"] == preference_id:
-            entry["last_evidence_date"] = _parse_day(today).isoformat()
-            _save(store_path, data)
-            return entry
+    with _STORE_LOCK:
+        data = _load(store_path)
+        for entry in data["preferences"]:
+            if entry["id"] == preference_id:
+                entry["last_evidence_date"] = _parse_day(today).isoformat()
+                _save(store_path, data)
+                return entry
     raise ValueError(f"no preference {preference_id!r}")
 
 

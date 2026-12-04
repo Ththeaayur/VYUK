@@ -11,6 +11,10 @@ from .skills_system6_helpers import (
     _ps_run,
     _tail,
 )
+# Mac Phase 6 Group D: the darwin branch routes through the shared
+# Mac seam (core/skills_mac.py) — DiagnosticReports for the crash
+# digest. Restore points have no macOS equivalent.
+from .skills_mac import _is_macos, _mac_refusal, diagnostic_crashes
 
 
 # ---------------------------------------------------------------------------
@@ -19,15 +23,35 @@ from .skills_system6_helpers import (
 
 
 def restore_point_before_changes(description: str = "",
-                                 cancel_token=None) -> str:
+                                 cancel_token=None,
+                                 confirm: bool = False) -> str:
     """Create a restore point via the system2 machinery, then
     confirm it from the restore-point list (verify after act).
+
+    B-14: creating one needs confirm=true in-handler, like
+    create_restore_point — a direct handler call must not run it
+    unchecked.
 
     B20: ``cancel_token`` ends the Checkpoint-Computer run
     promptly on Stop; a cancelled run returns the cancelled
     DICT (see create_restore_point — a string return would
     wrap as success).
+
+    Mac: refused — macOS has no System Restore (see
+    create_restore_point), so there is no restore point to
+    create before changes.
     """
+    if not confirm:
+        return ("Creating a restore point needs confirm=true — it "
+                "changes system state, so ask again with "
+                "confirmation.")
+    if _is_macos():
+        return _mac_refusal(
+            "System restore points",
+            "macOS has no System Restore. Time Machine keeps file "
+            "backups, but it does not roll the system back the way "
+            "a restore point does, so there is no restore point "
+            "here to create.")
     if not _is_windows():
         return (f"Restore points are a Windows feature — "
                 f"{_NOT_WINDOWS}")
@@ -66,7 +90,10 @@ def restore_point_before_changes(description: str = "",
     newest = sys2._newest_restore_point()
     if newest is not None:
         seen_desc, seen_at = newest
-        if seen_at >= started - 300 \
+        # B-26: the old 300 s slack accepted a point created up to
+        # 5 minutes BEFORE the call. A few seconds covers real
+        # clock skew; anything older is not this call's point.
+        if seen_at >= started - 5 \
                 and seen_desc.strip().lower() == desc.lower():
             when = datetime.fromtimestamp(seen_at).strftime(
                 "%H:%M on %d %b %Y")
@@ -139,8 +166,44 @@ def _group_crashes(rows: list[list[str]]) -> list[dict]:
 
 
 def app_crash_digest(days: int = 7) -> str:
-    """Group the last days' application crashes/errors by app."""
+    """Group the last days' application crashes/errors by app.
+
+    Mac: the same grouping over the DiagnosticReports folders
+    (~/Library/Logs/DiagnosticReports + /Library/Logs/...) —
+    crash reports are files there, named '<App>-<date>.ips'.
+    The unified log needs a privileged query for old crashes,
+    so the folders are the user-readable record."""
     span = _clamp_int(days, 1, 30, 7)
+    if _is_macos():
+        crashes = diagnostic_crashes(span)
+        if not crashes:
+            return (f"No application crashes were recorded in the "
+                    f"last {span} day{'s' if span != 1 else ''} — "
+                    "either it's been a quiet week or the crash "
+                    "reports don't reach that far back.")
+        rows = [[c["when"].strftime("%Y-%m-%d %H:%M"), c["name"],
+                 "crash", c["name"]] for c in crashes]
+        groups = _group_crashes(rows)
+        total = sum(g["count"] for g in groups)
+        lines = [f"Application crashes in the last {span} "
+                 f"day{'s' if span != 1 else ''} — {total} crash "
+                 f"report(s) across {len(groups)} app(s), worst "
+                 "first:"]
+        for group in groups[:8]:
+            when = group["latest"]
+            try:
+                when_words = datetime.strptime(
+                    when, "%Y-%m-%d %H:%M").strftime("%d %b at %H:%M")
+            except ValueError:
+                when_words = when
+            verb = (f"crashed {group['count']} time"
+                    f"{'s' if group['count'] != 1 else ''}")
+            lines.append(f"• {group['name']} — {verb} "
+                         f"(most recently {when_words})")
+        if len(groups) > 8:
+            lines.append(f"…and {len(groups) - 8} more app(s) with "
+                         "fewer crashes.")
+        return "\n".join(lines)
     if not _is_windows():
         return ("Application crash records live in the Windows "
                 f"event log — {_NOT_WINDOWS}")

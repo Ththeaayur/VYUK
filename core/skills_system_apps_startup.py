@@ -17,6 +17,21 @@ from pathlib import Path
 # skills_system_helpers (plan P3(c)); this module imports them
 # rather than duplicating them.
 from .skills_system_helpers import _NOT_WINDOWS, _is_windows, _run, _tail
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py). Startup on macOS is Login Items +
+# LaunchAgents — NOT VYUK's own autostart (core/presence.py),
+# which stays with Group C.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    launchagent_plists,
+    launchctl_bootout,
+    launchctl_bootstrap,
+    osascript_add_login_item,
+    osascript_delete_login_item,
+    osascript_login_item_path,
+    osascript_login_items,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -235,9 +250,19 @@ def _engine_unavailable_prose(reason: str, no_winget: str) -> str | None:
     ``engine_unavailable: ...`` reason, or None when the reason is
     not an engine failure. The wrapper decides the engine is
     unavailable; this only chooses WHICH of the tool's existing
-    sentences says so (not-Windows vs winget missing). B-D8r."""
+    sentences says so (not-Windows vs winget missing). B-D8r.
+
+    Mac: winget has no macOS equivalent — the App Store and
+    Homebrew are the Mac package sources, and VYUK does not
+    manage either, so the refusal names that instead of the
+    generic 'not Windows' line."""
     if not reason.startswith("engine_unavailable:"):
         return None
+    if _is_macos():
+        return ("winget is the Windows package manager — it has no "
+                "macOS equivalent. Mac apps come from the App Store "
+                "or Homebrew, which VYUK does not manage, so this "
+                "can't be done this way on a Mac.")
     if not _is_windows():
         return f"winget is the Windows package manager — {_NOT_WINDOWS}"
     return no_winget
@@ -435,8 +460,27 @@ def _startup_folder(user: bool) -> Path:
 
 
 def _disabled_folder() -> Path:
+    """VYUK's disabled-startup folder. B-34: the legacy name was
+    "Nova" while the registry backup key is Software\\VYUK\\
+    DisabledStartup — a one-time migration moves an old Nova
+    folder's contents into the VYUK folder (best-effort; a failed
+    move leaves the old folder in place and the VYUK path is used
+    from then on)."""
     base = os.environ.get("APPDATA", str(Path.home()))
-    return Path(base) / "Nova" / "DisabledStartup"
+    new = Path(base) / "VYUK" / "DisabledStartup"
+    old = Path(base) / "Nova" / "DisabledStartup"
+    if old.is_dir():
+        try:
+            new.mkdir(parents=True, exist_ok=True)
+            for item in list(old.iterdir()):
+                target = new / item.name
+                if not target.exists():
+                    shutil.move(str(item), str(target))
+            if not any(old.iterdir()):
+                old.rmdir()
+        except OSError:
+            pass  # best effort — the old folder stays usable below
+    return new
 
 
 def _read_run_values(root, path: str) -> list[tuple[str, str]]:
@@ -466,9 +510,97 @@ def _folder_items(folder: Path) -> list[str]:
     return sorted(p.name for p in folder.iterdir() if p.is_file())
 
 
+def _disabled_folder_mac() -> Path:
+    """VYUK's own DisabledStartup folder on macOS — next to the
+    data dir (~/Library/Application Support/VYUK/DisabledStartup),
+    mirroring the Windows %APPDATA%/Nova/DisabledStartup shape."""
+    from .config import DATA_DIR
+
+    return DATA_DIR.parent / "DisabledStartup"
+
+
+def _disabled_store_mac() -> dict:
+    """{name: record} of entries VYUK disabled on macOS, from the
+    disabled.json next to the moved plists. {} when absent/bad."""
+    import json
+
+    try:
+        raw = (_disabled_folder_mac() / "disabled.json").read_text(
+            encoding="utf-8")
+        data = json.loads(raw)
+    except Exception:  # noqa: BLE001 — missing/corrupt store = empty
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_disabled_store_mac(store: dict) -> bool:
+    """Persist the disabled store; False when the write failed."""
+    import json
+
+    folder = _disabled_folder_mac()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "disabled.json").write_text(
+            json.dumps(store, indent=1, sort_keys=True), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def _startup_inventory_mac() -> list[dict]:
+    """Every startup entry VYUK can see on macOS, tagged by source
+    and state. Dicts: name, detail, source, enabled — the same
+    shape as the Windows inventory, so startup_impact weighs it
+    unchanged. Sources: Login Items (System Events) and
+    LaunchAgent plists (this user + all users), plus entries VYUK
+    previously disabled (kept restorable)."""
+    items: list[dict] = []
+    login_items = osascript_login_items()
+    if login_items is not None:
+        for name in login_items:
+            detail = "Login Item"
+            path = osascript_login_item_path(name)
+            if path:
+                detail = f"Login Item ({path})"
+            items.append({"name": name, "detail": detail,
+                          "source": "Login Items (this user)",
+                          "enabled": True})
+    for agent in launchagent_plists():
+        if agent["disabled"]:
+            continue
+        items.append({"name": agent["label"],
+                      "detail": agent["program"] or "LaunchAgent",
+                      "source": ("LaunchAgent (all users)"
+                                 if agent["all_users"]
+                                 else "LaunchAgent (this user)"),
+                      "enabled": True})
+    # Entries VYUK previously disabled (kept restorable).
+    for name, record in _disabled_store_mac().items():
+        if not isinstance(record, dict):
+            continue
+        kind = record.get("kind", "")
+        if kind == "login-item":
+            detail = f"Login Item ({record.get('path', '')})"
+            source = "Login Items (this user)"
+        elif kind == "launch-agent":
+            detail = record.get("program", "LaunchAgent")
+            source = "LaunchAgent (this user)"
+        else:
+            continue
+        items.append({"name": name, "detail": detail,
+                      "source": source, "enabled": False})
+    items.sort(key=lambda i: (not i["enabled"], i["name"].lower()))
+    return items
+
+
 def _startup_inventory() -> list[dict]:
     """Every startup entry VYUK can see, tagged by source and state.
-    Caller must be on Windows. Dicts: name, detail, source, enabled."""
+    Caller must be on Windows. Dicts: name, detail, source, enabled.
+
+    Mac: Login Items + LaunchAgents, same dict shape — see
+    _startup_inventory_mac."""
+    if _is_macos():
+        return _startup_inventory_mac()
     import winreg
 
     items: list[dict] = []
@@ -500,7 +632,24 @@ def _startup_inventory() -> list[dict]:
 
 
 def list_startup_programs() -> str:
-    """List everything that runs automatically when the user signs in."""
+    """List everything that runs automatically when the user signs in.
+
+    Mac: Login Items + LaunchAgents (this user and all users),
+    including any VYUK previously disabled, marked as disabled."""
+    if _is_macos():
+        try:
+            items = _startup_inventory()
+        except Exception as e:  # noqa: BLE001
+            return f"Could not read the startup list: {e}"
+        if not items:
+            return "Nothing is set to run automatically at sign-in."
+        lines = []
+        for item in items:
+            state = "" if item["enabled"] else " — DISABLED (by VYUK; can be re-enabled)"
+            lines.append(f"• {item['name']} [{item['source']}] — {item['detail']}{state}")
+        return (f"Startup programs ({len(items)}):\n" + "\n".join(lines)
+                + "\nNote: a few system entries start from places this list doesn't "
+                  "cover (LaunchDaemons, cron).")
     if not _is_windows():
         return f"Startup programs are a Windows sign-in feature — {_NOT_WINDOWS}"
     try:
@@ -518,6 +667,126 @@ def list_startup_programs() -> str:
               "cover (scheduled tasks, services).")
 
 
+def _set_startup_program_mac(name: str, enabled: bool) -> str:
+    """The macOS side of set_startup_program (see its docstring)."""
+    wanted = (name or "").strip().lower()
+    if not wanted:
+        return "Give the name of a startup program (see list_startup_programs)."
+    try:
+        if not enabled:
+            # Login Item (this user) → VYUK's disabled store.
+            login_items = osascript_login_items() or []
+            for item_name in login_items:
+                if item_name.lower() == wanted:
+                    path = osascript_login_item_path(item_name)
+                    if not osascript_delete_login_item(item_name):
+                        return (f"Couldn't disable '{item_name}' — System "
+                                "Events refused to remove the Login Item.")
+                    store = _disabled_store_mac()
+                    store[item_name] = {"kind": "login-item",
+                                        "path": path or ""}
+                    if not _save_disabled_store_mac(store):
+                        return (f"'{item_name}' was removed from Login "
+                                "Items, but VYUK couldn't save the record "
+                                "needed to restore it — re-add it by hand "
+                                "in System Settings → General → Login Items "
+                                "if you want it back.")
+                    return (f"'{item_name}' will no longer start at sign-in. "
+                            "VYUK kept its entry safely — ask to enable it to restore it exactly.")
+            # LaunchAgent (this user) → VYUK's disabled folder.
+            for agent in launchagent_plists():
+                if agent["label"].lower() == wanted and not agent["disabled"]:
+                    if agent["all_users"]:
+                        return (f"'{name}' starts for all users, so changing it needs an "
+                                "administrator. VYUK runs as you — change it in System "
+                                "Settings → General → Login Items, or ask an admin to change it.")
+                    if not launchctl_bootout(agent["label"]):
+                        return (f"Couldn't disable '{agent['label']}' — "
+                                "launchctl refused to unload it.")
+                    disabled_dir = _disabled_folder_mac()
+                    disabled_dir.mkdir(parents=True, exist_ok=True)
+                    plist_path = Path(agent["path"])
+                    dest = disabled_dir / plist_path.name
+                    try:
+                        shutil.move(str(plist_path), str(dest))
+                    except OSError as e:
+                        return (f"'{agent['label']}' was unloaded, but its "
+                                f"plist couldn't be moved aside: {e} — it "
+                                "may load again at the next sign-in.")
+                    store = _disabled_store_mac()
+                    store[agent["label"]] = {
+                        "kind": "launch-agent",
+                        "program": agent["program"],
+                        "plist_name": plist_path.name}
+                    if not _save_disabled_store_mac(store):
+                        return (f"'{agent['label']}' was unloaded and its "
+                                "plist moved aside, but VYUK couldn't save "
+                                "the record needed to restore it — move "
+                                f"{dest} back to ~/Library/LaunchAgents by "
+                                "hand if you want it back.")
+                    return (f"'{agent['label']}' was unloaded and its plist moved aside, so it "
+                            "won't run at sign-in. VYUK kept the file — ask to enable it to put it back.")
+            # All-users entries → admin territory.
+            if any(a["label"].lower() == wanted and a["all_users"]
+                   for a in launchagent_plists()):
+                return (f"'{name}' starts for all users, so changing it needs an "
+                        "administrator. VYUK runs as you — open System Settings → "
+                        "General → Login Items as admin, or ask an admin to change it.")
+            return (f"No startup program named '{name}' was found for your account. "
+                    "Use list_startup_programs to see the exact names.")
+        # Enabling: restore from VYUK's backups.
+        store = _disabled_store_mac()
+        for stored_name, record in list(store.items()):
+            if stored_name.lower() != wanted or not isinstance(record, dict):
+                continue
+            if record.get("kind") == "login-item":
+                path = record.get("path") or ""
+                if not path:
+                    return (f"VYUK has a disabled Login Item named "
+                            f"'{stored_name}', but its original path was "
+                            "never recorded — re-add it by hand in System "
+                            "Settings → General → Login Items.")
+                if not osascript_add_login_item(stored_name, path):
+                    return (f"Couldn't restore '{stored_name}' as a Login "
+                            "Item — System Events refused to add it back.")
+                del store[stored_name]
+                _save_disabled_store_mac(store)
+                return f"'{stored_name}' will start at sign-in again — restored exactly as it was."
+            if record.get("kind") == "launch-agent":
+                plist_name = record.get("plist_name") or ""
+                src = _disabled_folder_mac() / plist_name
+                if not src.exists():
+                    return (f"VYUK has a disabled LaunchAgent named "
+                            f"'{stored_name}', but its plist ({plist_name}) "
+                            "is no longer in the disabled folder — it can't "
+                            "be restored.")
+                dest_dir = Path.home() / "Library" / "LaunchAgents"
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest = dest_dir / plist_name
+                try:
+                    shutil.move(str(src), str(dest))
+                except OSError as e:
+                    return (f"Couldn't move '{stored_name}' back into "
+                            f"~/Library/LaunchAgents: {e}")
+                if not launchctl_bootstrap(str(dest)):
+                    return (f"'{stored_name}' is back in ~/Library/LaunchAgents, but "
+                            "launchctl refused to load it — it will load at "
+                            "the next sign-in instead.")
+                del store[stored_name]
+                _save_disabled_store_mac(store)
+                return f"'{stored_name}' is back as a LaunchAgent and will run at sign-in."
+        try:
+            items = _startup_inventory()
+        except Exception:  # noqa: BLE001
+            items = []
+        if any(i["name"].lower() == wanted and i["enabled"] for i in items):
+            return f"'{name}' is already set to start at sign-in."
+        return (f"VYUK has no disabled startup program named '{name}' to restore. "
+                "Use list_startup_programs to see what exists.")
+    except OSError as e:
+        return f"Could not change the startup program '{name}': {e}"
+
+
 def set_startup_program(name: str, enabled: bool, confirm: bool = False) -> str:
     """Enable/disable one of *this user's* startup entries, reversibly.
 
@@ -525,11 +794,21 @@ def set_startup_program(name: str, enabled: bool, confirm: bool = False) -> str:
     key; disabling a Startup-folder item moves the file into VYUK's
     DisabledStartup folder. Enabling reverses the move exactly.
     All-users entries need an administrator and are refused politely.
+
+    Mac: the same reversible shape — disabling a Login Item removes
+    it and records its path in VYUK's disabled store; disabling a
+    LaunchAgent unloads it (``launchctl bootout``) and moves its
+    plist into VYUK's DisabledStartup folder. Enabling reverses the
+    move exactly. All-users LaunchAgents need an administrator and
+    are refused politely. (VYUK's own autostart is NOT this tool —
+    see core/presence.py, Group C.)
     """
     verb = "Enabling" if enabled else "Disabling"
     if not confirm:
         return (f"{verb} the startup program '{name}' changes what runs at "
                 "sign-in and needs confirm=true. Ask again with confirmation.")
+    if _is_macos():
+        return _set_startup_program_mac(name, enabled)
     if not _is_windows():
         return f"Startup programs are a Windows sign-in feature — {_NOT_WINDOWS}"
     wanted = (name or "").strip().lower()
@@ -544,9 +823,26 @@ def set_startup_program(name: str, enabled: bool, confirm: bool = False) -> str:
                 if entry_name.lower() == wanted:
                     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_KEY) as run_key:
                         _data, vtype = winreg.QueryValueEx(run_key, entry_name)
+                        # B-33: delete FIRST from the copy held in
+                        # memory, then write the backup — the old
+                        # backup-then-delete order left the entry in
+                        # BOTH places when the delete raised.
+                        winreg.DeleteValue(run_key, entry_name)
+                    try:
                         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _DISABLED_KEY) as backup:
                             winreg.SetValueEx(backup, entry_name, 0, vtype, _data)
-                        winreg.DeleteValue(run_key, entry_name)
+                    except OSError:
+                        # The backup write failed after the delete —
+                        # put the entry back where it was and say so.
+                        try:
+                            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_KEY) as run_key:
+                                winreg.SetValueEx(run_key, entry_name, 0, vtype, _data)
+                        except OSError:
+                            pass  # best-effort restore; the message below stands
+                        return (f"Could not disable '{entry_name}' — "
+                                "saving its backup failed, so it was "
+                                "put back in the startup list. Nothing "
+                                "changed; try again.")
                     return (f"'{entry_name}' will no longer start at sign-in. "
                             "VYUK kept its entry safely — ask to enable it to restore it exactly.")
             # Startup folder (this user) → VYUK's disabled folder.
@@ -578,7 +874,18 @@ def set_startup_program(name: str, enabled: bool, confirm: bool = False) -> str:
                     _data, vtype = winreg.QueryValueEx(backup, entry_name)
                     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_KEY) as run_key:
                         winreg.SetValueEx(run_key, entry_name, 0, vtype, _data)
-                    winreg.DeleteValue(backup, entry_name)
+                    try:
+                        winreg.DeleteValue(backup, entry_name)
+                    except OSError:
+                        # B-33 (enable leg): the restore landed but
+                        # the backup copy couldn't be removed — the
+                        # entry now exists in both places. Say so
+                        # instead of letting the outer handler call
+                        # the whole change a failure.
+                        return (f"'{entry_name}' will start at sign-in "
+                                "again, but its backup copy couldn't be "
+                                "removed — the entry now exists in both "
+                                "places. Ask again to disable it cleanly.")
                 return f"'{entry_name}' will start at sign-in again — restored exactly as it was."
         disabled_dir = _disabled_folder()
         for filename in _folder_items(disabled_dir):

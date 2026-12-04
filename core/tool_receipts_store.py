@@ -158,10 +158,16 @@ class ReceiptStore:
                     "expected an attempt/outcome/dispatched record")
                 raise ValueError(self._load_error)
             records.append(rec)
-        if len(lines) > self._max_lines:
-            self._prune(lines)
-            # The file now holds only the recent lines; the
-            # in-memory state must agree, not outlive the file.
+        # Tier 4: prune and slice on the SAME unit. _prune counts
+        # raw lines (blank lines included) while records exclude
+        # blanks, so with blank lines present the file could keep
+        # fewer rows than the slice and in-memory state retained
+        # attempts the file had just pruned. Prune on the
+        # non-blank lines only, so the kept file rows and the kept
+        # records are the same set; the file now holds only the
+        # recent records and the in-memory state agrees.
+        if len(records) > self._max_lines:
+            self._prune([ln for ln in lines if ln.strip()])
             records = records[-self._max_lines:]
         for rec in records:
             if rec["type"] == "attempt":
@@ -514,10 +520,22 @@ class ReceiptStore:
             self._append(
                 record,
                 fsync=str(attempt.get("tool", "")) in CRITICAL_RECEIPT_TIER)
+            # Tier 4: only a still-guarding attempt releases the
+            # guard when it resolves. A duplicate outcome for one
+            # receipt used to decrement the shared-signature
+            # unknown count twice and could release the guard for
+            # a DIFFERENT still-unknown attempt sharing the
+            # signature. Capture the previous state first: the
+            # attempt guards while "attempted"/"unknown", or
+            # "cancelled" with dispatched=True.
+            _was_guarding = attempt.get("status") in (
+                "attempted", "unknown") or (
+                attempt.get("status") == "cancelled"
+                and attempt.get("dispatched", True))
             attempt["status"] = status
             attempt["outcome_summary"] = record["summary"]
             attempt["dispatched"] = bool(dispatched)
-            if status != "unknown" and not (
+            if _was_guarding and status != "unknown" and not (
                     status == "cancelled" and dispatched):
                 for sig in _attempt_signatures(attempt):
                     _key = (str(attempt.get("tool", "")), sig)
@@ -537,20 +555,32 @@ class ReceiptStore:
         attempt exists. Only for the verified-absent case: a
         verified-happened effect must KEEP guarding (re-running
         it would duplicate it), so this method is never called
-        for it. Loud on store failure (callers decide)."""
+        for it. Loud on store failure (callers decide). Tier 4:
+        a DISPATCHED attempt is preferred — the newest match used
+        to win regardless of the dispatched flag, so an
+        undispatched (never-ran) attempt could be resolved while
+        the real dispatched unknown kept blocking the re-run the
+        human just authorised. An undispatched match is only the
+        fallback when no dispatched one exists."""
         with self._lock:
             self._ensure_loaded()
             if self._load_error:
                 raise ValueError(self._load_error)
             target = None
+            fallback = None
             for attempt in reversed(list(self._attempts.values())):
                 if (attempt.get("tool") == str(tool)
                         and str(args_signature) in _attempt_signatures(attempt)
                         and (attempt.get("status") in ("attempted", "unknown")
                              or (attempt.get("status") == "cancelled"
                                  and attempt.get("dispatched", True)))):
-                    target = attempt
-                    break
+                    if attempt.get("dispatched", True):
+                        target = attempt
+                        break
+                    if fallback is None:
+                        fallback = attempt
+            if target is None:
+                target = fallback
             if target is None:
                 return False
             self.record_outcome(

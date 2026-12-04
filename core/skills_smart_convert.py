@@ -266,7 +266,14 @@ def roman_convert(value="") -> str:
     elif isinstance(value, str):
         cleaned = value.strip()
         if re.fullmatch(r"[0-9]+", cleaned or ""):
-            number = int(cleaned)
+            # C-L1: int() on a >4300-digit string raises ValueError
+            # (Python's int↔str digit limit) — catch it and answer
+            # with the range line instead of escaping the handler.
+            try:
+                number = int(cleaned)
+            except ValueError:
+                return ("Roman numerals here run from 1 to 3999 — "
+                        "that number is far outside that.")
         else:
             parsed = _from_roman(cleaned)
             if parsed is not None:
@@ -282,8 +289,12 @@ def roman_convert(value="") -> str:
         return ("Give me a number from 1 to 3999, or a Roman "
                 "numeral like 'MMXXVI'.")
     if number < 1 or number > 3999:
+        # C-L1: don't interpolate a >4300-digit int — str() of it
+        # raises under Python's int↔str digit limit.
+        shown = (str(number) if -10**18 < number < 10**18
+                 else "that number")
         return (f"Roman numerals here run from 1 to 3999 — "
-                f"{number} is outside that.")
+                f"{shown} is outside that.")
     return f"{number} in Roman numerals is {_to_roman(number)}."
 
 
@@ -302,11 +313,21 @@ def split_bill(total: float = 0, people: int = 0,
     each person owes."""
     try:
         bill = float(total)
-        count = int(people)
         tip_rate = float(tip_percent)
     except (TypeError, ValueError):
         return ("I need numbers for this — a bill total, how many "
                 "people, and optionally a tip percentage.")
+    # C-L6: reject a non-whole number of people instead of silently
+    # truncating it (2.9 people → 2).
+    try:
+        count_raw = float(people)
+    except (TypeError, ValueError):
+        return ("I need numbers for this — a bill total, how many "
+                "people, and optionally a tip percentage.")
+    if count_raw != int(count_raw):
+        return ("The number of people has to be a whole number — "
+                f"'{people}' isn't one.")
+    count = int(count_raw)
     if bill <= 0:
         return ("The bill total has to be more than zero — give "
                 "me the total and I'll split it.")
@@ -326,9 +347,12 @@ def split_bill(total: float = 0, people: int = 0,
     lines.append(f"Split {count} way(s): {_money(each)} each.")
     remainder = round(grand - each * count, 2)
     if remainder > 0:
+        # C-M5: each person rounded DOWN, so the group under-pays
+        # — one person must pay that much MORE, not less (there
+        # is no extra tip; it is a shortfall).
         lines.append(f"(Rounding leaves {_money(remainder)} "
                      "unaccounted — one person pays that much "
-                     "less, or it stays as a little extra tip.)")
+                     "more to cover the bill exactly.)")
     elif remainder < 0:
         lines.append(f"(Rounding over-collects "
                      f"{_money(abs(remainder))} — one person pays "

@@ -6,7 +6,8 @@ inheritance, so the class surface is unchanged: every
 tool's handler, signature and registration is identical.
 """
 
-from .funnel.pack_registration import _record_pack_failure  # Phase 3 F2b: pack_registration moved to core/funnel/
+from .funnel.pack_registration import (
+    _record_pack_failure, _registered_since, _tool_names)  # Phase 3 F2b: pack_registration moved to core/funnel/
 
 
 class WavePacksMixin:
@@ -31,6 +32,7 @@ class WavePacksMixin:
                             "skills_smart_convert", "skills_fun_party",
                             "skills_senses_reports", "skills_web_lookup",
                             "skills_system_net_admin"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -38,7 +40,7 @@ class WavePacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] v5.31 module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_wave2_tools", module_name, e)
+                _record_pack_failure("_register_wave2_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_wave3_tools(self):
         """Registers the Phase-2 wave-3 packs (v5.32): eight
@@ -68,6 +70,7 @@ class WavePacksMixin:
                             "skills_travel", "skills_music",
                             "skills_habits", "skills_outdoors",
                             "skills_admin", "skills_words"):
+            _before = _tool_names(self)
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])
@@ -75,7 +78,7 @@ class WavePacksMixin:
             except Exception as e:  # noqa: BLE001
                 print(f"[Tools] v5.32 module {module_name} "
                       f"failed to register: {e}")
-                _record_pack_failure("_register_wave3_tools", module_name, e)
+                _record_pack_failure("_register_wave3_tools", module_name, e, partial=_registered_since(self, _before))
 
     def _register_toolbox_tools(self):
         """Registers the tool router's dispatcher (v5.33,
@@ -85,12 +88,13 @@ class WavePacksMixin:
         and text brains can use it too; its handler resolves
         this singleton at call time and executes through
         this same funnel (registry 475 -> 476)."""
+        _before = _tool_names(self)
         try:
             from .funnel import toolbox as _toolbox
             _toolbox.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] toolbox module failed to register: {e}")
-            _record_pack_failure("_register_toolbox_tools", 'toolbox', e)
+            _record_pack_failure("_register_toolbox_tools", 'toolbox', e, partial=_registered_since(self, _before))
 
     def _register_study_t1_tools(self):
         """Registers the Triage Wire Build 1 Study flow tools
@@ -102,13 +106,14 @@ class WavePacksMixin:
         packs). Export/session tools write a caller-chosen file
         and are confirm-gated (write_file parity in
         core/funnel/tools_gate.py)."""
+        _before = _tool_names(self)
         try:
             from . import study_flow_t1 as _study_flow
 
             _study_flow.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] study flow module failed to register: {e}")
-            _record_pack_failure("_register_study_t1_tools", 'study_flow_t1', e)
+            _record_pack_failure("_register_study_t1_tools", 'study_flow_t1', e, partial=_registered_since(self, _before))
 
     def _register_triage2_tools(self):
         """Registers the Triage Wire Build 2 tools
@@ -124,13 +129,14 @@ class WavePacksMixin:
         (rights add, subtitle export, vCard export) are
         confirm-gated (write_file parity in core/funnel/tools_gate.py);
         the five pure tools are read-only."""
+        _before = _tool_names(self)
         try:
             from . import creative_dev_social_t2 as _triage2
 
             _triage2.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] triage2 module failed to register: {e}")
-            _record_pack_failure("_register_triage2_tools", 'creative_dev_social_t2', e)
+            _record_pack_failure("_register_triage2_tools", 'creative_dev_social_t2', e, partial=_registered_since(self, _before))
 
     def _register_audio_localise_tools(self):
         """Registers the audio-localisation pack
@@ -147,13 +153,14 @@ class WavePacksMixin:
         no Qwen3/WhisperX, no yt-dlp, no FFmpeg, no video
         processing. The module owns its catalogue via register_all
         (same pattern as the other packs)."""
+        _before = _tool_names(self)
         try:
             from . import audio_localise as _audio_localise
 
             _audio_localise.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] audio_localise module failed to register: {e}")
-            _record_pack_failure("_register_audio_localise_tools", 'audio_localise', e)
+            _record_pack_failure("_register_audio_localise_tools", 'audio_localise', e, partial=_registered_since(self, _before))
 
     def _register_optimise_tools(self):
         """Registers the optimisation pack
@@ -167,13 +174,14 @@ class WavePacksMixin:
         code, no OR-Tools library, no wrapper, no port. The module
         owns its catalogue via register_all (same pattern as the other
         packs)."""
+        _before = _tool_names(self)
         try:
             from . import optimise as _optimise
 
             _optimise.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] optimise module failed to register: {e}")
-            _record_pack_failure("_register_optimise_tools", 'optimise', e)
+            _record_pack_failure("_register_optimise_tools", 'optimise', e, partial=_registered_since(self, _before))
 
     def _register_erp_tools(self):
         """Registers the ERP pack
@@ -189,13 +197,14 @@ class WavePacksMixin:
         no Filament, no MySQL, no wrapper, no port. The module owns
         its catalogue via register_all (same pattern as the other
         packs)."""
+        _before = _tool_names(self)
         try:
             from . import erp as _erp
 
             _erp.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] erp module failed to register: {e}")
-            _record_pack_failure("_register_erp_tools", 'erp', e)
+            _record_pack_failure("_register_erp_tools", 'erp', e, partial=_registered_since(self, _before))
 
     def _register_media_chat_tools(self):
         """Registers the media-chat pack
@@ -212,13 +221,14 @@ class WavePacksMixin:
         diarization, no video processing, no FFmpeg. The module owns
         its catalogue via register_all (same pattern as the other
         packs)."""
+        _before = _tool_names(self)
         try:
             from . import media_chat as _media_chat
 
             _media_chat.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] media_chat module failed to register: {e}")
-            _record_pack_failure("_register_media_chat_tools", 'media_chat', e)
+            _record_pack_failure("_register_media_chat_tools", 'media_chat', e, partial=_registered_since(self, _before))
 
     def _register_invoice_tools(self):
         """Registers the invoice pack
@@ -236,13 +246,14 @@ class WavePacksMixin:
         no PDF library, no tax computation. The module owns its
         catalogue via register_all (same pattern as the other
         packs)."""
+        _before = _tool_names(self)
         try:
             from . import invoice as _invoice
 
             _invoice.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] invoice module failed to register: {e}")
-            _record_pack_failure("_register_invoice_tools", 'invoice', e)
+            _record_pack_failure("_register_invoice_tools", 'invoice', e, partial=_registered_since(self, _before))
 
     def _register_translations_tools(self):
         """Registers the translations pack
@@ -260,6 +271,7 @@ class WavePacksMixin:
         translation (audio_localise already does that). The module
         owns its catalogue via register_all (same pattern as the
         other packs)."""
+        _before = _tool_names(self)
         try:
             from . import translations as _translations
 
@@ -267,7 +279,7 @@ class WavePacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] translations module failed to register: {e}")
             _record_pack_failure("_register_translations_tools",
-                                 'translations', e)
+                                 'translations', e, partial=_registered_since(self, _before))
 
     def _register_filament_tools(self):
         """Registers the filament pack
@@ -282,6 +294,7 @@ class WavePacksMixin:
         printer control (OctoPrint / Klipper / Moonraker), no
         SpoolmanDB, no QR labels. The module owns its catalogue
         via register_all (same pattern as the other packs)."""
+        _before = _tool_names(self)
         try:
             from . import filament as _filament
 
@@ -289,7 +302,7 @@ class WavePacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] filament module failed to register: {e}")
             _record_pack_failure("_register_filament_tools",
-                                 'filament', e)
+                                 'filament', e, partial=_registered_since(self, _before))
 
     def _register_deals_tools(self):
         """Registers the deals pack
@@ -303,6 +316,7 @@ class WavePacksMixin:
         no DRF, no SvelteKit, no Flutter, no PostgreSQL, no web app,
         no server, no multi-user. The module owns its catalogue
         via register_all (same pattern as the other packs)."""
+        _before = _tool_names(self)
         try:
             from . import deals as _deals
 
@@ -310,7 +324,7 @@ class WavePacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] deals module failed to register: {e}")
             _record_pack_failure("_register_deals_tools",
-                                 'deals', e)
+                                 'deals', e, partial=_registered_since(self, _before))
 
     def _register_vehicle_routes_tools(self):
         """Registers the vehicle_routes pack
@@ -325,6 +339,7 @@ class WavePacksMixin:
         no Vroom binary, no library, no routing engine, no network.
         The module owns its catalogue via register_all (same pattern
         as the other packs)."""
+        _before = _tool_names(self)
         try:
             from . import vehicle_routes as _vehicle_routes
 
@@ -332,7 +347,7 @@ class WavePacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] vehicle_routes module failed to register: {e}")
             _record_pack_failure("_register_vehicle_routes_tools",
-                                 'vehicle_routes', e)
+                                 'vehicle_routes', e, partial=_registered_since(self, _before))
 
     def _register_social_send_tools(self):
         """Registers the social_send pack (core/social_send.py,
@@ -348,6 +363,7 @@ class WavePacksMixin:
         WhatsApp sending; this route — VYUK prepares, the owner
         sends — is outside the block's scope, because nothing is
         automated."""
+        _before = _tool_names(self)
         try:
             from . import social_send as _social_send
 
@@ -355,7 +371,7 @@ class WavePacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] social_send module failed to register: {e}")
             _record_pack_failure("_register_social_send_tools",
-                                 'social_send', e)
+                                 'social_send', e, partial=_registered_since(self, _before))
 
     def _register_click_anywhere_tools(self):
         """Registers the click-anywhere pack (core/click_anywhere_tool.py,
@@ -366,6 +382,7 @@ class WavePacksMixin:
         its catalogue via register_all (same pattern as the other
         packs). The registry record carries playbook_opt_out: True
         (M-24 — its steps are never replayed or lessoned)."""
+        _before = _tool_names(self)
         try:
             from . import click_anywhere_tool as _click_anywhere
 
@@ -373,7 +390,7 @@ class WavePacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] click_anywhere module failed to register: {e}")
             _record_pack_failure("_register_click_anywhere_tools",
-                                 'click_anywhere_tool', e)
+                                 'click_anywhere_tool', e, partial=_registered_since(self, _before))
 
     def _register_scheduled_agents_tools(self):
         """Registers the scheduled_agents pack (core/scheduled_agents.py,
@@ -386,6 +403,7 @@ class WavePacksMixin:
         tool pack wires the handler in the same step (same pattern
         as the other packs). setup_digest / cancel / run_now are
         confirm-gated; list / status / digest are free reads."""
+        _before = _tool_names(self)
         try:
             from . import scheduled_agents as _scheduled_agents
 
@@ -393,7 +411,7 @@ class WavePacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] scheduled_agents module failed to register: {e}")
             _record_pack_failure("_register_scheduled_agents_tools",
-                                 'scheduled_agents', e)
+                                 'scheduled_agents', e, partial=_registered_since(self, _before))
 
     def _register_triage3_tools(self):
         """Registers the Triage Wire Build 3 tools
@@ -409,13 +427,14 @@ class WavePacksMixin:
         progress, exam prep) are confirm-gated (write parity in
         core/funnel/tools_gate.py); the three pure tools are read-only.
         """
+        _before = _tool_names(self)
         try:
             from . import triage3_identity_redact_select as _triage3
 
             _triage3.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] triage3 module failed to register: {e}")
-            _record_pack_failure("_register_triage3_tools", 'triage3_identity_redact_select', e)
+            _record_pack_failure("_register_triage3_tools", 'triage3_identity_redact_select', e, partial=_registered_since(self, _before))
 
     def _register_wave6_integration_tools(self):
         """Registers the Wave 6 integration tools (core/integration_harness_tools.py):
@@ -444,11 +463,12 @@ class WavePacksMixin:
         extension_disable + mission_journal_append are
         free-by-design app-state (own store files only).
         """
+        _before = _tool_names(self)
         try:
             from . import integration_harness_tools as _wave6
 
             _wave6.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] wave6 module failed to register: {e}")
-            _record_pack_failure("_register_wave6_integration_tools", 'integration_harness_tools', e)
+            _record_pack_failure("_register_wave6_integration_tools", 'integration_harness_tools', e, partial=_registered_since(self, _before))
 

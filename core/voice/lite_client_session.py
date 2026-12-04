@@ -564,6 +564,17 @@ class LiteLiveSession:
             except Exception:  # noqa: BLE001 — the cut is best-effort
                 pass
             self._speaking = False
+            # Phase 9b: a bare "stop" also halts a running
+            # on-screen game session — best-effort and silent
+            # (the "Stopped." below is the only confirmation;
+            # a broken game stop must never break the cancel).
+            try:
+                from ..skills_games import (game_session_active,
+                                            stop_game_session)
+                if game_session_active():
+                    stop_game_session()
+            except Exception:  # noqa: BLE001 — the cancel must not break
+                pass
             self._emit_assistant("Stopped.")
             try:
                 await self._speak("Stopped.")

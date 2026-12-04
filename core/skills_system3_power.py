@@ -13,6 +13,16 @@ from .skills_system3_helpers import (
     _run,
     _tail,
 )
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — pmset assertions and settings.
+# Fast Startup has no macOS equivalent; hibernate changes need
+# administrator privileges.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    pmset_assertions,
+    pmset_get,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +67,21 @@ def _format_power_requests(rc: int, out: str, err: str) -> str:
 
 
 def power_requests() -> str:
-    """What currently blocks sleep, per powercfg /requests. Read-only."""
+    """What currently blocks sleep, per powercfg /requests. Read-only.
+
+    Mac: the same question over ``pmset -g assertions`` — the
+    assertions (and the processes holding them) that keep the
+    Mac awake."""
+    if _is_macos():
+        entries = pmset_assertions()
+        if entries is None:
+            return "Couldn't read power assertions — pmset didn't answer."
+        if not entries:
+            return ("Nothing is keeping your Mac awake — no power "
+                    "assertion is currently held (display, system "
+                    "and sleep are all free to happen).")
+        body = "\n".join(f"• {entry}" for entry in entries)
+        return f"Power assertions keeping the Mac awake:\n{body}"
     if not _is_windows():
         return f"powercfg only exists on Windows — {_NOT_WINDOWS}"
     rc, out, err = _run(["powercfg", "/requests"], timeout=30)
@@ -81,7 +105,26 @@ def _format_sleep_states(rc: int, out: str, err: str) -> str:
 
 
 def sleep_states() -> str:
-    """Which sleep states this PC supports, per powercfg /a. Read-only."""
+    """Which sleep states this PC supports, per powercfg /a. Read-only.
+
+    Mac: the pmset sleep settings instead (sleep, display sleep,
+    disk sleep, hibernate mode, standby) — macOS does not publish
+    ACPI S0–S4 states, so there is no state list to show, and the
+    result says so."""
+    if _is_macos():
+        settings = pmset_get()
+        if settings is None:
+            return "Couldn't read the sleep settings — pmset didn't answer."
+        wanted = ("sleep", "displaysleep", "disksleep", "hibernatemode",
+                  "standby", "standbydelay", "autopoweroff")
+        lines = ["Sleep settings on this Mac (pmset):"]
+        for key in wanted:
+            if key in settings:
+                lines.append(f"• {key}: {settings[key]}")
+        lines.append("(macOS doesn't publish ACPI S0–S4 sleep states, "
+                     "so there is no supported-states list — these "
+                     "are the settings that decide when it sleeps.)")
+        return "\n".join(lines)
     if not _is_windows():
         return f"powercfg only exists on Windows — {_NOT_WINDOWS}"
     rc, out, err = _run(["powercfg", "/a"], timeout=30)
@@ -116,12 +159,46 @@ def _read_dword(subkey: str, value_name: str):
         winreg.CloseKey(key)
 
 
-def hibernate_setting(action: str = "status") -> str:
-    """Read or set hibernation (powercfg /hibernate + registry state)."""
+def hibernate_setting(action: str = "status",
+                      confirm: bool = False) -> str:
+    """Read or set hibernation (powercfg /hibernate + registry state).
+    B-14: changing it needs confirm=true in-handler, like
+    service_control — the funnel gate alone is not the only layer.
+    Mac: status reads the hibernate mode from ``pmset -g``
+    (0 = never hibernate, 3/25 = hibernate). Changing it needs
+    administrator privileges (``sudo pmset -a hibernatemode``),
+    which VYUK does not escalate to — on/off refuse with that
+    reason instead of running a doomed pmset."""
     act = (action or "status").strip().lower()
     if act not in ("on", "off", "status"):
         return (f"Unknown hibernate action: '{action}'. "
                 "Use one of: on, off, status.")
+    if act != "status" and not confirm:
+        return (f"Changing hibernation ({act}) needs confirm=true — "
+                "ask again with confirmation.")
+    if _is_macos():
+        if act != "status":
+            return _mac_refusal(
+                f"Changing the hibernate mode ({act})",
+                "it needs administrator privileges (sudo pmset -a "
+                "hibernatemode 3 to turn it on, 0 to turn it off), "
+                "and VYUK does not escalate to administrator. Ask an "
+                "admin, or change it with sudo in Terminal.")
+        settings = pmset_get()
+        if settings is None:
+            return "Couldn't read the hibernate setting — pmset didn't answer."
+        raw = settings.get("hibernatemode")
+        if raw is None:
+            return ("pmset reports no hibernatemode value, so whether "
+                    "hibernation is on can't be confirmed.")
+        try:
+            mode = int(raw)
+        except ValueError:
+            return f"pmset's hibernatemode reads '{raw}', which isn't a mode VYUK recognises."
+        if mode == 0:
+            return "Hibernation is off on this Mac (hibernatemode 0 — sleep uses RAM only)."
+        return (f"Hibernation is on on this Mac (hibernatemode {mode} — "
+                "sleep writes memory to disk).")
     if not _is_windows():
         return f"Hibernation is a Windows feature — {_NOT_WINDOWS}"
     if act == "status":
@@ -154,12 +231,28 @@ def hibernate_setting(action: str = "status") -> str:
             "registry doesn't expose a state value to confirm against.")
 
 
-def fast_startup_control(action: str = "status") -> str:
-    """Read or set Fast Startup (HiberbootEnabled) in the registry."""
+def fast_startup_control(action: str = "status",
+                         confirm: bool = False) -> str:
+    """Read or set Fast Startup (HiberbootEnabled) in the registry.
+    B-14: changing it needs confirm=true in-handler — it writes
+    HKLM directly, so a direct handler call must not run it
+    unchecked.
+    Mac: refused — there is no Fast Startup on macOS. Macs boot
+    from fast SSD storage with no hibernation-based fast-boot
+    step, so there is no setting to read or change."""
     act = (action or "status").strip().lower()
     if act not in ("status", "on", "off"):
         return (f"Unknown fast-startup action: '{action}'. "
                 "Use one of: status, on, off.")
+    if act != "status" and not confirm:
+        return (f"Changing Fast Startup ({act}) needs confirm=true — "
+                "ask again with confirmation.")
+    if _is_macos():
+        return _mac_refusal(
+            "Fast Startup",
+            "macOS has no Fast Startup — Macs boot from fast SSD "
+            "storage with no hibernation-based fast-boot step, so "
+            "there is no such setting to read or change.")
     if not _is_windows():
         return f"Fast Startup is a Windows feature — {_NOT_WINDOWS}"
     if act == "status":

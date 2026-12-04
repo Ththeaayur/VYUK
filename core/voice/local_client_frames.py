@@ -41,6 +41,14 @@ class LocalLiveSessionFramesMixin:
         return {"status": "accepted"}
 
     @staticmethod
+    def describe_frame(image_bytes: bytes) -> str:
+        """Public seam for the GUI frame sink (Tier 2 Group B):
+        the same frame description _describe_frame builds, for
+        text-only brains. The GUI used to call the private
+        _describe_frame directly."""
+        return LocalLiveSessionFramesMixin._describe_frame(image_bytes)
+
+    @staticmethod
     def _describe_frame(image_bytes: bytes) -> str:
         """Builds the brain-turn prompt for a shared frame (sync —
         executor only; the OCR can block).

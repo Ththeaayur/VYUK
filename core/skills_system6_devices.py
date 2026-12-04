@@ -16,6 +16,18 @@ from .skills_system6_helpers import (
     _state_path,
     _today_str,
 )
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — system_profiler for USB/Bluetooth,
+# ioreg HIDIdleTime for the idle probe, diskutil for eject.
+from .skills_mac import (
+    _is_macos,
+    _parse_sp_usb_bluetooth,
+    diskutil_eject,
+    diskutil_info,
+    diskutil_list_external,
+    hid_idle_seconds,
+    system_profiler_json,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -31,7 +43,15 @@ def _peripheral_path():
 
 def _list_devices() -> list[dict] | None:
     """Present USB/Bluetooth devices [{name, kind}] via
-    Get-PnpDevice; None when the query itself fails."""
+    Get-PnpDevice; None when the query itself fails.
+
+    Mac: the same list from ``system_profiler`` (USB + Bluetooth
+    data types) — the snapshot/diff logic below is unchanged."""
+    if _is_macos():
+        data = system_profiler_json("SPUSBDataType", "SPBluetoothDataType")
+        if data is None:
+            return None
+        return _parse_sp_usb_bluetooth(data)
     command = (
         "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue "
         "| Where-Object { $_.Class -in @('USB','Bluetooth') "
@@ -71,12 +91,20 @@ def _diff_names(saved: dict, current: dict) -> tuple[list[str], list[str]]:
 
 def peripheral_roll_call() -> str:
     """List connected USB/Bluetooth devices and diff against the
-    last saved snapshot."""
-    if not _is_windows():
+    last saved snapshot.
+
+    Mac: the device list comes from system_profiler instead of
+    Get-PnpDevice — the snapshot/diff wording is unchanged."""
+    if _is_macos():
+        pass  # the Mac device list comes from _list_devices below
+    elif not _is_windows():
         return ("The device roll call reads Windows' device "
                 f"list (Get-PnpDevice) — {_NOT_WINDOWS}")
     devices = _list_devices()
     if devices is None:
+        if _is_macos():
+            return ("Couldn't list the connected devices — "
+                    "system_profiler didn't answer. Nothing was saved.")
         return ("Couldn't list the connected devices — "
                 "Get-PnpDevice didn't answer. Nothing was saved.")
     current = _device_counts(devices)
@@ -149,7 +177,16 @@ def _screen_time_path():
 
 def _idle_seconds():
     """Seconds since the last input, via the watchers' probe;
-    None off Windows or on any failure."""
+    None off Windows or on any failure.
+
+    Mac: the same reading from ``ioreg`` (HIDIdleTime) — the
+    watchers' probe is Windows-only, so the darwin branch reads
+    the idle time directly instead."""
+    if _is_macos():
+        try:
+            return hid_idle_seconds()
+        except Exception:  # noqa: BLE001
+            return None
     try:
         from . import watchers
 
@@ -218,8 +255,11 @@ def screen_time_today() -> str:
                  "the next check will start from the last saved "
                  "state.")
     if idle is None:
-        return ("I can't read this system's idle time (that "
-                "reading is Windows-only), so I can't separate "
+        reason = ("(ioreg couldn't read the idle time on this Mac)"
+                  if _is_macos() else
+                  "(that reading is Windows-only)")
+        return ("I can't read this system's idle time "
+                f"{reason}, so I can't separate "
                 "active use from the PC simply being on — no "
                 "active minutes have been credited. The counter "
                 f"itself has been kept since {started} today and "
@@ -250,7 +290,23 @@ def screen_time_today() -> str:
 
 def _removable_drives() -> list[dict] | None:
     """Removable (DriveType 2) drives [{letter, label}]; None
-    when the query itself fails."""
+    when the query itself fails.
+
+    Mac: external disks from ``diskutil list external`` — the
+    'letter' slot carries the device node (disk2), the label the
+    volume name. Same shape, same caller."""
+    if _is_macos():
+        disks = diskutil_list_external()
+        if disks is None:
+            return None
+        drives = []
+        for disk in disks:
+            info = diskutil_info(disk["device"])
+            label = ""
+            if info is not None:
+                label = info.get("volume_name") or info.get("media_name") or ""
+            drives.append({"letter": disk["device"], "label": label})
+        return drives
     command = (
         "Get-CimInstance Win32_LogicalDisk | "
         "Where-Object { $_.DriveType -eq 2 } | ForEach-Object { "
@@ -271,7 +327,13 @@ def _removable_drives() -> list[dict] | None:
 def _eject_drive(letter: str) -> None:
     """Ask the shell to eject one drive (Shell.Application verb).
     Best-effort by design — the caller verifies by listing the
-    drives again afterwards."""
+    drives again afterwards.
+
+    Mac: ``diskutil eject`` on the device node — same
+    best-effort shape, same caller verification."""
+    if _is_macos():
+        diskutil_eject(letter)
+        return
     if not re.fullmatch(r"[A-Za-z]:", letter or ""):
         return
     command = ("(New-Object -ComObject Shell.Application)"
@@ -280,9 +342,20 @@ def _eject_drive(letter: str) -> None:
     _ps_run(command, timeout=30)
 
 
-def safe_eject_all() -> str:
-    """Eject all removable drives, then verify each one left."""
-    if not _is_windows():
+def safe_eject_all(confirm: bool = False) -> str:
+    """Eject all removable drives, then verify each one left.
+    B-14: ejecting needs confirm=true in-handler — removing
+    devices is something software cannot undo, and a direct
+    handler call must not run it unchecked.
+    Mac: the same flow over ``diskutil`` — external disks are
+    ejected and the list is re-read to confirm each one left."""
+    if not confirm:
+        return ("Ejecting all removable drives needs confirm=true — "
+                "ask again with confirmation.")
+
+    if _is_macos():
+        pass  # the Mac drive list comes from _removable_drives below
+    elif not _is_windows():
         return (f"Drive ejection here uses the Windows shell — "
                 f"{_NOT_WINDOWS}")
     drives = _removable_drives()

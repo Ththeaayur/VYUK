@@ -7,13 +7,13 @@ Two backends (config.local_backend, v1.8):
     "builtin" (default, zero-setup) — the LLM runs IN-PROCESS via
         llama-cpp-python on a GGUF that core/voice/local_assets.py
         auto-downloads on first connect; voice is Kokoro (kokoro-onnx)
-        first, then Piper, then SAPI. Tool calls use a JSON-block
+        first, then Piper, then SAPI (NSSpeech on macOS). Tool calls use a JSON-block
         protocol parsed by _extract_tool_call() — an instruct GGUF's
         chat template is not tool-aware, so the protocol is spelled out
         in the system prompt (see _render_tool_protocol()).
     "ollama" (advanced, v1.7 behaviour) — an external Ollama server
         does the thinking via /api/chat with native tool calls;
-        voice is Piper → SAPI → text-only, as before.
+        voice is Piper → SAPI (NSSpeech on macOS) → text-only, as before.
 
 Pipeline (both backends share the ears and the mic loop):
 
@@ -392,7 +392,7 @@ from .local_client_verbal import (_int_to_words, _indian_to_words, _indian_comma
 #
 # _speech_text() rewrites a reply chunk into what the TTS engines
 # should SAY. It is applied ONLY on the builtin backend's speech path
-# (Kokoro / Piper / SAPI inside _speak) — the chat transcript, the
+# (Kokoro / Piper / SAPI / NSSpeech inside _speak) — the chat transcript, the
 # memory log and the Ollama backend always keep the model's verbatim
 # text. Design rule, in order: strip what is pure markup, expand what
 # a listener can't see (numbers, symbols, abbreviations), shorten
