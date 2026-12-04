@@ -3,7 +3,7 @@
 from urllib.parse import urlparse
 
 from ..tool_outcome import Outcome
-from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short)  # GAPS-18: narrowed to the 6 used names
+from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed to the 6 used names
 from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result)
 from .browser_nav import (_looks_like_timeout, _goto_target, _scam_hash_warning, _impl_goto, _impl_history, _impl_new_tab, _impl_close_tab, _impl_switch_tab, _impl_list_tabs, _impl_scroll, _impl_wait, _impl_screenshot)
 from .browser_elements import (_ELEMENTS_CAP, _ELEMENT_JS_HELPERS, _COLLECT_ELEMENTS_JS, _TAG_REFS_JS, _SINGLE_ELEMENT_JS, _element_row, _frame_marker, _KIND_FILTERS, _take_snapshot, _snapshot_from_candidates, _base_locator, _scoped_locator, _element_identity, _probe_int, _PAGE_PROBE_JS, _page_probe, _change_sentence)
@@ -13,7 +13,7 @@ from .browser_click import (_CLICK_VERBS, _CLICK_NOUNS, _act_on_element, _impl_c
 _YT_SEARCH_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com")
 
 
-_YT_CONSENT_TEXTS = ("Reject all", "Accept all")
+_YT_CONSENT_TEXTS = ("Reject all",)
 
 
 def _youtube_results_url(query: str) -> str:
@@ -39,10 +39,16 @@ def _dismiss_youtube_consent() -> None:
     """Best-effort consent-dialog dismissal on the results page,
     the YTM rung's semantics with _impl_click in place of the
     public browser_click (this runs on the worker thread, so it
-    must not re-enter _submit): try Reject, then Accept; stop
+    must not re-enter _submit): try "Reject all" only and stop
     on a click that lands; any other outcome is ignored —
     absence is the common case, and a no-guess multi-match
-    answer must never block the rung."""
+    answer must never block the rung.
+
+    Tier 5 C-L37: the old list also tried "Accept all" — when
+    "Reject all" was absent, VYUK consented to tracking cookies
+    on the user's behalf, silently. Only ever Reject; when
+    Reject is absent the dialog is left alone.
+    """
     for text in _YT_CONSENT_TEXTS:
         try:
             clicked = _impl_click(text, by="text", confirm=False)
@@ -74,6 +80,15 @@ def _youtube_results_search(query: str) -> str:
         )
     _dismiss_youtube_consent()
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: the results page opened, but the tab was
+        # closed before the label could be read — the search
+        # itself succeeded, so report it without the tab label.
+        return (
+            f"Searched YouTube directly for '{q}' — opened the "
+            "results page (the search box wasn't available, so I "
+            "didn't click or type into it). The tab was closed before I could read it back."
+        )
     if (wall := _login_wall_result(page)) is not None:
         return wall
     return (
@@ -91,6 +106,9 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
     if not t:
         return "browser_type needs a target (the field's label, placeholder or selector)."
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     if (wall := _login_wall_result(page)) is not None:
         return wall  # v5.52 login-wall terminal state
     base, scope_frame = _scoped_locator(page, by, t)
@@ -176,6 +194,47 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
                     "on a guess. Passwords are yours to type; for the "
                     "other field, give me a more specific label."
                 )
+        # Tier 5 C-M7: no-guess, like clicks — several VISIBLE
+        # matches is a question, not a first-match fill with a
+        # disclosure note. Narrow to the visible ones first; one
+        # visible match fills that one, several ask.
+        visible, scanned, stopped_early = _narrow_visible(base, count)
+        if len(visible) > 1:
+            rows = _snapshot_from_candidates(page, visible,
+                                             frame=scope_frame)
+            if stopped_early:
+                head = (
+                    f"'{t}' matches {count} fields; I checked the "
+                    f"first {scanned} and {len(visible)} of those are "
+                    "visible — I won't guess which one you mean:"
+                )
+            else:
+                head = (
+                    f"'{t}' matches {count} fields and "
+                    f"{len(visible)} are visible — I won't guess "
+                    "which one you mean:"
+                )
+            return (
+                head + "\n" + "\n".join(rows)
+                + "\nGive me a more specific label for the field you mean."
+            )
+        if len(visible) == 1:
+            loc = visible[0]
+        else:
+            if stopped_early:
+                return (
+                    f"'{t}' matches {count} fields, but none of the "
+                    f"first {scanned} I checked are visible — they may "
+                    "be inside a closed menu; open it first, or use "
+                    "browser_read action 'fields' to see what's fillable "
+                    "right now."
+                )
+            return (
+                f"'{t}' matches {count} fields, but none are visible "
+                "— they may be inside a closed menu; open it first, or "
+                "use browser_read action 'fields' to see what's fillable "
+                "right now."
+            )
     try:
         loc.scroll_into_view_if_needed(timeout=_ELEMENT_TIMEOUT_MS)
         loc.fill(text, timeout=_ELEMENT_TIMEOUT_MS)
@@ -224,7 +283,11 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
     which = _element_identity(loc)
     many = ""
     if count > 1:
-        many = f" ({count} fields matched — I filled the first"
+        # Tier 5 C-M7: the fill above reached this point only when
+        # exactly one match was visible — say that, not "the
+        # first" (the first match is no longer what gets filled).
+        many = (f" ({count} fields matched, only one visible — "
+                "I filled that one")
         if which:
             many += f": {which[:80]}"
         many += ")"
@@ -252,8 +315,14 @@ def _impl_type(target: str, text: str, by: str, submit: bool,
                          f"did not go through ({_short(e)}) — the form "
                          "was NOT submitted; the text is in the field "
                          "and you can submit it yourself or ask again.")
-        _settle(page)
-        return _mark(f"Filled '{t}'{many}{frame_note} and pressed Enter. Now on {_page_label(page)}.")
+        # Tier 5 C-M6: surface the unsettled state — the Enter
+        # went through but the page is still loading, so the
+        # "Now on" label may be from the half-loaded page.
+        # (`is False`: a seam returning None reads as unknown.)
+        settled = _settle(page)
+        still_loading = "" if settled is not False else (
+            " The page is still loading.")
+        return _mark(f"Filled '{t}'{many}{frame_note} and pressed Enter. Now on {_page_label(page)}.{still_loading}")
     return _mark(f"Filled '{t}'{many}{frame_note}.")
 
 
@@ -276,19 +345,62 @@ def _impl_select(target: str, value: str, by: str) -> str:
     if not t or not v:
         return "browser_select needs both a target (the dropdown) and a value to choose."
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     if (wall := _login_wall_result(page)) is not None:
         return wall  # v5.52 login-wall terminal state
     base, scope_frame = _scoped_locator(page, by, t)
     frame_note = " (inside an embedded frame)" if scope_frame else ""
     try:
-        if base.count() == 0:
-            return (
-                f"I couldn't find a dropdown matching '{t}' (by={by}) on "
-                f"{_page_label(page)}."
-            )
+        count = base.count()
     except Exception as e:  # noqa: BLE001
         return f"Browser action failed: couldn't search for '{t}' ({_short(e)})."
-    loc = base.first
+    if count == 0:
+        return (
+            f"I couldn't find a dropdown matching '{t}' (by={by}) on "
+            f"{_page_label(page)}."
+        )
+    # Tier 5 C-M7: no-guess, like clicks — several VISIBLE
+    # matches is a question, not a first-match select. Narrow to
+    # the visible ones first; one visible match selects that one.
+    visible, scanned, stopped_early = _narrow_visible(base, count)
+    if len(visible) > 1:
+        rows = _snapshot_from_candidates(page, visible,
+                                         frame=scope_frame)
+        if stopped_early:
+            head = (
+                f"'{t}' matches {count} dropdowns; I checked the "
+                f"first {scanned} and {len(visible)} of those are "
+                "visible — I won't guess which one you mean:"
+            )
+        else:
+            head = (
+                f"'{t}' matches {count} dropdowns and "
+                f"{len(visible)} are visible — I won't guess "
+                "which one you mean:"
+            )
+        return (
+            head + "\n" + "\n".join(rows)
+            + "\nGive me a more specific label for the dropdown you mean."
+        )
+    if len(visible) == 1:
+        loc = visible[0]
+    else:
+        if stopped_early:
+            return (
+                f"'{t}' matches {count} dropdowns, but none of the "
+                f"first {scanned} I checked are visible — they may "
+                "be inside a closed menu; open it first, or use "
+                "browser_read action 'fields' to see what's selectable "
+                "right now."
+            )
+        return (
+            f"'{t}' matches {count} dropdowns, but none are visible "
+            "— they may be inside a closed menu; open it first, or "
+            "use browser_read action 'fields' to see what's selectable "
+            "right now."
+        )
     # Structural check FIRST (audit B8): "that element isn't a
     # dropdown" and "'v' isn't one of its options" are different
     # problems with different remedies — never let the option error
@@ -378,6 +490,9 @@ def _impl_press(key: str, confirm: bool = False) -> str | Outcome:
     if not k:
         return "browser_press needs a key (e.g. Enter, Tab, Escape, ctrl+a)."
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     if (wall := _login_wall_result(page)) is not None:
         return wall  # v5.52 login-wall terminal state
     if _press_delivers_text(k):
@@ -415,14 +530,19 @@ def _impl_press(key: str, confirm: bool = False) -> str | Outcome:
         page.keyboard.press(k)
     except Exception as e:  # noqa: BLE001
         return f"Browser action failed: couldn't press '{k}' ({_short(e)})."
-    _settle(page)
+    # Tier 5 C-M6: surface the unsettled state — the key was
+    # dispatched but the page is still loading, so the "Now on"
+    # label may be from the half-loaded page.
+    settled = _settle(page)
+    still_loading = "" if settled is not False else (
+        " The page is still loading.")
     # R1b: the key was dispatched; the label below is the page
     # identity after the press, not proof the key acted in the
     # focused field — mark it honestly unverified.
     from .. import tool_outcome as _outcome  # R1b: seam wiring
 
     return _outcome.unverified(
-        "Pressed %s. Now on %s. (Key dispatched; whether it acted "
+        "Pressed %s. Now on %s.%s (Key dispatched; whether it acted "
         "in the focused field was not confirmed.)"
-        % (k, _page_label(page)),
+        % (k, _page_label(page), still_loading),
         "no field-level read-back exists for a dispatched browser key")

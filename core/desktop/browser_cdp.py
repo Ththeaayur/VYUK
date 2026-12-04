@@ -116,11 +116,14 @@ def _cdp_fetch_json(port: int, path: str, timeout: float = 1.5):
 # identity check below accepts a list only when at least one entry
 # carries one of these. The set is the DevTools target taxonomy
 # (browser / page / worker / service_worker / background_page /
-# shared_worker / other) — a foreign JSON server answering a
-# generic list has none of them.
+# shared_worker) — a foreign JSON server answering a generic list
+# has none of them. Tier 5 C-L27: "other" was in the set, so a
+# list containing only an {"type": "other"} entry passed as
+# Chrome-shaped — it is not a Chrome target kind that proves
+# anything, so it is out.
 _CDP_TARGET_TYPES = frozenset({
     "browser", "page", "worker", "service_worker",
-    "background_page", "shared_worker", "other",
+    "background_page", "shared_worker",
 })
 
 

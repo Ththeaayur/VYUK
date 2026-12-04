@@ -106,6 +106,15 @@ def click_text(text: str) -> str:
             "an exact point)."
         )
     cx, cy = centres[0]
+    # Tier 5 L5: fence the OCR point to the screen (mouse_control
+    # does this; click_text did not), so a stale/out-of-bounds
+    # OCR box cannot dispatch off-screen.
+    try:
+        from .cursor import _fence_point  # Phase 3 D4d: cursor hub now in core/desktop/; D2b interim closed
+
+        cx, cy = _fence_point(cx, cy)
+    except Exception:  # noqa: BLE001 — an unfenceable point refuses below via the click path
+        pass
     # v5.8 receipt, shared with the cursor hands: identify what is
     # about to be clicked BEFORE the click fires (the identification
     # helper also captures the foreground title for the post-click
@@ -118,28 +127,44 @@ def click_text(text: str) -> str:
         id_note, fg_before = _identify_click_point(cx, cy)
     except Exception:  # noqa: BLE001 — receipt is best-effort
         id_note, fg_before = "", None
+    from .control_gesture import assistant_gesture as _assistant_gesture
+    from .control_gesture import _foreground_elevated as _fg_elevated
     try:
         from .cursor_input import _mouse_controller
 
         mouse, Button, err = _mouse_controller()
         if mouse is None:
             raise RuntimeError(err)
-        mouse.position = (cx, cy)
-        # v5.48 (programme item 26): the click's button is
-        # registered for the call's duration (mouse.click presses
-        # and releases inside one dispatch) and unregistered on
-        # success; a failed click leaves it tracked for a
-        # failsafe trip.
-        _note_input_pressed("button", Button.left)
-        try:
-            mouse.click(Button.left, 1)
-        except Exception:
-            raise  # stays tracked — a failsafe trip releases it
-        _note_input_released("button", Button.left)
+        # Tier 5 L5: the dispatch runs inside the assistant-gesture
+        # guard (mouse_control's discipline), so the takeover
+        # watcher never mistakes VYUK's own click for the user.
+        with _assistant_gesture():
+            mouse.position = (cx, cy)
+            # v5.48 (programme item 26): the click's button is
+            # registered for the call's duration (mouse.click presses
+            # and releases inside one dispatch) and unregistered on
+            # success; a failed click leaves it tracked for a
+            # failsafe trip.
+            _note_input_pressed("button", Button.left)
+            try:
+                mouse.click(Button.left, 1)
+            except Exception:
+                raise  # stays tracked — a failsafe trip releases it
+            _note_input_released("button", Button.left)
     except Exception as e:  # noqa: BLE001
         return (
             f"Found '{text}' at ({cx}, {cy}) but could not click it: "
             f"{e}"
+        )
+    # Tier 5 L5: check the elevated foreground after dispatch, as
+    # mouse_control does — an elevated window drops synthetic
+    # input, so the receipt must not claim the click landed there.
+    if _fg_elevated() is True:
+        return (
+            f"Found '{text}' at ({cx}, {cy}), but the click could "
+            "not be delivered to the elevated window in front: "
+            "Windows drops synthetic input sent to an elevated "
+            "process from a non-elevated app."
         )
     focus_note = ""
     try:

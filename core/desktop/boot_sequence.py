@@ -524,8 +524,27 @@ class BootSequence:
         self._name = name
         self._clock = clock or datetime.datetime.now
         self._stages = []
-        for stage in (stages if stages is not None
-                      else default_stages(supplies)):
+        for position, stage in enumerate(
+                stages if stages is not None
+                else default_stages(supplies)):
+            # D-11: a malformed driver-supplied stage fails here,
+            # naming the stage — never a KeyError out of the
+            # constructor, and never a half-built sequence.
+            if not isinstance(stage, dict):
+                raise ValueError(
+                    "boot stage %d is not a stage dict" % position)
+            stage_id = stage.get("id")
+            if not isinstance(stage_id, str) or not stage_id.strip():
+                raise ValueError(
+                    "boot stage %d has no usable 'id'" % position)
+            if not isinstance(stage.get("label"), str) \
+                    or not str(stage.get("label")).strip():
+                raise ValueError(
+                    "boot stage '%s' has no usable 'label'" % stage_id)
+            if not callable(stage.get("check")):
+                raise ValueError(
+                    "boot stage '%s' has no callable 'check'"
+                    % stage_id)
             self._stages.append({
                 "id": stage["id"],
                 "label": stage["label"],

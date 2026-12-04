@@ -12,6 +12,11 @@ from .cursor_geometry import (
     _virtual_bounds,
 )
 
+# Tier 5 L1: whether the failsafe-consult failure has been logged
+# yet (once per process — a broken consult must not spam the log
+# on every input call).
+_failsafe_consult_warned = False
+
 
 def _read_cursor_position():
     """(x, y) of the mouse cursor in screen pixels via user32
@@ -308,8 +313,16 @@ def _sendinput_click(button_key: str, count: int) -> bool:
     if pair is None:
         return False
     down, up = pair
+    # Tier 5 L20: clamp the count at the hub (1..3) — a caller
+    # passing a huge count used to build one giant event array
+    # and dispatch a click storm. Current callers already clamp;
+    # this is defence-in-depth at the dispatch seam.
+    try:
+        count = max(1, min(3, int(count)))
+    except (TypeError, ValueError):
+        count = 1
     events = []
-    for _ in range(max(1, int(count))):
+    for _ in range(count):
         events.append((down, 0, 0))
         events.append((up, 0, 0))
     return _sendinput_events(events)
@@ -338,6 +351,17 @@ def _sendinput_scroll(dx_steps: int, dy_steps: int) -> bool:
     """Scroll via SendInput wheel events (one step = one wheel
     notch, WHEEL_DELTA). Positive dy scrolls up, positive dx
     scrolls right. False when SendInput refused the event."""
+    # Tier 5 L20: clamp steps to ±20 at the hub, as click_cursor
+    # / scroll callers already do — defence-in-depth against a
+    # caller passing an uncapped scroll.
+    try:
+        dx_steps = max(-20, min(20, int(dx_steps)))
+    except (TypeError, ValueError):
+        dx_steps = 0
+    try:
+        dy_steps = max(-20, min(20, int(dy_steps)))
+    except (TypeError, ValueError):
+        dy_steps = 0
     events = []
     if dy_steps:
         events.append((_MOUSEEVENTF_WHEEL, 0, 0,
@@ -456,7 +480,20 @@ def _failsafe_tripped() -> bool:
         from .. import failsafe  # Phase 3 D4d: cursor hub moved to core/desktop/; failsafe stays flat in core/
 
         return bool(failsafe.tripped())
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        # Tier 5 L1: fail-open is kept (see control_base), but the
+        # failure is logged once per process instead of silently
+        # disabling the safety stop.
+        import logging
+
+        global _failsafe_consult_warned
+        if not _failsafe_consult_warned:
+            _failsafe_consult_warned = True
+            logging.getLogger(__name__).warning(
+                "Failsafe consult failed (%s) — treating the cursor "
+                "as not tripped (fail-open). The safety stop may be "
+                "unavailable; investigate core/failsafe.py.",
+                type(exc).__name__)
         return False
 
 
@@ -527,6 +564,14 @@ def _set_position(mouse, x, y) -> None:
 def _dispatch_click(mouse, Button, button_key: str, count: int) -> None:
     """Dispatch a click: SendInput on Windows, the mouse handle's
     click as the fallback."""
+    # Tier 5 L21: validate the button up front — the old fallback
+    # did mouse.click(getattr(Button, button_key), count), so an
+    # unknown button raised AttributeError out of a function whose
+    # contract is dispatch-or-raise-RuntimeError.
+    if button_key not in _SENDINPUT_BUTTONS:
+        raise RuntimeError(
+            f"Unknown mouse button: '{button_key}'. Use left, right "
+            "or middle.")
     if _failsafe_tripped():
         raise RuntimeError(_FAILSAFE_MSG)
     if _is_windows() and _sendinput_click(button_key, count):

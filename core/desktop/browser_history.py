@@ -104,6 +104,9 @@ _MAX_ENTRIES = 200
 # browsers.py). Chromium visit_time is Chrome-epoch microseconds
 # (1601-01-01); Firefox visit_date is Unix-epoch microseconds.
 # Both return (visit_time, url, title) as local-time text.
+# Tier 5 C-L38: both history queries carry a date predicate
+# (bound cutoff, epoch microseconds) and a LIMIT — the old
+# queries loaded the whole table and filtered in Python.
 _CHROMIUM_HISTORY_SQL = """
     SELECT
         datetime(
@@ -115,8 +118,10 @@ _CHROMIUM_HISTORY_SQL = """
         visits INNER JOIN urls ON visits.url = urls.id
     WHERE
         visits.visit_duration > 0
+        AND visits.visit_time >= ?
     ORDER BY
         visit_time DESC
+    LIMIT 500
 """
 
 _FIREFOX_HISTORY_SQL = """
@@ -134,6 +139,10 @@ _FIREFOX_HISTORY_SQL = """
         moz_historyvisits.place_id = moz_places.id
     WHERE
         visit_date IS NOT NULL AND url LIKE 'http%' AND title IS NOT NULL
+        AND visit_date >= ?
+    ORDER BY
+        visit_time DESC
+    LIMIT 500
 """
 
 _FIREFOX_BOOKMARKS_SQL = """
@@ -195,30 +204,72 @@ def _chrome_epoch_to_local(microseconds) -> datetime.datetime:
     return aware.astimezone().replace(tzinfo=None)
 
 
+class _HistoryReadError(ValueError):
+    """A history/bookmark file could not be read (corrupt JSON,
+    torn copy, sqlite error, locked file).
+
+    Tier 5 C-M13: these used to escape the tool handler as a
+    crash. The read helpers raise this; the two tool entries
+    catch it and return the honest "couldn't read it" refusal."""
+
+
 def _with_copied_db(src_path, fn):
     """Run fn(conn) against a COPY of src_path, never the live file.
 
     The copy lives in a fresh TemporaryDirectory (deleted on exit)
     and is opened read-only + immutable, so even the copy cannot be
-    written. Returns whatever fn returns.
+    written. Returns whatever fn returns. A failed copy or a
+    sqlite error raises _HistoryReadError (Tier 5 C-M13) instead
+    of escaping as a crash.
     """
     with tempfile.TemporaryDirectory(prefix="vyuk-history-") as tmpdir:
-        copied = shutil.copy2(src_path, tmpdir)
-        conn = sqlite3.connect(
-            sqlite_file_uri(
-                copied, "mode=ro&immutable=1&nolock=1"),
-            uri=True
-        )
+        try:
+            copied = shutil.copy2(src_path, tmpdir)
+            # Tier 5 C-L38: copy the WAL/journal files alongside
+            # the DB — a WAL-mode profile keeps recent history in
+            # History-wal, and the old copy read the main file
+            # alone, so recent visits went missing. Best-effort:
+            # a missing or unreadable sidecar never fails the read.
+            for suffix in ("-wal", "-journal", "-shm"):
+                sidecar = str(src_path) + suffix
+                try:
+                    if os.path.exists(sidecar):
+                        shutil.copy2(sidecar, tmpdir)
+                except OSError:
+                    pass
+            conn = sqlite3.connect(
+                sqlite_file_uri(
+                    copied, "mode=ro&immutable=1&nolock=1"),
+                uri=True
+            )
+        except (OSError, sqlite3.Error) as exc:
+            raise _HistoryReadError(
+                f"couldn't copy or open the history file ({exc})") from exc
         try:
             return fn(conn)
+        except sqlite3.Error as exc:
+            raise _HistoryReadError(
+                f"couldn't read the history file ({exc})") from exc
         finally:
             conn.close()
 
 
-def _read_chromium_history(copy_path):
+def _cutoff_micros(cutoff, chrome_epoch: bool) -> int:
+    """Naive-local cutoff datetime -> epoch microseconds for the
+    SQL date predicate (Tier 5 C-L38): Chrome-epoch for Chromium,
+    Unix-epoch for Firefox."""
+    import time as _time
+
+    unix_seconds = _time.mktime(cutoff.timetuple())
+    if chrome_epoch:
+        return int((unix_seconds + 11644473600) * 1_000_000)
+    return int(unix_seconds * 1_000_000)
+
+
+def _read_chromium_history(copy_path, cutoff_micros):
     def _run(conn):
         cursor = conn.cursor()
-        cursor.execute(_CHROMIUM_HISTORY_SQL)
+        cursor.execute(_CHROMIUM_HISTORY_SQL, (cutoff_micros,))
         rows = []
         for when_text, url, title in cursor.fetchall():
             when = _parse_visit_time(when_text)
@@ -230,10 +281,10 @@ def _read_chromium_history(copy_path):
     return _with_copied_db(copy_path, _run)
 
 
-def _read_firefox_history(copy_path):
+def _read_firefox_history(copy_path, cutoff_micros):
     def _run(conn):
         cursor = conn.cursor()
-        cursor.execute(_FIREFOX_HISTORY_SQL)
+        cursor.execute(_FIREFOX_HISTORY_SQL, (cutoff_micros,))
         rows = []
         for when_text, url, title in cursor.fetchall():
             when = _parse_visit_time(when_text)
@@ -246,9 +297,18 @@ def _read_firefox_history(copy_path):
 
 
 def _read_chromium_bookmarks(copy_path):
-    """Upstream-faithful recursive roots walk over the Bookmarks JSON."""
-    with open(copy_path, "rb") as handle:
-        data = json.load(handle)
+    """Upstream-faithful recursive roots walk over the Bookmarks JSON.
+
+    Tier 5 C-M13: a corrupt Bookmarks file (JSONDecodeError, a
+    ValueError) or an unreadable copy (OSError) raises
+    _HistoryReadError instead of escaping the tool handler.
+    """
+    try:
+        with open(copy_path, "rb") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise _HistoryReadError(
+            f"couldn't read the bookmarks file ({exc})") from exc
 
     found = []
 
@@ -362,18 +422,34 @@ def browser_history(profile_dir=None, browser="chromium", days=7, limit=50) -> s
     src, reason = _resolve_file(profile_dir, browser, "history")
     if src is None:
         return reason
-    before = _filestat(src)
-    if browser == "chromium":
-        rows = _read_chromium_history(src)
-    else:
-        rows = _read_firefox_history(src)
-    after = _filestat(src)
+    # Tier 5 C-L38: the cutoff is computed before the read so the
+    # SQL date predicate and the Python filter agree on it.
+    cutoff = datetime.datetime.now() - datetime.timedelta(days=days)
+    # Tier 5 C-M13: a corrupt/torn/locked history file raises
+    # _HistoryReadError — return the honest refusal, never a crash.
+    try:
+        before = _filestat(src)
+        if browser == "chromium":
+            rows = _read_chromium_history(
+                src, _cutoff_micros(cutoff, chrome_epoch=True))
+        else:
+            rows = _read_firefox_history(
+                src, _cutoff_micros(cutoff, chrome_epoch=False))
+        after = _filestat(src)
+    except (_HistoryReadError, OSError, ValueError, sqlite3.Error) as exc:
+        return (
+            "I couldn't read the history file in that profile "
+            f"({exc}) — it may be corrupt, or the browser may have "
+            "it locked. Close the browser and ask again, or point "
+            "at a different profile."
+        )
     if before != after:
         return (
             "The history file changed while I was reading it, so I "
             "am not reporting anything from that read — ask again."
         )
-    cutoff = datetime.datetime.now() - datetime.timedelta(days=days)
+    # The SQL predicate already cut at the cutoff; this filter
+    # stays as belt-and-braces (same cutoff).
     rows = [row for row in rows if row[0] >= cutoff]
     rows.sort(key=lambda row: row[0], reverse=True)
     rows = rows[:limit]
@@ -416,14 +492,23 @@ def browser_bookmarks(profile_dir=None, browser="chromium", limit=100) -> str:
     src, reason = _resolve_file(profile_dir, browser, "bookmarks")
     if src is None:
         return reason
-    before = _filestat(src)
-    if browser == "chromium":
-        with tempfile.TemporaryDirectory(prefix="vyuk-history-") as tmpdir:
-            copied = shutil.copy2(src, tmpdir)
-            rows = _read_chromium_bookmarks(copied)
-    else:
-        rows = _read_firefox_bookmarks(src)
-    after = _filestat(src)
+    # Tier 5 C-M13: same honest refusal as browser_history.
+    try:
+        before = _filestat(src)
+        if browser == "chromium":
+            with tempfile.TemporaryDirectory(prefix="vyuk-history-") as tmpdir:
+                copied = shutil.copy2(src, tmpdir)
+                rows = _read_chromium_bookmarks(copied)
+        else:
+            rows = _read_firefox_bookmarks(src)
+        after = _filestat(src)
+    except (_HistoryReadError, OSError, ValueError, sqlite3.Error) as exc:
+        return (
+            "I couldn't read the bookmarks file in that profile "
+            f"({exc}) — it may be corrupt, or the browser may have "
+            "it locked. Close the browser and ask again, or point "
+            "at a different profile."
+        )
     if before != after:
         return (
             "The bookmarks file changed while I was reading it, so I "

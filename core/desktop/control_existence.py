@@ -445,6 +445,18 @@ def _verify_menu_item(target, fresh):
                 "— the path %s cannot be walked."
                 % (level, " > ".join(path)),
                 target.get("description", ""))
+        # Tier 5 L11: a tree level that is a string instead of a
+        # list used to be iterated character by character — a
+        # one-character menu name could false-match. Require a
+        # list at every level.
+        if not isinstance(tree[level], list):
+            return None, refusal(
+                "menu-unavailable",
+                "the fresh menu tree is malformed at level %d "
+                "(expected a list of items) — the menu item "
+                "cannot be verified against it."
+                % level,
+                target.get("description", ""))
         siblings = tree[level] or []
         if name not in [str(s) for s in siblings]:
             return None, refusal(
@@ -606,10 +618,11 @@ def verify(target, fresh=None):
 
     Returns {"ok", "kind", "label", "resolved", "refusal"}.
     ``label`` is "identity-verified" (handle / menu / browser /
-    file / fresh-lookup) or "geometry-checked" /
-    "geometry-unverified" (point). On ok, ``resolved`` carries
-    a one-shot ``token`` (C2/C5). Never raises on bad input:
-    a malformed target is a refusal, not an exception."""
+    fresh-lookup), "existence-verified" (file — see below) or
+    "geometry-checked" / "geometry-unverified" (point). On ok,
+    ``resolved`` carries a one-shot ``token`` (C2/C5). Never
+    raises on bad input: a malformed target is a refusal, not
+    an exception."""
     try:
         if not isinstance(target, dict):
             return {"ok": False, "kind": None,
@@ -664,8 +677,18 @@ def verify(target, fresh=None):
                 resolved["region"] = {
                     "mean_abs_diff": compared["mean_abs_diff"],
                     "frac_large": compared["frac_large"]}
-        label = ("identity-verified" if kind != "point"
-                 else resolved.get("label", "geometry-checked"))
+        # Tier 5 L10: _verify_file proves the canonical path
+        # EXISTS — a symlink swap is explicitly undetectable
+        # there — so labelling a file "identity-verified" claimed
+        # proof the check cannot give. Files get the honest
+        # "existence-verified" label; only a minted handle backs
+        # an identity claim.
+        if kind == "file":
+            label = "existence-verified"
+        elif kind != "point":
+            label = "identity-verified"
+        else:
+            label = resolved.get("label", "geometry-checked")
         resolved["token"] = _VerifiedToken(resolved)
         return {"ok": True, "kind": kind, "label": label,
                 "resolved": resolved, "refusal": None}

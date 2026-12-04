@@ -1,5 +1,6 @@
 """control_system concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -63,25 +64,50 @@ def close_application(name: str, confirm: bool = False) -> str:
     except ImportError:
         return "Closing applications isn't available in this build of VYUK — the process part didn't make it into the package."
     needle = str(name).strip().lower()
+    # Tier 5 M3: never terminate VYUK itself. Own pid is always
+    # excluded; a process whose name is VYUK's own executable
+    # name (vyuk.exe / the frozen host) is excluded too — except
+    # when VYUK runs under a generic interpreter host
+    # (python.exe), where only the own pid is excluded, so other
+    # Python processes stay closable.
+    own_pid = os.getpid()
+    try:
+        own_name = psutil.Process(own_pid).name().lower()
+    except Exception:  # noqa: BLE001 — own name unreadable: pid guard still applies
+        own_name = ""
+    own_exe = own_name if own_name.startswith("vyuk") else ""
     terminated = []
     terminated_procs = []  # (proc, label) — for the H16 exit check
     failures = []
     scan_errors = []
     matched = 0
+    skipped_self = 0
     try:
         for proc in psutil.process_iter(["pid", "name"]):
             try:
                 pname = (proc.info.get("name") or "")
-                if needle in pname.lower() or pname.lower().replace(".exe", "") == needle:
-                    matched += 1
-                    label = f"{pname} (pid {proc.info.get('pid')})"
-                    try:
-                        proc.terminate()
-                    except Exception as e:  # noqa: BLE001 — AccessDenied / NoSuchProcess
-                        failures.append(f"{label}: {e}")
-                    else:
-                        terminated.append(label)
-                        terminated_procs.append((proc, label))
+                pid = proc.info.get("pid")
+                # Tier 5 M3: exact name / stem only — the old
+                # substring match made "close note" kill Notepad
+                # AND OneNote, and "close code" kill anything
+                # with "code" in its name.
+                stem = pname.lower()
+                if stem.endswith(".exe"):
+                    stem = stem[:-4]
+                if pname.lower() != needle and stem != needle:
+                    continue
+                if pid == own_pid or (own_exe and pname.lower() == own_exe):
+                    skipped_self += 1
+                    continue
+                matched += 1
+                label = f"{pname} (pid {proc.info.get('pid')})"
+                try:
+                    proc.terminate()
+                except Exception as e:  # noqa: BLE001 — AccessDenied / NoSuchProcess
+                    failures.append(f"{label}: {e}")
+                else:
+                    terminated.append(label)
+                    terminated_procs.append((proc, label))
             except Exception as e:  # noqa: BLE001 — process vanished or is inaccessible
                 scan_errors.append(str(e))
     except Exception as e:  # noqa: BLE001
@@ -101,6 +127,10 @@ def close_application(name: str, confirm: bool = False) -> str:
             return (f"No inspectable running process matched '{name}', but "
                     f"{len(scan_errors)} process(es) could not be inspected while scanning, "
                     "so that result may be incomplete.")
+        if skipped_self:
+            return (f"No running process matched '{name}' — the only "
+                    "match was VYUK itself, which is never closed "
+                    "this way.")
         return f"No running process matched '{name}'."
     result = f"Sent terminate to {len(terminated)} process(es): " + ", ".join(terminated)
     # H16: terminate is a request — verify the exits before the
@@ -116,6 +146,9 @@ def close_application(name: str, confirm: bool = False) -> str:
         else:
             result += (f" Confirmed closed: all {len(terminated_procs)} "
                        "process(es) exited.")
+    if skipped_self:
+        result += (" (VYUK's own process matched too and was left "
+                   "running.)")
     if failures:
         result += (f". {len(failures)} matched process(es) could not be closed: "
                    + "; ".join(failures))
@@ -152,8 +185,16 @@ def media_control(action: str) -> str:
         from .cursor_input import _sendinput_key
 
         vk = _MEDIA_VK[action]
-        _sendinput_key(vk)
-        _sendinput_key(vk, key_up=True)
+        # Tier 5 L37(b): _sendinput_key returns False when the OS
+        # did not accept the event — the old code ignored the
+        # return and reported "sent" on a refused key.
+        if not _sendinput_key(vk):
+            return (f"Media action '{action}' was not sent — the "
+                    "system refused the media key press.")
+        if not _sendinput_key(vk, key_up=True):
+            return (f"Media action '{action}' was only half sent — "
+                    "the key-down was accepted but the key-up was "
+                    "refused by the system.")
         # R1b: the key was sent; no OS read-back exists for whether
         # any app acted on it — mark it honestly unverified.
         from .. import tool_outcome as _outcome  # R1b: seam wiring
@@ -186,11 +227,17 @@ def set_brightness(level: int) -> str:
     if not _is_windows():
         return "Brightness control requires Windows (WMI monitor methods) — this system is not Windows, so brightness was not changed."
     try:
+        # Tier 5 L37(d): $m may be a COLLECTION of monitor-method
+        # objects on a multi-monitor machine — calling
+        # WmiSetBrightness on the collection applies to the first
+        # monitor only (or fails opaquely). Iterate explicitly so
+        # every monitor is set and every return value is checked.
         ps_cmd = (
-            "$m = (Get-WmiObject -Namespace root/WMI -Class "
+            "$m = @(Get-WmiObject -Namespace root/WMI -Class "
             "WmiMonitorBrightnessMethods); "
-            f"$r = $m.WmiSetBrightness(1,{level}); "
-            '"RESULT=$r"; '
+            "foreach ($mon in $m) { "
+            f"$r = $mon.WmiSetBrightness(1,{level}); "
+            '"RESULT=$r" } '
             "$b = (Get-WmiObject -Namespace root/WMI -Class "
             "WmiMonitorBrightness | Select-Object -First 1); "
             'if ($b) { "CURRENT=$($b.CurrentBrightness)" }'
@@ -203,14 +250,12 @@ def set_brightness(level: int) -> str:
             detail = (proc.stderr or proc.stdout or "").strip()
             return f"Could not set brightness via WMI: {_truncate(detail, 300)}"
         out = proc.stdout or ""
-        # The set call may return one value per monitor; any
-        # non-zero value is a failure report from WMI.
+        # One RESULT= line per monitor now (see L37(d) above);
+        # any non-zero value is a failure report from WMI.
         set_result = None
-        mres = re.search(r"RESULT=([0-9][0-9 ]*)", out)
-        if mres:
-            values = [int(v) for v in mres.group(1).split()]
-            if values:
-                set_result = next((v for v in values if v != 0), 0)
+        values = [int(v) for v in re.findall(r"RESULT=([0-9]+)", out)]
+        if values:
+            set_result = next((v for v in values if v != 0), 0)
         current = None
         mcur = re.search(r"CURRENT=([0-9]+)", out)
         if mcur:
@@ -323,13 +368,34 @@ def write_clipboard(text: str) -> str:
     return f"Copied {len(text)} character(s) to the clipboard{suffix}."
 
 
-def open_path(path: str) -> str:
-    """Open a file or folder with the OS default application."""
+# Tier 5 M4: extensions os.startfile() / xdg-open would EXECUTE
+# rather than open — code, not a document.
+_EXECUTABLE_SUFFIXES = frozenset({
+    ".exe", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js",
+    ".jse", ".wsf", ".wsh", ".msi", ".com", ".scr", ".lnk", ".hta",
+    ".py", ".pyw",
+})
+
+
+def open_path(path: str, confirm: bool = False) -> str:
+    """Open a file or folder with the OS default application.
+
+    Executable / script paths need confirm=true: os.startfile()
+    RUNS code, it does not just open a document, and the old
+    code ran it with no confirmation at all (unlike run_command's
+    trust layer)."""
     if not path or not str(path).strip():
         return "No path given."
     target = Path(str(path)).expanduser()
     if not target.exists():
         return f"Path not found: {target}"
+    if target.suffix.lower() in _EXECUTABLE_SUFFIXES and not confirm:
+        return (
+            "Blocked by VYUK's trust layer: opening "
+            f"'{target}' would RUN it ({target.suffix} is executable), "
+            "not just open a document. If you really mean to run it, "
+            "ask again with confirm=true."
+        )
     try:
         # R1b: the launch was requested; no read-back exists for
         # whether the app opened it — mark it honestly unverified.
@@ -404,6 +470,14 @@ def take_screenshot(save_path: str = "", delay_seconds: float = 0,
     if save_path:
         try:
             dest = Path(str(save_path)).expanduser()
+            # Tier 5 L37(c): never silently overwrite an existing
+            # file — cf. M15 download_file. The capture is kept in
+            # memory; nothing is written.
+            if dest.exists():
+                return (f"Screenshot was captured ({len(data)} bytes) "
+                        f"but NOT saved: {dest} already exists. "
+                        "Choose a different save path so the "
+                        "existing file is not overwritten.")
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
             return (f"Screenshot saved to {dest} ({len(data)} bytes, {mime})"
@@ -681,22 +755,38 @@ def get_activity_log(lines: int = 20, contains: str = "") -> str:
     log_path = _DATA_DIR / "activity.log"
     if not log_path.exists():
         return "No activity logged yet — data/activity.log does not exist."
+    # Tier 5 L37(a): tail-read with a 1 MiB cap instead of
+    # reading the whole log into memory — an unbounded log
+    # (months of tool activity) is exactly the file that grows.
+    # Counts below describe the tail read, never the whole file;
+    # when the file is larger than the window the reply says so.
+    _LOG_TAIL_BYTES = 1024 * 1024
     try:
-        all_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        size = log_path.stat().st_size
+        with open(log_path, "rb") as fh:
+            if size > _LOG_TAIL_BYTES:
+                fh.seek(size - _LOG_TAIL_BYTES)
+            raw = fh.read()
+        all_lines = raw.decode("utf-8", errors="replace").splitlines()
+        if size > _LOG_TAIL_BYTES and all_lines:
+            all_lines = all_lines[1:]  # first line may be partial
     except Exception as e:  # noqa: BLE001
         return f"Could not read the activity log: {e}"
     if not all_lines:
         return "Activity log is empty."
+    window_note = (" (from the most recent 1 MiB of the log)"
+                   if size > _LOG_TAIL_BYTES else "")
     needle = str(contains or "").strip()
     if needle:
         matches = [ln for ln in all_lines
                    if needle.lower() in ln.lower()]
         if not matches:
             return (f"No activity log lines contain '{needle}' "
-                    f"(the log has {len(all_lines)} line(s)).")
+                    f"(the log has {len(all_lines)} line(s){window_note}).")
         tail = matches[-lines:]
         return (f"Last {len(tail)} of {len(matches)} activity log "
-                f"line(s) containing '{needle}':\n"
+                f"line(s) containing '{needle}'{window_note}:\n"
                 + "\n".join(tail))
     tail = all_lines[-lines:]
-    return f"Last {len(tail)} activity log line(s):\n" + "\n".join(tail)
+    return (f"Last {len(tail)} activity log line(s){window_note}:\n"
+            + "\n".join(tail))

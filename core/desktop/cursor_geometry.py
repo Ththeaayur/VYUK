@@ -165,6 +165,19 @@ def _virtual_bounds():
                 return left, top, left + width - 1, top + height - 1
         except Exception:  # noqa: BLE001
             pass
+    # Tier 5 L19: the old fallback returned (0, 0, w-1, h-1) from
+    # _screen_size() — virtual SIZE — discarding the origin the
+    # capture owner already knows. Ask the owner for its bounds
+    # (origin included) before falling back to origin 0.
+    try:
+        from .screen_capture import virtual_screen_bounds
+
+        bounds = virtual_screen_bounds()
+        if bounds is not None:
+            return (int(bounds[0]), int(bounds[1]),
+                    int(bounds[2]), int(bounds[3]))
+    except Exception:  # noqa: BLE001 — owner unavailable: size fallback below
+        pass
     size = _screen_size()
     if size is None:
         return None

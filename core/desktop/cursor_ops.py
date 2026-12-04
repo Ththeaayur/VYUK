@@ -14,6 +14,7 @@ from .cursor_geometry import (
     _is_windows,
     _routed_backend,
     _screen_size,
+    _virtual_bounds,
 )
 from .cursor_input import (
     _FAILSAFE_MSG,
@@ -52,8 +53,13 @@ def get_cursor_position() -> str:
     if size is None:
         return f"Cursor is at ({pos[0]}, {pos[1]}). Screen size unknown."
     w, h = size
-    fx = pos[0] / (w - 1) * 100 if w > 1 else 0.0
-    fy = pos[1] / (h - 1) * 100 if h > 1 else 0.0
+    # Tier 5 L23: the position is virtual coordinates — subtract
+    # the virtual origin before dividing, or the percentage goes
+    # negative / over 100% on a negative-origin desktop (H3 root).
+    bounds = _virtual_bounds()
+    ox, oy = (bounds[0], bounds[1]) if bounds is not None else (0, 0)
+    fx = (pos[0] - ox) / (w - 1) * 100 if w > 1 else 0.0
+    fy = (pos[1] - oy) / (h - 1) * 100 if h > 1 else 0.0
     return (f"Cursor is at ({pos[0]}, {pos[1]}) on a {w}x{h} screen "
             f"({fx:.0f}%, {fy:.0f}%).")
 
@@ -406,11 +412,18 @@ def drag_cursor(x1, y1, x2, y2, duration: float = 0.8) -> str:
     x2, y2 = _fence_point(x2, y2)
     try:
         _set_position(mouse, x1, y1)
-        mouse.press(Button.left)
+        # Tier 5 L38: register the button BEFORE it goes down — the
+        # old order left a failsafe trip in that window unable to
+        # release it, because the button was unregistered.
         # v5.48 (programme item 26): the held button is registered
         # for the whole drag — a failsafe trip mid-drag releases
         # exactly this button.
         _note_input_pressed("button", Button.left)
+        try:
+            mouse.press(Button.left)
+        except Exception:
+            _note_input_released("button", Button.left)
+            raise
     except Exception as e:  # noqa: BLE001
         return f"Could not start the drag (no display / input access on this system?): {e}"
     # Command Deck Phase F: input held for the whole drag, plus the
@@ -422,13 +435,17 @@ def drag_cursor(x1, y1, x2, y2, duration: float = 0.8) -> str:
     except Exception:  # noqa: BLE001 — cosmetic channel, never break
         pass
     abort = None
+    release_failed = False
     try:
         abort = _follow_path(mouse, _plan_path(x1, y1, x2, y2, duration))
     finally:
         try:
             mouse.release(Button.left)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 — release failed: reported below, never swallowed as success
+            # Tier 5 M6: the failsafe entry stays registered (the
+            # else-branch below does not run), so a trip can still
+            # release the stuck button.
+            release_failed = True
         else:
             _note_input_released("button", Button.left)
         try:
@@ -437,6 +454,14 @@ def drag_cursor(x1, y1, x2, y2, duration: float = 0.8) -> str:
             _prod.emit_input_released(source="cursor_drag")
         except Exception:  # noqa: BLE001 — cosmetic channel, never break
             pass
+    if release_failed:
+        # Tier 5 M6: the old code returned the plain success string
+        # while the left button was still physically down (every
+        # later move would drag). Name the stuck button instead.
+        return (f"Drag from ({x1}, {y1}) to ({x2}, {y2}) finished, "
+                "but the left mouse button could NOT be released — "
+                "it may still be held down. Do not move the cursor "
+                "until it is released (use the failsafe / panic stop).")
     if abort:
         return f"{abort} (Drag released where it stopped.)"
     try:
@@ -598,19 +623,36 @@ def park_cursor(corner: str = "bottom_right") -> str:
     if key not in _PARK_TARGETS:
         return (f"Unknown park target: '{corner}'. Use one of: "
                 f"{', '.join(_PARK_TARGETS)}.")
-    size = _screen_size()
-    if size is None:
-        return "Could not determine the screen size, so there is nowhere to park."
-    w, h = size
+    # Tier 5 H3: park against the VIRTUAL bounds including their
+    # origin — the old (0, 0)..(w-1, h-1) targets parked a full
+    # monitor off on a negative-origin multi-monitor desktop.
+    bounds = _virtual_bounds()
+    if bounds is not None:
+        min_x, min_y, max_x, max_y = bounds
+    else:
+        size = _screen_size()
+        if size is None:
+            return "Could not determine the screen size, so there is nowhere to park."
+        w, h = size
+        min_x, min_y, max_x, max_y = 0, 0, w - 1, h - 1
+    mid_x = (min_x + max_x) // 2
+    mid_y = (min_y + max_y) // 2
     targets = {
-        "top_left": (0, 0), "top_right": (w - 1, 0),
-        "bottom_left": (0, h - 1), "bottom_right": (w - 1, h - 1),
-        "top_center": (w // 2, 0), "bottom_center": (w // 2, h - 1),
-        "left_center": (0, h // 2), "right_center": (w - 1, h // 2),
-        "center": (w // 2, h // 2),
+        "top_left": (min_x, min_y), "top_right": (max_x, min_y),
+        "bottom_left": (min_x, max_y), "bottom_right": (max_x, max_y),
+        "top_center": (mid_x, min_y), "bottom_center": (mid_x, max_y),
+        "left_center": (min_x, mid_y), "right_center": (max_x, mid_y),
+        "center": (mid_x, mid_y),
     }
     tx, ty = targets[key]
     result = move_cursor(x=tx, y=ty, duration=0.7)
-    if result.startswith("Moved the cursor"):
-        return f"Parked the cursor at the {key.replace('_', ' ')} ({tx}, {ty})."
+    # Tier 5 L22: move_cursor's unverified variant starts "Moved the
+    # cursor toward …" — the old prefix check claimed that as a
+    # confirmed park. Copy nudge_cursor's check: only claim the
+    # park when the move was confirmed.
+    if str(result).startswith("Moved the cursor"):
+        from .. import tool_outcome as _outcome  # R1b: seam wiring
+
+        if not _outcome.is_outcome(result) or result.verified:
+            return f"Parked the cursor at the {key.replace('_', ' ')} ({tx}, {ty})."
     return result

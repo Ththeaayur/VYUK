@@ -2,7 +2,7 @@
 
 import re
 from .. import injection  # Phase 3 D2a: injection stays flat in core/
-from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _short)  # GAPS-18: narrowed to the 5 used names
+from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _short, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed to the 5 used names
 from .browser_elements import (_ELEMENTS_CAP, _ELEMENT_JS_HELPERS, _COLLECT_ELEMENTS_JS, _TAG_REFS_JS, _SINGLE_ELEMENT_JS, _element_row, _frame_marker, _KIND_FILTERS, _take_snapshot, _snapshot_from_candidates, _base_locator, _scoped_locator, _element_identity, _probe_int, _PAGE_PROBE_JS, _page_probe, _change_sentence)
 
 
@@ -88,10 +88,47 @@ def _page_text_usage(page) -> str:
     return "body"
 
 
+# Tier 5 C-L44: page-text extraction WITHOUT form-control
+# values (see _page_text below). Clones the main region (or
+# the body) and removes every form subtree before reading the
+# text, so typed drafts never leave the page.
+_PAGE_TEXT_EXCLUDING_FORMS_JS = """() => {
+  const root = document.querySelector('main, article, [role="main"]')
+    || document.body;
+  if (!root) return {text: '', excluded: 0};
+  const clone = root.cloneNode(true);
+  const controls = clone.querySelectorAll(
+    'textarea, select, input, [contenteditable]');
+  const excluded = controls.length;
+  controls.forEach(el => el.remove());
+  return {text: clone.innerText || '', excluded: excluded};
+}"""
+
+
 def _page_text(page) -> str:
     # Prefer the page's main content region when one exists — it skips
     # nav bars, sidebars and footers. Short timeout: most pages have no
     # <main>, and there's no point waiting 8s to discover that.
+    # Tier 5 C-L44: the extraction clones the region and strips
+    # every form subtree (textarea, select, input,
+    # contenteditable) before reading its text — the same
+    # exclusion as act.js doRead (C-H4). A plain innerText of
+    # the body/main would include the user's typed text.
+    try:
+        text = page.evaluate(_PAGE_TEXT_EXCLUDING_FORMS_JS) or ""
+        if isinstance(text, dict):
+            excluded = int(text.get("excluded") or 0)
+            text = str(text.get("text") or "")
+        else:
+            excluded, text = 0, str(text)
+        if text.strip():
+            if excluded:
+                text = text.rstrip() + (
+                    "\n[typed text in %d form field(s) was left out]"
+                    % excluded)
+            return text
+    except Exception:  # noqa: BLE001 — evaluate unavailable
+        pass
     try:
         text = page.locator(
             'main, article, [role="main"]'
@@ -103,9 +140,13 @@ def _page_text(page) -> str:
     try:
         return page.inner_text("body", timeout=_ELEMENT_TIMEOUT_MS) or ""
     except Exception:  # noqa: BLE001 — fall back to JS extraction
-        return page.evaluate(
-            "() => document.body ? document.body.innerText : ''"
-        ) or ""
+        try:
+            result = page.evaluate(_PAGE_TEXT_EXCLUDING_FORMS_JS) or ""
+        except Exception:  # noqa: BLE001 — nothing readable
+            return ""
+        if isinstance(result, dict):
+            return str(result.get("text") or "")
+        return str(result)
 
 
 def _fields_payload(page) -> tuple[list[str], int, bool]:
@@ -139,6 +180,9 @@ def _impl_read_text() -> str:
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     try:
         text = _page_text(page)
     except Exception as e:  # noqa: BLE001
@@ -182,6 +226,9 @@ def _impl_read_find(query: str) -> str:
     if not q:
         return "browser_read 'find' needs a query to look for."
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     try:
         text = _page_text(page)
     except Exception as e:  # noqa: BLE001
@@ -211,6 +258,9 @@ def _impl_read_links() -> str:
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     try:
         raw = page.evaluate(_LINKS_JS) or []
     except Exception as e:  # noqa: BLE001
@@ -245,6 +295,9 @@ def _impl_read_fields() -> str:
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     all_lines, total, js_capped = _fields_payload(page)
     lines = all_lines[:60]
     if not lines:
@@ -274,6 +327,9 @@ def _impl_read_elements(query: str = "", filter: str = "") -> str:
         return (f"Unknown elements filter: '{filter}'. "
                 "Use all, links, buttons or inputs.")
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     q = (query or "").strip()
     try:
         snap = _take_snapshot(page, q, f)

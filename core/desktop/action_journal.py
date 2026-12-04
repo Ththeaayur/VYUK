@@ -110,7 +110,14 @@ def entry_for(attempt: dict) -> dict:
     dispatch, whose effect is genuinely unknown), ``outcome``
     (outcome known, including cancelled BEFORE dispatch)."""
     status = str(attempt.get("status", ""))
-    dispatched = bool(attempt.get("dispatched", True))
+    if "dispatched" in attempt:
+        dispatched = bool(attempt.get("dispatched"))
+    else:
+        # D-08: a pre-§7 record carries no dispatched field. It
+        # never ran — so it is retryable, not blocked as unknown —
+        # unless its status says it was cancelled, in which case
+        # whether it dispatched is genuinely unknown.
+        dispatched = status == "cancelled"
     if status in _KNOWN_OUTCOMES:
         state = STATE_OUTCOME
         outcome = status
@@ -356,7 +363,11 @@ def check_journal(store: tool_receipts.ReceiptStore) -> dict:
     try:
         fresh = tool_receipts.ReceiptStore(path=path)
         entries = [entry_for(a) for a in fresh.attempts()]
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
+        # D-09: a missing/unreadable journal file (OSError) is
+        # the same fail-closed answer as a corrupt one
+        # (ValueError) — the promised {ok: False, repair_steps}
+        # dict, never a propagated exception.
         return {
             "ok": False,
             "error": str(exc),

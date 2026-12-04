@@ -55,7 +55,7 @@ import time
 # ---------------------------------------------------------------------------
 
 ACTIONS = ("observe", "click", "type", "press", "navigate", "read")
-BY_VALUES = ("dom", "uia_name", "mark", "ocr", "point", "selector")
+BY_VALUES = ("dom", "uia_name", "mark", "ocr", "point", "selector", "ref")
 ACTION_CLASSES = ("navigation", "read-only", "consequential")
 BROWSERS = ("chrome", "edge", "brave")
 ROUTES = ("extension", "cdp", "sight", "desktop")
@@ -505,13 +505,14 @@ def frame_origin_denied(origin):
     denylisted — the other worker's ``origin_denied`` in
     ``core/browser/denylist.py``. A denied-origin frame's content
     is refused by name, never silently skipped. When the denylist
-    module is unreadable, no origin is recognised as denied (the
-    list is empty, never a silent pass on a listed origin)."""
+    module is unreadable, the origin is treated as DENIED (Tier 5
+    C-L2: fail closed — the old ``return False`` let a denied
+    origin pass whenever the import failed)."""
     try:
         from core.browser.denylist import origin_denied as _denied
         return bool(_denied(origin))
-    except Exception:  # noqa: BLE001 — unreadable: not denied
-        return False
+    except Exception:  # noqa: BLE001 — unreadable: denied, fail closed
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -691,29 +692,68 @@ _SNAPSHOT_EXCLUDED_ATTRS = ("contenteditable",)
 # desktop) with this size cap on the rendered text.
 OBSERVE_TEXT_CAP = 8000
 
+# The conversion terms from the last browser observation that
+# carried them (Tier 5 C-H5): the physical<->viewport seam
+# converts with these when present, and refuses to guess when
+# they were never measured. Set by browser_observe, read by
+# the extension/CDP point rungs. Tests reset it via
+# set_last_conversion_terms().
+_LAST_CONVERSION = None
+
+
+def set_last_conversion_terms(conversion):
+    """Test seam: replace the last-measured conversion terms
+    (None clears them)."""
+    global _LAST_CONVERSION
+    _LAST_CONVERSION = dict(conversion) if conversion else None
+
+
+def get_last_conversion_terms():
+    """The last-measured conversion terms, or None."""
+    return dict(_LAST_CONVERSION) if _LAST_CONVERSION else None
+
 
 def _screen_snapshot_values(snapshot):
-    """Strip excluded values from a DOM snapshot dict (M-8): any
-    node whose tag is input/textarea/select, or which is
-    contenteditable, loses its value/text. Returns a new dict."""
+    """Strip excluded values from a DOM snapshot (M-8): any node
+    whose tag is input/textarea/select, or which is
+    contenteditable, loses its value/text. Accepts the nested
+    dict tree AND the flat elements list observe.js produces
+    (Tier 5 C-H2: one agreed shape — the flat list). Returns a
+    new snapshot of the same shape.
+
+    Tier 5 C-H1: only an explicit ``"true"`` (or
+    ``"plaintext-only"``) counts as editable. A MISSING
+    ``contenteditable`` attribute used to yield ``""``, and
+    ``""`` was in the editable tuple — so nearly every node
+    counted as editable and had its text blanked before
+    ``pick_browser`` ever saw it."""
+    if isinstance(snapshot, list):
+        return [_screen_snapshot_values(item) for item in snapshot]
     if not isinstance(snapshot, dict):
         return snapshot
     tag = str(snapshot.get("tag") or "").strip().lower()
     attrs = snapshot.get("attrs") or {}
     attrs = attrs if isinstance(attrs, dict) else {}
     editable = str(attrs.get("contenteditable") or "").strip().lower() \
-        in ("true", "")
-    if tag in _SNAPSHOT_EXCLUDED_TAGS or editable:
+        in ("true", "plaintext-only")
+    # Flat-list elements (observe.js) carry no "attrs"/"tag":
+    # their exclusion is the tag + value_excluded fields.
+    flat_excluded = (tag in _SNAPSHOT_EXCLUDED_TAGS or editable
+                     or snapshot.get("value_excluded") is True)
+    if tag in _SNAPSHOT_EXCLUDED_TAGS or editable or flat_excluded:
         out = dict(snapshot)
         out.pop("value", None)
-        out["text"] = ""
-        out["children"] = [
-            _screen_snapshot_values(c) for c in
-            (snapshot.get("children") or [])]
+        if "text" in out:
+            out["text"] = ""
+        if "children" in snapshot:
+            out["children"] = [
+                _screen_snapshot_values(c) for c in
+                (snapshot.get("children") or [])]
         return out
     out = dict(snapshot)
-    out["children"] = [_screen_snapshot_values(c) for c in
-                       (snapshot.get("children") or [])]
+    if "children" in snapshot:
+        out["children"] = [_screen_snapshot_values(c) for c in
+                           (snapshot.get("children") or [])]
     return out
 
 
@@ -757,6 +797,12 @@ def browser_observe(*, foreground=None, focus=None, dom_snapshot=None,
     EVERY observation (M-59, R-15) and a missing marker pauses
     with "session dead — sign in again"."""
     stamp = pass_id or ("obs-%d" % int(time.time() * 1000))
+    if conversion:
+        # Tier 5 C-H5: remember the measured terms for the
+        # physical<->viewport seam (the point rungs convert
+        # with them; without them a point cannot be converted).
+        global _LAST_CONVERSION
+        _LAST_CONVERSION = dict(conversion)
     observation = {
         "kind": "browser",
         "pass_id": stamp,
@@ -821,17 +867,78 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
                 "reason": "no target named — the picker cannot pick "
                           "without one"}
     candidates = []
-    dom = observation.get("dom") or {}
-    if isinstance(dom, dict):
+    dom = observation.get("dom")
+    if isinstance(dom, list):
+        # Tier 5 C-H2: the flat elements list observe.js
+        # produces — one agreed shape. Each element carries
+        # name/ref/selector/box; the click point is the box
+        # CENTRE (centre_x/centre_y, falling back to x + w/2),
+        # never the top-left corner, and the candidate carries
+        # its frame ("viewport") plus ref/selector so the act
+        # can use by="ref" instead of a point at all.
+        for el in dom:
+            if not isinstance(el, dict):
+                continue
+            name = str(el.get("name") or "")
+            sub_text = " ".join(
+                str((box or {}).get("text") or "")
+                for box in (el.get("text_boxes") or [])
+                if isinstance(box, dict))
+            hay = (name + " " + sub_text).strip()
+            if target_text.lower() not in hay.lower():
+                continue
+            box = el.get("box") or {}
+            if not isinstance(box, dict):
+                continue
+            try:
+                if box.get("centre_x") is not None:
+                    cx = float(box.get("centre_x"))
+                    cy = float(box.get("centre_y"))
+                else:
+                    cx = float(box.get("x") or 0) + float(
+                        box.get("width") or 0) / 2
+                    cy = float(box.get("y") or 0) + float(
+                        box.get("height") or 0) / 2
+            except (TypeError, ValueError):
+                continue
+            candidates.append({
+                "rung": "dom_box", "x": cx, "y": cy,
+                "frame": "viewport", "confidence": 0.9,
+                "label": name.strip() or hay.strip(),
+                "role": el.get("role") or "",
+                "name": name.strip() or hay.strip(),
+                "ref": el.get("ref") or "",
+                # Tier 5 C-L16: a truncated CSS path (observe.js
+                # stops at 6 levels) is NOT a unique anchor — it
+                # matches every same-shaped subtree. Drop it here
+                # so the act rung resolves by ref instead; the
+                # ref is re-validated by name in act.js.
+                "selector": "" if el.get("selector_truncated")
+                else (el.get("selector") or "")})
+    elif isinstance(dom, dict):
         for node, _path in _walk_dom(dom):
             text = str(node.get("text") or "") + " " + str(
                 (node.get("attrs") or {}).get("aria-label") or "")
             if target_text.lower() in text.lower():
                 box = node.get("box") or {}
                 if isinstance(box, dict) and box.get("x") is not None:
+                    # Nested-tree legacy shape: the box centre
+                    # when centre terms exist, else the stored
+                    # point (kept for callers that still build
+                    # trees by hand).
+                    try:
+                        if box.get("centre_x") is not None:
+                            cx = float(box.get("centre_x"))
+                            cy = float(box.get("centre_y"))
+                        else:
+                            cx = float(box.get("x"))
+                            cy = float(box.get("y"))
+                    except (TypeError, ValueError):
+                        continue
                     candidates.append({
-                        "rung": "dom_box", "x": box.get("x"),
-                        "y": box.get("y"), "confidence": 0.9,
+                        "rung": "dom_box", "x": cx,
+                        "y": cy, "frame": "viewport",
+                        "confidence": 0.9,
                         "label": text.strip(),
                         "role": node.get("role") or "",
                         "name": text.strip()})
@@ -1338,21 +1445,28 @@ def _extension_available():
 def _cdp_available():
     """CDP attach/launch fallback — probe the NORMAL port first
     with `_cdp_handshake` in core/desktop/browser_cdp.py
-    (takes the debug port; the default is 9222 via `_cdp_port`):
-    a standard --remote-debugging-port server answers
-    /json/version, and page targets in /json/list are enough —
-    the browser socket lives in /json/version, and /json/list
-    never carries a browser-type target on a standard Chrome
-    (field check B2, 2026-11-17: HeadlessChrome 156 lists only
-    page targets). The toggle probe (`_cdp_handshake_toggle`)
+    (takes the debug port; the default is 9222 via `_cdp_port`),
+    VALIDATED by `_cdp_response_is_chrome` on the /json/version
+    shape (Tier 5 C-M3: the old handshake returned {version,
+    targets} for ANY JSON that parses — any JSON server on the
+    port read as "CDP live"). A standard --remote-debugging-port
+    server answers /json/version, and page targets in /json/list
+    are enough — the browser socket lives in /json/version, and
+    /json/list never carries a browser-type target on a standard
+    Chrome (field check B2, 2026-11-17: HeadlessChrome 156 lists
+    only page targets). The toggle probe (`_cdp_handshake_toggle`)
     is reserved for toggle servers, where /json/version 404s
     and the normal handshake returns None before ever trying
     /json/list. While both probes are absent, CDP refuses with
     "CDP bypass unavailable" rather than reimplementing the
-    bypass here."""
+    bypass here. Tier 5 C-M11: a live CDP port that serves the
+    separate debug-profile Chrome (no logins/tabs) is NOT the
+    user's real browser — it refuses here, with the reason
+    naming the extension route instead."""
     try:
         from .desktop.browser_cdp import (
             _cdp_handshake as _handshake,
+            _cdp_response_is_chrome as _is_chrome,
             _cdp_handshake_toggle as _toggle,
             _cdp_handshake_toggle_reason as _reason_fn,
             _cdp_port as _port_fn)
@@ -1360,6 +1474,7 @@ def _cdp_available():
         try:
             from core.desktop.browser_cdp import (
                 _cdp_handshake as _handshake,
+                _cdp_response_is_chrome as _is_chrome,
                 _cdp_handshake_toggle as _toggle,
                 _cdp_handshake_toggle_reason as _reason_fn,
                 _cdp_port as _port_fn)
@@ -1369,11 +1484,23 @@ def _cdp_available():
         port = _port_fn()
     except Exception:  # noqa: BLE001 — unreadable: default port
         port = 9222
-    # Normal port first: /json/version answering means a CDP
-    # server is there (this is the probe enable_browser_control
-    # already uses).
+    # Normal port first: /json/version answering WITH a
+    # Chrome-shaped Browser string means a CDP server is there
+    # (Tier 5 C-M3 — the old handshake returned a dict for ANY
+    # JSON that parses, so any JSON server read as "CDP live";
+    # the version shape is validated here, and the toggle
+    # fallback below still demands a browser-type target, so a
+    # pages-only /json/list never counts on its own).
     try:
-        if _handshake(port):
+        hs = _handshake(port)
+        if isinstance(hs, dict) and _is_chrome(hs.get("version")):
+            if _cdp_port_is_debug_profile(port):
+                return False, (
+                    "the CDP endpoint on port %d is the separate "
+                    "debug-profile Chrome (no logins, no open tabs) "
+                    "— not your everyday browser; connect the "
+                    "browser add-on (extension route) instead"
+                    % port)
             return True, ""
     except Exception:  # noqa: BLE001 — fall through to toggle
         pass
@@ -1393,6 +1520,41 @@ def _cdp_available():
         reason = None
     return False, "CDP bypass unavailable (%s)" % (
         reason or "no browser-type CDP target answered")
+
+
+def _cdp_port_is_debug_profile(port):
+    """True when ``port`` is named by the DEBUG profile's
+    DevToolsActivePort file but NOT by the default (real)
+    profile's (Tier 5 C-M11). The file outlives its server, so
+    a stale debug file alone is not proof — but when the real
+    profile names the same port, the endpoint IS the real
+    browser and this returns False. Any unreadable file reads
+    as "not this profile". Never raises."""
+    try:
+        from .desktop.browser_cdp import (
+            _debug_profile_dir as _debug_dir,
+            _default_chrome_profile_dir as _default_dir,
+            _read_devtools_active_port as _read_port)
+    except Exception:  # noqa: BLE001
+        try:
+            from core.desktop.browser_cdp import (
+                _debug_profile_dir as _debug_dir,
+                _default_chrome_profile_dir as _default_dir,
+                _read_devtools_active_port as _read_port)
+        except Exception:  # noqa: BLE001 — unreadable: not debug
+            return False
+    try:
+        debug_dir = _debug_dir()
+        if debug_dir is None:
+            return False
+        if _read_port(debug_dir) != port:
+            return False
+        default_dir = _default_dir()
+        if default_dir is not None and _read_port(default_dir) == port:
+            return False  # the real profile names it too: real browser
+        return True
+    except Exception:  # noqa: BLE001 — unreadable: not debug
+        return False
 
 
 def _sight_available():
@@ -1577,6 +1739,12 @@ def _cdp_click_outcome(result, *, action, target, by):
     text = _cdp_result_text(result)
     body = _strip_bootstrap_note(text)
     if body.startswith("Clicked"):
+        # Tier 5 C-M2: "Clicked … No effect followed" is
+        # browser_click's own no-effect verdict — it must not
+        # count as landed.
+        if "No effect followed" in body:
+            return _fail(text or "the browser click had no effect",
+                         rule="cdp-click-no-effect")
         return _ok({"action": action, "target": target, "by": by,
                     "route": "cdp", "status": "clicked",
                     "report": text})
@@ -1699,9 +1867,29 @@ def _cdp_act(action, target, by, role, name, text, confirm):
     confirm_yes = str(confirm).strip().lower() in ("true", "1", "yes", "on")
     if by == "point":
         if action == "click" and confirm_yes:
+            # Tier 5 C-H5: the raw point is physical screen px;
+            # Playwright's mouse is viewport CSS px, so convert
+            # at this seam (pass-through, unconverted, when no
+            # terms were ever measured — the pinned behaviour).
+            try:
+                px, py = (int(v) for v in
+                          str(target or "").split(",", 1))
+            except (ValueError, TypeError):
+                return _fail("the raw-coordinates rung needs a "
+                             "target of the form 'x,y'",
+                             rule="raw-point-shape")
+            converted = _physical_to_viewport(px, py)
+            if not converted["ok"]:
+                return _fail(converted["reason"],
+                             rule="point-conversion-failed")
+            point_target = target
+            if converted["converted"]:
+                vx, vy = converted["point"]
+                point_target = "%d,%d" % (round(vx), round(vy))
             return _cdp_click_with_verify(
-                target, "point", action=action, target=target, by=by,
-                confirm=True)
+                point_target, "point", action=action, target=target, by=by,
+                confirm=True,
+                state_change=_click_is_state_change(name, text, role))
         return _ok({"action": action, "target": target,
                     "route": "cdp", "status": "ask",
                     "announce": RAW_COORDINATE_ANNOUNCE,
@@ -1732,7 +1920,8 @@ def _cdp_act(action, target, by, role, name, text, confirm):
             return _fail("unknown locator %r for a CDP click" % by,
                          rule="cdp-unknown-by")
         return _cdp_click_with_verify(
-            element, click_by, action=action, target=target, by=by)
+            element, click_by, action=action, target=target, by=by,
+            state_change=_click_is_state_change(name, text, role))
     if action == "type":
         if by in ("dom", "uia_name"):
             type_by = "label"
@@ -1886,9 +2075,14 @@ def _extension_act(action, target, by, role, name, text, confirm):
     it — a stable ``ref`` from a fresh observation when the
     caller has one (by="ref"), a CSS selector (by="selector"),
     or the accessible name / visible text + role (dom /
-    uia_name / ocr). No screen coordinates are ever sent: the
-    DOM *is* the coordinate system; the sight fallback keeps
-    viewport conversion for the pages DOM access cannot reach.
+    uia_name / ocr). A raw point is a PHYSICAL screen point;
+    it is converted to viewport CSS px with the last-measured
+    conversion terms before it is sent (Tier 5 C-H5), and the
+    point payload carries its frame explicitly — the add-on
+    resolves ``elementFromPoint`` in viewport CSS px, so a
+    physical point sent raw would resolve the wrong element.
+    The sight fallback keeps viewport conversion for the pages
+    DOM access cannot reach.
 
     Mapping (click_anywhere `by` -> act descriptor):
     - click ref -> ref (the observation's stable element id).
@@ -1935,14 +2129,25 @@ def _extension_act(action, target, by, role, name, text, confirm):
         if action == "click" and confirm_yes:
             try:
                 x_text, y_text = str(target or "").split(",", 1)
-                point = {"x": int(x_text), "y": int(y_text)}
+                px, py = int(x_text), int(y_text)
             except (ValueError, TypeError):
                 return _fail("the raw-coordinates rung needs a "
                              "target of the form 'x,y'",
                              rule="raw-point-shape")
+            # Tier 5 C-H5: the raw point is physical screen px;
+            # the add-on resolves elementFromPoint in viewport
+            # CSS px, so convert at this seam and carry the
+            # frame explicitly in the payload.
+            converted = _physical_to_viewport(px, py)
+            if not converted["ok"]:
+                return _fail(converted["reason"],
+                             rule="point-conversion-failed")
+            vx, vy = converted["point"]
+            point = {"x": vx, "y": vy, "frame": converted["frame"]}
             return _extension_click_with_verify(
                 {"action": "click", "by": "point", "point": point},
-                None, action=action, target=target, by=by)
+                None, action=action, target=target, by=by,
+                state_change=_click_is_state_change(name, text, role))
         return _ok({"action": action, "target": target,
                     "route": "extension", "status": "ask",
                     "announce": RAW_COORDINATE_ANNOUNCE,
@@ -1982,7 +2187,8 @@ def _extension_act(action, target, by, role, name, text, confirm):
             return scrolled
         return _extension_click_with_verify(
             descriptor, _extension_scroll_descriptor(descriptor, by),
-            action=action, target=target, by=by)
+            action=action, target=target, by=by,
+            state_change=_click_is_state_change(name, text, role))
     if action == "type":
         if by in ("dom", "uia_name"):
             descriptor = {"name": (str(target or "").strip()
@@ -2025,7 +2231,10 @@ def _extension_act(action, target, by, role, name, text, confirm):
         except Exception:  # noqa: BLE001 — dual-import trap
             from core import browser_scope as _scope
         host = _scope.host_of(url)
-        if host and _scope.site_scope(host) is None:
+        # Tier 5 C-M12: a "detection-only" host (e.g.
+        # gymkhana.iitb.ac.in) may not be navigated to under plan
+        # cover — ask, exactly as for an unlisted host.
+        if host and not _scope.site_allowed_for_navigation(host):
             try:
                 from .browser import site_grants as _grants
             except Exception:  # noqa: BLE001 — dual-import trap
@@ -2167,6 +2376,85 @@ def _validate_physical(px, py, table):
             "reason": ("point (%d, %d) is outside every monitor — "
                        "refusing rather than clicking blind"
                        % (int(px), int(py)))}
+
+
+def _physical_to_viewport(x, y, conversion=None):
+    """Convert a physical screen point to viewport CSS px (Tier 5
+    C-H5): the inverse of the viewport->screen formula in
+    ``core/browser/viewport_convert.py`` —
+
+        dom_x = (screen_x - client_left
+                 - left_border_css * s_window) / dpr_page
+        dom_y = (screen_y - client_top
+                 - top_chrome_css * s_window) / dpr_page
+
+    (DPR_el is dpr_page itself: DPR_el = S_el * Z with
+    Z = dpr_page / s_window, and S_el is s_window here; iframe
+    offsets are 0 — this converts for the top frame only.)
+    ``conversion`` is the last-measured terms when omitted
+    (``browser_observe`` records them). Returns
+    ``{"ok": True, "point": (vx, vy), "converted": bool,
+    "frame": "viewport"|"physical"}``. With NO terms measured,
+    the point passes through unconverted (``converted`` False,
+    frame "physical") — the pinned CDP/extension point tests
+    run with no terms, and refusing there would break a flow
+    that has no better answer on a term-less machine; the
+    frame tag makes the fallback explicit instead of silent.
+    With terms that are present but unreadable/invalid, the
+    conversion refuses (a wrong conversion is worse than none)."""
+    terms = dict(conversion) if conversion is not None \
+        else get_last_conversion_terms()
+    if not terms:
+        return {"ok": True, "point": (int(x), int(y)),
+                "converted": False, "frame": "physical",
+                "note": ("no viewport conversion terms measured — "
+                         "point passes through unconverted; "
+                         "re-observe to measure them")}
+    try:
+        client_rect = terms.get("client_rect") or (0, 0, 0, 0)
+        left = float(client_rect[0])
+        top = float(client_rect[1])
+        dpr = float(terms.get("dpr_page") or terms.get("dpr") or 1.0)
+        s_window = float(terms.get("s_window") or 1.0)
+        left_border = float(terms.get("left_border_css") or 0.0)
+        top_chrome = float(terms.get("top_chrome_css") or 0.0)
+    except (TypeError, ValueError, IndexError):
+        return {"ok": False,
+                "reason": ("viewport conversion terms are unreadable "
+                           "— re-observe before clicking a point")}
+    if dpr <= 0 or s_window <= 0:
+        return {"ok": False,
+                "reason": ("viewport conversion terms are invalid "
+                           "(non-positive scale) — re-observe before "
+                           "clicking a point")}
+    vx = (float(x) - left - left_border * s_window) / dpr
+    vy = (float(y) - top - top_chrome * s_window) / dpr
+    return {"ok": True, "point": (vx, vy), "converted": True,
+            "frame": "viewport"}
+
+
+# Toggle / state-change clicks (Tier 5 C-M1): controls whose
+# legitimate effect is invisible — a checkbox, a Like/Follow,
+# a play/pause button. Retrying one on "nothing visibly
+# changed" UNDOES the first click, so the verify loop never
+# retries them; it reports effect_seen False after the first
+# click instead. Deliberately narrow: "Save"/submit/pay stay
+# in the retry loop — their effect should be visible, and the
+# retry behaviour for them is pinned by existing tests.
+_TOGGLE_ROLES = ("checkbox", "radio", "switch")
+_TOGGLE_WORDS = ("like", "follow", "star", "subscribe", "play",
+                 "pause", "mute", "toggle")
+
+
+def _click_is_state_change(name="", text="", role=""):
+    """True when a click toggles state with no visible page
+    change (a toggle-role control, or a toggle word in its
+    name/text)."""
+    if str(role or "").strip().lower() in _TOGGLE_ROLES:
+        return True
+    hay = " ".join(str(v or "") for v in (name, text))
+    return bool(re.search(
+        r"\b(" + "|".join(_TOGGLE_WORDS) + r")\b", hay, re.IGNORECASE))
 
 
 def resolve_click_point(x, y, *, space="physical", table_fn=None):
@@ -2421,7 +2709,7 @@ def _cdp_page_signature():
 
 
 def _extension_click_with_verify(descriptor, scroll_descriptor, *,
-                                 action, target, by):
+                                 action, target, by, state_change=False):
     """An extension click with the verify loop: click, then check
     the page text changed. When the page provably did not change,
     retry ONCE with a fresh scroll + fresh live resolution (the
@@ -2431,6 +2719,9 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
     is never re-reported as a failure: the result carries
     ``effect_seen`` (True / False / None-when-unknown) and the
     report says so in plain words when nothing visibly changed.
+    Tier 5 C-M1: a toggle/state-change click (``state_change``)
+    is NEVER retried — a second click would undo the first —
+    so it reports effect_seen False after the first click.
     """
     before = _extension_page_signature()
     result = _extension_act_result(
@@ -2443,6 +2734,14 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
         return result
     if after != before:
         result["effect_seen"] = True
+        return result
+    if state_change:
+        result["effect_seen"] = False
+        result["report"] = (
+            (result.get("report") or "clicked it in your browser")
+            + " — the page looks unchanged, which is expected "
+              "for a toggle/state-change control, so it was not "
+              "clicked again")
         return result
     if scroll_descriptor is not None:
         _extension_send(scroll_descriptor)
@@ -2465,12 +2764,13 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
 
 
 def _cdp_click_with_verify(element, click_by, *, action, target, by,
-                           confirm=False):
+                           confirm=False, state_change=False):
     """A CDP click with the verify loop, same shape as the
     extension one: page-text signature before and after, one
     retry with a fresh resolution when nothing changed, and the
     landed click is never re-reported as a failure (see
-    ``effect_seen``)."""
+    ``effect_seen``). Tier 5 C-M1: a toggle/state-change click
+    is never retried — the second click would undo the first."""
     before = _cdp_page_signature()
     result = _cdp_click_outcome(
         _cdp_click(element, click_by, bool(confirm)),
@@ -2483,6 +2783,14 @@ def _cdp_click_with_verify(element, click_by, *, action, target, by,
         return result
     if after != before:
         result["effect_seen"] = True
+        return result
+    if state_change:
+        result["effect_seen"] = False
+        result["report"] = (
+            (result.get("report") or "clicked it")
+            + " — the page looks unchanged, which is expected "
+              "for a toggle/state-change control, so it was not "
+              "clicked again")
         return result
     retry = _cdp_click_outcome(
         _cdp_click(element, click_by, bool(confirm)),
@@ -2503,7 +2811,8 @@ def _cdp_click_with_verify(element, click_by, *, action, target, by,
     return retry
 
 
-def _visible_click_with_verify(x, y, *, route, target):
+def _visible_click_with_verify(x, y, *, route, target,
+                               state_change=False):
     """The sight/desktop visible click with the reliability
     loop, in order: DPI-resolve the point, bring its window
     forward, click, check the foreground window changed, retry
@@ -2515,7 +2824,9 @@ def _visible_click_with_verify(x, y, *, route, target):
     detects window/focus changes, not in-window changes: a
     click that acts inside the same window reads as no change
     even when it worked, and the report says "looks unchanged",
-    never "did not work"."""
+    never "did not work". Tier 5 C-M1: a toggle/state-change
+    click is never retried — the second click would undo the
+    first."""
     resolved = resolve_click_point(x, y, space="physical")
     if not resolved["ok"]:
         return _fail(resolved["reason"],
@@ -2542,6 +2853,14 @@ def _visible_click_with_verify(x, y, *, route, target):
                     "route": route, "status": "clicked",
                     "point": (px, py), "effect_seen": effect,
                     "report": report})
+    if state_change:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": False,
+                    "report": (report + " — but nothing visibly "
+                               "changed, which is expected for a "
+                               "toggle/state-change control, so it "
+                               "was not clicked again")})
     attempted, brought, detail = bring_window_at_point_to_front(px, py)
     if attempted and not brought:
         return _ok({"action": "click", "target": target,
@@ -2834,6 +3153,57 @@ def _vision_fallback(target_text, vision_fn):
 
 
 # ---------------------------------------------------------------------------
+# The extension observe (Tier 5 C-H8: producer + consumer, one place)
+# ---------------------------------------------------------------------------
+
+def _flatten_observation_frame(frame):
+    """The flat elements of one observation frame record, plus
+    its nested frames' — the single flat list pick_browser
+    consumes (H2)."""
+    elements = []
+    if not isinstance(frame, dict):
+        return elements
+    for el in (frame.get("elements") or []):
+        if isinstance(el, dict):
+            elements.append(el)
+    for sub in (frame.get("frames") or []):
+        elements.extend(_flatten_observation_frame(sub))
+    return elements
+
+
+def _extension_observe():
+    """The extension-route observe: queue one observe command
+    (the producer — extension_route.request_observation, pinned
+    tab), wait for the observation the channel stored (the
+    consumer), flatten frames[].elements into the dom list, and
+    return the browser_observe dict pick_browser consumes. A
+    failed observe is an honest failure dict, never an empty
+    observation that would read as "nothing here"."""
+    try:
+        from .browser import extension_route as _route
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core.browser import extension_route as _route
+    observation, error = _route.request_observation()
+    if error is not None or observation is None:
+        return _fail(
+            error or "the browser add-on did not answer the observe "
+                     "command — nothing was observed",
+            rule="extension-observe-failed")
+    elements = []
+    foreground = None
+    for record in (observation.get("observations") or []):
+        if not isinstance(record, dict):
+            continue
+        if foreground is None and record.get("url"):
+            foreground = str(record.get("url"))
+        for frame in (record.get("frames") or []):
+            elements.extend(_flatten_observation_frame(frame))
+    return _ok(browser_observe(
+        dom_snapshot=elements, foreground=foreground,
+        pass_id=observation.get("observation_pass_id")))
+
+
+# ---------------------------------------------------------------------------
 # The tool handler
 # ---------------------------------------------------------------------------
 
@@ -2867,6 +3237,20 @@ def click_anywhere(action, target="", by="dom", action_class="",
     if action == "observe":
         if route == "desktop":
             return _ok(desktop_observe())
+        # Tier 5 C-H8/H9: an extension-route observe goes
+        # through the extension (the producer) and feeds the
+        # flat observation into browser_observe (the consumer);
+        # asking the extension also starts the browser goal, so
+        # its alarm clearer answers "keep". Other live routes
+        # observe locally, exactly as before.
+        if route_given:
+            live_route, death = resolve_route(route, browser=browser)
+        else:
+            live_route, death = resolve_default_route(browser=browser)
+        if death is not None:
+            return death
+        if live_route == "extension":
+            return _extension_observe()
         return _ok(browser_observe())
     if action == "click" and not str(name or "").strip() \
             and not str(text or "").strip():
@@ -2964,7 +3348,9 @@ def click_anywhere(action, target="", by="dom", action_class="",
                 # click, foreground check, one retry on no change.
                 return _visible_click_with_verify(
                     int(x_text), int(y_text),
-                    route=live_route, target=target)
+                    route=live_route, target=target,
+                    state_change=_click_is_state_change(
+                        name, text, role))
             return _ok({"action": action, "target": target,
                         "route": live_route, "status": "ask",
                         "announce": RAW_COORDINATE_ANNOUNCE,
@@ -3176,7 +3562,17 @@ def check_pinned_window(pinned_hwnd, current_hwnd):
         return {"ok": False, "status": "refused",
                 "reason": "no pinned window to check against — "
                           "pin the window first"}
-    if int(pinned_hwnd) != int(current_hwnd):
+    # Tier 5 C-L3: window handles may be hex strings ("0x000A0B12")
+    # — int(x, 0) parses both decimal and hex.
+    try:
+        pinned = int(str(pinned_hwnd).strip(), 0)
+        current = int(str(current_hwnd).strip(), 0)
+    except (TypeError, ValueError):
+        return {"ok": False, "status": "refused",
+                "reason": ("the pinned window handle (%r) is not a "
+                           "usable handle — refusing rather than "
+                           "comparing it blind" % (pinned_hwnd,))}
+    if pinned != current:
         return {"ok": False, "status": "ask",
                 "reason": ("the active window (%s) is no longer the "
                            "pinned VS Code window (%s) — refuse + ask"

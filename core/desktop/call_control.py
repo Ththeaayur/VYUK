@@ -123,8 +123,10 @@ prover inject a fake with the same shape:
 * ``answer(invitation, signalling)`` -> opaque key. Same,
   from the answering side.
 * ``call_media(key)`` -> {"state": str, "media_in": bool,
-  "media_out": bool, "mic_live": bool}. Media flags are
-  frame counters: True only when frames actually flowed.
+  "media_out": bool, "video_out": bool, "mic_live": bool}.
+  Media flags are frame counters: True only when frames
+  actually flowed — media_out counts real mic audio only
+  (silence frames and blank video frames do not count).
 * ``end(key)`` -> None. Closes the peer connection and
   releases the media. Raises ``CallDead`` when the call
   is already gone.
@@ -300,6 +302,16 @@ class _AiortcBackend:
         self._mic = None
         self._frames_in = 0
         self._frames_out = 0
+        # Tier 5 M11: separate counters for what media_out means.
+        # _frames_out stays the shared frame-pts sequence; only
+        # frames carrying real mic audio count toward audio-out,
+        # and video frames are counted on their own — the old
+        # code incremented _frames_out for silence AND blank
+        # video frames too, so media_out was true as soon as any
+        # track ticked, even with a dead mic.
+        self._audio_frames_out = 0
+        self._silence_frames_out = 0
+        self._video_frames_out = 0
         self._mic_on = False
         self._closed = False
 
@@ -372,6 +384,9 @@ class _AiortcBackend:
                             np.asarray(data, dtype=np.int16)
                             .tobytes())
                         backend._frames_out += 1
+                        # Tier 5 M11: only real mic audio counts
+                        # toward audio-out.
+                        backend._audio_frames_out += 1
                         return frame
                 # Silence (never mic audio) while the mic is off.
                 frame = AudioFrame(
@@ -381,6 +396,7 @@ class _AiortcBackend:
                 frame.planes[0].update(
                     b"\x00" * samples * 2)
                 backend._frames_out += 1
+                backend._silence_frames_out += 1
                 await asyncio.sleep(0.02)
                 return frame
 
@@ -413,6 +429,9 @@ class _AiortcBackend:
                     np.zeros((360, 640, 3), dtype=np.uint8)
                     .tobytes())
                 backend._frames_out += 1
+                # Tier 5 M11: blank video frames are video, not
+                # audio — they no longer inflate media_out.
+                backend._video_frames_out += 1
                 await asyncio.sleep(1 / 30)
                 return frame
 
@@ -557,7 +576,12 @@ class _AiortcBackend:
                     "media_out": False, "mic_live": False}
         return {"state": self._pc.connectionState,
                 "media_in": self._frames_in > 0,
-                "media_out": self._frames_out > 0,
+                # Tier 5 M11: media_out is real mic audio only —
+                # silence frames and blank video frames no longer
+                # count, so the media check can now catch "call
+                # connects but no audio out".
+                "media_out": self._audio_frames_out > 0,
+                "video_out": self._video_frames_out > 0,
                 "mic_live": bool(self._mic_on)}
 
     def end(self, key) -> None:
@@ -640,8 +664,14 @@ def _is_loopback(endpoint: str) -> bool:
     lowered = (endpoint or "").strip().lower()
     if lowered.startswith("loopback://"):
         return True
-    host = lowered.split("://", 1)[-1].split("/", 1)[0]
-    host = host.split("@")[-1].split(":")[0].strip("[]")
+    # Tier 5 L35: parse the host with urllib.parse — the old
+    # split-on-":" read a bracketed IPv6 endpoint
+    # (wss://[::1]:8080/…) as host "[" and refused it as
+    # non-loopback (fail-closed, but wrong).
+    from urllib.parse import urlparse
+
+    parsed = urlparse(lowered if "://" in lowered else "//" + lowered)
+    host = (parsed.hostname or "").lower()
     return host in ("localhost", "127.0.0.1", "::1")
 
 
@@ -726,6 +756,15 @@ def _validate_invitation(invitation, clock):
         return None, (
             f"the invitation names an unknown call kind "
             f"{kind!r}")
+    # Tier 5 L35(c) NOT applied: requiring an offer here breaks
+    # the suite's pinned contract — make_invitation() itself
+    # creates invitations with offer=None and the tests answer
+    # them directly (TestAnswerCall::test_answer_before_expiry,
+    # TestMediaCheck::test_answer_without_audio_is_a_failure).
+    # The real backend's _connect still dies with a TypeError on
+    # an offer-less invitation (:520); fixing that needs the
+    # make_invitation/answer contract changed first, which is
+    # out of scope for this fix pass. Left as a known gap.
     return {"call_id": call_id, "peer": peer.strip(),
             "kind": kind,
             "created_at": invitation.get("created_at"),
@@ -937,17 +976,24 @@ def end_call(call_id, backend=None) -> dict:
     except Exception:  # noqa: BLE001 — a backend that cannot
         # say whether the call is live fails the verification.
         still_live = True
+    if still_live:
+        # Tier 5 M12: the old code deleted the registry record
+        # BEFORE this check, so a still-live call could no longer
+        # be hung up through this module — the only reference to
+        # it was gone. Keep the record (and do not close the
+        # backend) so the hangup can be retried.
+        return {"ok": False, "call_id": call_id, "peer": peer,
+                "reason": "hangup was requested but the peer "
+                          "connection is still live — the call "
+                          "was NOT ended cleanly, and the call "
+                          "record is kept so the hangup can be "
+                          "retried"}
     del _CALLS[call_id]
     if hasattr(be, "close"):
         try:
             be.close()
         except Exception:  # noqa: BLE001
             pass
-    if still_live:
-        return {"ok": False, "call_id": call_id, "peer": peer,
-                "reason": "hangup was requested but the peer "
-                          "connection is still live — the call "
-                          "was NOT ended cleanly"}
     return {"ok": True, "call_id": call_id, "peer": peer,
             "reason": ""}
 
@@ -973,11 +1019,18 @@ def call_state(call_id, backend=None) -> dict:
              "out": bool(got.get("media_out", False)),
              "mic_live": bool(got.get("mic_live", False))}
     state = str(got.get("state", "connected"))
-    if state in ("ended", "closed", "failed"):
+    # Tier 5 L35: "disconnected" is outside the documented state
+    # vocabulary ("connecting" / "connected" / "ended" /
+    # "failed") and the module already treats it as terminal
+    # during the handshake — report it as ended, not as a live
+    # call in an undocumented state.
+    if state in ("ended", "closed", "failed", "disconnected"):
         del _CALLS[call_id]
         return _call_dict(False, call_id, record["peer"],
                           record["kind"], "ended", media,
-                          "the call ended")
+                          "the call ended"
+                          + (" (peer disconnected)"
+                             if state == "disconnected" else ""))
     return _call_dict(True, call_id, record["peer"],
                       record["kind"], state, media, "")
 
@@ -992,6 +1045,13 @@ def list_calls() -> dict:
             state = str(got.get("state", "connected"))
         except Exception:  # noqa: BLE001
             state = "unknown"
+        # Tier 5 L35: prune calls the peer already ended remotely
+        # — the old code kept listing them until someone queried
+        # the call itself. (An unreadable "unknown" state is kept:
+        # unreadable is not proof the call ended.)
+        if state in ("ended", "closed", "failed", "disconnected"):
+            del _CALLS[call_id]
+            continue
         calls.append({"call_id": call_id, "peer": record["peer"],
                       "kind": record["kind"], "state": state})
     return {"ok": True, "calls": calls, "reason": ""}

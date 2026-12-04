@@ -198,15 +198,21 @@ def _set_opt_in(on: bool) -> None:
 
     The ONLY writer the enable/disable actions use. Never
     raises for a missing config (a failed persist is reported
-    by the caller, never silently swallowed into a True)."""
+    by the caller, never silently swallowed into a True).
+
+    Tier 5 C-L34: persist FIRST, flip the in-process flag only
+    on persist success — the old order flipped the flag and
+    then persisted, so a persist failure left the flag on
+    in-memory while the caller reported failure, and a later
+    _opt_in() read True."""
     from .. import config as _cfg_mod
 
-    obj = getattr(_cfg_mod, "config", None)
-    if obj is not None:
-        setattr(obj, "browser_allow_real_chrome_attach", bool(on))
     _cfg_mod.save_env_setting(
         "BROWSER_ALLOW_REAL_CHROME_ATTACH",
         "true" if on else "false")
+    obj = getattr(_cfg_mod, "config", None)
+    if obj is not None:
+        setattr(obj, "browser_allow_real_chrome_attach", bool(on))
 
 
 def _opt_in() -> bool:
@@ -222,8 +228,22 @@ def _probe_cdp(port: int):
 
     None means nothing answers — port closed OR Chrome not
     listening. A dict whose ``version`` carries no Chrome
-    ``Browser`` string means something else answers (L5)."""
-    return _cdp_handshake(port)
+    ``Browser`` string means something else answers (L5) — and
+    Tier 5 C-M3 returns None for that too: the old probe
+    returned the dict for ANY JSON that parses, so any JSON
+    server on the port read as "CDP live". The version shape
+    is validated with _cdp_response_is_chrome before the dict
+    is handed to callers."""
+    hs = _cdp_handshake(port)
+    if not isinstance(hs, dict):
+        return None
+    try:
+        from .browser_cdp import _cdp_response_is_chrome as _is_chrome
+    except Exception:  # noqa: BLE001 — validator missing: unvalidated
+        return hs
+    if _is_chrome(hs.get("version")):
+        return hs
+    return None
 
 
 def _probe_toggle_port(port: int) -> bool:

@@ -81,13 +81,26 @@
       entry = null;
     }
     if (entry && entry.selector) {
+      // Tier 5 C-L18: an empty stored name used to accept ANY
+      // element at the selector — a renamed element would be
+      // acted on. Require a non-empty stored name; re-observe
+      // when it is empty.
+      if (!entry.name) {
+        return { moved: true };
+      }
+      // Tier 5 C-L16: a truncated CSS path (observe.js stops
+      // at 6 levels) is not a unique anchor — refuse to
+      // re-resolve by it; re-observe instead.
+      if (entry.selector_truncated) {
+        return { moved: true };
+      }
       var el = null;
       try {
         el = document.querySelector(entry.selector);
       } catch (err) {
         el = null;
       }
-      if (el && (!entry.name || elementName(el) === entry.name)) {
+      if (el && elementName(el) === entry.name) {
         return el;
       }
       if (el) {
@@ -109,13 +122,16 @@
       '[role="link"], [role="textbox"], [role="checkbox"], ' +
       '[role="radio"], [role="menuitem"], [onclick], summary, details');
     var wantedRole = String(role || '').trim().toLowerCase();
+    // Tier 5 C-L17: prefer an EXACT label/text match ("Sign in"
+    // must not match "Sign in with Google"); on several
+    // substring matches, refuse as ambiguous — the Python click
+    // path does the same, and a first-match guess clicks the
+    // wrong thing.
+    var substring = [];
     for (var i = 0; i < candidates.length; i++) {
       var el = candidates[i];
       var label = elementName(el).toLowerCase();
       var textContent = (el.innerText || '').trim().toLowerCase();
-      if (label.indexOf(wanted) === -1 && textContent.indexOf(wanted) === -1) {
-        continue;
-      }
       if (wantedRole) {
         var elRole = (el.getAttribute('role') || el.tagName.toLowerCase());
         if (elRole.toLowerCase() !== wantedRole &&
@@ -123,9 +139,47 @@
           continue;
         }
       }
-      return el;
+      if (label === wanted || textContent === wanted) {
+        return el;
+      }
+      if (label.indexOf(wanted) !== -1 || textContent.indexOf(wanted) !== -1) {
+        substring.push(el);
+      }
+    }
+    if (substring.length === 1) {
+      return substring[0];
+    }
+    if (substring.length > 1) {
+      return { ambiguous: true, count: substring.length };
     }
     return null;
+  }
+
+  function isVisible(el) {
+    // Tier 5 C-L19: a resolved element must be visible before
+    // anything acts on it — querySelector returns hidden
+    // elements too. Fixed-position elements have no
+    // offsetParent, so they are judged by rect + style alone.
+    if (!el || !el.getBoundingClientRect) {
+      return false;
+    }
+    var rect = el.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return false;
+    }
+    var cs = null;
+    try {
+      cs = window.getComputedStyle(el);
+    } catch (err) {
+      cs = null;
+    }
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {
+      return false;
+    }
+    if (cs && cs.position === 'fixed') {
+      return true;
+    }
+    return el.offsetParent !== null;
   }
 
   function resolveElement() {
@@ -135,6 +189,9 @@
         return { error: 'that element moved or changed since the last look — re-observe first' };
       }
       if (byRef) {
+        if (!isVisible(byRef)) {
+          return { error: 'that element is not visible on this page — re-observe first' };
+        }
         return { el: byRef };
       }
       return { error: 'no element with that ref on this page — re-observe first' };
@@ -149,9 +206,21 @@
       if (!bySelector) {
         return { error: 'that selector does not match anything here' };
       }
+      if (!isVisible(bySelector)) {
+        return { error: 'that selector matches a hidden element — re-observe first' };
+      }
       return { el: bySelector };
     }
     if (descriptor.by === 'point' && descriptor.point) {
+      // Tier 5 C-H5: the point payload carries its frame. The
+      // Python side converts physical screen px to viewport CSS
+      // px before sending (frame "viewport"); a "physical" frame
+      // arriving here means the conversion did not run — refuse
+      // rather than resolving the wrong element. A missing
+      // frame reads as viewport (legacy callers).
+      if (descriptor.point.frame === 'physical') {
+        return { error: 'that point needs viewport conversion first — re-observe' };
+      }
       var atPoint = null;
       try {
         atPoint = document.elementFromPoint(
@@ -165,8 +234,14 @@
       return { el: atPoint };
     }
     var byName = resolveByName(descriptor.name, descriptor.role, descriptor.text);
+    if (byName && byName.ambiguous) {
+      return { error: 'several elements match that name (' + byName.count + ') — say which one you mean, or re-observe first' };
+    }
     if (!byName) {
       return { error: 'no element named that on this page — re-observe first' };
+    }
+    if (!isVisible(byName)) {
+      return { error: 'that element is not visible on this page — re-observe first' };
     }
     return { el: byName };
   }
@@ -179,6 +254,11 @@
     var el = resolved.el;
     if (isCaptchaText(el.innerText || '') || isCaptchaText(document.title)) {
       return fail('that looks like a captcha — you take that click, I never solve one');
+    }
+    // Tier 5 C-L20: el.click() on a disabled element is a
+    // silent no-op that used to report "Clicked".
+    if (el.disabled === true) {
+      return fail('that control is disabled — nothing was clicked');
     }
     try {
       el.scrollIntoView({ block: 'center', inline: 'center' });
@@ -225,6 +305,28 @@
       // Scrolling is a courtesy, never the act.
     }
     var text = String(descriptor.text == null ? '' : descriptor.text);
+    // Tier 5 C-L22: contenteditables have no input-prototype
+    // value setter — the old code called it on a <div> and
+    // every contenteditable type failed. Insert via the
+    // selection/range API instead.
+    if (el.isContentEditable === true) {
+      try {
+        el.focus();
+        var range = document.createRange();
+        range.selectNodeContents(el);
+        range.deleteFromDocument();
+        range.insertNode(document.createTextNode(text));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (err) {
+        return fail('the type did not land: ' + err.message);
+      }
+      if (el.innerText !== text && el.textContent !== text) {
+        return fail('the type did not land as typed — the field did not take the text');
+      }
+      var labelCe = elementName(el) || el.tagName.toLowerCase();
+      return done('typed', "Filled '" + labelCe + "'.");
+    }
     try {
       el.focus();
       var proto = tag === 'TEXTAREA'
@@ -241,22 +343,52 @@
     } catch (err) {
       return fail('the type did not land: ' + err.message);
     }
+    // Tier 5 C-L23: read the value back — a silently rejected
+    // fill (framework-controlled input, maxlength) used to
+    // report as landed. The read-back verifies by the field's
+    // identity, never by exfiltrating what is in it (the value
+    // is compared to what was typed, never returned).
+    if (el.value !== text) {
+      return fail('the type did not land as typed — the field did not take the text');
+    }
     var label = elementName(el) || el.tagName.toLowerCase();
     return done('typed', "Filled '" + label + "'.");
   }
 
   function doRead() {
     var query = String(descriptor.query || '').trim();
+    // Tier 5 C-H4: page text WITHOUT form-control values. The
+    // old read was document.body.innerText — which includes
+    // the typed text of textareas and contenteditable regions.
+    // Clone the body, strip every form subtree, then read the
+    // clone. (Password <input> values never appear in
+    // innerText, but they are stripped too so a future
+    // innerText change cannot leak them.)
     var text = '';
+    var excluded = 0;
     try {
-      text = (document.body ? document.body.innerText : '') || '';
+      var clone = document.body ? document.body.cloneNode(true) : null;
+      if (clone) {
+        var controls = clone.querySelectorAll(
+          'textarea, select, input, ' +
+          '[contenteditable="true"], ' +
+          '[contenteditable="plaintext-only"]');
+        for (var i = 0; i < controls.length; i++) {
+          excluded += 1;
+          controls[i].remove();
+        }
+        text = clone.innerText || '';
+      }
     } catch (err) {
       text = '';
     }
+    var suffix = excluded
+      ? '\n[typed text in ' + excluded + ' form field(s) was left out]'
+      : '';
     if (!query) {
       var capped = text.slice(0, READ_TEXT_CAP);
       return done('read', capped +
-        (text.length > READ_TEXT_CAP ? '\n[read cut off at 8000 characters]' : ''));
+        (text.length > READ_TEXT_CAP ? '\n[read cut off at 8000 characters]' : '') + suffix);
     }
     var lowered = text.toLowerCase();
     var needle = query.toLowerCase();
@@ -278,6 +410,15 @@
     var key = String(descriptor.key || '').trim();
     if (!key) {
       return fail('a press needs a key to press');
+    }
+    // Tier 5 C-L21: refuse Enter/submit keys while a password
+    // field is focused — a synthetic Enter would submit the
+    // login form (the CDP press path has this gate; the
+    // extension path bypassed it).
+    var target = document.activeElement || document.body;
+    if (isPassword(target) &&
+        /^(enter|return|numpadenter)$/i.test(key)) {
+      return fail("that's a password field — I won't press Enter there (it would submit the login form)");
     }
     var target = document.activeElement || document.body;
     try {

@@ -15,8 +15,12 @@
  *      directory = the VYUK install root (the directory containing
  *      core/, derived from this exe's own path: it lives in
  *      <install>/browser_extension/), env PYTHONPATH=<install root>
- *      and PYTHONUNBUFFERED=1 (the stdio relay must not block on
- *      buffering — the 4-byte length-prefixed protocol).
+ *      (PREPENDED to any existing PYTHONPATH — Tier 5 C-L25) and
+ *      PYTHONUNBUFFERED=1 (the stdio relay must not block on
+ *      buffering — the 4-byte length-prefixed protocol). In the
+ *      frozen install PythonPath is vyuk.exe itself: main.py
+ *      dispatches `-m core.browser.bridge_host` before any Qt
+ *      import (Tier 5 C-H7), so no separate interpreter is shipped.
  *   3. relays stdio both ways, reading the 4-byte length-prefixed
  *      framing and forwarding each message whole (never parsing the
  *      JSON — the Python host owns the protocol).
@@ -122,12 +126,26 @@ static BOOL read_python_path(wchar_t *out, DWORD out_chars) {
     LONG rc = RegQueryValueExW(key, L"PythonPath", NULL, &type,
                                (LPBYTE)out, &bytes);
     RegCloseKey(key);
-    return rc == ERROR_SUCCESS && type == REG_SZ;
+    if (rc != ERROR_SUCCESS || type != REG_SZ) {
+        return FALSE;
+    }
+    /* Tier 5 C-L24: RegQueryValueExW does not guarantee a NUL
+     * terminator when the stored value exactly fills the buffer
+     * — force one at the last slot so the path is never read
+     * past the buffer. (A value longer than the buffer fails
+     * above with ERROR_MORE_DATA.) */
+    out[out_chars - 1] = L'\0';
+    return TRUE;
 }
 
 static BOOL install_root_from_exe_path(wchar_t *out, DWORD out_chars) {
     wchar_t exe[MAX_PATH];
-    if (GetModuleFileNameW(NULL, exe, MAX_PATH) == 0) {
+    DWORD got = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    /* Tier 5 C-L24: when the path does not fit, GetModuleFileNameW
+     * returns nSize with the string TRUNCATED and no error — a
+     * truncated install root would spawn the host from the wrong
+     * directory. Treat a full buffer as a failure, not a path. */
+    if (got == 0 || got >= MAX_PATH) {
         return FALSE;
     }
     /* exe = <install>\browser_extension\host_launcher.exe — strip the
@@ -168,8 +186,34 @@ int wmain(int argc, wchar_t **argv) {
 
     /* Environment for the child (inherited by CreateProcess): the
      * install root on PYTHONPATH so `core.browser.bridge_host` is
-     * importable, and unbuffered stdio so the relay never blocks. */
-    SetEnvironmentVariableW(L"PYTHONPATH", install_root);
+     * importable, and unbuffered stdio so the relay never blocks.
+     * Tier 5 C-L25: PREPEND to an existing PYTHONPATH, never
+     * clobber it — a user (or another tool) may already have
+     * entries there, and replacing the variable broke them. */
+    {
+        wchar_t existing[32767];
+        DWORD existing_len = GetEnvironmentVariableW(
+            L"PYTHONPATH", existing, 32767);
+        wchar_t pythonpath[32767];
+        if (existing_len > 0 && existing_len < 32767) {
+            size_t need = wcslen(install_root) + 1 + wcslen(existing) + 1;
+            if (need <= 32767) {
+                wcscpy(pythonpath, install_root);
+                wcscat(pythonpath, L";");
+                wcscat(pythonpath, existing);
+                SetEnvironmentVariableW(L"PYTHONPATH", pythonpath);
+            } else {
+                /* Too long to prepend safely: keep the install
+                 * root alone rather than a truncated variable. */
+                fwprintf(stderr,
+                         L"vyuk host_launcher: existing PYTHONPATH too "
+                         L"long to prepend — using the install root only\n");
+                SetEnvironmentVariableW(L"PYTHONPATH", install_root);
+            }
+        } else {
+            SetEnvironmentVariableW(L"PYTHONPATH", install_root);
+        }
+    }
     SetEnvironmentVariableW(L"PYTHONUNBUFFERED", L"1");
 
     /* Command line: "<python>" -m core.browser.bridge_host <chrome argv...> */
@@ -204,7 +248,6 @@ int wmain(int argc, wchar_t **argv) {
     /* The parent ends must not be inherited by the child. */
     SetHandleInformation(child_stdin_write, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(child_stdout_read, HANDLE_FLAG_INHERIT, 0);
-
     STARTUPINFOW si;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
@@ -235,8 +278,16 @@ int wmain(int argc, wchar_t **argv) {
     /* The child is gone: close the pipes so the relay threads finish. */
     CloseHandle(child_stdin_write);
     CloseHandle(child_stdout_read);
-    if (t1) WaitForSingleObject(t1, 5000);
-    if (t2) WaitForSingleObject(t2, 5000);
+    /* Tier 5 C-L26: join the relay threads BEFORE returning —
+     * the old code waited 5 s and then closed the thread handles
+     * while a thread could still be running on the stack
+     * RelayArgs above (use-after-free once wmain returned).
+     * The threads exit promptly now that the pipes are closed
+     * (the reads/writes fail), so an unbounded wait cannot hang
+     * here; a thread that somehow survives is waited out, not
+     * abandoned. */
+    if (t1) WaitForSingleObject(t1, INFINITE);
+    if (t2) WaitForSingleObject(t2, INFINITE);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     if (t1) CloseHandle(t1);

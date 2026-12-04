@@ -82,6 +82,14 @@ __all__ = [
 
 REASON_TILING = "monitor split does not tile - re-observe"
 REASON_SCALE_UNKNOWN = "monitor scale unknown - cannot convert on this monitor"
+
+
+class _ChromeScaleUnknown(Exception):
+    """The chrome monitor's scale could not be read (Tier 5 C-L9).
+
+    Raised inside the point computer and converted to the T-6
+    refusal by the caller — the computer returns a point, so a
+    refusal cannot travel as a return value there."""
 REASON_CHROME_SPILL = "chrome straddles monitors - move the window onto one monitor"
 REASON_SCROLLBAR_SPILL = (
     "scrollbar straddles monitors - move the window onto one monitor"
@@ -537,9 +545,11 @@ def left_border_check(slices, client_rect, viewport_width_css,
     if primary is None:
         primary = next((s for s in slices if s["primary"]), None)
     if primary is None:
-        primary = slices[0] if slices else None
-    if primary is None:
-        return _refusal("no monitor slice to check - re-observe", "R-1")
+        # Tier 5 C-L10: the old fallback was slices[0] — the
+        # first slice, which need not be the primary monitor —
+        # and the row was then chosen by the wrong slice's top
+        # edge on a straddling window. Refuse instead.
+        return _refusal("no primary slice - re-observe", "R-1")
     row = [s for s in slices if s["top"] == primary["top"]]
     if not _tiles(row, cl, cr, "left"):
         return _refusal(REASON_TILING, "T-2")
@@ -998,16 +1008,25 @@ def convert_viewport_to_screen(observation):
         x = (client_origin[0] + left_border_css * s_el
              + (dom_x + iframe_x) * dpr_el)
         chrome_monitor = monitor_at_point(x, client_rect[1], table)
+        # Tier 5 C-L9: when the chrome monitor's scale cannot be
+        # read, refuse — the old code quietly substituted the
+        # window's scale and converted with a wrong S. _compute
+        # returns a point, so the refusal travels as an exception
+        # the _two_step_scale call below converts (same T-6 as
+        # the element-monitor scale refusal).
         s_chrome = _monitor_scale(chrome_monitor) \
-            if chrome_monitor is not None else s_window
+            if chrome_monitor is not None else None
         if s_chrome is None:
-            s_chrome = s_window
+            raise _ChromeScaleUnknown()
         y = (client_origin[1] + top_chrome_css * s_chrome
              + (dom_y + iframe_y) * dpr_el)
         return (x, y)
 
-    approx = _compute(None, s_window)
-    resolved = _two_step_scale(approx, _compute, table)
+    try:
+        approx = _compute(None, s_window)
+        resolved = _two_step_scale(approx, _compute, table)
+    except _ChromeScaleUnknown:
+        return _refusal(REASON_SCALE_UNKNOWN, "T-6")
     if is_refusal(resolved):
         return resolved
     s_el = resolved["scale"]
@@ -1045,10 +1064,19 @@ def convert_viewport_to_screen(observation):
             return _refusal(
                 "element rect could not be read - re-observe", "Q-15")
         approx_chrome = monitor_at_point(approx[0], client_rect[1], table)
-        s_chrome_approx = _monitor_scale(approx_chrome) \
-            if approx_chrome is not None else s_window
+        # Tier 5 C-L9: when the chrome monitor's scale cannot be
+        # read, refuse — the old code quietly substituted the
+        # window's scale and converted with a wrong S (same T-6
+        # as the element-monitor scale refusal).
+        if approx_chrome is None:
+            return _refusal(
+                f"no monitor contains the chrome point "
+                f"({approx[0]}, {client_rect[1]}) - re-observe",
+                "R-2",
+            )
+        s_chrome_approx = _monitor_scale(approx_chrome)
         if s_chrome_approx is None:
-            s_chrome_approx = s_window
+            return _refusal(REASON_SCALE_UNKNOWN, "T-6")
         eps = 1e-6
         corners = [
             (rx + eps, ry + eps),

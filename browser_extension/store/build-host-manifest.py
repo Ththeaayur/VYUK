@@ -114,8 +114,14 @@ def main(argv=None):
         if args.register:
             sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
             from core.browser.install_register import register_browser_host
+            # Tier 5 C-H6: pass ALL known ids, not just chrome-or-edge —
+            # the old single-id call rewrote a multi-id manifest down
+            # to one id. register_browser_host itself resolves any
+            # ids left as None from the shipped config + dev key.
             ok, message = register_browser_host(
-                extension_id=args.chrome_id or args.edge_id,
+                extension_ids={"chrome": args.chrome_id,
+                               "edge": args.edge_id,
+                               "firefox": args.firefox_id},
                 manifest_dir=out.parent if out is not None else None)
             print(f"register_browser_host: ok={ok} {message}")
             return 0 if ok else 1

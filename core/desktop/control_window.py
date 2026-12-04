@@ -9,6 +9,11 @@ def _enum_windows():
     _backend = _routed_backend()  # v5.50 (items 41/42)
     if _backend is not None:
         return _backend.enum_windows()
+    # Tier 5 L17: a direct caller off Windows used to get an
+    # AttributeError from ctypes.windll instead of a clean
+    # fallback (only window_control guarded first).
+    if not _is_windows():
+        return []
     import ctypes
     from ctypes import wintypes
 
@@ -200,6 +205,17 @@ def window_control(action: str, title_substring: str = "") -> str:
                     "Focus was refused by Windows: SetForegroundWindow "
                     f"reported failure for '{title}', and the foreground "
                     "window could not be read back to confirm otherwise."
+                )
+            # Tier 5 L16: an unreadable foreground is unverified,
+            # not success — the old code fell through to "Focused
+            # window" when GetForegroundWindow() returned None
+            # and SetForegroundWindow had reported success.
+            if now_fg is None:
+                return (
+                    f"Sent focus request to '{title}', but the "
+                    "foreground window could not be read back to "
+                    "confirm it landed there — focus is unverified, "
+                    "not confirmed."
                 )
             # v5.48 (programme item 22): focus is VERIFIED here —
             # record this foreground as the expectation the next

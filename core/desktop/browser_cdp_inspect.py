@@ -168,14 +168,24 @@ def _clamp_entries(value) -> int:
 
 
 def _strip_query(url: str) -> str:
-    """The URL without its query string or fragment: queries can
-    carry tokens, and the path + host identify the request."""
+    """The URL without its query string, fragment, or userinfo:
+    queries can carry tokens, and userinfo (user:pass@host) is
+    credentials — neither belongs in a reported network row.
+    The path + host identify the request."""
     try:
         parts = urllib.parse.urlsplit(url or "")
     except ValueError:
         return url or ""
+    # Tier 5 C-L28: rebuild the netloc without userinfo — the old
+    # code passed parts.netloc through, so user:pass@host survived
+    # into network rows. (IPv6 literals keep their brackets.)
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if parts.port:
+        host += f":{parts.port}"
     return urllib.parse.urlunsplit(
-        (parts.scheme, parts.netloc, parts.path, "", ""))
+        (parts.scheme, host, parts.path, "", ""))
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +212,15 @@ class _CdpWebSocket:
                 "CDP over TLS (wss) is not supported — the debug "
                 "port is loopback ws only.")
         host = parsed.hostname or "127.0.0.1"
+        # Tier 5 C-M15: the ws URL comes from /json/list, which a
+        # foreign endpoint could steer off-machine (chained with
+        # M3, any JSON server read as Chrome). Refuse anything
+        # that is not loopback — the debug port is this machine
+        # only, and the module's own trust boundary says so.
+        if host.lower() not in ("127.0.0.1", "::1", "localhost"):
+            raise _CdpError(
+                f"the debug endpoint named a non-local host "
+                f"({host!r}) — refusing to connect off this machine")
         port = parsed.port or 80
         path = parsed.path or "/"
         if parsed.query:
@@ -500,10 +519,18 @@ def _require_attach() -> int:
 
 
 def _pick_page_target(port: int, hint: str | None) -> dict:
-    """The first type == "page" target from /json/list, or the
-    first whose title or URL contains ``hint``. Page targets
-    only — never a service worker, background page or extension
-    target."""
+    """The page target to inspect: the active tab, or the hint's
+    match. Page targets only — never a service worker, background
+    page or extension target.
+
+    Tier 5 C-M8: the old picker returned pages[0] (list order,
+    not the active tab) with no hint, and the first substring
+    match with a hint. /json/list carries no focus flag, so the
+    active tab is the one VYUK itself tracks (browser_session's
+    tracked page — the tab in front as far as VYUK knows); only
+    when nothing is tracked does the picker fall back to
+    pages[0]. A hint matching several pages asks, listing them,
+    instead of inspecting the first."""
     try:
         targets = _cdp_fetch_json(port, "/json/list")
     except Exception as exc:  # noqa: BLE001 — no answer, plain words
@@ -518,15 +545,38 @@ def _pick_page_target(port: int, hint: str | None) -> dict:
             "inspect — open a page in Chrome first, then ask again.")
     if hint:
         needle = str(hint).strip().lower()
+        matches = []
         for target in pages:
             haystack = f"{target.get('title', '')} {target.get('url', '')}"
             if needle in haystack.lower():
-                return target
-        raise _CdpError(
-            f"No open Chrome page matches {hint!r} — the open "
-            "pages are: " + "; ".join(
-                t.get("title") or t.get("url") or "untitled"
-                for t in pages[:10]) + ".")
+                matches.append(target)
+        if not matches:
+            raise _CdpError(
+                f"No open Chrome page matches {hint!r} — the open "
+                "pages are: " + "; ".join(
+                    t.get("title") or t.get("url") or "untitled"
+                    for t in pages[:10]) + ".")
+        if len(matches) > 1:
+            raise _CdpError(
+                f"Several open Chrome pages match {hint!r} — say "
+                "which one you mean: " + "; ".join(
+                    _target_label(t) for t in matches[:10]) + ".")
+        return matches[0]
+    # No hint: the tracked active tab when VYUK knows it.
+    try:
+        from .browser_session import _tracked_page as _tracked
+    except Exception:  # noqa: BLE001 — no session to ask
+        _tracked = None
+    if _tracked is not None:
+        try:
+            active = _tracked()
+            active_url = getattr(active, "url", None) if active else None
+        except Exception:  # noqa: BLE001 — unreadable page
+            active_url = None
+        if active_url:
+            for target in pages:
+                if str(target.get("url") or "") == str(active_url):
+                    return target
     return pages[0]
 
 
@@ -751,9 +801,16 @@ def _human_metric(name: str, value) -> str:
         return f"{name}: {value}"
     if name in ("JSHeapUsedSize", "JSHeapTotalSize"):
         return f"{name}: {number / (1024 * 1024):.1f} MB"
+    if name == "NavigationStart":
+        # Tier 5 C-L29: a timestamp (seconds since the time
+        # origin), not a duration — rendering it as ms produced a
+        # meaningless large number. (DomContentLoaded and
+        # FirstMeaningfulPaint ARE durations since navigation
+        # start, so they stay in the ms list below.)
+        return (f"{name}: {number:.3f} s since the time origin "
+                "(navigation started)")
     if name in ("TaskDuration", "TaskDurationPerFrame",
-                "FirstMeaningfulPaint", "DomContentLoaded",
-                "NavigationStart"):
+                "FirstMeaningfulPaint", "DomContentLoaded"):
         return f"{name}: {number * 1000:.0f} ms"
     if number == int(number):
         return f"{name}: {int(number)}"

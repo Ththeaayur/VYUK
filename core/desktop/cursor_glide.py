@@ -181,6 +181,19 @@ def _resolve_target(size, current, x=None, y=None, fx=None, fy=None,
                                "coordinates cannot be converted to pixels here.")
         tx, ty = _to_pixels(_clamp(fxf, 0.0, 1.0), _clamp(fyf, 0.0, 1.0),
                             size[0], size[1])
+        # Tier 5 H3: _to_pixels returns 0..w-1 with no origin, but
+        # `size` is the VIRTUAL size — on a virtual desktop whose
+        # origin is negative (secondary monitor left/above the
+        # primary) fx=0 must land on min_x, not pixel 0. Add the
+        # virtual-bounds origin here (the fence below then clamps
+        # into the same bounds). The shared _to_pixels helper is
+        # deliberately NOT changed: _norm1000_to_pixels builds on
+        # it and already gets its origin added by
+        # _norm1000_to_screen, so a helper change would double-add.
+        _origin = _virtual_bounds()
+        if _origin is not None:
+            tx += _origin[0]
+            ty += _origin[1]
     elif x is not None or y is not None:
         if x is None or y is None:
             return None, None, "A pixel move needs both x and y."

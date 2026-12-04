@@ -55,6 +55,10 @@ def cursor_waypoint_glide(points, duration: float = 0.6) -> str:
         mouse, _btn, err = _cursor._mouse_controller()
         if mouse is None:
             return err
+        # Tier 5 L25: clamp the total duration to 0..5 s, as
+        # move_cursor / drag_cursor do — the old lower-only bound
+        # let a huge duration glide for an hour with no timeout.
+        duration = max(0.0, min(float(duration), 5.0))
         leg_duration = max(0.05, float(duration) / (len(pts) - 1))
         for i in range(len(pts) - 1):
             start = _cursor._read_position(mouse)
@@ -88,28 +92,49 @@ def cursor_drag_with_hover_pause(x1, y1, x2, y2, pause_s: float = 0.5,
         x1, y1, x2, y2 = (int(x1), int(y1), int(x2), int(y2))
         x1, y1 = _cursor._fence_point(x1, y1)
         x2, y2 = _cursor._fence_point(x2, y2)
+        # Tier 5 L25: clamp duration (and the hover pause) to
+        # 0..5 s, as move_cursor / drag_cursor do.
+        duration = max(0.0, min(float(duration), 5.0))
+        pause_s = max(0.0, min(float(pause_s), 5.0))
         try:
             _cursor._set_position(mouse, x1, y1)
-            mouse.press(Button.left)
+            # Tier 5 L38: register the button BEFORE it goes down,
+            # so a failsafe trip in that window can release it.
             _cursor._note_input_pressed("button", Button.left)
+            try:
+                mouse.press(Button.left)
+            except Exception:
+                _cursor._note_input_released("button", Button.left)
+                raise
         except Exception as e:  # noqa: BLE001
             return (f"Could not start the drag (no display / input "
                     f"access on this system?): {e}")
         abort = None
+        release_failed = False
         try:
             path = _cursor._plan_path(x1, y1, x2, y2, duration)
             half = max(1, len(path) // 2)
             abort = _cursor._follow_path(mouse, path[:half])
             if abort is None and pause_s and float(pause_s) > 0:
-                time.sleep(min(float(pause_s), 5.0))
+                time.sleep(float(pause_s))
                 abort = _cursor._follow_path(mouse, path[half:])
         finally:
             try:
                 mouse.release(Button.left)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:  # noqa: BLE001 — reported below, never swallowed as success
+                # Tier 5 M6: the failsafe entry stays registered
+                # (the else-branch does not run), so a trip can
+                # still release the stuck button.
+                release_failed = True
             else:
                 _cursor._note_input_released("button", Button.left)
+        if release_failed:
+            # Tier 5 M6: the old code returned the plain success
+            # string while the left button was still held down.
+            return (f"Drag from ({x1}, {y1}) to ({x2}, {y2}) finished, "
+                    "but the left mouse button could NOT be released — "
+                    "it may still be held down. Do not move the cursor "
+                    "until it is released (use the failsafe / panic stop).")
         if abort:
             return f"{abort} (Drag released where it stopped.)"
         return (f"Dragged from ({x1}, {y1}) to ({x2}, {y2}) with a "

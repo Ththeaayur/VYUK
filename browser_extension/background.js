@@ -36,6 +36,26 @@ const ALARM_PERIOD_MINUTES = 1;
 let port = null;          // chrome.runtime.Port | null
 let cache = null;         // rebuilt from the handshake on every reconnect
 let goalActive = false;
+let helloWaiters = [];    // resolvers waiting for the hello round-trip
+
+// Tier 5 C-M16: goal-start replies ok:true only after the hello
+// handshake has round-tripped (the host answered with its id).
+// A caller that waits on the reply gets a real "VYUK is there",
+// not a "the worker exists". There is deliberately NO timer
+// here: this worker never uses setTimeout/setInterval (they die
+// with the service worker — pinned by
+// test_click_anywhere.TestExtensionFiles). The wait resolves
+// when the hello lands; the POPUP bounds the wait (10 s) and
+// shows the failure. A hello that never comes leaves a waiter
+// that dies with the worker.
+function waitForHello() {
+  if (cache && cache.hostId) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    helloWaiters.push(resolve);
+  });
+}
 
 function log(...args) {
   console.log('[vyuk-bridge]', ...args);
@@ -79,6 +99,24 @@ function onHostMessage(message) {
   if (message.kind === 'hello') {
     cache = { hostId: message.host_id, dpiAwareness: message.dpi_awareness };
     log('handshake ok, dpi:', cache.dpiAwareness);
+    // Tier 5 C-M16: wake anyone waiting on the handshake.
+    const waiters = helloWaiters;
+    helloWaiters = [];
+    waiters.forEach((resolve) => { try { resolve(true); } catch (err) { /* gone */ } });
+    return;
+  }
+  // Tier 5 C-H9: goal-start/goal-end arrive over the native
+  // port from the host (Python queues them when a browser goal
+  // begins/ends) — the old onHostMessage ignored them, so the
+  // wake alarm was only ever created by the popup path and a
+  // goal started from VYUK never armed the worker.
+  if (message.kind === 'goal-start') {
+    goalActive = true;
+    createWake();
+    return;
+  }
+  if (message.kind === 'goal-end') {
+    clearWake('goal ended (host)');
     return;
   }
   if (message.kind === 'goal-status') {
@@ -156,7 +194,16 @@ function originOf(url) {
 // and other non-http(s) tabs can never be granted — refuse.
 async function ensureSitePermission(tab) {
   const origin = originOf(tab && tab.url);
-  if (!origin || !/^https?:$/.test(new URL(tab.url).protocol)) {
+  // Tier 5 C-L12: the protocol check used to call
+  // new URL(tab.url) unguarded — a tab with no url (or a
+  // non-string one) threw out of the gate instead of refusing.
+  let protocol = '';
+  try {
+    protocol = new URL((tab && tab.url) || '').protocol;
+  } catch (err) {
+    protocol = '';
+  }
+  if (!origin || !/^https?:$/.test(protocol)) {
     return { ok: false, error: 'that page is not a web page VYUK can work on' };
   }
   const pattern = origin + '/*';
@@ -184,10 +231,15 @@ async function ensureSitePermission(tab) {
 async function dispatchAct(command) {
   const commandId = command.command_id || null;
   let tab = null;
+  // Tier 5 C-M4: the target may be a string (request-permission
+  // sends a host) — the tab then rides top-level as
+  // command.tabId, which the old code never read.
   const target = command.target || {};
-  if (target.tabId) {
+  const targetTabId = (target && typeof target === 'object'
+    ? target.tabId : null) || command.tabId || null;
+  if (targetTabId) {
     try {
-      tab = await chrome.tabs.get(target.tabId);
+      tab = await chrome.tabs.get(targetTabId);
     } catch (err) {
       tab = null;
     }
@@ -216,18 +268,6 @@ async function dispatchAct(command) {
       await chrome.tabs.update(tab.id, { url: url });
       postActResult(commandId,
         { ok: true, status: 'navigated', report: 'Opened ' + url + '.' });
-      return;
-    }
-    if (action === 'screenshot') {
-      const dataUrl = await chrome.tabs.captureVisibleTab(
-        tab.windowId, { format: 'jpeg', quality: 50 });
-      if (!dataUrl || dataUrl.length > 900000) {
-        actResultError(commandId,
-          'the screenshot was too large to send back — try a smaller window');
-        return;
-      }
-      postActResult(commandId,
-        { ok: true, status: 'read', report: dataUrl });
       return;
     }
     if (action === 'request-permission') {
@@ -287,9 +327,29 @@ async function dispatch(command) {
     await dispatchAct(command);
     return;
   }
+  // Tier 5 C-H8: an observe without a tabId used to be refused
+  // outright — but the Python side sends an observe with no
+  // pinned tab on the first look, so the first look always
+  // failed. Fall back to the active tab, and record its id in
+  // the posted observation so the Python side can pin it.
   const target = command.target || {};
-  if (!target.tabId) {
-    log('observe command without a tabId — refusing');
+  let tabId = (target && typeof target === 'object' ? target.tabId : null)
+    || command.tabId || null;
+  if (!tabId) {
+    const tab = await activeTab();
+    tabId = tab && tab.id ? tab.id : null;
+  }
+  if (!tabId) {
+    log('observe command with no tab and no active tab — refusing');
+    const p0 = ensurePort();
+    if (p0) {
+      p0.postMessage({
+        v: 1,
+        kind: 'observation',
+        observation_pass_id: command.observation_pass_id || null,
+        error: 'no browser tab to observe — open a page first',
+      });
+    }
     return;
   }
   // The pass id and the denylist ride in as page globals before the
@@ -301,7 +361,7 @@ async function dispatch(command) {
   const passId = command.observation_pass_id || null;
   try {
     await chrome.scripting.executeScript({
-      target: { tabId: target.tabId, allFrames: true },
+      target: { tabId: tabId, allFrames: true },
       func: (origins, pid) => {
         window.__vyukDeniedOrigins = origins;
         if (pid) {
@@ -311,7 +371,7 @@ async function dispatch(command) {
       args: [deniedOrigins, passId],
     });
     const results = await chrome.scripting.executeScript({
-      target: { tabId: target.tabId, allFrames: true },
+      target: { tabId: tabId, allFrames: true },
       files: ['observe.js'],
     });
     const observations = (results || []).map((r) => r.result).filter(Boolean);
@@ -321,6 +381,7 @@ async function dispatch(command) {
         v: 1,
         kind: 'observation',
         observation_pass_id: command.observation_pass_id || null,
+        tabId: tabId,
         observations,
       });
     }
@@ -332,6 +393,7 @@ async function dispatch(command) {
         v: 1,
         kind: 'observation',
         observation_pass_id: command.observation_pass_id || null,
+        tabId: tabId,
         error: err && err.message ? err.message : String(err),
       });
     }
@@ -365,7 +427,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     goalActive = true;
     createWake();
     ensurePort();
-    sendResponse({ v: 1, ok: true });
+    // Tier 5 C-M16: reply ok:true only after the hello
+    // handshake has round-tripped — the host answered with its
+    // id. Before this the reply went out immediately, so a
+    // caller heard "connected" while the native port was still
+    // dialling (or dead). The popup bounds the wait (10 s);
+    // a hello that never lands leaves the reply unanswered
+    // until the worker dies, and the popup shows the failure.
+    waitForHello().then((ok) => {
+      sendResponse({
+        v: 1,
+        ok: ok,
+      });
+    });
     return true;
   }
   if (message.kind === 'goal-end') {

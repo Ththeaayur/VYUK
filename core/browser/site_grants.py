@@ -124,11 +124,14 @@ def is_granted(host_or_url: str) -> bool:
     return any(_domain_matches(host, granted) for granted in grants)
 
 
-def grant_site(host_or_url: str) -> dict:
-    """Record the user's yes for a site. Returns the updated
-    grants dict. Raises :class:`ValueError` on an empty/unusable
-    host, or when the host is denylisted (a grant never overrides
-    the denylist)."""
+def validate_grantable(host_or_url: str) -> str:
+    """The grantability check without storing anything (Tier 5
+    C-M14): returns the normalised host, or raises
+    :class:`ValueError` on an empty/unusable host, or when the
+    host is denylisted (a grant never overrides the denylist).
+    :func:`grant_site` uses this; :func:`request_site_grant`
+    calls it before asking the browser, so an unusable host
+    fails before anything is stored."""
     host = _normalise_domain(host_or_url)
     if not host:
         raise ValueError(f"Not a usable site: {host_or_url!r}")
@@ -141,6 +144,15 @@ def grant_site(host_or_url: str) -> dict:
         raise
     except Exception:  # noqa: BLE001 — denylist unreadable: proceed
         pass
+    return host
+
+
+def grant_site(host_or_url: str) -> dict:
+    """Record the user's yes for a site. Returns the updated
+    grants dict. Raises :class:`ValueError` on an empty/unusable
+    host, or when the host is denylisted (a grant never overrides
+    the denylist)."""
+    host = validate_grantable(host_or_url)
     grants = _read_file()["grants"]
     grants[host] = {"granted_at": time.time()}
     _write_file(grants)

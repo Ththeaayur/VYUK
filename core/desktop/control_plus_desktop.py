@@ -2,6 +2,7 @@
 
 from .control_plus_helpers import _is_windows  # INTENTIONAL (B26: cross-part bare name; defined in control_plus_helpers)
 from pathlib import Path
+import os
 import time
 
 def display_control(action: str, path: str = "", monitor: str | None = None):
@@ -302,6 +303,20 @@ def process_control(action: str, name: str = "", pid: int = 0, confirm: bool = F
             return "kill_pid needs a numeric pid."
         if target_pid <= 0:
             return "kill_pid needs a numeric pid."
+        # Tier 5 M5: never kill VYUK itself or its parent chain —
+        # the old code terminated any pid with only confirm=true,
+        # and VYUK's own pid succeeds where system pids fail.
+        if target_pid == os.getpid():
+            return ("Refused: pid %d is VYUK itself — VYUK will not "
+                    "terminate its own process." % target_pid)
+        try:
+            ancestors = {p.pid for p in psutil.Process(os.getpid()).parents()}
+        except Exception:  # noqa: BLE001 — parent chain unreadable: own-pid guard still applies
+            ancestors = set()
+        if target_pid in ancestors:
+            return ("Refused: pid %d is a parent process of VYUK — "
+                    "killing it would take VYUK down with it."
+                    % target_pid)
         try:
             proc = psutil.Process(target_pid)
             pname = proc.name()
