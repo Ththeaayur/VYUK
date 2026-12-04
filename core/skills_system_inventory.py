@@ -135,13 +135,15 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="firewall_control",
-        description="Read or change the Windows firewall across all profiles (Domain, Private, Public). action='status' just reports the states. 'enable'/'disable' set every profile and then re-read them, reporting the states actually found; changing the firewall needs an administrator context and the result says plainly when Windows refuses.",
+        description="Read or change the Windows firewall across all profiles (Domain, Private, Public). action='status' just reports the states. 'enable'/'disable' set every profile and then re-read them, reporting the states actually found; changing the firewall needs an administrator context and the result says plainly when Windows refuses. Changing the firewall needs confirm=true.",
         parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string",
                            "enum": ["status", "enable", "disable"],
                            "description": "What to do (default status)"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to change the firewall (enable/disable); status needs no confirmation"},
             },
             "required": [],
         },
@@ -180,13 +182,15 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="hibernate_setting",
-        description="Read or change hibernation on this PC. action='status' reports the registry state; 'on'/'off' run powercfg /hibernate and confirm against the registry afterwards. Changing it needs an administrator context and the result says plainly when Windows refuses.",
+        description="Read or change hibernation on this PC. action='status' reports the registry state; 'on'/'off' run powercfg /hibernate and confirm against the registry afterwards. Changing it needs an administrator context and the result says plainly when Windows refuses. Changing hibernation needs confirm=true.",
         parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string",
                            "enum": ["on", "off", "status"],
                            "description": "What to do (default status)"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to change hibernation (on/off); status needs no confirmation"},
             },
             "required": [],
         },
@@ -194,13 +198,15 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="fast_startup_control",
-        description="Read or change Windows Fast Startup (the HiberbootEnabled registry setting). action='status' reports it, noting when it is unset and the Windows default (on) applies; 'on'/'off' write it and read it back to confirm. Writing needs an administrator context and the result says plainly when Windows refuses.",
+        description="Read or change Windows Fast Startup (the HiberbootEnabled registry setting). action='status' reports it, noting when it is unset and the Windows default (on) applies; 'on'/'off' write it and read it back to confirm. Writing needs an administrator context and the result says plainly when Windows refuses. Changing Fast Startup needs confirm=true.",
         parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string",
                            "enum": ["status", "on", "off"],
                            "description": "What to do (default status)"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to change Fast Startup (on/off); status needs no confirmation"},
             },
             "required": [],
         },

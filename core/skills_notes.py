@@ -71,6 +71,22 @@ def _new_note_key(existing_keys) -> str:
     return key
 
 
+def _clean_note_text(text: str) -> str:
+    """Collapse runs of whitespace WITHIN each line, keep line
+    breaks. Tier 7 A-L7: the old `" ".join(text.split())` turned
+    every line break into a space, flattening multi-paragraph
+    notes (and making the title fallback `splitlines()[0]` dead
+    code — the whole note was one line). Leading/trailing blank
+    lines are dropped; inner blank lines stay."""
+    lines = [" ".join(line.split())
+             for line in str(text or "").splitlines()]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
+
+
 def _by_index(entries: list, index, what: str):
     """The entry at 1-based `index`, or (None, error-line). The
     list order is the store order, so an index from the last
@@ -190,7 +206,7 @@ def notes(action: str = "", text: str = "", title: str = "",
         return (f"Removed note {index}"
                 f" ('{entry['title'] or entry['text'][:40]}').")
     # action == "add"
-    clean = " ".join(str(text or "").split())
+    clean = _clean_note_text(text)
     if not clean:
         return "That needs the note's text."
     if len(clean) > _MAX_TEXT_CHARS:
@@ -309,7 +325,7 @@ def _edit_note_by_key(key: str, title: str,
     entry = _find_note_by_key(entries, key)
     if entry is None:
         return False, "That note is already gone."
-    clean = " ".join(str(text or "").split())
+    clean = _clean_note_text(text)
     if not clean:
         return False, "That needs the note's text."
     if len(clean) > _MAX_TEXT_CHARS:
@@ -461,7 +477,16 @@ def wishlist(action: str = "", item: str = "", price=0,
             return (f"'{existing['item']}' is already on your "
                     "wishlist.")
         value = _coerce_float(price)
+        price_note = ""
         if value is not None and value <= 0:
+            # Tier 7 A-L10: a negative price used to vanish
+            # silently from the stored item and the "Price noted"
+            # line. A price of 0 is the tool's "no price" default
+            # and stays silent; a negative one is a mistake worth
+            # naming.
+            if value < 0:
+                price_note = (f" The price ({value:g}) wasn't above "
+                              "zero, so it wasn't saved.")
             value = None
         try:
             _store().save_fact(
@@ -485,6 +510,7 @@ def wishlist(action: str = "", item: str = "", price=0,
         result = f"Added '{clean}' to your wishlist."
         if value is not None:
             result += f" Price noted: {value:g}."
+        result += price_note
         return result
     # action == "remove"
     if existing is None:
@@ -568,16 +594,23 @@ def _watch_line(entry: dict) -> str:
     return line
 
 
-def _save_watch(entry: dict) -> None:
-    """Persist one watchlist entry (the stored shape)."""
-    _store().save_fact(
-        _WATCHLIST_CATEGORY, entry["title"].lower(),
-        json.dumps({"title": entry["title"],
-                    "kind": entry["kind"],
-                    "status": entry["status"],
-                    "note": entry["note"],
-                    "added": entry["added"],
-                    "watched": entry["watched"]}))
+def _save_watch(entry: dict) -> bool:
+    """Persist one watchlist entry (the stored shape). Returns
+    save_fact's landed bool — Tier 7: the callers re-read before
+    claiming, but a save that neither raised nor landed should
+    fail here, not ride on to the re-read as if it might have
+    worked."""
+    try:
+        return bool(_store().save_fact(
+            _WATCHLIST_CATEGORY, entry["title"].lower(),
+            json.dumps({"title": entry["title"],
+                        "kind": entry["kind"],
+                        "status": entry["status"],
+                        "note": entry["note"],
+                        "added": entry["added"],
+                        "watched": entry["watched"]})))
+    except Exception:  # noqa: BLE001 — a failed save reads as False
+        return False
 
 
 def watchlist(action: str = "", title: str = "", kind: str = "",
@@ -642,10 +675,9 @@ def watchlist(action: str = "", title: str = "", kind: str = "",
         payload = dict(existing)
         payload["status"] = "watched"
         payload["watched"] = _today_iso()
-        try:
-            _save_watch(payload)
-        except Exception as e:  # noqa: BLE001
-            return f"Couldn't update the watchlist: {e}"
+        if not _save_watch(payload):
+            return ("I tried to mark that as watched but couldn't "
+                    "confirm it stuck — nothing was claimed.")
         try:
             after, _b = _load_watchlist()
             saved = _find_watch(after, clean)
@@ -774,15 +806,19 @@ def _goal_line(entry: dict) -> str:
     return line
 
 
-def _save_goal(entry: dict) -> None:
-    """Persist one goal (the stored shape)."""
-    _store().save_fact(
-        _GOALS_CATEGORY, entry["name"].lower(),
-        json.dumps({"name": entry["name"],
-                    "target": entry["target"],
-                    "unit": entry["unit"],
-                    "progress": entry["progress"],
-                    "added": entry["added"]}))
+def _save_goal(entry: dict) -> bool:
+    """Persist one goal (the stored shape). Returns save_fact's
+    landed bool — Tier 7, same reason as _save_watch."""
+    try:
+        return bool(_store().save_fact(
+            _GOALS_CATEGORY, entry["name"].lower(),
+            json.dumps({"name": entry["name"],
+                        "target": entry["target"],
+                        "unit": entry["unit"],
+                        "progress": entry["progress"],
+                        "added": entry["added"]})))
+    except Exception:  # noqa: BLE001 — a failed save reads as False
+        return False
 
 
 def goal_tracker(action: str = "", name: str = "", target=0,
@@ -835,10 +871,9 @@ def goal_tracker(action: str = "", name: str = "", target=0,
                    "unit": " ".join(str(unit or "").split())
                    [:_MAX_TITLE_CHARS],
                    "progress": 0.0, "added": _today_iso()}
-        try:
-            _save_goal(payload)
-        except Exception as e:  # noqa: BLE001
-            return f"Couldn't save the goal: {e}"
+        if not _save_goal(payload):
+            return ("I tried to add that goal but couldn't confirm "
+                    "it stuck — nothing was claimed.")
         try:
             after, _b = _load_goals()
             saved = _find_goal(after, clean) is not None
@@ -878,10 +913,9 @@ def goal_tracker(action: str = "", name: str = "", target=0,
                 "number zero or more.")
     payload = dict(existing)
     payload["progress"] = value
-    try:
-        _save_goal(payload)
-    except Exception as e:  # noqa: BLE001
-        return f"Couldn't update the goal: {e}"
+    if not _save_goal(payload):
+        return ("I tried to update that goal but couldn't confirm "
+                "it stuck — nothing was claimed.")
     try:
         after, _b = _load_goals()
         saved = _find_goal(after, clean)

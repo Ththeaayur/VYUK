@@ -126,12 +126,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="wifi_dead_spot_map",
-        description="Map Wi-Fi dead spots room by room. Actions: 'start' begins a fresh walk (clearing the old map), 'add_reading' saves the current signal under a room name, 'stop' ends the walk keeping the map, and 'report' shows each room's average and weakest signal and names the weakest room. Use when some rooms have bad Wi-Fi. Windows (netsh) only; readings persist in a small file in VYUK's data folder.",
+        description="Map Wi-Fi dead spots room by room. Actions: 'start' begins a fresh walk (clearing the old map), 'add_reading' saves the current signal under a room name, 'stop' ends the walk keeping the map, and 'report' shows each room's average and weakest signal and names the weakest room. Starting a new walk when a map already exists needs confirm=true. Use when some rooms have bad Wi-Fi. Windows (netsh) only; readings persist in a small file in VYUK's data folder.",
         parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["start", "add_reading", "stop", "report"], "description": "'start', 'add_reading', 'stop' or 'report' (default 'report')"},
                 "room": {"type": "string", "description": "Room name for an 'add_reading' action, e.g. 'Kitchen'"},
+                "confirm": {"type": "boolean", "description": "Must be true for 'start' to clear an existing map"},
             },
             "required": [],
         },
@@ -157,11 +158,12 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="restore_point_before_changes",
-        description="Create a safety restore point before making changes, then verify it: the point is created with Checkpoint-Computer and confirmed by reading the restore-point list back — the result names the point and its creation time, or says honestly if creation or confirmation failed. Takes an optional description. Windows only; needs an admin context.",
+        description="Create a safety restore point before making changes, then verify it: the point is created with Checkpoint-Computer and confirmed by reading the restore-point list back — the result names the point and its creation time, or says honestly if creation or confirmation failed. Takes an optional description. Windows only; needs an admin context. Creating a restore point needs confirm=true.",
         parameters={
             "type": "object",
             "properties": {
                 "description": {"type": "string", "description": "Optional name for the restore point (a timestamped default is used otherwise)"},
+                "confirm": {"type": "boolean", "description": "Must be true to create the restore point"},
             },
             "required": [],
         },
@@ -193,7 +195,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="safe_eject_all",
-        description="Safely eject every removable (USB) drive in one call, then check each one actually left: any drive that refuses is named, with the likely reason (usually a program still using it). Use before unplugging drives, or when the user says 'eject everything'. Windows only.",
-        parameters={"type": "object", "properties": {}, "required": []},
+        description="Safely eject every removable (USB) drive in one call, then check each one actually left: any drive that refuses is named, with the likely reason (usually a program still using it). Use before unplugging drives, or when the user says 'eject everything'. Windows only. Ejecting needs confirm=true.",
+        parameters={"type": "object", "properties": {"confirm": {"type": "boolean", "description": "Must be true to eject the drives"}}, "required": []},
         handler=safe_eject_all,
     )

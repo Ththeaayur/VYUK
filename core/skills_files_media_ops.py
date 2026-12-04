@@ -164,6 +164,7 @@ def register_all(registry) -> None:
                 "path": {"type": "string", "description": "Full path of the WAV file"},
                 "fade_in_s": {"type": "number", "description": "Fade-in length in seconds (default 1.0; 0 = no fade-in)"},
                 "fade_out_s": {"type": "number", "description": "Fade-out length in seconds (default 2.0; 0 = no fade-out)"},
+                "output_path": {"type": "string", "description": "Optional full path for the faded WAV (default: '<name>_faded.wav' beside the input)"},
             },
             "required": ["path"],
         },

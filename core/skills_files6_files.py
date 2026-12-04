@@ -127,6 +127,18 @@ def tail_file(path: str, lines: int = 20, contains: str = "") -> str:
             return f"Couldn't read '{target.name}': {e}"
         if size == 0:
             return f"'{target.name}' is empty."
+        # Tier 7 A-L8: the binary check below only inspects the
+        # tail chunk — a binary file whose last bytes happen to
+        # hold no NUL would be shown as garbled text. Sniff the
+        # head block too before reading anything as text.
+        try:
+            with open(target, "rb") as head_handle:
+                if b"\x00" in head_handle.read(_TAIL_BLOCK):
+                    return (f"'{target.name}' looks like a binary file, not "
+                            "text (it contains NUL bytes) — tail_file only "
+                            "reads text files.")
+        except OSError as e:
+            return f"Couldn't open '{target.name}': {e}"
         try:
             handle = open(target, "rb")
         except OSError as e:
@@ -274,9 +286,17 @@ def _json_show(value) -> str:
         text = text[:_VALUE_CAP - 1] + "…"
     return text
 
-def _diff_into(a, b, prefix: str, out: list[str]) -> None:
-    """Append 'added/removed/changed' lines for a vs b to `out`."""
+def _diff_into(a, b, prefix: str, out: list[str],
+               state: dict | None = None) -> None:
+    """Append 'added/removed/changed' lines for a vs b to `out`.
+
+    `state` ({"overflow": bool}) records when collection stopped
+    at the cap — Tier 7 A-L2: without it the header reported
+    len(changes) as the total while the walk had stopped early.
+    """
     if len(out) > _DIFF_CHANGE_CAP * 4:
+        if state is not None:
+            state["overflow"] = True
         return            # plenty collected; the cap note will say so
     type_a, type_b = _json_type(a), _json_type(b)
     if type_a != type_b:
@@ -285,25 +305,37 @@ def _diff_into(a, b, prefix: str, out: list[str]) -> None:
         return
     if isinstance(a, dict):
         for key in a:
+            if len(out) > _DIFF_CHANGE_CAP * 4:
+                if state is not None:
+                    state["overflow"] = True
+                return
             here = f"{prefix}.{key}" if prefix else str(key)
             if key not in b:
                 out.append(f"removed {here}: {_json_show(a[key])}")
             else:
-                _diff_into(a[key], b[key], here, out)
+                _diff_into(a[key], b[key], here, out, state)
         for key in b:
+            if len(out) > _DIFF_CHANGE_CAP * 4:
+                if state is not None:
+                    state["overflow"] = True
+                return
             if key not in a:
                 here = f"{prefix}.{key}" if prefix else str(key)
                 out.append(f"added {here}: {_json_show(b[key])}")
         return
     if isinstance(a, list):
         for index in range(max(len(a), len(b))):
+            if len(out) > _DIFF_CHANGE_CAP * 4:
+                if state is not None:
+                    state["overflow"] = True
+                return
             here = f"{prefix}[{index}]"
             if index >= len(a):
                 out.append(f"added {here}: {_json_show(b[index])}")
             elif index >= len(b):
                 out.append(f"removed {here}: {_json_show(a[index])}")
             else:
-                _diff_into(a[index], b[index], here, out)
+                _diff_into(a[index], b[index], here, out, state)
         return
     if a != b:
         out.append(f"changed {prefix or '(root)'}: "
@@ -322,20 +354,28 @@ def json_diff(path_a: str = "", path_b: str = "",
         value_a, source_a = side_a
         value_b, source_b = side_b
         changes: list[str] = []
-        _diff_into(value_a, value_b, "", changes)
+        state = {"overflow": False}
+        _diff_into(value_a, value_b, "", changes, state)
         if not changes:
             return (f"{source_a} and {source_b} are identical in "
                     "content — no added, removed or changed keys.")
         n_added = sum(1 for c in changes if c.startswith("added "))
         n_removed = sum(1 for c in changes if c.startswith("removed "))
         n_changed = len(changes) - n_added - n_removed
+        # Tier 7 A-L2: when collection stopped at the cap, the
+        # count is a lower bound, not the total — say "at least".
+        total_word = ("at least " if state["overflow"] else "")
+        cap_note = (" Collection stopped at the cap, so there may "
+                    "be more differences than counted."
+                    if state["overflow"] else "")
         lines = [f"Comparing {source_a} (A) with {source_b} (B): "
-                 f"{len(changes)} difference(s) ({n_added} added, "
-                 f"{n_removed} removed, {n_changed} changed)"]
+                 f"{total_word}{len(changes)} difference(s) "
+                 f"({n_added} added, {n_removed} removed, "
+                 f"{n_changed} changed){cap_note}"]
         lines += [f"• {change}" for change in changes[:_DIFF_CHANGE_CAP]]
         if len(changes) > _DIFF_CHANGE_CAP:
             lines.append(
-                f"…and {len(changes) - _DIFF_CHANGE_CAP} more "
+                f"…and {total_word}{len(changes) - _DIFF_CHANGE_CAP} more "
                 f"difference(s) not listed (the listing caps at "
                 f"{_DIFF_CHANGE_CAP}).")
         return "\n".join(lines)

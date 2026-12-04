@@ -28,6 +28,7 @@ singleton itself.
 
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 
@@ -464,6 +465,25 @@ def replace_in_file(path: str, find: str, replace: str,
         return f"I couldn't find a file at '{raw_path}'."
     if not p.is_file():
         return f"'{raw_path}' is a folder, not a file."
+    # Tier 7 A-L14: a symlink is refused, not replaced — os.replace
+    # would swap the link itself for a regular file and the link
+    # (and its target's other names) would be gone.
+    if p.is_symlink():
+        return (f"'{raw_path}' is a symbolic link, not a regular "
+                "file — editing through it would replace the link "
+                "itself, so it's refused. Edit the target file "
+                "directly instead.")
+    # Tier 7 A-M7: the pack's readers cap files at 2 MB
+    # (_resolve_text) — this writer read the whole file into
+    # memory with no cap at all. Same cap, same wording.
+    try:
+        size = p.stat().st_size
+    except OSError as e:
+        return f"Couldn't inspect '{p.name}': {e}"
+    if size > _MAX_FILE_BYTES:
+        return (f"'{p.name}' is {size / 1048576:.1f} MB — the "
+                "file-reading cap for these text tools is 2 MB, so "
+                "I didn't read it.")
     try:
         raw = p.read_bytes()
     except OSError as e:
@@ -483,12 +503,22 @@ def replace_in_file(path: str, find: str, replace: str,
                 "nothing was changed.")
     done = count if cap == 0 else min(count, cap)
     new_bytes = content.replace(find, replace, done).encode("utf-8")
+    # Tier 7 A-M7: the temp file is born 0600 (mkstemp) — copy the
+    # original's permission bits onto it before the replace, or a
+    # successful edit silently changes who can read the file.
+    # (Mode bits only: ACLs/ownership are not portable from here.)
+    try:
+        orig_mode = stat.S_IMODE(p.stat().st_mode)
+    except OSError:
+        orig_mode = None
     try:
         fd, tmp_name = tempfile.mkstemp(
             dir=str(p.parent), prefix=p.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(new_bytes)
+            if orig_mode is not None:
+                os.chmod(tmp_name, orig_mode)
             os.replace(tmp_name, p)
         except OSError:
             try:

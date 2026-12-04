@@ -5,6 +5,7 @@ from the module-level import lines at the top.
 
 import datetime
 import json
+import time
 
 # INTENTIONAL: home-life tools resolve these bare names in this
 # module's globals (bare-name rule); they are defined in
@@ -145,9 +146,14 @@ def _load_plants() -> tuple[list, int]:
     return entries, broken
 
 
-def _save_plant(entry: dict) -> None:
-    _store().save_fact(_PLANTS_CATEGORY, entry["name"].lower(),
-                       json.dumps(entry))
+def _save_plant(entry: dict) -> bool:
+    """Persist a plant entry; True only when the write landed."""
+    try:
+        return bool(_store().save_fact(
+            _PLANTS_CATEGORY, entry["name"].lower(),
+            json.dumps(entry)))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def plant_care_log(action: str, plant: str = "",
@@ -217,7 +223,9 @@ def plant_care_log(action: str, plant: str = "",
             entry = {"name": name,
                      "last_watered": today.isoformat(),
                      "note": clean_note}
-            _save_plant(entry)
+            if not _save_plant(entry):
+                return ("Couldn't save the plant — the write "
+                        "didn't land, so it isn't in the log.")
             result = (f"Added '{name}' to the plant log, "
                       "marked as watered today.")
             if clean_note:
@@ -234,7 +242,9 @@ def plant_care_log(action: str, plant: str = "",
         existing["last_watered"] = today.isoformat()
         if clean_note:
             existing["note"] = clean_note
-        _save_plant(existing)
+        if not _save_plant(existing):
+            return ("Couldn't save the watering — the write "
+                    "didn't land, so the date wasn't updated.")
         return (f"Marked '{existing['name']}' as watered "
                 "today.")
     except Exception as e:  # noqa: BLE001
@@ -297,16 +307,22 @@ def pet_feeding_log(action: str, pet: str = "", food: str = "",
                    "time": now.strftime("%H:%M:%S")}
         key = f"{today} {name.lower()}"
         try:
+            # D-17: a high-resolution timestamp in the key, so two
+            # concurrent adds can never both pass the existence
+            # check and land on the same key.
             suffix = 1
-            candidate = key
+            candidate = f"{key}|{time.time_ns()}"
             while _store().get_fact(_PET_CATEGORY,
                                     candidate) is not None:
                 suffix += 1
-                candidate = f"{key} ({suffix})"
-            _store().save_fact(_PET_CATEGORY, candidate,
-                               json.dumps(payload))
+                candidate = f"{key}|{time.time_ns()} ({suffix})"
+            saved = bool(_store().save_fact(
+                _PET_CATEGORY, candidate, json.dumps(payload)))
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the feeding: {e}"
+        if not saved:
+            return ("Couldn't save the feeding — the write "
+                    "didn't land, so nothing was logged.")
         what = f" of {clean_food}" if clean_food else ""
         return (f"Logged a feeding for {name}: "
                 f"{_fmt_num(amount)} g{what}, today at "

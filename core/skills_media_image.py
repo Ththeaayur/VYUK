@@ -4,12 +4,14 @@
 
 # INTENTIONAL (media split): shared names live in skills_media_helpers.
 import io
+import os
 from .skills_media_helpers import (
     _IMAGE_FORMATS,
     _apply_exif_orientation,
     _existing_file,
     _human_size,
     _load_pil,
+    _non_clobbering,
     _truncate,
 )
 
@@ -31,10 +33,19 @@ def convert_image(path: str, out_format: str) -> str:
             image.load()
             image = _apply_exif_orientation(image)
             dest = target.with_suffix("." + ("jpg" if fmt_key == "jpeg" else fmt_key))
-            if dest.resolve() == target.resolve():
+            # Tier 7 A-L13: compare case-folded too — converting
+            # photo.JPG → jpg names the same file on
+            # case-insensitive Windows, and resolve() alone can
+            # preserve the typed case and miss it.
+            if os.path.normcase(str(dest.resolve())) == os.path.normcase(str(target.resolve())):
                 # Converting to the format it already is — never overwrite
                 # the original; write a clearly-named copy instead.
                 dest = target.with_name(target.stem + "_converted" + dest.suffix)
+            # Tier 7 A-M2: defence in depth — this handler is
+            # shadowed in production by skills_media_convert's safe
+            # override, but a direct call must not overwrite a
+            # previous output either.
+            dest = _non_clobbering(dest)
             to_save = image
             if _IMAGE_FORMATS[fmt_key] in ("JPEG", "BMP") and image.mode in ("RGBA", "LA", "P"):
                 background = Image.new("RGB", image.size, (255, 255, 255))
@@ -92,6 +103,9 @@ def resize_image(path: str, width: int = 0, height: int = 0, keep_aspect: bool =
                 new_size = (width, height)
             resized = image.resize(new_size, Image.LANCZOS)
             dest = target.with_name(target.stem + "_resized" + target.suffix)
+            # Tier 7 A-M2: defence in depth (see convert_image) —
+            # a second resize must not overwrite the first.
+            dest = _non_clobbering(dest)
             save_kwargs = {}
             if orig_format:
                 save_kwargs["format"] = orig_format
@@ -135,6 +149,10 @@ def compress_image(path: str, quality: int = 70, target_kb: int = 0) -> str:
             image = _apply_exif_orientation(image)
             rgb = image.convert("RGB") if image.mode != "RGB" else image
             dest = target.with_name(target.stem + "_compressed.jpg")
+            # Tier 7 A-M1: the fixed name used to overwrite the
+            # previous _compressed.jpg outright. A taken name gets
+            # a suffixed sibling and the result names the real file.
+            dest = _non_clobbering(dest)
             if budget_kb:
                 budget = budget_kb * 1024
                 blob = None

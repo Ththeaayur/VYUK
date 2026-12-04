@@ -361,11 +361,18 @@ def window_opacity(title_substring: str, percent: int) -> str:
         f"'{title}' is now at {pct}% opacity.", evidence)
 
 
-def mouse_settings(action: str = "get", speed: int | None = None) -> str:
-    """Read or set the Windows mouse pointer speed (1 slow – 20 fast)."""
+def mouse_settings(action: str = "get", speed: int | None = None,
+                   confirm: bool = False) -> str:
+    """Read or set the Windows mouse pointer speed (1 slow – 20 fast).
+    'set' writes a persistent user-profile setting, so it needs
+    confirm=true (C-M8)."""
     act = (action or "get").strip().lower()
     if act not in ("get", "set"):
         return f"Unknown mouse action: '{action}'. Use 'get' or 'set'."
+    if act == "set" and not confirm:
+        return ("Setting the mouse speed changes a persistent "
+                "Windows setting and needs confirm=true. Ask again "
+                "with confirmation.")
     if not _is_windows():
         return f"Mouse speed uses Windows system settings — {_NOT_WINDOWS}"
     import ctypes

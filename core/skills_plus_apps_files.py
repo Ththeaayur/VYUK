@@ -2,6 +2,7 @@
 from pathlib import Path
 import fnmatch
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -366,8 +367,10 @@ def uninstall_app(name: str, confirm: bool = False, cancel_token=None) -> str:
                     "so it can't be removed this way — it may be a portable app "
                     "(just delete its folder) or a Store app (use Windows Settings).")
         if not quiet and "msiexec" in command.lower() and "/i" in command.lower():
-            # An MSI "modify" string (/I{GUID}) becomes a real uninstall (/X{GUID}).
-            command = command.replace("/I{", "/X{").replace("/i{", "/X{")
+            # An MSI "modify" string (/I{GUID}, or /I {GUID} with a
+            # space) becomes a real uninstall (/X{GUID}).
+            command = re.sub(r"/I\s*\{", "/X{", command,
+                             flags=re.IGNORECASE)
         # Gaps batch (P1-12): a registry string is NEVER handed to a
         # shell. Parse it into argv, validate the executable, and
         # launch the list with shell=False. The exact target is shown

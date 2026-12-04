@@ -222,8 +222,17 @@ _SCENE_LABELS = {
 _AMBIENT = {
     "gen": 0, "stop": None, "thread": None, "scene": None,
     "label": None, "started": None, "until": None, "timer": None,
+    # D-04: the player thread records its own failure here, and
+    # whether its first play call succeeded — a dead thread used
+    # to read as silence reported as "Playing".
+    "error": None, "player_started": False,
 }
 _AMBIENT_LOCK = threading.Lock()
+
+# D-04: how long the play action waits for the player thread's
+# started/error signal before it answers (a dead device fails
+# at the first sd.play, inside this window).
+_PLAYER_START_WAIT_S = 0.5
 
 
 def _lowpass(samples, window: int):
@@ -332,22 +341,38 @@ def _generate_scene(scene: str):
     return _loop_ready(_normalise(buf, 0.7), rate), rate
 
 
+def _record_player_error(error) -> None:
+    """Remember a player-thread failure so status can report it."""
+    with _AMBIENT_LOCK:
+        _AMBIENT["error"] = str(error)
+
+
 def _player_main(samples, rate: int, stop_event) -> None:
-    """Loop the buffer until stopped (runs in a thread)."""
+    """Loop the buffer until stopped (runs in a thread).
+
+    Failures are recorded in _AMBIENT["error"] (and the first
+    successful play in _AMBIENT["player_started"]) instead of
+    dying silently — the play action waits briefly for one of
+    the two, and status reports a recorded failure."""
     try:
         import sounddevice as sd
-    except Exception:  # noqa: BLE001 — the play action checks first
+    except Exception as e:  # noqa: BLE001 — the play action checks first
+        _record_player_error(
+            f"the audio library isn't available ({e})")
         return
     try:
         while not stop_event.is_set():
             sd.play(samples, rate)
+            with _AMBIENT_LOCK:
+                _AMBIENT["player_started"] = True
             waited = 0.0
             total = len(samples) / rate
             while waited < total and not stop_event.is_set():
                 time.sleep(0.2)
                 waited += 0.2
             sd.stop()
-    except Exception:  # noqa: BLE001 — a dead thread = silence
+    except Exception as e:  # noqa: BLE001 — a dead device is recorded, not silent
+        _record_player_error(f"playback failed ({e})")
         return
 
 
@@ -381,7 +406,8 @@ def _stop_ambient_locked() -> str | None:
     if timer is not None:
         timer.cancel()
     _AMBIENT.update(stop=None, thread=None, scene=None, label=None,
-                    started=None, until=None, timer=None)
+                    started=None, until=None, timer=None,
+                    error=None, player_started=False)
     _halt_playback()
     return label
 
@@ -403,6 +429,15 @@ def ambient_scene(action: str = "status", scene: str = "rain",
         with _AMBIENT_LOCK:
             if _AMBIENT["stop"] is None:
                 return "No ambient scene is playing."
+            error = _AMBIENT.get("error")
+            label = _AMBIENT["label"]
+            if error:
+                # The player died after play was claimed; report
+                # the failure once and clear the stale entry.
+                _stop_ambient_locked()
+                return (f"The {label} soundscape stopped — "
+                        f"playback failed ({error}). Nothing is "
+                        "playing now.")
             started = _AMBIENT["started"]
             until = _AMBIENT["until"]
             label = _AMBIENT["label"]
@@ -458,13 +493,30 @@ def ambient_scene(action: str = "status", scene: str = "rain",
         _AMBIENT.update(stop=stop_event, thread=thread, scene=key,
                         label=_SCENE_LABELS[key], started=now,
                         until=(now + sleep * 60) if sleep else None,
-                        timer=None)
+                        timer=None, error=None, player_started=False)
         if sleep:
             timer = threading.Timer(sleep * 60, _auto_stop,
                                     args=(gen,))
             timer.daemon = True
             timer.start()
             _AMBIENT["timer"] = timer
+    # D-04: don't claim "Playing" before the player has shown it
+    # can start — a dead device fails at the first sd.play, inside
+    # this window. A slow start (neither signal yet) still answers
+    # as playing, and status is the backstop for a later failure.
+    deadline = time.time() + _PLAYER_START_WAIT_S
+    while time.time() < deadline:
+        with _AMBIENT_LOCK:
+            error = _AMBIENT.get("error")
+            started_ok = _AMBIENT.get("player_started")
+        if error or started_ok:
+            break
+        time.sleep(0.05)
+    if error:
+        with _AMBIENT_LOCK:
+            _stop_ambient_locked()
+        return (f"I couldn't play the {_SCENE_LABELS[key]} "
+                f"soundscape — playback failed ({error}).")
     lead = (f"Switching from {previous} — " if previous else "")
     timer_line = (f"It'll fade out by itself in {sleep} minute(s) "
                   f"(the sleep timer)."

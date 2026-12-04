@@ -435,8 +435,27 @@ def _startup_folder(user: bool) -> Path:
 
 
 def _disabled_folder() -> Path:
+    """VYUK's disabled-startup folder. B-34: the legacy name was
+    "Nova" while the registry backup key is Software\\VYUK\\
+    DisabledStartup — a one-time migration moves an old Nova
+    folder's contents into the VYUK folder (best-effort; a failed
+    move leaves the old folder in place and the VYUK path is used
+    from then on)."""
     base = os.environ.get("APPDATA", str(Path.home()))
-    return Path(base) / "Nova" / "DisabledStartup"
+    new = Path(base) / "VYUK" / "DisabledStartup"
+    old = Path(base) / "Nova" / "DisabledStartup"
+    if old.is_dir():
+        try:
+            new.mkdir(parents=True, exist_ok=True)
+            for item in list(old.iterdir()):
+                target = new / item.name
+                if not target.exists():
+                    shutil.move(str(item), str(target))
+            if not any(old.iterdir()):
+                old.rmdir()
+        except OSError:
+            pass  # best effort — the old folder stays usable below
+    return new
 
 
 def _read_run_values(root, path: str) -> list[tuple[str, str]]:
@@ -544,9 +563,26 @@ def set_startup_program(name: str, enabled: bool, confirm: bool = False) -> str:
                 if entry_name.lower() == wanted:
                     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_KEY) as run_key:
                         _data, vtype = winreg.QueryValueEx(run_key, entry_name)
+                        # B-33: delete FIRST from the copy held in
+                        # memory, then write the backup — the old
+                        # backup-then-delete order left the entry in
+                        # BOTH places when the delete raised.
+                        winreg.DeleteValue(run_key, entry_name)
+                    try:
                         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _DISABLED_KEY) as backup:
                             winreg.SetValueEx(backup, entry_name, 0, vtype, _data)
-                        winreg.DeleteValue(run_key, entry_name)
+                    except OSError:
+                        # The backup write failed after the delete —
+                        # put the entry back where it was and say so.
+                        try:
+                            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_KEY) as run_key:
+                                winreg.SetValueEx(run_key, entry_name, 0, vtype, _data)
+                        except OSError:
+                            pass  # best-effort restore; the message below stands
+                        return (f"Could not disable '{entry_name}' — "
+                                "saving its backup failed, so it was "
+                                "put back in the startup list. Nothing "
+                                "changed; try again.")
                     return (f"'{entry_name}' will no longer start at sign-in. "
                             "VYUK kept its entry safely — ask to enable it to restore it exactly.")
             # Startup folder (this user) → VYUK's disabled folder.
@@ -578,7 +614,18 @@ def set_startup_program(name: str, enabled: bool, confirm: bool = False) -> str:
                     _data, vtype = winreg.QueryValueEx(backup, entry_name)
                     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _RUN_KEY) as run_key:
                         winreg.SetValueEx(run_key, entry_name, 0, vtype, _data)
-                    winreg.DeleteValue(backup, entry_name)
+                    try:
+                        winreg.DeleteValue(backup, entry_name)
+                    except OSError:
+                        # B-33 (enable leg): the restore landed but
+                        # the backup copy couldn't be removed — the
+                        # entry now exists in both places. Say so
+                        # instead of letting the outer handler call
+                        # the whole change a failure.
+                        return (f"'{entry_name}' will start at sign-in "
+                                "again, but its backup copy couldn't be "
+                                "removed — the entry now exists in both "
+                                "places. Ask again to disable it cleanly.")
                 return f"'{entry_name}' will start at sign-in again — restored exactly as it was."
         disabled_dir = _disabled_folder()
         for filename in _folder_items(disabled_dir):

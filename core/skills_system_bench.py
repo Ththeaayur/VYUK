@@ -192,7 +192,17 @@ def startup_impact() -> str:
 # ENVIRONMENT BACKUP — the environment, secrets redacted (writes a file)
 # ---------------------------------------------------------------------------
 
-_SECRET_KEY_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|AUTH")
+# B-03: the secret-name set is shared with env_var
+# (core/skills_system_env_disk.py::_SECRET_NAME_PARTS) — the old
+# local list (KEY|TOKEN|SECRET|PASSWORD|AUTH) missed CREDENTIAL
+# (and PRIVATE), so a variable like DB_CREDENTIAL was written in
+# cleartext into a file described as "safe to share". One set,
+# two readers; a name added in one place is redacted in both.
+from .skills_system_env_disk import (
+    _SECRET_NAME_PARTS as _ENV_SECRET_NAME_PARTS,
+)
+
+_SECRET_KEY_RE = re.compile("|".join(_ENV_SECRET_NAME_PARTS))
 _REDACTED = "•••"
 
 
@@ -232,7 +242,7 @@ def env_backup(folder: str = "") -> str:
             final.write_text(json.dumps(payload, indent=2, sort_keys=True),
                              encoding="utf-8")
         except OSError as e:
-            return f"Couldn't write the environment backup to {dest}: {e}"
+            return f"Couldn't write the environment backup to {final}: {e}"
         lines = [
             f"Environment backed up to {final} — "
             f"{len(snapshot)} variable(s)."
@@ -241,7 +251,7 @@ def env_backup(folder: str = "") -> str:
         if redacted:
             lines.append(
                 f"{redacted} value(s) whose names look like secrets "
-                "(matching KEY, TOKEN, SECRET, PASSWORD or AUTH) "
+                f"(matching {', '.join(_ENV_SECRET_NAME_PARTS)}) "
                 f"were redacted to '{_REDACTED}' — the backup is "
                 "safe to share for troubleshooting.")
         else:
@@ -284,7 +294,14 @@ def disk_speed_test(folder: str = "", megabytes: int = 64) -> str:
             return f"'{folder}' isn't a folder I can test in."
     else:
         target_dir = Path(tempfile.gettempdir())
-    scratch = target_dir / f"visor_speedtest_{os.getpid()}.tmp"
+    # B-19: the scratch file gets a unique name (mkstemp creates
+    # with O_EXCL, so it can never clobber a pre-existing file of
+    # the same name) — the old pid-only name overwrote any stale
+    # file, or a user file, sitting in a user-chosen folder.
+    fd, scratch_name = tempfile.mkstemp(
+        prefix="visor_speedtest_", suffix=".tmp", dir=str(target_dir))
+    os.close(fd)
+    scratch = Path(scratch_name)
     total = mb * _DISK_CHUNK
     block = os.urandom(_DISK_CHUNK)
     try:
@@ -538,7 +555,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="env_backup",
-        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD or AUTH — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else.",
+        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD, AUTH, CREDENTIAL or PRIVATE — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else.",
         parameters={
             "type": "object",
             "properties": {

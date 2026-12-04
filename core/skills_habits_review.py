@@ -19,6 +19,16 @@ from .skills_habits_tracking import _habit_defs, _habit_log_entries
 from .skills_habits_mind import _load_gratitude, _load_moods
 
 
+def _coerce_seconds(value) -> float:
+    """A stored seconds value as a float, or 0 when it isn't a
+    number — a corrupt screen-time record must fall back, never
+    crash the review (D-06)."""
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def focus_score() -> str:
     """Today's tracked screen time plus the share of the
     counted day that wasn't on screen. Read-only: the counter
@@ -39,13 +49,13 @@ def focus_score() -> str:
         if isinstance(previous, dict) and previous.get("date"):
             extra = (f" The day before that "
                      f"({previous['date']}) totalled "
-                     f"{_duration_words(float(previous.get('active_seconds') or 0))}.")
+                     f"{_duration_words(_coerce_seconds(previous.get('active_seconds')))}.")
         return (f"No screen time logged yet today — the "
                 f"counter's last tracked day was {last}, with "
-                f"{_duration_words(float(state.get('active_seconds') or 0))} "
+                f"{_duration_words(_coerce_seconds(state.get('active_seconds')))} "
                 f"of active use.{extra} It only counts while "
                 "VYUK is running.")
-    active = float(state.get("active_seconds") or 0)
+    active = _coerce_seconds(state.get("active_seconds"))
     base = (f"Screen time today: {_duration_words(active)} of "
             "tracked active use")
     try:
@@ -92,9 +102,13 @@ def _expense_day(entries: list, today: str) -> tuple[int, float]:
             day = key[:10]
         if day != today:
             continue
+        if amount is None:
+            # D-15: an entry whose amount can't be parsed is
+            # broken, not a logged expense — skip it for both
+            # count and total instead of counting it at zero.
+            continue
         count += 1
-        if amount is not None:
-            total += amount
+        total += amount
     return count, total
 
 

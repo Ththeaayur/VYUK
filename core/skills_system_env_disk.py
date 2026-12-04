@@ -124,14 +124,33 @@ def env_var(action: str = "list", name: str = "", value: str = "",
                 stored_value = str(stored_raw)
             except OSError:
                 stored_value = None
+        broadcast_ok = True
         try:  # tell running apps politely; harmless if it fails
             import ctypes
 
+            # B-32: SendMessageTimeoutW needs argtypes — without
+            # them the str lParam may not be marshalled as LPWSTR
+            # and the broadcast may silently never happen. The
+            # result is checked, and a failure is disclosed in the
+            # reply instead of swallowed by a bare except: pass.
+            user32 = ctypes.windll.user32
+            user32.SendMessageTimeoutW.argtypes = [
+                ctypes.c_void_p,   # HWND (HWND_BROADCAST)
+                ctypes.c_uint,     # Msg (WM_SETTINGCHANGE)
+                ctypes.c_void_p,   # WPARAM
+                ctypes.c_wchar_p,  # LPARAM ("Environment")
+                ctypes.c_uint,     # fuFlags (SMTO_ABORTIFHUNG)
+                ctypes.c_uint,     # uTimeout (ms)
+                ctypes.POINTER(ctypes.c_ulong),  # lpdwResult
+            ]
+            user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
             result = ctypes.c_ulong(0)
-            ctypes.windll.user32.SendMessageTimeoutW(
-                0xFFFF, 0x001A, 0, "Environment", 2, 5000, ctypes.byref(result))
+            sent = user32.SendMessageTimeoutW(
+                0xFFFF, 0x001A, 0, "Environment", 2, 5000,
+                ctypes.byref(result))
+            broadcast_ok = bool(sent)
         except Exception:  # noqa: BLE001
-            pass
+            broadcast_ok = False
         if stored_value is None:
             return (f"Tried to set the user environment variable '{var}', "
                     "but reading it back from the registry failed, so the "
@@ -144,10 +163,15 @@ def env_var(action: str = "list", name: str = "", value: str = "",
                     f"'{_env_value_shown(var, new_value)}'.")
         old_shown = (_env_value_shown(var, old_value)
                      if old_value is not None else "(not set before)")
+        broadcast_note = (
+            "" if broadcast_ok else
+            " (Note: the broadcast telling running apps about the "
+            "change didn't go through — new programs still pick it "
+            "up on their next start.)")
         return (f"User environment variable set: {var}: {old_shown} -> "
                 f"{_env_value_shown(var, new_value)} (read back from the registry to confirm). "
                 "Programs pick it up the next time they start; VYUK and already-open "
-                "apps keep the old value until restarted.")
+                f"apps keep the old value until restarted.{broadcast_note}")
     except OSError as e:
         return f"Could not {act} the environment variable: {e}"
 
@@ -513,8 +537,11 @@ def find_duplicates(folder: str, limit_groups: int = 10, min_size_kb: int = 0) -
         min_kb = 0
     min_bytes = min_kb * 1024
     scan_cap = 3000
-    files = _iter_scanned_files(base, scan_cap)
-    truncated = len(files) >= scan_cap
+    files, scan_stats = _iter_scanned_files_with_stats(base, scan_cap)
+    # B-23: truncation is the iterator's cap_reached flag, not
+    # len(files) >= scan_cap — a folder holding exactly 3000 files
+    # used to be reported as truncated when nothing was cut.
+    truncated = scan_stats["cap_reached"]
     sized: dict[int, list[Path]] = {}
     oversized_files = 0
     oversized_bytes = 0

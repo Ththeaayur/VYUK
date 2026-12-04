@@ -19,15 +19,24 @@ from .skills_system6_helpers import (
 
 
 def restore_point_before_changes(description: str = "",
-                                 cancel_token=None) -> str:
+                                 cancel_token=None,
+                                 confirm: bool = False) -> str:
     """Create a restore point via the system2 machinery, then
     confirm it from the restore-point list (verify after act).
+
+    B-14: creating one needs confirm=true in-handler, like
+    create_restore_point — a direct handler call must not run it
+    unchecked.
 
     B20: ``cancel_token`` ends the Checkpoint-Computer run
     promptly on Stop; a cancelled run returns the cancelled
     DICT (see create_restore_point — a string return would
     wrap as success).
     """
+    if not confirm:
+        return ("Creating a restore point needs confirm=true — it "
+                "changes system state, so ask again with "
+                "confirmation.")
     if not _is_windows():
         return (f"Restore points are a Windows feature — "
                 f"{_NOT_WINDOWS}")
@@ -66,7 +75,10 @@ def restore_point_before_changes(description: str = "",
     newest = sys2._newest_restore_point()
     if newest is not None:
         seen_desc, seen_at = newest
-        if seen_at >= started - 300 \
+        # B-26: the old 300 s slack accepted a point created up to
+        # 5 minutes BEFORE the call. A few seconds covers real
+        # clock skew; anything older is not this call's point.
+        if seen_at >= started - 5 \
                 and seen_desc.strip().lower() == desc.lower():
             when = datetime.fromtimestamp(seen_at).strftime(
                 "%H:%M on %d %b %Y")

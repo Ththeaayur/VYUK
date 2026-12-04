@@ -280,8 +280,14 @@ def _eject_drive(letter: str) -> None:
     _ps_run(command, timeout=30)
 
 
-def safe_eject_all() -> str:
-    """Eject all removable drives, then verify each one left."""
+def safe_eject_all(confirm: bool = False) -> str:
+    """Eject all removable drives, then verify each one left.
+    B-14: ejecting needs confirm=true in-handler — removing
+    devices is something software cannot undo, and a direct
+    handler call must not run it unchecked."""
+    if not confirm:
+        return ("Ejecting all removable drives needs confirm=true — "
+                "ask again with confirmation.")
     if not _is_windows():
         return (f"Drive ejection here uses the Windows shell — "
                 f"{_NOT_WINDOWS}")

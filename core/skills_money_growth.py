@@ -220,10 +220,13 @@ def tip_and_tax(bill=0, tip_pct=15, tax_pct=0, people=1,
                      f"{_money(each, cur)} each.")
         remainder = round(total - each * count, 2)
         if remainder > 0:
+            # C-M5: each person rounded DOWN, so the group
+            # under-pays — one person must pay that much MORE,
+            # not less (there is no extra tip; it is a shortfall).
             lines.append(f"(Rounding leaves "
                          f"{_money(remainder, cur)} unaccounted "
-                         "— one person pays that much less, or it "
-                         "stays as a little extra tip.)")
+                         "— one person pays that much more to "
+                         "cover the bill exactly.)")
         elif remainder < 0:
             lines.append(f"(Rounding over-collects "
                          f"{_money(abs(remainder), cur)} — one "

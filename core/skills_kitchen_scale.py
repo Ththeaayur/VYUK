@@ -25,17 +25,22 @@ _QTY_PLAIN = re.compile(r"^(\d+(?:\.\d+)?|\.\d+)")
 
 def _leading_qty(line: str):
     """(value, chars_consumed) for a line's leading amount, or
-    None when the line doesn't start with one."""
+    None when the line doesn't start with one. A zero denominator
+    (C-L9: '1/0 cup flour') is also None — it is not an amount,
+    so the line passes through unscaled instead of being scaled
+    into a nonsense quantity like '2/0 cup flour'."""
     match = _QTY_MIXED.match(line)
     if match:
         whole, num, den = (int(match.group(i)) for i in (1, 2, 3))
         if den:
             return whole + num / den, match.end()
+        return None
     match = _QTY_FRACTION.match(line)
     if match:
         num, den = int(match.group(1)), int(match.group(2))
         if den:
             return num / den, match.end()
+        return None
     match = _QTY_PLAIN.match(line)
     if match:
         return float(match.group(1)), match.end()

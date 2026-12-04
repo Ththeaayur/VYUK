@@ -50,7 +50,17 @@ def flashcard_add(front: str = "", back: str = "") -> str:
     try:
         existed = (_store().get_fact(_CARDS_CATEGORY, clean_front)
                    is not None)
-        _store().save_fact(_CARDS_CATEGORY, clean_front, clean_back)
+        # C-M2: check the write landed before claiming the save.
+        if not _store().save_fact(_CARDS_CATEGORY, clean_front,
+                                  clean_back):
+            return (f"I tried to save the flashcard "
+                    f"'{clean_front}' but couldn't confirm it "
+                    "stuck — nothing was claimed.")
+        if _store().get_fact(_CARDS_CATEGORY,
+                             clean_front) is None:
+            return (f"I tried to save the flashcard "
+                    f"'{clean_front}' but couldn't confirm it "
+                    "stuck — nothing was claimed.")
         total = len(_cards())
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the flashcard: {e}"
@@ -92,7 +102,11 @@ def flashcard_review() -> str:
             f"visor-review|{datetime.date.today().isoformat()}|"
             f"{len(cards)}|{_answers_total()}")
         card = rng.choice(fresh)
-        _state_set("current", card["front"])
+        # C-M4: never show a question whose pending state didn't land.
+        if not _state_set("current", card["front"]):
+            return ("I picked a card to review but couldn't save "
+                    "it as the pending question, so I won't show "
+                    "one you can't answer — try again.")
     except Exception as e:  # noqa: BLE001
         return f"Couldn't start a review: {e}"
     return (f"{note}Flashcard: {card['front']}\n"

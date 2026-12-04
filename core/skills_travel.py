@@ -143,11 +143,21 @@ def journey_time(distance_km: float = 0, speed_kmh: float = 0,
         return ("The speed has to be more than zero — at zero "
                 "you'd never get there.")
     try:
-        stop_count = int(stops or 0)
-        stop_minutes = int(minutes_per_stop or 0)
+        stop_count_raw = _num(stops if stops is not None else 0)
+        stop_minutes_raw = _num(minutes_per_stop
+                                if minutes_per_stop is not None else 0)
     except (TypeError, ValueError):
         return ("Stops have to be whole numbers — how many "
                 "stops, and how many minutes each.")
+    # C-L6: reject non-whole stop counts/minutes instead of silently
+    # truncating them (2.9 stops → 2).
+    if (stop_count_raw is None or stop_minutes_raw is None
+            or stop_count_raw != int(stop_count_raw)
+            or stop_minutes_raw != int(stop_minutes_raw)):
+        return ("Stops have to be whole numbers — how many "
+                "stops, and how many minutes each.")
+    stop_count = int(stop_count_raw)
+    stop_minutes = int(stop_minutes_raw)
     if stop_count < 0 or stop_minutes < 0:
         return "Stops can't be negative."
     moving = distance / speed * 60.0
@@ -186,9 +196,15 @@ def fuel_cost_split(distance_km: float = 0, km_per_litre: float = 0,
     if price < 0:
         return "The fuel price can't be negative."
     try:
-        count = int(people)
+        count_raw = _num(people)
     except (TypeError, ValueError):
         return "The number of people has to be a whole number."
+    # C-L6: reject a non-whole number of people instead of silently
+    # truncating it (2.9 people → 2).
+    if count_raw is None or count_raw != int(count_raw):
+        return ("The number of people has to be a whole number — "
+                f"'{people}' isn't one.")
+    count = int(count_raw)
     if count < 1:
         return "Tell me how many people are splitting it — at least one."
     litres = distance / economy
@@ -222,6 +238,13 @@ def layover_time(arrival: str = "", departure: str = "") -> str:
         end += 24 * 60
         assumption = "the next day (the departure is after midnight)"
     minutes = end - start
+    if minutes == 0:
+        # C-L8: arrival == departure is no time at all, not a
+        # "very tight connection".
+        return (f"Layover from {arrival.strip()} to "
+                f"{departure.strip()} ({assumption}) is no time at "
+                f"all — the arrival and departure are the same "
+                f"moment, so there's no connection to make.")
     if minutes < 45:
         band = "that's a very tight connection"
     elif minutes <= 90:

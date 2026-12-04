@@ -98,7 +98,16 @@ def _play_samples(samples, rate: int = _RATE_OUT) -> None:
 # ---------------------------------------------------------------------------
 
 _MEMO_LOCK = threading.Lock()
-_MEMO = {"stop": None, "thread": None, "label": None, "started": None}
+_MEMO = {"stop": None, "thread": None, "label": None, "started": None,
+         # D-04: the player thread records a dead-device failure
+         # here instead of dying silently — play waits briefly for
+         # it, and list reports it.
+         "error": None}
+
+# D-04: how long the play action waits for the player thread's
+# error signal before it answers (a dead device fails at the
+# first play call, inside this window).
+_MEMO_START_WAIT_S = 0.5
 
 
 def _memo_folder() -> Path:
@@ -201,10 +210,16 @@ def _audio_library_available() -> bool:
 
 
 def _memo_player_main(samples, rate: int, stop_event) -> None:
-    """Play one memo until it ends (runs in a thread)."""
+    """Play one memo until it ends (runs in a thread).
+
+    A failure is recorded in _MEMO["error"] instead of dying
+    silently — the play action waits briefly for it, and list
+    reports it."""
     try:
         _play_samples(samples, rate)
-    except Exception:  # noqa: BLE001 — a dead thread = silence
+    except Exception as e:  # noqa: BLE001 — a dead device is recorded, not silent
+        with _MEMO_LOCK:
+            _MEMO["error"] = str(e)
         return
 
 
@@ -233,7 +248,8 @@ def _stop_memo_locked() -> str | None:
         return None
     label = _MEMO["label"]
     _MEMO["stop"].set()
-    _MEMO.update(stop=None, thread=None, label=None, started=None)
+    _MEMO.update(stop=None, thread=None, label=None, started=None,
+                 error=None)
     _halt_memo_playback()
     return label
 
@@ -308,18 +324,22 @@ def _capture_camera():
 def _speak(text: str) -> tuple[bool, str]:
     """Speak via the product's system-voice seam (skills_plus.
     speak_text). Returns (spoken?, note) — the note is the seam's
-    own honest line when it couldn't speak."""
+    own honest line when it couldn't speak.
+
+    D-14: success is read off the seam's Outcome verdict, not by
+    matching its wording — the verified message keeps its old
+    text only by convention. speak_text's plain-string returns
+    are both refusals (nothing to read / engine unavailable)."""
     try:
         from .skills_plus import speak_text
+        from . import tool_outcome as _outcome_mod
 
-        # Fix 7: speak_text returns an Outcome; the (spoken?, note)
-        # contract here is string-based, so unwrap explicitly.
-        result = str(speak_text(text))
+        result = speak_text(text)
     except Exception as e:  # noqa: BLE001
         return False, str(e)
-    if result.startswith("Reading aloud now"):
-        return True, result
-    return False, result
+    if isinstance(result, _outcome_mod.Outcome):
+        return bool(result.verified), str(result)
+    return False, str(result)
 
 
 def _grab_selection() -> str:
@@ -365,10 +385,11 @@ def _grab_selection() -> str:
                 pass
 
 
-def _set_screen_brightness(level: int) -> str:
+def _set_screen_brightness(level: int):
     """Set the screen brightness through the product's verified
     seam (control.set_brightness reads the level back before it
-    claims anything). Returns the seam's own result line."""
+    claims anything). Returns the seam's Outcome — verified only
+    on a matching read-back — or its plain-string refusal."""
     from .desktop import control  # Phase 3 D4a: control hub moved to core/desktop/
 
     return control.set_brightness(int(level))
@@ -546,18 +567,38 @@ def voice_note(seconds: int = 10, title: str = "") -> str:
         heading = label or "Voice note"
         when = datetime.now().strftime("%d %b %Y, %H:%M")
         if transcript:
-            txt_path.write_text(f"{heading} — {when}\n\n{transcript}\n",
-                                encoding="utf-8")
+            try:
+                txt_path.write_text(
+                    f"{heading} — {when}\n\n{transcript}\n",
+                    encoding="utf-8")
+            except OSError:
+                # D-11: the audio is saved — a failed transcript
+                # note must not be reported as a failed recording.
+                return (f"Voice note saved: {wav_path} "
+                        f"({secs} seconds"
+                        f"{f', titled “{label}”' if label else ''}). "
+                        "The transcript note next to it couldn't "
+                        "be written, so the audio is complete but "
+                        "there's no transcript file.")
             preview = transcript[:120] + ("…" if len(transcript) > 120 else "")
             return (f"Voice note saved: {wav_path} ({secs} seconds"
                     f"{f', titled “{label}”' if label else ''}). "
                     "A transcript is saved beside it in "
                     f"{txt_path.name}. It starts: “{preview}”")
-        txt_path.write_text(
-            f"{heading} — {when}\n\n(Transcription wasn't available "
-            "on this PC — the recording itself is saved as audio "
-            "next to this file.)\n",
-            encoding="utf-8")
+        try:
+            txt_path.write_text(
+                f"{heading} — {when}\n\n(Transcription wasn't available "
+                "on this PC — the recording itself is saved as audio "
+                "next to this file.)\n",
+                encoding="utf-8")
+        except OSError:
+            # D-11: same partial success — audio saved, note not.
+            return (f"Voice note saved: {wav_path} ({secs} seconds"
+                    f"{f', titled “{label}”' if label else ''}). "
+                    "I couldn't transcribe it — speech-to-text isn't "
+                    "set up on this PC yet — and the note beside it "
+                    "couldn't be written either; the audio itself "
+                    "is complete.")
         return (f"Voice note saved: {wav_path} ({secs} seconds"
                 f"{f', titled “{label}”' if label else ''}). "
                 "I couldn't transcribe it — speech-to-text isn't "
@@ -613,7 +654,15 @@ def voice_memos(action: str = "list", index=0) -> str:
             lines.append(line)
         with _MEMO_LOCK:
             playing = _MEMO["label"]
-        if playing:
+            error = _MEMO.get("error")
+        if error:
+            # The player died after play was claimed; report the
+            # failure once and clear the stale entry.
+            with _MEMO_LOCK:
+                _stop_memo_locked()
+            lines.append(f"Playback of '{playing}' stopped — it "
+                         f"failed ({error}).")
+        elif playing:
             lines.append(f"Now playing: '{playing}'.")
         return "\n".join(lines)
     # action == "play"
@@ -647,9 +696,24 @@ def voice_memos(action: str = "list", index=0) -> str:
     stop_event = threading.Event()
     with _MEMO_LOCK:
         _MEMO.update(stop=stop_event, label=memo["title"],
-                     started=time.time())
+                     started=time.time(), error=None)
         _MEMO["thread"] = _start_memo_player(samples, rate,
                                              stop_event)
+    # D-04: the player thread records a dead-device failure in
+    # _MEMO["error"] — wait briefly so a memo that cannot sound
+    # is never reported as playing.
+    deadline = time.time() + _MEMO_START_WAIT_S
+    while time.time() < deadline:
+        with _MEMO_LOCK:
+            error = _MEMO.get("error")
+        if error:
+            break
+        time.sleep(0.05)
+    if error:
+        with _MEMO_LOCK:
+            _stop_memo_locked()
+        return (f"I couldn't play that memo — playback failed "
+                f"({error}).")
     secs = len(samples) / rate if rate else 0
     return (f"Playing memo {n} — '{memo['title']}' (about "
             f"{secs:.0f} seconds).")
@@ -733,9 +797,20 @@ def screen_brightness_auto() -> str:
         room = (f"The room reads {light['label']} — average "
                 f"brightness {round(light['brightness'] * 100)}% "
                 "from one camera frame.")
-        if result.startswith("Brightness set to"):
-            return (f"{room} I set the screen to {target}% to "
-                    f"match. ({result})")
+        # D-14: success is the seam's Outcome verdict, not a
+        # match on its wording. An unverified outcome (WMI said
+        # ok, no read-back) is neither claimed nor called a
+        # failure — it says exactly that.
+        from . import tool_outcome as _outcome_mod
+        if isinstance(result, _outcome_mod.Outcome):
+            if result.verified:
+                return (f"{room} I set the screen to {target}% to "
+                        f"match. ({result})")
+            if result.kind == "unverified":
+                return (f"{room} I asked for {target}% and the "
+                        f"system said it applied, but the level "
+                        f"couldn't be read back to confirm — "
+                        f"check the screen. ({result})")
         return (f"{room} The matching screen level would be "
                 f"about {target}%, but I couldn't set it: {result}")
     except Exception as e:  # noqa: BLE001

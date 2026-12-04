@@ -11,6 +11,7 @@ from .skills_media_helpers import (
     _RECORD_RATE,
     _human_size,
     _is_windows,
+    _non_clobbering,
 )
 
 
@@ -94,7 +95,11 @@ def record_audio(seconds: int, filename: str = "") -> str:
         name += ".wav"
     out_dir = _DATA_DIR / "recordings"
     out_dir.mkdir(parents=True, exist_ok=True)
-    dest = out_dir / name
+    # Tier 7 A-M3: a caller-supplied filename that already exists
+    # used to destroy the earlier recording (and even the default
+    # timestamped name collides within the same second). A taken
+    # name gets a suffixed sibling and the result names the real file.
+    dest = _non_clobbering(out_dir / name)
     # v5.48 (programme item 21): the capture indicator brackets
     # the live recording — started before the microphone opens,
     # ended in a finally so a failed recording still clears it.

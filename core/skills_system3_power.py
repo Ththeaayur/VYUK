@@ -116,12 +116,18 @@ def _read_dword(subkey: str, value_name: str):
         winreg.CloseKey(key)
 
 
-def hibernate_setting(action: str = "status") -> str:
-    """Read or set hibernation (powercfg /hibernate + registry state)."""
+def hibernate_setting(action: str = "status",
+                      confirm: bool = False) -> str:
+    """Read or set hibernation (powercfg /hibernate + registry state).
+    B-14: changing it needs confirm=true in-handler, like
+    service_control — the funnel gate alone is not the only layer."""
     act = (action or "status").strip().lower()
     if act not in ("on", "off", "status"):
         return (f"Unknown hibernate action: '{action}'. "
                 "Use one of: on, off, status.")
+    if act != "status" and not confirm:
+        return (f"Changing hibernation ({act}) needs confirm=true — "
+                "ask again with confirmation.")
     if not _is_windows():
         return f"Hibernation is a Windows feature — {_NOT_WINDOWS}"
     if act == "status":
@@ -154,12 +160,19 @@ def hibernate_setting(action: str = "status") -> str:
             "registry doesn't expose a state value to confirm against.")
 
 
-def fast_startup_control(action: str = "status") -> str:
-    """Read or set Fast Startup (HiberbootEnabled) in the registry."""
+def fast_startup_control(action: str = "status",
+                         confirm: bool = False) -> str:
+    """Read or set Fast Startup (HiberbootEnabled) in the registry.
+    B-14: changing it needs confirm=true in-handler — it writes
+    HKLM directly, so a direct handler call must not run it
+    unchecked."""
     act = (action or "status").strip().lower()
     if act not in ("status", "on", "off"):
         return (f"Unknown fast-startup action: '{action}'. "
                 "Use one of: status, on, off.")
+    if act != "status" and not confirm:
+        return (f"Changing Fast Startup ({act}) needs confirm=true — "
+                "ask again with confirmation.")
     if not _is_windows():
         return f"Fast Startup is a Windows feature — {_NOT_WINDOWS}"
     if act == "status":

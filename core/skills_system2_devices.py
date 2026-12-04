@@ -61,8 +61,12 @@ def _newest_restore_point() -> tuple[str, float] | None:
 
 
 def create_restore_point(description: str = "VYUK restore point",
-                         cancel_token=None) -> str:
+                         cancel_token=None, confirm: bool = False) -> str:
     """Create a Windows system restore point (needs an admin context).
+
+    B-14: creating one needs confirm=true in-handler — it is a
+    system-level change, and a direct handler call must not run it
+    unchecked.
 
     B20: ``cancel_token`` ends the Checkpoint-Computer run
     promptly on Stop; a cancelled run returns the cancelled
@@ -72,6 +76,10 @@ def create_restore_point(description: str = "VYUK restore point",
     claim either way.
     """
     desc = _clean_restore_description(description)
+    if not confirm:
+        return ("Creating a restore point needs confirm=true — it "
+                "changes system state, so ask again with "
+                "confirmation.")
     if not _is_windows():
         return f"Restore points are a Windows feature — {_NOT_WINDOWS}"
     command = f"Checkpoint-Computer -Description '{desc}'"
@@ -92,7 +100,12 @@ def create_restore_point(description: str = "VYUK restore point",
         newest = _newest_restore_point()
         if newest is not None:
             seen_desc, seen_at = newest
-            fresh = seen_at >= started - 300  # slack for clock skew
+            # B-26: the old 300 s slack accepted a point created up
+            # to 5 minutes BEFORE the call (e.g. a manual one, or a
+            # same-minute timestamped description). A few seconds
+            # covers real clock skew; anything older is not this
+            # call's point.
+            fresh = seen_at >= started - 5  # slack for clock skew
             if fresh and seen_desc.strip().lower() == desc.lower():
                 return (f"Restore point created and confirmed: '{desc}' "
                         "(it's the newest point in the list).")
@@ -121,13 +134,13 @@ def create_restore_point(description: str = "VYUK restore point",
 # ---------------------------------------------------------------------------
 
 
-def _query_task_status(name: str) -> str | None:
+def _query_task_status(name: str, cancel_token=None) -> str | None:
     """The named task's Status column via schtasks /Query (CSV), or
     None when the query fails or its output can't be read. The CSV
     shape mirrors the list branch: name, next run, status."""
     rc, out, _err = _run(
         ["schtasks", "/Query", "/TN", name, "/FO", "CSV", "/NH"],
-        timeout=60)
+        timeout=60, cancel_token=cancel_token)
     if rc != 0 or not out.strip():
         return None
     try:
@@ -161,19 +174,28 @@ def _parse_task_rows(out: str, include_microsoft: bool = False) -> list[tuple[st
 
 
 def task_scheduler_control(action: str = "list", name: str = "",
-                           include_microsoft: bool = False) -> str:
+                           include_microsoft: bool = False,
+                           cancel_token=None,
+                           confirm: bool = False) -> str:
     """List the user's scheduled tasks, or run/enable/disable one.
     include_microsoft (list only, default false) also shows the
-    built-in \\Microsoft\\ tasks the list normally hides."""
+    built-in \\Microsoft\\ tasks the list normally hides.
+    B-14: run / enable / disable need confirm=true in-handler.
+    B-18: cancel_token threads through every schtasks call, so a
+    Stop ends a long query promptly."""
     act = (action or "list").strip().lower()
     if act not in ("list", "run", "enable", "disable"):
         return (f"Unknown scheduled-task action: '{action}'. "
                 "Use one of: list, run, enable, disable.")
+    if act != "list" and not confirm:
+        return (f"Scheduled-task '{act}' needs confirm=true — it "
+                "runs or changes a task on this PC, so ask again "
+                "with confirmation.")
     if not _is_windows():
         return f"Scheduled tasks are a Windows feature — {_NOT_WINDOWS}"
     if act == "list":
         rc, out, err = _run(["schtasks", "/Query", "/FO", "CSV", "/NH"],
-                            timeout=60)
+                            timeout=60, cancel_token=cancel_token)
         if rc != 0:
             return (f"Couldn't list scheduled tasks: "
                     f"{_tail(err or out) or 'schtasks failed.'}")
@@ -212,12 +234,12 @@ def task_scheduler_control(action: str = "list", name: str = "",
     else:
         args = ["schtasks", "/Change", "/TN", wanted, "/DISABLE"]
         done = None
-    rc, out, err = _run(args, timeout=60)
+    rc, out, err = _run(args, timeout=60, cancel_token=cancel_token)
     if rc == 0 and act in ("enable", "disable"):
         # Verify (audit m7): /Change's exit code is the request being
         # accepted — read the task's Status back and report what it
         # actually says now.
-        status = _query_task_status(wanted)
+        status = _query_task_status(wanted, cancel_token=cancel_token)
         verb = "Enabled" if act == "enable" else "Disabled"
         if status is None:
             return (f"{verb} scheduled task '{wanted}' (schtasks "
@@ -331,54 +353,105 @@ def set_default_printer(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def vpn_control(action: str = "status", name: str = "") -> str:
-    """Status / connect / disconnect for saved Windows VPN connections."""
+def _vpn_status(cancel_token=None) -> str:
+    """What rasdial reports right now: 'No VPN connection is
+    active right now.', 'VPN connected: <names>.' or an honest
+    'couldn't read' line. The status branch of vpn_control and
+    the connect/disconnect verification both read through here,
+    so a connect/disconnect is never claimed on rasdial's exit
+    code alone (B-10)."""
+    rc, out, err = _run(["rasdial"], timeout=30,
+                        cancel_token=cancel_token)
+    text = out or err
+    if "no connections" in text.lower():
+        return "No VPN connection is active right now."
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if "connected to" in text.lower():
+        names = []
+        seen_marker = False
+        for ln in lines:
+            if ln.lower().startswith("connected to"):
+                seen_marker = True
+                continue
+            if seen_marker:
+                if ln.lower().startswith("command completed"):
+                    break
+                names.append(ln)
+        if names:
+            return f"VPN connected: {', '.join(names)}."
+    preview = "\n".join(lines[:5]) if lines else "no output"
+    return ("Couldn't confidently read the VPN status from rasdial. "
+            f"It said:\n{preview}")
+
+
+def vpn_control(action: str = "status", name: str = "",
+                cancel_token=None, confirm: bool = False) -> str:
+    """Status / connect / disconnect for saved Windows VPN connections.
+    B-14: connect / disconnect need confirm=true in-handler —
+    they reroute the machine's traffic. B-18: cancel_token
+    threads through every rasdial call (connect allows 90 s)."""
     act = (action or "status").strip().lower()
     if act not in ("status", "connect", "disconnect"):
         return (f"Unknown VPN action: '{action}'. "
                 "Use one of: status, connect, disconnect.")
+    if act != "status" and not confirm:
+        return (f"VPN '{act}' needs confirm=true — it changes how "
+                "this PC's traffic is routed, so ask again with "
+                "confirmation.")
     if not _is_windows():
         return f"rasdial VPN connections are a Windows feature — {_NOT_WINDOWS}"
     if act == "status":
-        rc, out, err = _run(["rasdial"], timeout=30)
-        text = out or err
-        if "no connections" in text.lower():
-            return "No VPN connection is active right now."
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if "connected to" in text.lower():
-            names = []
-            seen_marker = False
-            for ln in lines:
-                if ln.lower().startswith("connected to"):
-                    seen_marker = True
-                    continue
-                if seen_marker:
-                    if ln.lower().startswith("command completed"):
-                        break
-                    names.append(ln)
-            if names:
-                return f"VPN connected: {', '.join(names)}."
-        preview = "\n".join(lines[:5]) if lines else "no output"
-        return ("Couldn't confidently read the VPN status from rasdial. "
-                f"It said:\n{preview}")
+        return _vpn_status(cancel_token=cancel_token)
     if act == "disconnect":
-        rc, out, err = _run(["rasdial", "/disconnect"], timeout=30)
+        rc, out, err = _run(["rasdial", "/disconnect"], timeout=30,
+                            cancel_token=cancel_token)
         text = out or err
         if "no connections" in text.lower():
             return "No VPN was connected, so nothing was disconnected."
         if rc == 0:
-            return "VPN disconnected (rasdial confirmed)."
+            # B-10: rasdial's exit code is the request being
+            # accepted — re-read the status and report what it
+            # actually shows now.
+            after = _vpn_status(cancel_token=cancel_token)
+            if after == "No VPN connection is active right now.":
+                return ("VPN disconnected (confirmed — rasdial now "
+                        "reports no active connection).")
+            if after.startswith("VPN connected:"):
+                return (f"rasdial reported the disconnect, but the "
+                        f"status still shows {after} — the "
+                        "disconnect didn't take.")
+            return (f"rasdial reported the disconnect, but I "
+                    f"couldn't read the VPN status back to confirm "
+                    f"it took: {after}")
         return f"Couldn't disconnect the VPN: {_tail(text) or 'rasdial failed.'}"
     wanted = (name or "").strip()
     if not wanted:
         return ("Tell me which saved VPN connection to dial, "
                 "e.g. name='Office VPN'. Only connections with saved "
                 "credentials can connect — rasdial can't prompt here.")
-    rc, out, err = _run(["rasdial", wanted], timeout=90)
+    rc, out, err = _run(["rasdial", wanted], timeout=90,
+                        cancel_token=cancel_token)
     text = out or err
     if rc == 0:
-        return (f"Connected to VPN '{wanted}' — rasdial completed the "
-                "connection.")
+        # B-10: re-read the status — the exit code alone never
+        # proves the tunnel is up.
+        after = _vpn_status(cancel_token=cancel_token)
+        if after.startswith("VPN connected:") \
+                and wanted.lower() in after.lower():
+            return (f"Connected to VPN '{wanted}' — confirmed: "
+                    f"{after}")
+        if after == "No VPN connection is active right now.":
+            return (f"rasdial completed for '{wanted}', but no VPN "
+                    "connection is active now — the connection "
+                    "didn't take.")
+        if after.startswith("VPN connected:"):
+            return (f"rasdial completed for '{wanted}', but the "
+                    f"status shows {after} — a different connection "
+                    "than the one asked for, so check before "
+                    "trusting it.")
+        return (f"rasdial completed for '{wanted}', but I couldn't "
+                f"read the VPN status back to confirm it took: "
+                f"{after}")
     return (f"Couldn't connect to VPN '{wanted}': "
             f"{_tail(text) or 'rasdial failed.'}")
 
@@ -388,7 +461,7 @@ def vpn_control(action: str = "status", name: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 
-def _read_video_idle_seconds() -> tuple[int, int] | None:
+def _read_video_idle_seconds(cancel_token=None) -> tuple[int, int] | None:
     """(ac_seconds, dc_seconds) for the display-off setting, read
     back with powercfg /query, or None when it can't be read.
 
@@ -400,7 +473,7 @@ def _read_video_idle_seconds() -> tuple[int, int] | None:
 
     rc, out, _err = _run(
         ["powercfg", "/query", "SCHEME_CURRENT", "SUB_VIDEO", "VIDEOIDLE"],
-        timeout=30)
+        timeout=30, cancel_token=cancel_token)
     if rc != 0:
         return None
     values = re.findall(r":\s*0x([0-9a-fA-F]+)", out or "")
@@ -421,8 +494,13 @@ def _timeout_phrase(seconds: int) -> str:
     return f"turn off after {seconds} second(s)"
 
 
-def set_screen_timeout(minutes: int, on: str = "both") -> str:
-    """Set how long the display stays on before turning off."""
+def set_screen_timeout(minutes: int, on: str = "both",
+                       cancel_token=None) -> str:
+    """Set how long the display stays on before turning off.
+    B-18: cancel_token threads through the powercfg calls, so a
+    Stop ends the change promptly. (Deliberate exemption: this
+    tool has no in-handler confirm check — see the v5.9 note in
+    tool_classification.py.)"""
     try:
         mins = int(minutes)
     except (TypeError, ValueError):
@@ -446,7 +524,7 @@ def set_screen_timeout(minutes: int, on: str = "both") -> str:
     done_labels = []
     for label, setting in targets:
         rc, out, err = _run(["powercfg", "/change", setting, str(mins)],
-                            timeout=30)
+                            timeout=30, cancel_token=cancel_token)
         if rc == 0:
             done_labels.append(label)
         else:
@@ -460,7 +538,7 @@ def set_screen_timeout(minutes: int, on: str = "both") -> str:
                 "one change failed — " + "; ".join(failures))
     # Verify (audit m6): read the stored VIDEOIDLE values back and
     # report what Windows actually holds now, per scope changed.
-    readback = _read_video_idle_seconds()
+    readback = _read_video_idle_seconds(cancel_token=cancel_token)
     if readback is None:
         return (f"Screen timeout set: {amount} ({' and '.join(done_labels)}). "
                 "powercfg accepted the change (I couldn't read the value "

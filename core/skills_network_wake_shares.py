@@ -131,12 +131,18 @@ def _send_packet(packet: bytes, address: str, port: int) -> None:
 
 
 def wake_on_lan(mac: str, broadcast: str = "255.255.255.255",
-                port: int = 9, repeat: int = 1) -> str:
+                port: int = 9, repeat: int = 1,
+                confirm: bool = False) -> str:
     """Send a Wake-on-LAN magic packet to power on a sleeping PC.
 
     `repeat` sends the packet that many times (1–5), a tenth of a
     second apart — a single UDP broadcast can be dropped on a busy
-    or sleepy network, and the packet costs nothing to resend."""
+    or sleepy network, and the packet costs nothing to resend.
+    Powering on another machine needs confirm=true (C-M9)."""
+    if not confirm:
+        return ("Waking another machine on the network powers it on "
+                "and needs confirm=true. Ask again with "
+                "confirmation.")
     mac_bytes = _parse_mac(mac)
     if mac_bytes is None:
         return (f"'{mac}' doesn't look like a MAC address. Use one of: "

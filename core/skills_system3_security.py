@@ -116,12 +116,21 @@ def _format_firewall(rows: list[list[str]]) -> str:
     return states
 
 
-def firewall_control(action: str = "status") -> str:
-    """Read or set the Windows firewall across all profiles."""
+def firewall_control(action: str = "status",
+                     confirm: bool = False) -> str:
+    """Read or set the Windows firewall across all profiles.
+    B-14: changing the firewall needs confirm=true in-handler —
+    'disable' turns off every profile at once — so a direct
+    handler call, routine, or future gate change cannot run it
+    unchecked. Status stays free."""
     act = (action or "status").strip().lower()
     if act not in ("status", "enable", "disable"):
         return (f"Unknown firewall action: '{action}'. "
                 "Use one of: status, enable, disable.")
+    if act != "status" and not confirm:
+        return (f"Changing the firewall ({act} on all profiles) "
+                "needs confirm=true — disabling it leaves the PC "
+                "unprotected, so ask again with confirmation.")
     if not _is_windows():
         return f"The Windows firewall only exists on Windows — {_NOT_WINDOWS}"
     if act == "status":

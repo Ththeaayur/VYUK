@@ -141,8 +141,12 @@ def loan_calculator(principal, annual_rate_percent, months,
                 "down. Try a shorter rate or a longer term.")
     _base_months, base_total, base_interest = base
     lines = [
+        # C-L17: quote the simulated month count, not the nominal
+        # term — float dust can make the simulation run term+1
+        # months, and the headline used to say "over {term} months"
+        # while the totals came from the longer simulation.
         f"Loan of {_money(amount)} at {rate:g}% a year over "
-        f"{term} months: {_money(payment)} per month. "
+        f"{_base_months} months: {_money(payment)} per month. "
         f"Total paid {_money(base_total)}, of which "
         f"{_money(base_interest)} is interest."
     ]
@@ -156,7 +160,7 @@ def loan_calculator(principal, annual_rate_percent, months,
         else:
             new_months, _new_total, new_interest = boosted
             saved = base_interest - new_interest
-            sooner = term - new_months
+            sooner = _base_months - new_months
             lines.append(
                 f"Paying an extra {_money(extra)} per month "
                 f"({_money(payment + extra)} in total): the loan is "

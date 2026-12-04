@@ -125,6 +125,7 @@ def hash_text(text: str, algorithm: str = "sha256") -> str:
 # ---------------------------------------------------------------------------
 
 _MAX_JSON_OUTPUT_CHARS = 6000
+_MAX_JSON_INPUT_CHARS = 1_000_000  # C-M11: cap the input too
 
 
 def _json_summary(value) -> str:
@@ -157,6 +158,13 @@ def json_format(text: str, action: str = "format") -> str:
     text = text if isinstance(text, str) else ("" if text is None else str(text))
     if not text.strip():
         return "There's no JSON to work on — the input was empty."
+    # C-M11: cap the input — a multi-MB paste is refused up front
+    # instead of being parsed and echoed back in full.
+    if len(text) > _MAX_JSON_INPUT_CHARS:
+        return (f"That JSON is {len(text):,} characters — I only "
+                f"work on documents up to "
+                f"{_MAX_JSON_INPUT_CHARS:,} characters. Split it "
+                f"into smaller pieces and I'll format those.")
     try:
         value = json.loads(text)
     except json.JSONDecodeError as e:
@@ -165,9 +173,16 @@ def json_format(text: str, action: str = "format") -> str:
     if action == "validate":
         return _json_summary(value)
     if action == "minify":
-        return ("Valid JSON — minified:\n"
-                + json.dumps(value, ensure_ascii=False,
-                             separators=(",", ":")))
+        # C-M11: minify gets the same output cap as format.
+        minified = json.dumps(value, ensure_ascii=False,
+                              separators=(",", ":"))
+        if len(minified) > _MAX_JSON_OUTPUT_CHARS:
+            return ("Valid JSON — minified:\n"
+                    + minified[:_MAX_JSON_OUTPUT_CHARS]
+                    + f"\n[output truncated: showing "
+                      f"{_MAX_JSON_OUTPUT_CHARS} of {len(minified)} "
+                      f"characters]")
+        return ("Valid JSON — minified:\n" + minified)
     pretty = json.dumps(value, indent=2, ensure_ascii=False)
     if len(pretty) > _MAX_JSON_OUTPUT_CHARS:
         return ("Valid JSON — formatted:\n"
@@ -198,11 +213,16 @@ def generate_uuid(version: int = 4, count: int = 1) -> str:
         n = int(count)
     except (TypeError, ValueError):
         n = 1
+    requested = n
     n = max(1, min(_MAX_UUID_COUNT, n))
     maker = uuid.uuid1 if version == 1 else uuid.uuid4
     lines = [str(maker()) for _ in range(n)]
     out = (f"Here {'is' if n == 1 else 'are'} {n} version-{version} "
            f"UUID{'s' if n != 1 else ''}:\n" + "\n".join(lines))
+    # C-L15: say so when the requested count was clamped.
+    if requested != n:
+        out += (f"\n(You asked for {requested} — I cap UUID batches "
+                f"at {_MAX_UUID_COUNT}, and at least 1.)")
     if version == 1:
         out += ("\nNote: version-1 UUIDs embed the current time "
                 "and this machine's MAC address — handy for "

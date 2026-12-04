@@ -168,6 +168,17 @@ def make_wallpaper(style: str = "gradient", seed: int = 0,
     from . import skills_desktop_prefs as desktop2
 
     verdict = desktop2.set_wallpaper(str(final))
+    if isinstance(verdict, dict):
+        # D-14: the seam's structured failure (status/kind/message).
+        # A dict has no startswith — and a failed set must never
+        # read as a set wallpaper.
+        detail = str(verdict.get("message") or verdict)
+        return _outcome.failed(
+            f"Partial success: the wallpaper picture was made — "
+            f"{made} — but the set step didn't confirm: {detail} "
+            "The picture stays saved; you can ask me to set that "
+            "file as the wallpaper any time.",
+            "set step did not confirm: %s" % detail)
     if verdict.startswith("Wallpaper set to '"):
         return _outcome.verified(
             f"Wallpaper made and set: {made} It's now your wallpaper.",

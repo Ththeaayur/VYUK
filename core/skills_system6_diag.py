@@ -83,9 +83,14 @@ def _wifi_report_lines(state: dict) -> list[str]:
     return lines
 
 
-def wifi_dead_spot_map(action: str = "report", room: str = "") -> str:
+def wifi_dead_spot_map(action: str = "report", room: str = "",
+                       confirm: bool = False) -> str:
     """Walk-around Wi-Fi signal log: start / add_reading / stop /
-    report."""
+    report.
+    B-11: starting a new walk wipes the previous map, so when
+    readings already exist it needs confirm=true — the old code
+    overwrote the file and only disclosed the cleared count
+    afterwards."""
     act = (action or "report").strip().lower()
     if act not in ("start", "add_reading", "stop", "report"):
         return (f"Unknown Wi-Fi map action: '{action}'. Use "
@@ -97,6 +102,12 @@ def wifi_dead_spot_map(action: str = "report", room: str = "") -> str:
     readings = state.get("readings") or []
 
     if act == "start":
+        if readings and not confirm:
+            return (f"Starting a new Wi-Fi walk would clear the "
+                    f"previous map ({len(readings)} reading"
+                    f"{'s' if len(readings) != 1 else ''}) — it "
+                    "needs confirm=true. Ask again with confirmation "
+                    "to clear it, or 'report' to see the map first.")
         fresh = {"session_started": _now(), "readings": []}
         # F-02: the save result used to be ignored, so a failed
         # write still reported a started (and cleared) walk. A

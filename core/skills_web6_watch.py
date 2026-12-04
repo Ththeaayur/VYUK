@@ -145,7 +145,12 @@ def price_watch(action: str = "check", url: str = "",
     # check
     if full in watches:
         line = _check_one_price(full, watches[full])
-        _save_prices(watches)
+        # C-L13: a failed state save silently loses the updated
+        # last_price — say so instead of reporting the check as
+        # fully recorded.
+        if not _save_prices(watches):
+            line += (" (Note: I couldn't save the updated price, "
+                     "so this check may not stick.)")
         return line
     if url.strip():
         return _check_one_price(full, None)
@@ -155,7 +160,9 @@ def price_watch(action: str = "check", url: str = "",
     lines = []
     for link in list(watches)[:10]:
         lines.append(_check_one_price(link, watches[link]))
-    _save_prices(watches)
+    if not _save_prices(watches):
+        lines.append("(Note: I couldn't save the updated prices, "
+                     "so these checks may not stick.)")
     return "\n".join(lines)
 
 

@@ -195,7 +195,12 @@ def add_border(path: str, width_px: int = 24, color: str = "#000000",
     elif work.mode == "P":
         work = work.convert("RGB")
     elif work.mode == "L":
-        fill = rgb[0]
+        # Tier 7 A-L6: a grayscale image used to keep mode "L"
+        # with fill=rgb[0] — a blue border (#0000ff) came out
+        # black (red channel 0) while the result still claimed
+        # "#0000ff". Convert to RGB so the border is the colour
+        # asked for and reported.
+        work = work.convert("RGB")
     result = ImageOps.expand(work, border=width_value, fill=fill)
     notes = [f"Added a {width_value}px border in "
              f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}."]

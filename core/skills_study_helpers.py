@@ -48,8 +48,15 @@ def _state_get(key: str) -> str:
     return str(fact.get("value") or "")
 
 
-def _state_set(key: str, value: str) -> None:
-    _store().save_fact(_STATE_CATEGORY, key, value)
+def _state_set(key: str, value: str) -> bool:
+    """Persist one pending-question / counter value; returns
+    True only when the write provably landed (C-M4). Callers that
+    display a question must check this and refuse to show a
+    question whose state didn't stick."""
+    try:
+        return bool(_store().save_fact(_STATE_CATEGORY, key, value))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _state_clear(key: str) -> None:

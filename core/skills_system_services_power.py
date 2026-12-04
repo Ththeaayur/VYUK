@@ -75,8 +75,7 @@ def list_services(state_filter: str = "", limit: int = 80) -> str:
 
 
 _SC_ERROR_NOTES = {
-    "5": "Access denied — starting or stopping this service needs an administrator "
-         "VYUK (right-click VYUK and choose 'Run as administrator').",
+    "5": "Access denied — starting or stopping this service needs an administrator — run VYUK as administrator (right-click VYUK and choose 'Run as administrator').",
     "1056": "That service is already running.",
     "1060": "No service with that name exists on this PC.",
     "1062": "That service is not started, so it can't be stopped.",
@@ -352,31 +351,57 @@ def _parse_grouped_number(raw: str) -> float | None:
     return None
 
 
+def _installed_batteries_section(html: str) -> str | None:
+    """The Installed-batteries table of a battery report (the
+    heading through the end of its table), or None when the
+    report has no such section. B-16: the structural parse used
+    to take the first two mWh figures in the WHOLE report, but
+    usage-history sections can precede the installed-batteries
+    table, so design/full-charge capacity (and the wear verdict)
+    could silently come from the wrong table."""
+    text = html or ""
+    lowered = text.lower()
+    idx = lowered.find("installed batteries")
+    if idx < 0:
+        return None
+    end = lowered.find("</table>", idx)
+    if end < 0:
+        return text[idx:]
+    return text[idx:end + len("</table>")]
+
+
 def _battery_figures(html: str) -> tuple[float | None, float | None, str | None]:
     """(design mWh, full-charge mWh, cycles) from a battery report.
 
-    Structural first: in the report's Installed-batteries table the
-    first two mWh figures are the design capacity and then the
-    full-charge capacity — a fixed order in any language, while the
-    labels themselves are localized — and the cycle count is the
-    next plain-number table cell after them. The English-label parse
-    below remains as a fallback for layouts that differ."""
+    Structural first, scoped to the Installed-batteries table:
+    in that table the first two mWh figures are the design
+    capacity and then the full-charge capacity — a fixed order in
+    any language, while the labels themselves are localized —
+    and the cycle count is the next plain-number table cell after
+    them. The English-label parse below remains as a fallback for
+    layouts that differ, scoped to the same table. When the
+    report has no Installed-batteries section at all, only the
+    label parse runs (on the whole text — the labels are specific
+    enough that usage history cannot fake them, unlike bare
+    position)."""
     text = html or ""
-    mwh = list(re.finditer(r"([\d][\d.,  ]*?)\s*mWh", text))
-    if len(mwh) >= 2:
+    section = _installed_batteries_section(text)
+    scoped = section if section is not None else text
+    mwh = list(re.finditer(r"([\d][\d.,  ]*?)\s*mWh", scoped))
+    if section is not None and len(mwh) >= 2:
         design = _parse_grouped_number(mwh[0].group(1))
         full = _parse_grouped_number(mwh[1].group(1))
         cycles = None
-        cell = re.search(r">\s*([\d][\d.,]*)\s*<", text[mwh[1].end():mwh[1].end() + 3000])
+        cell = re.search(r">\s*([\d][\d.,]*)\s*<", scoped[mwh[1].end():mwh[1].end() + 3000])
         if cell:
             value = _parse_grouped_number(cell.group(1))
             if value is not None:
                 cycles = f"{value:,.0f}"
         if design is not None and full is not None:
             return design, full, cycles
-    design_raw = _extract_after_label(text, "DESIGN CAPACITY", r"([\d][\d,\.]*)\s*mWh")
-    full_raw = _extract_after_label(text, "FULL CHARGE CAPACITY", r"([\d][\d,\.]*)\s*mWh")
-    cycles_raw = _extract_after_label(text, "CYCLE COUNT", r"([\d][\d,]*)")
+    design_raw = _extract_after_label(scoped, "DESIGN CAPACITY", r"([\d][\d,\.]*)\s*mWh")
+    full_raw = _extract_after_label(scoped, "FULL CHARGE CAPACITY", r"([\d][\d,\.]*)\s*mWh")
+    cycles_raw = _extract_after_label(scoped, "CYCLE COUNT", r"([\d][\d,]*)")
     design = _parse_grouped_number(design_raw) if design_raw else None
     full = _parse_grouped_number(full_raw) if full_raw else None
     cycles = None

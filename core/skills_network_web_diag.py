@@ -357,29 +357,116 @@ def _fetch_cert_der(host: str, port: int) -> bytes:
 
 def _decode_cert(der: bytes) -> dict:
     """DER bytes → the decoded dict, via a temp PEM file that is
-    always removed afterwards."""
-    pem = ssl.DER_cert_to_PEM_cert(der)
-    tmp = None
+    always removed afterwards.
+
+    C-L16: the primary path uses ssl's private
+    ``_test_decode_cert`` API, but a Python upgrade removing it no
+    longer turns every cert inspection into an error — the fallback
+    decodes the same fields with ``cryptography`` (a VYUK
+    dependency, imported lazily, like docvault does), and when
+    neither decoder exists the failure says so plainly.
+    """
+    decode = getattr(getattr(ssl, "_ssl", None), "_test_decode_cert",
+                     None)
+    if decode is not None:
+        pem = ssl.DER_cert_to_PEM_cert(der)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                    "w", suffix=".pem", delete=False) as fh:
+                fh.write(pem)
+                tmp = fh.name
+            return decode(tmp)
+        finally:
+            if tmp:
+                try:
+                    Path(tmp).unlink(missing_ok=True)
+                except OSError:
+                    pass
     try:
-        with tempfile.NamedTemporaryFile(
-                "w", suffix=".pem", delete=False) as fh:
-            fh.write(pem)
-            tmp = fh.name
-        return ssl._ssl._test_decode_cert(tmp)
-    finally:
-        if tmp:
-            try:
-                Path(tmp).unlink(missing_ok=True)
-            except OSError:
-                pass
+        from cryptography import x509 as _x509
+    except ImportError:
+        raise RuntimeError(
+            "no certificate decoder is available in this Python "
+            "build (ssl._ssl._test_decode_cert is gone and "
+            "cryptography is not installed)")
+    cert = _x509.load_der_x509_certificate(der)
+    return _decoded_from_cryptography(cert)
+
+
+_OID_NAMES = {"2.5.4.3": "commonName",
+              "2.5.4.10": "organizationName",
+              "2.5.4.11": "organizationalUnitName",
+              "2.5.4.6": "countryName",
+              "2.5.4.7": "localityName",
+              "2.5.4.8": "stateOrProvinceName"}
+
+
+def _decoded_from_cryptography(cert) -> dict:
+    """A cryptography cert → the _test_decode_cert-shaped dict
+    _cert_summary reads (same keys, same date strings)."""
+    from cryptography import x509 as _x509
+
+    def _rdns(name):
+        out = []
+        for rdn in name.rdns:
+            pairs = []
+            for attr in rdn:
+                label = _OID_NAMES.get(attr.oid.dotted_string,
+                                       attr.oid.dotted_string)
+                pairs.append((label, str(attr.value)))
+            out.append(tuple(pairs))
+        return tuple(out)
+
+    def _when(value):
+        # _parse_cert_date reads "%b %d %H:%M:%S %Y" (+ GMT).
+        return value.strftime("%b %d %H:%M:%S %Y GMT")
+
+    sans = []
+    try:
+        ext = cert.extensions.get_extension_for_class(
+            _x509.SubjectAlternativeName)
+        sans = [("DNS", name)
+                for name in ext.value.get_values_for_type(
+                    _x509.DNSName)]
+    except _x509.ExtensionNotFound:
+        pass
+    return {"subject": _rdns(cert.subject),
+            "issuer": _rdns(cert.issuer),
+            "notBefore": _when(cert.not_valid_before_utc),
+            "notAfter": _when(cert.not_valid_after_utc),
+            "subjectAltName": tuple(sans)}
 
 
 def ssl_cert_info(domain: str, port: int = 443) -> str:
     """Inspect a host's TLS certificate: issuer, validity, expiry, names."""
     host = (domain or "").strip()
-    if "://" in host:  # a URL was pasted — take just its host
-        host = urllib.parse.urlsplit(host).hostname or ""
+    embedded_port = None
+    if "://" in host:  # a URL was pasted — take just its host (+ port)
+        parsed = urllib.parse.urlsplit(host)
+        host = parsed.hostname or ""
+        try:
+            embedded_port = parsed.port
+        except ValueError:
+            # Out-of-range port in the URL — keep a sentinel so
+            # the range check below reports it honestly instead
+            # of silently inspecting 443.
+            embedded_port = -1
     host = host.split("/")[0].strip()
+    # C-L4: a domain pasted with an embedded port
+    # ("example.com:8443") is split out and used — previously the
+    # whole "example.com:8443" went to the TLS connect and failed
+    # with a misleading "couldn't resolve the name" error.
+    if embedded_port is None:
+        if host.startswith("[") and "]" in host:  # IPv6 [::1]:8443
+            bracketed, _, rest = host.partition("]")
+            host = bracketed[1:]
+            if rest.startswith(":") and rest[1:].isdigit():
+                embedded_port = int(rest[1:])
+        elif host.count(":") == 1:
+            maybe_host, _, maybe_port = host.partition(":")
+            if maybe_port.isdigit():
+                host, embedded_port = maybe_host, int(maybe_port)
     if not host:
         return ("Give me a domain to inspect — e.g. "
                 "ssl_cert_info('example.com').")
@@ -387,6 +474,8 @@ def ssl_cert_info(domain: str, port: int = 443) -> str:
         port_num = int(port)
     except (TypeError, ValueError):
         return f"'{port}' isn't a port number — ports run from 1 to 65535."
+    if embedded_port is not None:
+        port_num = embedded_port
     if not 1 <= port_num <= 65535:
         return (f"Port {port_num} is out of range — ports run from "
                 "1 to 65535.")

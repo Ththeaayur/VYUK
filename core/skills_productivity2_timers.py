@@ -2,6 +2,8 @@ from .config import DATA_DIR
 import datetime
 import json
 import math
+import os
+import tempfile
 from pathlib import Path  # INTENTIONAL: _stopwatch_path's -> Path annotation
 from .scheduler import scheduler
 # INTENTIONAL: cross-part names imported from the helpers module
@@ -40,8 +42,7 @@ def pomodoro(minutes: float = 25, break_minutes: float = 5,
         for record in active:
             lines.append(f"• {record['label']} at {record['fire_at']} "
                          f"— {record['message']}")
-        lines.append("Reminders live in VYUK's memory only — "
-                     "closing the app cancels them.")
+        lines.append("Reminders are saved — they survive a restart.")
         return "\n".join(lines)
     if action != "start":
         return (f"Unknown pomodoro action '{action}' — use 'start' "
@@ -88,7 +89,19 @@ def pomodoro(minutes: float = 25, break_minutes: float = 5,
                     fire_at=cursor, message=break_message, repeat=False)
                 scheduled.append((label, cursor, break_message))
     except Exception as e:  # noqa: BLE001
-        return f"The Pomodoro couldn't be scheduled: {e}"
+        # D-10: roll the partial chain back — a Pomodoro that
+        # reports failure must not leave half its reminders
+        # scheduled.
+        cancelled = 0
+        for label, _fire, _message in scheduled:
+            try:
+                if scheduler.cancel_reminder(label):
+                    cancelled += 1
+            except Exception:  # noqa: BLE001
+                pass
+        return (f"The Pomodoro couldn't be scheduled: {e} — the "
+                f"{cancelled} reminder(s) already scheduled were "
+                "cancelled, so no partial Pomodoro is running.")
     first_end = now + datetime.timedelta(minutes=focus)
     last_end = scheduled[-1][1]
     lines = [
@@ -100,8 +113,8 @@ def pomodoro(minutes: float = 25, break_minutes: float = 5,
            if rounds > 1 else ".")
     ]
     lines.append("I'll announce each change of pace as it fires. "
-                 "One honesty note: these reminders live in VYUK's "
-                 "memory — closing the app cancels the Pomodoro.")
+                 "One honesty note: these reminders are saved, so "
+                 "they survive a restart.")
     return "\n".join(lines)
 
 
@@ -130,9 +143,27 @@ def _load_stopwatch() -> dict | None:
 
 
 def _save_stopwatch(state: dict) -> str | None:
-    """Persist the state; an error string on failure, else None."""
+    """Persist the state atomically (unique temp file + replace);
+    an error string on failure, else None. A torn write used to
+    silently reset the stopwatch (D-09)."""
+    path = _stopwatch_path()
+    tmp_path = None
     try:
-        _stopwatch_path().write_text(json.dumps(state), encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=path.name + ".",
+            suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(state))
+            os.replace(tmp_path, path)
+        except OSError:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return None
     except OSError as e:
         return f"Couldn't save the stopwatch state: {e}"
@@ -267,6 +298,5 @@ def countdown(minutes: float, label: str = "") -> str:
     return (f"Countdown set for {_fmt_duration(mins * 60)}"
             + (f" ('{label}')" if label else "")
             + f" — it finishes at {_fmt_clock(fire_at)} and I'll "
-            f"announce it then (reminder '{stored_label}'). As with "
-            "all reminders, it lives in VYUK's memory — closing "
-            "the app cancels it.")
+            f"announce it then (reminder '{stored_label}'). It's "
+            "saved, so it survives a restart.")

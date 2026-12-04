@@ -30,7 +30,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# Tier 7 A-M9: the data dir is the config's, not a tree-relative
+# one — frozen, config.DATA_DIR is %LOCALAPPDATA%/VYUK/data, so
+# screenshots stop landing in _internal/data/ (wiped on
+# reinstall). (The frozen handling itself lives in config.py —
+# Tier 3's fix; this is the seam that lets it flow through here.)
+from .config import DATA_DIR as _DATA_DIR
 
 _NOT_WINDOWS = "this system is not Windows, so nothing was changed."
 
@@ -209,6 +214,30 @@ def _coerce_int(value, label: str):
         return f"A screenshot needs whole numbers — {label} wasn't one: {value!r}."
 
 
+def _capture_allowed() -> str | None:
+    """None when a screenshot save may proceed, else the refusal.
+
+    Tier 7 A-H1: every capture in this pack runs the capture guard
+    FIRST — the sensitive-window denylist refuses first, then the
+    per-session screenshot opt-in (capture_policy) is checked —
+    mirroring record_audio's microphone guard in
+    skills_media_audio. A guard that cannot run refuses (fail
+    closed), never opens. The refusal is the guard's own wording,
+    so a denylisted window or a missing opt-in is named, not
+    hidden behind a generic error.
+    """
+    try:
+        from . import capture_guard
+
+        _allowed, _why = capture_guard.ensure_capture_allowed(
+            "screenshot_save")
+    except Exception as e:  # noqa: BLE001 — a broken guard refuses
+        return f"Capture refused: the capture guard could not run ({e})."
+    if not _allowed:
+        return f"Capture refused: {_why}"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # SCREENSHOT — a region, to a chosen path if asked
 # ---------------------------------------------------------------------------
@@ -216,6 +245,9 @@ def _coerce_int(value, label: str):
 
 def screenshot_region(x: int, y: int, width: int, height: int, path: str = "") -> str:
     """Capture a screen rectangle, optionally to an explicit path."""
+    refused = _capture_allowed()
+    if refused:
+        return refused
     coords = []
     for value, label in ((x, "x"), (y, "y"), (width, "width"), (height, "height")):
         coerced = _coerce_int(value, label)
@@ -269,6 +301,9 @@ def _pick_window(windows, title: str):
 def capture_window(title: str, path: str = "") -> str:
     """Capture one window (found by its title), restoring it first
     if it is minimized."""
+    refused = _capture_allowed()
+    if refused:
+        return refused
     needle = (title or "").strip()
     if not needle:
         return "A window capture needs the window's title (or part of it), e.g. 'Chrome'."
@@ -475,6 +510,9 @@ def get_pixel_color(x: int, y: int, action: str = "read") -> str:
     button) after a successful read — the result then confirms the
     click and names the colour clicked. Points outside the screen
     are refused before either happens, exactly as for a read."""
+    refused = _capture_allowed()
+    if refused:
+        return refused
     act = str(action or "read").strip().lower()
     if act not in ("read", "click"):
         return (f"Unknown action: '{action}'. Use 'read' (just report "

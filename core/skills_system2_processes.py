@@ -172,7 +172,15 @@ def search_file_contents(query: str, folder: str = "",
                         skipped_binary += 1
                         continue
                     fh.seek(0)
-                    raw = fh.read()
+                    # B-30: read with a cap — the stat check above
+                    # is not a guarantee: a file that grows between
+                    # the stat and the read used to load unboundedly
+                    # into memory. One byte past the cap proves it
+                    # grew, and it is skipped as large.
+                    raw = fh.read(_SEARCH_SIZE_CAP + 1)
+                    if len(raw) > _SEARCH_SIZE_CAP:
+                        skipped_large += 1
+                        continue
             except OSError:
                 skipped_error += 1
                 continue

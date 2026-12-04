@@ -186,8 +186,8 @@ def focus_timer_report() -> str:
     honesty = (
         "The Pomodoro keeps no history file — it lives in "
         "VYUK's reminder list, so this covers today only, "
-        "only while the app stays open, and the minutes are worked "
-        "out from the schedule rather than measured."
+        "and the minutes are worked out from the schedule "
+        "rather than measured."
     )
     if not entries:
         return ("No Pomodoro rounds on today's schedule — nothing "
@@ -523,10 +523,13 @@ def habit_checkin(habit: str, done: bool = True) -> str:
         if iso not in data["missed"]:
             data["missed"] = sorted(data["missed"] + [iso])
     try:
-        memory_store.save_fact(_HABITS_CATEGORY, key,
-                               json.dumps(data))
+        saved = bool(memory_store.save_fact(
+            _HABITS_CATEGORY, key, json.dumps(data)))
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the habit log: {e}"
+    if not saved:
+        return ("Couldn't save the habit log — the write didn't "
+                "land, so nothing was logged.")
     if did:
         streak = _streak_ending(done_set, today)
         total = len(done_set)
@@ -576,24 +579,68 @@ def _chain_cancel(prefix: str) -> int:
                 pass
     return cancelled
 
+def _restore_chain(records: list) -> int:
+    """Re-add previously pending chain records after a failed
+    re-schedule (label/fire_at/message dicts, as _reminders()
+    returns them). Returns how many were restored; a record
+    whose fire time has passed can't come back and is skipped."""
+    restored = 0
+    for record in records:
+        try:
+            fire = datetime.datetime.strptime(
+                str(record.get("fire_at", "")), "%Y-%m-%d %H:%M")
+            scheduler.add_reminder(
+                label=str(record.get("label", "")),
+                fire_at=fire,
+                message=str(record.get("message", "")),
+                repeat=False)
+            restored += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return restored
+
+
 def _chain_start(prefix: str, message: str, interval: int,
                  cap: int) -> tuple[int, datetime.datetime,
                                      datetime.datetime]:
     """Cancel any existing chain, then schedule one-shot nudges
     every `interval` minutes for the next ~_CHAIN_HOURS hours.
-    Returns (count, first_fire, last_fire)."""
+    Returns (count, first_fire, last_fire).
+
+    D-10: if scheduling fails mid-loop, the partial chain is
+    cancelled and the previous chain is restored, then the
+    failure is raised with the outcome disclosed — the old
+    chain is never silently lost to a half-built replacement."""
+    previous = [r for r in _reminders()
+                if str(r.get("label", "")).startswith(prefix)]
     _chain_cancel(prefix)
     count = max(1, min(cap, int((_CHAIN_HOURS * 60) // interval)))
     now = datetime.datetime.now()
     cursor = now
     first = last = None
-    for _ in range(count):
-        cursor += datetime.timedelta(minutes=interval)
-        scheduler.add_reminder(label=prefix, fire_at=cursor,
-                               message=message, repeat=False)
-        if first is None:
-            first = cursor
-        last = cursor
+    scheduled: list[str] = []
+    try:
+        for _ in range(count):
+            cursor += datetime.timedelta(minutes=interval)
+            label = scheduler.add_reminder(
+                label=prefix, fire_at=cursor,
+                message=message, repeat=False)
+            scheduled.append(label)
+            if first is None:
+                first = cursor
+            last = cursor
+    except Exception as e:  # noqa: BLE001
+        for label in scheduled:
+            try:
+                scheduler.cancel_reminder(label)
+            except Exception:  # noqa: BLE001
+                pass
+        restored = _restore_chain(previous)
+        raise RuntimeError(
+            f"couldn't schedule the reminders ({e}) — the "
+            f"{len(scheduled)} already scheduled were cancelled "
+            f"and {restored} of {len(previous)} previous "
+            "reminder(s) were put back") from e
     return count, first, last
 
 def _chain_snooze(prefix: str, minutes: int, message: str):
@@ -603,11 +650,18 @@ def _chain_snooze(prefix: str, minutes: int, message: str):
     if not pending:
         return None
     pending.sort(key=lambda r: str(r.get("fire_at", "")))
-    scheduler.cancel_reminder(str(pending[0].get("label", "")))
+    first = pending[0]
+    scheduler.cancel_reminder(str(first.get("label", "")))
     new_fire = datetime.datetime.now() + datetime.timedelta(
         minutes=minutes)
-    scheduler.add_reminder(label=prefix, fire_at=new_fire,
-                           message=message, repeat=False)
+    try:
+        scheduler.add_reminder(label=prefix, fire_at=new_fire,
+                               message=message, repeat=False)
+    except Exception:
+        # D-10: the nudge was already cancelled — put it back
+        # rather than losing it to a failed re-schedule.
+        _restore_chain([first])
+        raise
     return new_fire
 
 def _chain_status(prefix: str, what: str) -> str:
@@ -620,8 +674,7 @@ def _chain_status(prefix: str, what: str) -> str:
             f"{'s' if len(pending) != 1 else ''} left, the next "
             f"at {nxt}.")
 
-_MEMORY_NOTE = ("They live in VYUK's memory only — closing "
-                "the app stops them.")
+_MEMORY_NOTE = ("They're saved — they survive a restart.")
 
 def water_break(action: str = "status", interval_minutes: int = 30,
                 snooze_minutes: int = 10) -> str:

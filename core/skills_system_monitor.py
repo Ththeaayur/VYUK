@@ -169,12 +169,14 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="create_restore_point",
-        description="Create a Windows system restore point with the given description, so the user can roll the PC back to this moment. Windows requires an admin/elevated context and allows only one restore point per 24 hours; the result says plainly when either of those blocks it.",
+        description="Create a Windows system restore point with the given description, so the user can roll the PC back to this moment. Windows requires an admin/elevated context and allows only one restore point per 24 hours; the result says plainly when either of those blocks it. Creating a restore point needs confirm=true.",
         parameters={
             "type": "object",
             "properties": {
                 "description": {"type": "string",
                                 "description": "Label for the restore point (default 'VYUK restore point')"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to create the restore point"},
             },
             "required": [],
         },
@@ -182,7 +184,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="task_scheduler_control",
-        description="Work with Windows scheduled tasks. action='list' shows the user's own tasks (built-in Microsoft tasks hidden, at most 30 shown with the total disclosed); pass include_microsoft=true to list the built-in Microsoft tasks too. action='run' starts a task now; 'enable'/'disable' switch a task's schedule on or off — those need the exact task name from the list. Some tasks need an admin context to change; the result surfaces Windows' own error when so.",
+        description="Work with Windows scheduled tasks. action='list' shows the user's own tasks (built-in Microsoft tasks hidden, at most 30 shown with the total disclosed); pass include_microsoft=true to list the built-in Microsoft tasks too. action='run' starts a task now; 'enable'/'disable' switch a task's schedule on or off — those need the exact task name from the list. Running, enabling or disabling a task needs confirm=true. Some tasks need an admin context to change; the result surfaces Windows' own error when so.",
         parameters={
             "type": "object",
             "properties": {
@@ -193,6 +195,8 @@ def register_all(registry) -> None:
                          "description": "Exact task name for run/enable/disable, e.g. '\\MyTask'"},
                 "include_microsoft": {"type": "boolean",
                          "description": "For list: also show built-in Microsoft tasks (default false)"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to run, enable or disable a task; list needs no confirmation"},
             },
             "required": [],
         },
@@ -219,7 +223,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="vpn_control",
-        description="Check or change saved Windows VPN connections (rasdial). action='status' reports whether a VPN is connected and to what; 'connect' dials a saved connection by name (only works when its credentials are already saved — rasdial cannot prompt); 'disconnect' hangs up.",
+        description="Check or change saved Windows VPN connections (rasdial). action='status' reports whether a VPN is connected and to what; 'connect' dials a saved connection by name (only works when its credentials are already saved — rasdial cannot prompt); 'disconnect' hangs up. Connecting or disconnecting needs confirm=true, and the result is confirmed by re-reading the VPN status afterwards.",
         parameters={
             "type": "object",
             "properties": {
@@ -228,6 +232,8 @@ def register_all(registry) -> None:
                            "description": "What to do (default status)"},
                 "name": {"type": "string",
                          "description": "Saved connection name for action='connect'"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to connect or disconnect; status needs no confirmation"},
             },
             "required": [],
         },
