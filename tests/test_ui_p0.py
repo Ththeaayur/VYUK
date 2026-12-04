@@ -167,26 +167,51 @@ class UiP0WindowTests(WindowBase):
         # one quiet suggestion). In progress carries it on the
         # rail (missionRailEmpty); History carries its line.
         from PySide6.QtWidgets import QLabel
-        self._show(1)
-        self.window._refresh_activity_tabs()
-        self.app.processEvents()
-        rail_empty = self.window.findChild(QLabel, "missionRailEmpty")
-        self.assertIsNotNone(rail_empty)
-        self.assertTrue(rail_empty.isVisible())
-        self.assertIn("Nothing in progress right now.",
-                      rail_empty.text())
-        self.assertIn("Ask VYUK to start something.", rail_empty.text())
-        # Hunt fix (c) item 8: History carries ONE empty line —
-        # the headline ("Nothing finished yet"). The list's
-        # EmptyState ("No finished tasks yet.") is gone when there
-        # are no terminal tasks at all.
-        history = self.window.findChildren(QLabel)
-        self.assertTrue(any(
-            "Nothing finished yet" in lbl.text()
-            for lbl in history))
-        self.assertFalse(any(
-            "No finished tasks yet." in lbl.text()
-            for lbl in history))
+        # Tier 8 fixes Group C: the baseline data/ seeds RUNNING
+        # tasks (t1, t2) and terminal tasks (t5-t7), so the rail
+        # is never idle and History is never empty — the empty
+        # states this test checks can only show on an empty
+        # ledger. Empty it for this test; try/finally restores it
+        # (DataGuard restores data/ in tearDown as a backstop).
+        from voice_assistant.core.gui_facade import TaskLedger
+        _ledger = TaskLedger()
+        _ledger._ensure_loaded()
+        _orig_records = dict(_ledger._records)
+        _ledger._records.clear()
+        _ledger._save()
+        try:
+            self._show(1)
+            self.window._refresh_activity_tabs()
+            self.app.processEvents()
+            rail_empty = self.window.findChild(QLabel, "missionRailEmpty")
+            self.assertIsNotNone(rail_empty)
+            self.assertTrue(rail_empty.isVisible())
+            self.assertIn("Nothing in progress right now.",
+                          rail_empty.text())
+            self.assertIn("Ask VYUK to start something.", rail_empty.text())
+            # Hunt fix (c) item 8: History carries ONE empty line —
+            # the headline ("Nothing finished yet"). The list's
+            # EmptyState ("No finished tasks yet.") is gone when there
+            # are no terminal tasks at all.
+            history = self.window.findChildren(QLabel)
+            self.assertTrue(any(
+                "Nothing finished yet" in lbl.text()
+                for lbl in history))
+            self.assertFalse(any(
+                "No finished tasks yet." in lbl.text()
+                for lbl in history))
+        finally:
+            # Tier 8 fixes Group C: the restore runs HERE, inside
+            # the test method — NOT via addCleanup, which runs
+            # AFTER tearDown, when WindowBase has already removed
+            # the voice_assistant shim (ModuleNotFoundError on the
+            # relative import in default_ledger_path). DataGuard
+            # restores data/ in tearDown as a backstop.
+            _l = TaskLedger()
+            _l._ensure_loaded()
+            _l._records.clear()
+            _l._records.update(_orig_records)
+            _l._save()
 
     def test_reminders_empty_state(self):
         # UI upgrade Phase 1 B-A03 (2026-11-24): the Scheduled
@@ -194,6 +219,20 @@ class UiP0WindowTests(WindowBase):
         # reminders yet." + "Add a reminder below." — not a
         # generic EmptyState item in the (hidden) list.
         from PySide6.QtWidgets import QLabel
+        # Tier 8 fixes Group C: the Scheduled timeline merges
+        # reminders AND routines, and the baseline data/ seeds
+        # two routines (data/routines.json) — so the timeline
+        # always has events and the "No reminders yet." empty
+        # state never shows. (The reminder store itself is
+        # already empty.) Empty the routines for this test;
+        # addCleanup restores the file (DataGuard restores
+        # data/ in tearDown as a backstop).
+        import json as _json
+        _routines_path = ROOT / "data" / "routines.json"
+        _orig_routines = _routines_path.read_bytes()
+        _routines_path.write_text(_json.dumps([]))
+        self.addCleanup(
+            lambda: _routines_path.write_bytes(_orig_routines))
         self._show(1)
         self.window._refresh_reminders()
         self.app.processEvents()

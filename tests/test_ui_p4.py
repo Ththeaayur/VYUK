@@ -21,7 +21,7 @@ Covered:
   * R-P4-B async download repairs show PENDING, never a
     mid-download verdict.
   * D-P4-23 verification re-runs the single check after repair.
-  * R-P4-G every Doctor check declares a category (37 checks).
+  * R-P4-G every Doctor check declares a category (39 checks).
   * D-P4-31 effect lines for all 35 cards (33 lines; Presence
     + Your settings file owed, line hidden, never guessed).
     UI Phase 5 (2026-11-27): 36 cards, 34 lines — the "Home
@@ -115,8 +115,8 @@ def _qt_app():
 class TestDoctorCategories(unittest.TestCase):
     def test_every_check_declares_a_category(self):
         import doctor
-        self.assertEqual(len(doctor._CHECKS), 37)
-        self.assertEqual(len(doctor._CHECK_CATEGORIES), 37)
+        self.assertEqual(len(doctor._CHECKS), 39)
+        self.assertEqual(len(doctor._CHECK_CATEGORIES), 39)
         names = {fn.__name__ for fn in doctor._CHECKS}
         self.assertEqual(set(doctor._CHECK_CATEGORIES), names)
         for name, cat in doctor._CHECK_CATEGORIES.items():
@@ -148,7 +148,7 @@ class TestDoctorCategories(unittest.TestCase):
         """Fix round (F-P4-02, parent ruling 2026-11-26): doctor.py
         prints a CHECK_SUMMARY line next to the verdict SUMMARY —
         one outcome per check, its worst verdict. A single check
-        sums to 1; a full run sums to the 37 checks, however the
+        sums to 1; a full run sums to the 39 checks, however the
         verdict lines split (the old hero summed the verdicts,
         68 lines, and called them checks)."""
         out1 = subprocess.run(
@@ -166,8 +166,8 @@ class TestDoctorCategories(unittest.TestCase):
                       line)
         self.assertIsNotNone(m, line)
         total = sum(int(m.group(i)) for i in (1, 2, 3))
-        self.assertEqual(total, 37,
-                         f"CHECK_SUMMARY sums to {total}, not 37: {line}")
+        self.assertEqual(total, 39,
+                         f"CHECK_SUMMARY sums to {total}, not 39: {line}")
 
 
 class TestPipRepairsBounded(unittest.TestCase):
@@ -495,7 +495,7 @@ class TestDoctorPage(unittest.TestCase):
     def test_category_tiles_show_glyph_and_counts(self):
         """Fix round (F-P4-03, parent ruling 2026-11-26): each
         category tile shows a visible check glyph when ticked
-        and its check count — the six counts sum to the 37
+        and its check count — the six counts sum to the 39
         checks. Unticking drops the glyph and keeps the count,
         so checked and unchecked are distinguishable at a
         glance."""
@@ -507,8 +507,8 @@ class TestDoctorPage(unittest.TestCase):
             m = re.search(r"· (\d+)$", text)
             self.assertIsNotNone(m, f"{cat} tile has no count: {text!r}")
             total += int(m.group(1))
-        self.assertEqual(total, 37,
-                         "tile counts do not sum to the 37 checks")
+        self.assertEqual(total, 39,
+                         "tile counts do not sum to the 39 checks")
         first = next(iter(self.page._category_boxes.values()))
         first.setChecked(False)
         _qt_app().processEvents()

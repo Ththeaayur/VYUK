@@ -342,6 +342,32 @@ class OfferLineTests(unittest.TestCase):
         self.assertIn("budget_exhausted (step)", line)
         self.assertIn("spent 38s", line)
 
+    def test_malformed_record_does_not_kill_other_offers(self):
+        # D-18 (Tier 2): a non-numeric steps_used / completed /
+        # resume_count / budget_windows_used used to raise ValueError
+        # out of recovery_offer_line() into startup_recovery_check()'s
+        # blanket try/except -> [], so EVERY interrupted task/goal
+        # silently got no offer at startup. Bad numbers now read as
+        # their defaults (the record is still offered); a record
+        # malformed beyond that is skipped, never all of them.
+        bad_task = _task_summary(
+            task_id="bad", title="Bad numbers",
+            completed="not-a-number")
+        bad_goal = _goal_summary(
+            goal_id="bad-goal", steps_used="NaN",
+            budget_windows_used="x", resume_count="y")
+        broken_task = _task_summary(
+            task_id="broken", title="Broken shape",
+            remaining_labels=5)
+        good = _task_summary(task_id="good", title="Good numbers")
+        offers = interrupted_recoverable(
+            [bad_task, broken_task, good], [bad_goal])
+        ids = [o["id"] for o in offers]
+        self.assertIn("good", ids)
+        self.assertIn("bad", ids)
+        self.assertIn("bad-goal", ids)
+        self.assertNotIn("broken", ids)
+
     def test_crash_record_names_the_crash_first(self):
         # A crash-interrupted record (state "running") names the
         # crash first: its stored reason predates the crash.

@@ -194,6 +194,15 @@ class ExecuteShapeTests(unittest.TestCase):
         # previous run of this module left, before this test
         # dispatches anything (see the module fixture above).
         _restore_receipts_to_baseline()
+        # Tier 8 (P2): the unit_probe is unclassified, so the
+        # funnel refuses it at _exec_confirm without an approving
+        # handler and the handler-outcome code under test never
+        # runs. The validation / unknown-tool legs refuse before
+        # confirm, so they are unaffected.
+        from core import confirm_gate
+
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         self._guard = ActivityLogGuard(_PACKAGE_ROOT)
         self._guard.__enter__()
         # v5.50 R5-T: execute() also appends one audit record

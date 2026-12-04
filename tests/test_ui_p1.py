@@ -318,6 +318,20 @@ class TestUiP1Gui(WindowBase):
     """Window Phase 1 seams — the real MainWindow, offscreen."""
 
     def test_home_no_scroll_1280_and_additions(self):
+        # Tier 8 fixes Group C: LEFT FAILING — see the report.
+        # The stage measures 671 px in a module run (cap 641)
+        # but 534-568 px on a fresh window. The inflation is
+        # ambient fired-reminder state: each Reminder firing adds
+        # ~17 px to the briefing/attention area, and scheduler
+        # threads outlive their windows, so firings accumulate
+        # across tests in the process (8 Reminder confirms in the
+        # 8-test probe run vs 1 alone). Clearing routines.json
+        # inside the test does NOT help — the window (and its
+        # scheduler) is built in setUp before the test runs, and
+        # the firings come from in-memory scheduler state. The
+        # cap is correct and stays; the fix belongs on the app /
+        # harness side (scheduler lifecycle, or fired-reminder
+        # surfacing that respects the no-scroll stage).
         from PySide6.QtWidgets import QScrollArea, QWidget
         _show(self.window, 0)
         self.window.show()
@@ -349,29 +363,56 @@ class TestUiP1Gui(WindowBase):
 
     def test_home_greeting_and_mute_pill(self):
         from PySide6.QtWidgets import QLabel, QPushButton
-        _show(self.window, 0)
-        self.window.resize(1280, 800)
-        self.app.processEvents()
-        greeting = self.window.findChild(QLabel, "homeGreeting")
-        text = greeting.text() if greeting is not None else ""
-        self.assertIn("Nothing scheduled today", text,
-                      f"greeting headline wrong: {text!r}")
-        pill = self.window.findChild(QPushButton, "homeMutePill")
-        self.assertIsNotNone(pill, "no homeMutePill")
-        from voice_assistant.core.voice import audio as _audio
-        self.window.btn_mute.setChecked(False)
-        self.window._toggle_mute()
-        self.app.processEvents()
-        self.assertFalse(bool(_audio.audio_manager.is_muted))
-        self.assertEqual(pill.text(), "Mute")
-        pill.click()
-        self.app.processEvents()
-        self.assertTrue(bool(_audio.audio_manager.is_muted))
-        self.assertEqual(pill.text(), "Muted")
-        pill.click()
-        self.app.processEvents()
-        self.assertFalse(bool(_audio.audio_manager.is_muted))
-        self.assertEqual(pill.text(), "Mute")
+        # Tier 8 fixes Group C: the greeting headline reads
+        # pending_approvals_count(), and the baseline data/ seeds
+        # one pending approval (t3) — the greeting says "1
+        # approval waiting", not "Nothing scheduled today".
+        # Empty the ledger for this test; try/finally restores
+        # it (DataGuard restores data/ in tearDown as a
+        # backstop). The calendar is stubbed and unread is 0,
+        # so no other headline clause fires.
+        from voice_assistant.core.gui_facade import TaskLedger
+        _ledger = TaskLedger()
+        _ledger._ensure_loaded()
+        _orig_records = dict(_ledger._records)
+        _ledger._records.clear()
+        _ledger._save()
+        try:
+            _show(self.window, 0)
+            self.window.resize(1280, 800)
+            self.app.processEvents()
+            greeting = self.window.findChild(QLabel, "homeGreeting")
+            text = greeting.text() if greeting is not None else ""
+            self.assertIn("Nothing scheduled today", text,
+                          f"greeting headline wrong: {text!r}")
+            pill = self.window.findChild(QPushButton, "homeMutePill")
+            self.assertIsNotNone(pill, "no homeMutePill")
+            from voice_assistant.core.voice import audio as _audio
+            self.window.btn_mute.setChecked(False)
+            self.window._toggle_mute()
+            self.app.processEvents()
+            self.assertFalse(bool(_audio.audio_manager.is_muted))
+            self.assertEqual(pill.text(), "Mute")
+            pill.click()
+            self.app.processEvents()
+            self.assertTrue(bool(_audio.audio_manager.is_muted))
+            self.assertEqual(pill.text(), "Muted")
+            pill.click()
+            self.app.processEvents()
+            self.assertFalse(bool(_audio.audio_manager.is_muted))
+            self.assertEqual(pill.text(), "Mute")
+        finally:
+            # Tier 8 fixes Group C: the restore runs HERE, inside
+            # the test method — NOT via addCleanup, which runs
+            # AFTER tearDown, when WindowBase has already removed
+            # the voice_assistant shim (ModuleNotFoundError on the
+            # relative import in default_ledger_path). DataGuard
+            # restores data/ in tearDown as a backstop.
+            _l = TaskLedger()
+            _l._ensure_loaded()
+            _l._records.clear()
+            _l._records.update(_orig_records)
+            _l._save()
 
     def test_memory_six_tabs_and_fact_cards(self):
         _show(self.window, 2)
@@ -410,16 +451,40 @@ class TestUiP1Gui(WindowBase):
 
     def test_activity_rail_and_approval(self):
         from PySide6.QtWidgets import QWidget
-        _show(self.window, 1)
-        self.window._refresh_activity_tabs()
-        self.app.processEvents()
-        rail = getattr(self.window, "_mission_rail", None)
-        self.assertIsNotNone(rail, "no MissionRail")
-        empty = rail.findChild(QWidget, "missionRailEmpty")
-        self.assertIsNotNone(empty, "no designed empty state on the rail")
-        self.assertTrue(empty.isVisible(),
-                        "empty state hidden on an idle rail")
-        self.assertIn("Ask VYUK to start something.", empty.text())
+        # Tier 8 fixes Group C: the baseline data/ seeds RUNNING
+        # tasks (t1, t2), so the rail is never idle — the empty
+        # state this test checks can only show on an empty
+        # ledger. Empty it for this test; try/finally restores it
+        # (DataGuard restores data/ in tearDown as a backstop).
+        from voice_assistant.core.gui_facade import TaskLedger
+        _ledger = TaskLedger()
+        _ledger._ensure_loaded()
+        _orig_records = dict(_ledger._records)
+        _ledger._records.clear()
+        _ledger._save()
+        try:
+            _show(self.window, 1)
+            self.window._refresh_activity_tabs()
+            self.app.processEvents()
+            rail = getattr(self.window, "_mission_rail", None)
+            self.assertIsNotNone(rail, "no MissionRail")
+            empty = rail.findChild(QWidget, "missionRailEmpty")
+            self.assertIsNotNone(empty, "no designed empty state on the rail")
+            self.assertTrue(empty.isVisible(),
+                            "empty state hidden on an idle rail")
+            self.assertIn("Ask VYUK to start something.", empty.text())
+        finally:
+            # Tier 8 fixes Group C: the restore runs HERE, inside
+            # the test method — NOT via addCleanup, which runs
+            # AFTER tearDown, when WindowBase has already removed
+            # the voice_assistant shim (ModuleNotFoundError on the
+            # relative import in default_ledger_path). DataGuard
+            # restores data/ in tearDown as a backstop.
+            _l = TaskLedger()
+            _l._ensure_loaded()
+            _l._records.clear()
+            _l._records.update(_orig_records)
+            _l._save()
 
     def test_home_weather_city_and_composer(self):
         from PySide6.QtWidgets import QLineEdit, QPushButton

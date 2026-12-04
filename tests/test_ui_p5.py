@@ -62,6 +62,25 @@ def _qt_app():
     return QApplication.instance() or QApplication([])
 
 
+def _wait_worker(page, attr, timeout=5.0):
+    """Pump the event loop until the named page worker finished
+    (Tier 2 Group B: the Devices refresh / control and the
+    money-alert check land on a worker thread). Returns True when
+    the worker finished inside the timeout."""
+    import time as _time
+    app = _qt_app()
+    deadline = _time.monotonic() + timeout
+    while _time.monotonic() < deadline:
+        worker = getattr(page, attr, None)
+        if worker is not None and worker.isFinished():
+            break
+        app.processEvents()
+        _time.sleep(0.005)
+    app.processEvents()
+    worker = getattr(page, attr, None)
+    return worker is None or worker.isFinished()
+
+
 def _show(window, index):
     window._show_page(index)
     from PySide6.QtWidgets import QApplication
@@ -957,7 +976,7 @@ class TestFinancePageQt(_P5PageCase):
         self.assertIn("Food is over budget.",
                       self._labels(page))
         self._buttons(page)["Check for new alerts"].click()
-        _qt_app().processEvents()
+        self.assertTrue(_wait_worker(page, "_check_worker"))
         labels = self._labels(page)
         self.assertIn("Due now", labels)
         self.assertIn("Food is over budget.", labels)
@@ -1100,7 +1119,7 @@ class TestDevicesPageQt(_P5PageCase):
     def test_connected_rooms_devices_and_unassigned(self):
         page = self._page()
         page.refresh()
-        _qt_app().processEvents()
+        self.assertTrue(_wait_worker(page, "_refresh_worker"))
         labels = self._labels(page)
         self.assertIn("Living Room", labels)
         self.assertIn("Test bulb", labels)
@@ -1113,7 +1132,7 @@ class TestDevicesPageQt(_P5PageCase):
     def test_error_keeps_last_good_with_stamp(self):
         page = self._page()
         page.refresh()
-        _qt_app().processEvents()
+        self.assertTrue(_wait_worker(page, "_refresh_worker"))
         self.assertIn("Test bulb", self._labels(page))
         page._build_client = lambda: (None, "The hub couldn't be "
                                             "reached.")
@@ -1127,7 +1146,7 @@ class TestDevicesPageQt(_P5PageCase):
     def test_control_confirm_gated_and_receipt_names_the_hub(self):
         page = self._page()
         page.refresh()
-        _qt_app().processEvents()
+        self.assertTrue(_wait_worker(page, "_refresh_worker"))
         page._open_device_detail(
             {"id": "dev1", "name": "Test bulb",
              "area_id": "living_room",
@@ -1140,7 +1159,7 @@ class TestDevicesPageQt(_P5PageCase):
         buttons = self._buttons(page._drawer)
         self.assertIn("Turn on", buttons)
         buttons["Turn on"].click()
-        _qt_app().processEvents()
+        self.assertTrue(_wait_worker(page, "_control_worker"))
         self.assertEqual(self.win.confirms[0][0], "home_devices")
         self.assertIn("Living Room light", self.win.confirms[0][1])
         self.assertIn("Turn Living Room light on.",
@@ -1169,7 +1188,7 @@ class TestDevicesPageQt(_P5PageCase):
     def test_private_mode_hides_names_keeps_counts(self):
         page = self._page()
         page.refresh()
-        _qt_app().processEvents()
+        self.assertTrue(_wait_worker(page, "_refresh_worker"))
         self._set_private(True)
         page.refresh()
         _qt_app().processEvents()

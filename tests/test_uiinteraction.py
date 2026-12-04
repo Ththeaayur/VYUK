@@ -186,7 +186,12 @@ class TestInteractionStaticPins(unittest.TestCase):
         # to window_widgets_palette.py. Assertions unchanged.
         src = _read("window_widgets_palette.py")
         seg_start = src.index("def _run_row")
-        seg = src[seg_start:seg_start + 3000]
+        # Tier 8 fixes Group C: the window was 3000 chars and the
+        # HudDialog.critical call sits at offset 3014 — 14 chars
+        # beyond it (the method grew when the _last_action_error
+        # handling was added). The failure surface is present and
+        # working; the window, not the product, was stale.
+        seg = src[seg_start:seg_start + 4000]
         self.assertIn("HudDialog.critical", seg)
         self.assertIn("_last_action_error", seg)
 

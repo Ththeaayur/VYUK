@@ -260,13 +260,18 @@ class TestHappyEyeballs(unittest.TestCase):
         self.assertEqual(result["backend"], "injected")
 
     def test_stdlib_fallback_connects_to_local_server(self):
+        # Tier 4 M10: the stdlib backend races the connect but yields
+        # NO usable socket (the stream is closed), so it reports
+        # ok False / usable False — the old ok-True-with-sock-None
+        # contract was the bug.
         original = swaps._load_optional
         swaps._load_optional = lambda name: None
         srv, port = self._server()
         try:
             result = asyncio.run(swaps.happy_eyeballs_connect(
                 "127.0.0.1", port))
-            self.assertTrue(result["ok"])
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["usable"])
             self.assertEqual(result["backend"], "stdlib")
             self.assertIsNone(result["sock"])
         finally:
