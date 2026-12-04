@@ -30,6 +30,8 @@ Deck colour guard scans gui/*.py); every colour comes from
 gui/style.py tokens, and every corner uses a radius token.
 """
 
+import sys
+
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
@@ -136,7 +138,8 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
                         "_name_page", "_voice_page"),
         "brain": ("_choice_page", "_profile_page", "_signin_page",
                   "_setup_page", "_google_page", "_theme_page"),
-        "permissions": ("_browser_page", "_camera_page", "_screen_page",
+        "permissions": ("_mac_first_run_page", "_browser_page",
+                        "_camera_page", "_screen_page",
                         "_files_page", "_home_devices_page",
                         "_permissions_page"),
         "first_mission": ("_selftest_page", "_first_try_page",
@@ -287,6 +290,17 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         # page, in the scope §2 order (Mic → Voice → Cloud →
         # Browser → Camera → Screen → Files → Home devices →
         # Sounds → screen-watching last).
+        # Mac Phase 7, Group B — the Mac first-run guide page:
+        # darwin only, first page of the permissions stage, so a
+        # first-run Mac user reads the Gatekeeper + permission
+        # steps in plain words BEFORE the prompts fire on the ask
+        # pages that follow. On any other platform the page is
+        # None and is never built or visited — the Windows flow
+        # is byte-identical (no page, no stage change).
+        self._mac_first_run_page = None
+        if sys.platform == "darwin":
+            self._mac_first_run_page = self._page_mac_first_run()
+            self.pages.addWidget(self._mac_first_run_page)
         self._browser_page = self._page_browser()
         self.pages.addWidget(self._browser_page)
         self._camera_page = self._page_camera()

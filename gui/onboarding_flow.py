@@ -190,6 +190,7 @@ class FlowMixin:
                 self._voice_page, self._language_page,
                 self._profile_page, self._google_page,
                 self._theme_page,
+                self._mac_first_run_page,
                 self._browser_page, self._camera_page, self._screen_page,
                 self._files_page, self._home_devices_page,
                 self._permissions_page,

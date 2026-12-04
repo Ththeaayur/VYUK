@@ -36,6 +36,7 @@ radii from 8 to 24 with no system). Now:
 # would bind a stale bool value, silently breaking the font-loader
 # guard test's flag resets.
 import os
+import sys
 
 from .style_tokens import (
     SPACING_XS,
@@ -147,6 +148,31 @@ from .style_theme import (
 _fonts_loaded = False
 
 
+def _gui_assets_dir() -> str:
+    """gui/assets/ for this install (Mac Phase 7, frozen layout).
+
+    Source runs: next to this file, as always. Frozen runs: the
+    PyInstaller _internal tree — sys._MEIPASS IS that tree on
+    Windows (onedir), but on a macOS .app bundle _MEIPASS is
+    Contents/Frameworks and _internal is a cross-linked subdir
+    of it (PyInstaller 6.22.3 BUNDLE layout, verified from its
+    source: building/osx.py + bootloader/src/pyi_main.c). The
+    darwin branch is what makes the frozen Mac app find its
+    bundled fonts; the Windows branch resolves to the same
+    directory the __file__-relative path always did, so Windows
+    frozen behaviour is unchanged.
+    """
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            if sys.platform == "darwin":
+                return os.path.join(meipass, "_internal",
+                                    "gui", "assets")
+            return os.path.join(meipass, "gui", "assets")
+    return os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "assets")
+
+
 def load_bundled_fonts() -> bool:
     """Register the bundled OFL faces (gui/assets/fonts/) with Qt.
 
@@ -182,8 +208,7 @@ def load_bundled_fonts() -> bool:
     # app-less): no app means "Qt unavailable" for this loader.
     if QGuiApplication.instance() is None:
         return False
-    font_dir = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "assets", "fonts")
+    font_dir = os.path.join(_gui_assets_dir(), "fonts")
     ok = False
     for name in (_FONT_FILES + _DISPLAY_FONT_FILES + _HUD_FONT_FILES
                  + _MONO_FONT_FILES):

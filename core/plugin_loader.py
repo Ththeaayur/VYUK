@@ -151,7 +151,37 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"
+def _frozen_contents_dir() -> Path | None:
+    """The PyInstaller _internal tree when frozen, else None
+    (Mac Phase 7, frozen layout).
+
+    sys._MEIPASS IS the _internal tree on Windows (onedir), but
+    on a macOS .app bundle _MEIPASS is Contents/Frameworks and
+    _internal is a cross-linked subdir of it (PyInstaller 6.22.3
+    BUNDLE layout, verified from its source: building/osx.py +
+    bootloader/src/pyi_main.c). Callers use this instead of
+    deriving the tree from __file__: a frozen module's __file__
+    is _MEIPASS/<module path> — with NO _internal segment —
+    so __file__-relative lookups miss the datas on Mac (and,
+    for browser_extension, on Windows too).
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass:
+        return None
+    base = Path(meipass)
+    if sys.platform == "darwin":
+        base = base / "_internal"
+    return base
+
+
+_FROZEN_CONTENTS_DIR = _frozen_contents_dir()
+PLUGINS_DIR = (
+    _FROZEN_CONTENTS_DIR / "plugins"
+    if _FROZEN_CONTENTS_DIR is not None
+    else Path(__file__).resolve().parent.parent / "plugins"
+)
 try:
     from .config import DATA_DIR as _CONFIG_DATA_DIR
 except Exception:  # noqa: BLE001 — no package context (bare script)

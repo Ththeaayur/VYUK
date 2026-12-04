@@ -32,6 +32,7 @@ import base64
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 
 # A Chrome/Edge extension id: exactly 32 letters a-p.
@@ -73,9 +74,43 @@ def extension_id_from_key(key_b64) -> str | None:
     return digest.translate(_HEX_TO_ID)
 
 
+def _frozen_browser_extension_dir() -> Path | None:
+    """The shipped browser_extension/ dir when frozen, else None
+    (Mac Phase 7, frozen layout).
+
+    The __file__-relative path below is only right for source
+    runs: a frozen module's __file__ is _MEIPASS/<module path>,
+    so parent.parent.parent lands on _internal/voice_assistant
+    (Windows) or Contents/Frameworks/voice_assistant (Mac) —
+    and browser_extension/ lives beside the package, not inside
+    it. On a frozen build the shipped directory is therefore
+    _MEIPASS/browser_extension on Windows (_MEIPASS IS the
+    _internal tree there) and _MEIPASS/_internal/
+    browser_extension on a macOS .app bundle (_MEIPASS is
+    Contents/Frameworks; _internal is a cross-linked subdir —
+    PyInstaller 6.22.3 BUNDLE layout, verified from its source).
+    Without this branch, load_store_ids() and dev_extension_id()
+    silently found nothing in ANY frozen build, and
+    register_browser_host() refused to write a manifest with no
+    origin — the browser route was dead on first run frozen.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass:
+        return None
+    base = Path(meipass)
+    if sys.platform == "darwin":
+        base = base / "_internal"
+    return base / "browser_extension"
+
+
 def _manifest_path(manifest_path=None) -> Path:
     if manifest_path is not None:
         return Path(manifest_path)
+    frozen = _frozen_browser_extension_dir()
+    if frozen is not None:
+        return frozen / "manifest.json"
     return (Path(__file__).resolve().parent.parent.parent
             / "browser_extension" / "manifest.json")
 
@@ -83,6 +118,9 @@ def _manifest_path(manifest_path=None) -> Path:
 def _config_path(config_path=None) -> Path:
     if config_path is not None:
         return Path(config_path)
+    frozen = _frozen_browser_extension_dir()
+    if frozen is not None:
+        return frozen / "extension_ids.json"
     return (Path(__file__).resolve().parent.parent.parent
             / "browser_extension" / "extension_ids.json")
 

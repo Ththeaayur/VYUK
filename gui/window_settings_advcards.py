@@ -1,4 +1,6 @@
 # Refactor Phase 1 step 5: SettingsMixin card-group mixin, moved verbatim from gui/window_settings.py.
+import sys
+
 from .window_widgets import (
     SHORTCUT_ROWS,
     _KOKORO_VOICE_ROSTER,
@@ -625,6 +627,18 @@ class SettingsAdvCardsMixin:
         update_actions.addWidget(self.btn_discard_update)
         update_actions.addStretch()
         about.addLayout(update_actions)
+        # Mac Phase 7 (Group C): Uninstall VYUK… — darwin only.
+        # The button shows the delete-my-data choice (default
+        # keep, PF-24) and moves the .app to the Trash via Finder;
+        # the handler lives in window_brain_services.py beside
+        # the other About-card update actions. Drag-to-Trash
+        # remains the primary uninstall on Mac; this is the
+        # in-app path for users who look for it in Settings.
+        if sys.platform == "darwin":
+            self.btn_uninstall_mac = QPushButton("Uninstall VYUK…")
+            self.btn_uninstall_mac.clicked.connect(
+                self._on_uninstall_clicked)
+            about.addWidget(self.btn_uninstall_mac)
         self._refresh_update_buttons()
 
     # ------------------------------------------------- UI Phase 5 Home hub

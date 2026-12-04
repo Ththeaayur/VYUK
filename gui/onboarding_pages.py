@@ -116,6 +116,83 @@ def _pick_folder(parent) -> str:
         return ""
 
 
+# Mac Phase 7, Group B — the Mac first-run guide text.
+#
+# The plain-words lines the darwin-only onboarding page shows
+# BEFORE the macOS prompts appear (the Phase 6 owed item — the
+# prompts themselves still fire at first use via
+# core/macos_permissions.ensure_permission; this text triggers
+# nothing, it only explains). The three permission lines come
+# from macos_permissions.explain_permission() verbatim when that
+# import works, so the guide and the first-use prompts can never
+# disagree about what macOS will ask; the fallbacks are the same
+# words, for a build where the import fails. No jargon
+# (core/firstopen_optin.JARGON_TERMS): "screenshot" and "grant"
+# are banned words, so the lines say "read your screen" and
+# "permission".
+_MAC_FIRST_RUN_TCC_KEYS = ("microphone", "screen_recording",
+                          "accessibility")
+
+_MAC_FIRST_RUN_FALLBACK = {
+    "microphone": (
+        "VYUK needs Microphone to hear spoken commands. macOS "
+        "blocks apps from doing that until you allow it, so it "
+        "will ask once — click Allow. You can change it later "
+        "in System Settings → Privacy & Security → "
+        "Microphone → VYUK."),
+    "screen_recording": (
+        "VYUK needs Screen Recording to read the screen to "
+        "answer questions about it and click what you name. "
+        "macOS blocks apps from doing that until you allow "
+        "it, so it will ask once — click Allow. You can "
+        "change it later in System Settings → Privacy & "
+        "Security → Screen Recording → VYUK."),
+    "accessibility": (
+        "VYUK needs Accessibility to drive the keyboard, "
+        "mouse and windows by voice. macOS blocks apps from "
+        "doing that until you allow it, so it will ask once "
+        "— click Allow. You can change it later in System "
+        "Settings → Privacy & Security → Accessibility → "
+        "VYUK."),
+}
+
+
+def mac_first_run_guide_lines() -> list[str]:
+    """The Mac first-run guide lines, in display order: the
+    Gatekeeper note first (what already happened at launch),
+    then one plain-words line per macOS permission, then the
+    firewall prompt. Pure text, no Qt — the onboarding page
+    renders these, and tests read them without a dialog."""
+    lines = [
+        "If your Mac blocked VYUK at first launch, that was "
+        "Gatekeeper: VYUK for Mac is not notarized, because "
+        "notarization costs $99/year and VYUK is free. You got "
+        "through it with Open Anyway — from here on, VYUK opens "
+        "normally.",
+    ]
+    try:
+        from voice_assistant.core.macos_permissions import (
+            explain_permission as _explain)
+    except Exception:  # noqa: BLE001 — fallback lines below
+        _explain = None
+    for key in _MAC_FIRST_RUN_TCC_KEYS:
+        if _explain is not None:
+            try:
+                lines.append(_explain(key))
+                continue
+            except Exception:  # noqa: BLE001 — fallback line
+                pass
+        lines.append(_MAC_FIRST_RUN_FALLBACK[key])
+    lines.append(
+        "Your Mac may also ask once whether VYUK can accept "
+        "incoming network connections — that is for your phone "
+        "to work as a remote for VYUK over your home network. "
+        "Click Allow, or the phone remote will not work; you can "
+        "change it later in System Settings → Network → "
+        "Firewall.")
+    return lines
+
+
 class PagesMixin:
     """Page builders for OnboardingDialog (GUI split #13 batch 1)."""
 
@@ -1554,6 +1631,38 @@ class PagesMixin:
         city_note.setObjectName("muted")
         city_note.setWordWrap(True)
         layout.addWidget(city_note)
+        layout.addStretch()
+        return page
+
+    def _page_mac_first_run(self) -> QWidget:
+        """The Mac first-run guide page (darwin only).
+
+        Built only on macOS (see gui/onboarding.py); first page
+        of the permissions stage, so a first-run Mac user reads
+        the Gatekeeper + permission steps in plain words BEFORE
+        the system prompts fire on the ask pages that follow.
+        Informational only — Continue moves on, nothing here
+        grants anything and nothing here triggers a prompt.
+        The lines come from mac_first_run_guide_lines() below,
+        so the guide and the first-use prompts share one text.
+        """
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addWidget(self._title_block(
+            "Before your Mac asks…",
+            "Your Mac will ask you to allow a few things, one at "
+            "a time, as VYUK first needs them. Each one is listed "
+            "below in plain words — before the prompt appears — "
+            "so nothing surprises you. Saying no to one only "
+            "stops the feature that needed it; VYUK tells you "
+            "where to turn it on later."))
+        for line in mac_first_run_guide_lines():
+            lbl = QLabel(line)
+            lbl.setObjectName("muted")
+            lbl.setWordWrap(True)
+            layout.addWidget(lbl)
         layout.addStretch()
         return page
 

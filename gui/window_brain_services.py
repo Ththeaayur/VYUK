@@ -5,9 +5,11 @@ methods moved verbatim from there.
 """
 
 import json
+import sys
 import threading
 from pathlib import Path
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -560,6 +562,64 @@ class BrainServicesMixin:
                 + (f" — {str(res.get('message', ''))[:160]}"
                    if res.get("message") else "."))
         self._refresh_update_buttons()
+
+    def _on_uninstall_clicked(self):
+        """Mac Phase 7 (Group C): Uninstall VYUK… on the About
+        card (darwin only; the button itself is only built on
+        macOS). PF-24, Mac shape: the dialog ASKS and the
+        delete-my-data checkbox defaults to UNCHECKED — data is
+        kept unless the user explicitly checks it. On Uninstall
+        the .app is moved to the Trash via Finder (never rm -rf
+        on the running bundle) by a detached helper after the
+        app quits, so this handler quits the application once
+        the request is accepted. Never voice-triggered, never
+        automatic. Never raises — the About card must stay
+        usable when the uninstaller is unhappy."""
+        if sys.platform != "darwin":
+            return
+        label = getattr(self, "update_label", None)
+        try:
+            from PySide6.QtWidgets import QDialog
+            from voice_assistant.core.health import uninstaller_mac
+            from voice_assistant.gui.design_system.dialogs import (
+                HudDialog)
+
+            dialog = HudDialog(
+                self, title="Uninstall VYUK?",
+                severity="danger", destructive=True)
+            dialog.add_title("Uninstall VYUK?")
+            dialog.add_body(
+                "This moves VYUK to the Trash. Your data "
+                "(history, settings, voices, logs) is kept by "
+                "default, so a later reinstall finds it where "
+                "you left it.")
+            delete_box = QCheckBox(
+                "Also delete my VYUK data (history, settings, "
+                "voices, logs)")
+            delete_box.setChecked(False)
+            dialog.content_layout().addWidget(delete_box)
+            dialog.add_buttons([
+                ("uninstall", "Uninstall", "accept", False, True),
+                ("cancel", "Cancel", "reject", True, False),
+            ])
+            if dialog.exec() != QDialog.Accepted:
+                return
+            res = uninstaller_mac.request_uninstall(
+                delete_data=delete_box.isChecked())
+        except Exception as exc:  # noqa: BLE001
+            res = {"state": "error", "message": str(exc)}
+        state = str(res.get("state", "error"))
+        if state == "uninstall_requested":
+            # The detached helper waits a couple of seconds for
+            # this quit before moving the bundle to the Trash.
+            from PySide6.QtWidgets import QApplication
+            QApplication.quit()
+            return
+        if label is not None:
+            label.setText(
+                "Couldn't uninstall VYUK"
+                + (f" — {str(res.get('message', ''))[:160]}"
+                   if res.get("message") else "."))
 
     # ------------------------------------------------- Knows your world
     @staticmethod

@@ -262,16 +262,23 @@ def darwin_launcher_path(install_root, frozen=False, launcher_path=None):
     """The Mac launcher binary for a manifest's ``"path"``.
 
     From source: ``<install_root>/browser_extension/host_launcher``.
-    Frozen (.app, Phase 7 layout): the launcher lives in
-    ``Contents/Resources/browser_extension/`` beside the frozen
-    binary in ``Contents/MacOS/`` — so from the frozen exe's dir
-    (``Contents/MacOS``) the first candidate is
-    ``../Resources/browser_extension/host_launcher``, with
-    ``browser_extension/host_launcher`` under ``MacOS`` as the
-    fallback layout. The first candidate that exists wins; when
-    none exists the first candidate is returned (the manifest
-    still names it — the launcher lands with the .app at install
-    time, Phase 7). ``launcher_path`` overrides everything.
+    Frozen (.app, Phase 7 layout): the launcher lives in the
+    spec's browser_extension datas, which PyInstaller 6.22.3
+    BUNDLE places at ``Contents/Resources/_internal/
+    browser_extension/`` — reachable from the frozen exe as
+    ``Contents/Frameworks/_internal/browser_extension/`` through
+    the BUNDLE cross-link (sys._MEIPASS is Contents/Frameworks
+    in a .app bundle; _internal is a cross-linked subdir of it).
+    So from the frozen exe's dir (``Contents/MacOS``) the first
+    candidate is the _internal path, with the two Phase 5
+    relayout candidates (``../Resources/browser_extension/``,
+    for a workflow that moves the directory out of _internal
+    the way the Windows workflow does, and
+    ``browser_extension/`` under ``MacOS``) as fallbacks. The
+    first candidate that exists wins; when none exists the first
+    candidate is returned (the manifest still names it — the
+    launcher lands with the .app at install time, Phase 7).
+    ``launcher_path`` overrides everything.
     """
     if launcher_path:
         return Path(launcher_path)
@@ -279,6 +286,8 @@ def darwin_launcher_path(install_root, frozen=False, launcher_path=None):
     if frozen:
         macos_dir = Path(sys.executable).resolve().parent
         candidates = [
+            macos_dir.parent / "Frameworks" / "_internal"
+            / "browser_extension" / _DARWIN_LAUNCHER_NAME,
             macos_dir.parent / "Resources" / "browser_extension"
             / _DARWIN_LAUNCHER_NAME,
             macos_dir / "browser_extension" / _DARWIN_LAUNCHER_NAME,

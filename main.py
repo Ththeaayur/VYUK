@@ -159,9 +159,37 @@ def main():
     try:
         from voice_assistant.core.health import updater  # Phase 3 H1: moved to core/health/
 
-        updater.apply_staged()
+        _update_result = updater.apply_staged()
     except Exception as exc:  # noqa: BLE001 — startup survives the updater
         print(f"[updater] apply_staged failed, starting normally: {exc}")
+        _update_result = None
+    # Mac Phase 7 (Group C): on a frozen Mac run a successful
+    # apply swapped the .app bundle, so this process is the OLD
+    # binary and its bundle has moved — continuing would fail
+    # the first lazy import from the old bundle path. Hand off
+    # to the new bundle and exit instead of opening the old
+    # window. If the relaunch itself fails, exit 1 with a
+    # plain-words message rather than launching a broken old
+    # window; the new VYUK.app is already in place and can be
+    # opened by hand. Windows results never carry
+    # "relaunch_bundle", so this branch is a no-op there.
+    if isinstance(_update_result, dict) and \
+            _update_result.get("state") == "applied" and \
+            _update_result.get("relaunch_bundle"):
+        _new_bundle = Path(_update_result["relaunch_bundle"])
+        try:
+            from voice_assistant.core.health import updater_mac
+
+            _relaunched = updater_mac.relaunch_bundle(_new_bundle)
+        except Exception as exc:  # noqa: BLE001 — a failed relaunch exits
+            _relaunched = False
+            print(f"[updater] relaunch failed: {exc}")
+        if _relaunched:
+            return 0
+        print(f"[updater] the new VYUK is installed at {_new_bundle} "
+              f"but could not be launched automatically — open it "
+              f"by hand.")
+        return 1
 
     # Install-tree integrity (v5.47, programme item 10): verify the
     # program files on disk against the signed install manifest

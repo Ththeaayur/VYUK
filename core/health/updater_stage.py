@@ -9,7 +9,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from ..version import VERSION, parse_version, version_newer
-from .updater_paths import _DOWNLOAD_TIMEOUT_S, _log, _marker_path, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
+from .updater_paths import _DOWNLOAD_TIMEOUT_S, _MARKER_NAME, _log, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
 from .updater_policy import _policy_refusal  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel  # INTENTIONAL: shared helper
 from .updater_transport import _opener_for, _transport_error  # INTENTIONAL: shared helpers
@@ -144,7 +144,17 @@ def download_and_stage(info: dict) -> dict:
         return {"state": "error", "message": f"staging failed: {exc}"[:300]}
 
 
-def _download_and_stage(info: dict) -> dict:
+def _download_and_stage(info: dict, extract=None,
+                        staging_dir=None) -> dict:
+    """`extract` / `staging_dir` are the Mac seam (Mac Phase 7,
+    Group C): the Mac updater plugs in its own bundle extractor
+    and its own staging dir (under the frozen data dir), while
+    the download / hash / policy / transport / marker pipeline
+    stays exactly this one. Defaults preserve the Windows
+    behaviour byte-identically: the tree extractor into
+    data/update_staging/. An extractor returns {"files": ...}
+    or {"error": ...}; it may also carry "bundle" / "kind",
+    which are copied into the marker."""
     if not isinstance(info, dict):
         return {"state": "error", "message": "no update info to stage"}
     # Gate C (P2-2): the policy gate sits BEFORE any download
@@ -177,7 +187,8 @@ def _download_and_stage(info: dict) -> dict:
         return {"state": "error",
                 "message": "update info has no valid sha256 — "
                            "refusing to download an unverifiable file"}
-    download_dir = _staging_dir() / "download"
+    download_dir = (staging_dir if staging_dir is not None
+                    else _staging_dir()) / "download"
     dest = download_dir / f"nova-update-{version}.zip"
     failure = _download_resumable(url, dest)
     if failure is not None:
@@ -193,7 +204,7 @@ def _download_and_stage(info: dict) -> dict:
                 "message": "the downloaded update failed its SHA-256 "
                            "integrity check and was deleted; "
                            "nothing was staged"}
-    extracted = _extract_staged(dest, version)
+    extracted = (extract or _extract_staged)(dest, version)
     if "error" in extracted:
         _log(f"update {version}: {extracted['error']}")
         return {"state": "error", "message": extracted["error"]}
@@ -205,7 +216,16 @@ def _download_and_stage(info: dict) -> dict:
         "staged_at": _now_iso(),
         "files": extracted["files"],
     }
-    marker_path = _marker_path()
+    # Mac seam: a bundle extractor carries its bundle name and
+    # kind, so the marker says what was staged; the Windows
+    # extractor carries neither, so a Windows marker is
+    # unchanged.
+    for _key in ("bundle", "kind"):
+        if extracted.get(_key) is not None:
+            marker[_key] = extracted[_key]
+    stage_dir = staging_dir if staging_dir is not None \
+        else _staging_dir()
+    marker_path = stage_dir / _MARKER_NAME
     tmp = marker_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(marker, indent=2), encoding="utf-8")
     os.replace(tmp, marker_path)
