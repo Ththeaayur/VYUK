@@ -417,7 +417,7 @@ class TestCensusUnmoved(unittest.TestCase):
             (self.totals["total"], self.totals["read"],
              self.totals["effectful"], self.totals["confirm_gated"],
              self.totals["already_verified_in_handler"]),
-            (772, 386, 386, 170, 320))  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+            (774, 388, 386, 170, 320))  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170
 
     def test_params_grouped_closed(self):
         total_params = sum(
@@ -428,14 +428,14 @@ class TestCensusUnmoved(unittest.TestCase):
             1 for d in self.decls.values()
             if d.get("parameters", {}).get("additionalProperties")
             is False)
-        self.assertEqual(total_params, 2126)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
-        self.assertEqual(grouped, 772)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue
-        self.assertEqual(closed, 771)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(total_params, 2128)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170
+        self.assertEqual(grouped, 774)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170
+        self.assertEqual(closed, 773)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170
 
     def test_section_2c_rows_labels(self):
-        self.assertEqual(len(self.rows_2c), 386)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
-        self.assertEqual(len(set(self.rows_2c)), 386)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
-        self.assertEqual(len(_labels.TOOL_FRIENDLY_NAMES), 697)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(len(self.rows_2c), 386)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170
+        self.assertEqual(len(set(self.rows_2c)), 386)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170
+        self.assertEqual(len(_labels.TOOL_FRIENDLY_NAMES), 699)  #Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170
 
     def test_profiles(self):
         from core.funnel import tool_profiles as profiles  # noqa: E402

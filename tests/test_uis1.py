@@ -396,7 +396,7 @@ class TestRoutesPreserved(unittest.TestCase):
             self.assertIn(expected, rows, f"palette row {expected} missing")
         # UI Phase 2 (2026-11-25): the Skills row is no longer a
         # literal go(3, "Go to Skills") — its label carries the
-        # live capability count ("Go to Skills — 772 capabilities"),
+        # live capability count ("Go to Skills — 774 capabilities"),
         # and a "Browse all capabilities" row (page_3_browse) opens
         # the Centre directly.
         dump = ast.dump(func)

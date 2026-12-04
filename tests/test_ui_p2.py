@@ -484,8 +484,8 @@ class TestCatalogueWidget(unittest.TestCase):
 
     def test_total_is_772_and_groups_agree(self):
         widget = self._widget()
-        self.assertEqual(widget.total_count, 772)
-        self.assertEqual(widget.visible_count, 772)
+        self.assertEqual(widget.total_count, 774)
+        self.assertEqual(widget.visible_count, 774)
         counts = widget.group_counts()
         self.assertEqual(counts["Desktop control"], 68)
         self.assertEqual(counts["Intelligence"], 110)
@@ -815,7 +815,7 @@ class TestSkillsPage(P2WindowBase):
         _show(self.window, 3)
         self.assertEqual(
             self.window.skills_count_label.text(),
-            "772 capabilities — 11 groups")
+            "774 capabilities — 11 groups")
 
     def test_catalogue_row_opens_the_drawer_on_shared_detail(self):
         w = self.window
@@ -1314,7 +1314,7 @@ class TestSkillsPage(P2WindowBase):
         self.app.processEvents()
         self.assertEqual(w.skills_catalog.search_input.text(),
                          "screenshot")
-        self.assertIn("of 772 shown",
+        self.assertIn("of 774 shown",
                       w.skills_count_label.text())
 
     def test_sidebar_has_fifteen_buttons_with_skills(self):
@@ -1406,7 +1406,7 @@ class TestPaletteWindow(P2WindowBase):
     def test_skills_rows_carry_the_live_count(self):
         pal = self._palette()
         labels = [e.get("label") for e in pal._commands]
-        self.assertIn("Go to Skills — 772 capabilities", labels)
+        self.assertIn("Go to Skills — 774 capabilities", labels)
         browse = [e for e in pal._commands
                   if e.get("label") == "Browse all capabilities"]
         self.assertEqual(len(browse), 1)
