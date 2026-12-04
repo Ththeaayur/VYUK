@@ -295,12 +295,19 @@ class CorePacksMixin:
         )
         self.register(
             name="window_control",
-            description="List open windows, or focus/minimize/maximize/close a window whose title contains the given text. Windows only. For exact halves and quarters of the screen, window_snap; to keep a window visible on top, window_always_on_top.",
+            description="List open windows, or focus/minimize/maximize/close/move/resize a window whose title contains the given text. Windows only. Move needs left + top (width/height optional, to move-and-resize in one call); resize needs width + height. For exact halves and quarters of the screen, window_snap; to keep a window visible on top, window_always_on_top.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "focus", "minimize", "maximize", "close", "desktop_list", "desktop_switch", "desktop_move", "desktop_pin", "desktop_unpin"], "description": "Window action to perform"},
+                    "action": {"type": "string", "enum": ["list", "focus", "minimize", "maximize", "close", "move", "resize", "desktop_list", "desktop_switch", "desktop_move", "desktop_pin", "desktop_unpin"], "description": "Window action to perform"},
                     "title_substring": {"type": "string", "description": "Part of the window title to match (not needed for list)"},
+                    # Phase 9b: the move/resize verbs (Phase 9a) get
+                    # their coordinate properties named in the schema
+                    # now — the 9a-deferred census exposure.
+                    "left": {"type": "integer", "description": "For action 'move': the window's new left edge in screen pixels"},
+                    "top": {"type": "integer", "description": "For action 'move': the window's new top edge in screen pixels"},
+                    "width": {"type": "integer", "description": "For action 'resize' (or 'move' to resize at the same time): the window's new width in screen pixels"},
+                    "height": {"type": "integer", "description": "For action 'resize' (or 'move' to resize at the same time): the window's new height in screen pixels"},
                 },
                 "required": ["action"],
             },

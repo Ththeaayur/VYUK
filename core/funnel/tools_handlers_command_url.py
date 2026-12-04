@@ -248,16 +248,24 @@ class ToolHandlersCommandUrlMixin:
         return result + suffix
 
     def _tool_window_control(self, action: str,
-                             title_substring: str = "") -> str:
+                             title_substring: str = "",
+                             left=None, top=None, width=None, height=None) -> str:
         """window_control + H5 probe for the acting actions —
         'list' (a read) delegates untouched. A verified close whose
         title vanishes from the window set is reported as closed;
         other actions report the foreground/focus/screen change,
         or an honest no-change (window actions aren't a retry-
-        ladder rung, so no ladder is suggested for them)."""
+        ladder rung, so no ladder is suggested for them). Phase
+        9b: move/resize forward their geometry (left/top/width/
+        height) to the dispatcher, which reads the geometry back
+        — no move claims success without it."""
         from ..desktop import control  # Phase 3 D4a: control hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
 
         act = (action or "").strip().lower()
+        if act in ("move", "resize"):
+            return control.window_control(
+                action, title_substring, left=left, top=top,
+                width=width, height=height)
         if act not in ("focus", "minimize", "maximize", "close"):
             return control.window_control(action, title_substring)
         from ..desktop import uia as _uia  # Phase 3 D4b: uia hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)

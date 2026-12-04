@@ -1,5 +1,6 @@
 """control_system concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
+import ctypes
 import re
 import shutil
 import subprocess
@@ -435,6 +436,293 @@ def get_active_window() -> str:
         return f"Active window: {title}"
     except Exception as e:  # noqa: BLE001
         return f"Could not read the active window: {e}"
+
+
+# ------------------------------------------------------------------
+# Process integrity level / UIPI pre-flight (Phase 9a, plan §2c).
+#
+# The honest answer to "why did the game ignore me?": a game
+# running as Administrator silently drops input from a
+# non-elevated VYUK (User Interface Privilege Isolation), and
+# nothing in the tree could even see why — no integrity reader
+# existed anywhere in core/. These are the only functions that
+# read an integrity level. They are pure Win32 (ctypes,
+# GetTokenInformation) behind one injectable ``system`` seam,
+# so the diagnosis logic is testable headless with a fake
+# system and the real Win32 surface is one small class.
+# ------------------------------------------------------------------
+
+#: Mandatory integrity RIDs (Win32 TOKEN_MANDATORY_LABEL).
+_INTEGRITY_RID_NAMES = {
+    0x0000: "untrusted",
+    0x1000: "low",
+    0x2000: "medium",
+    0x3000: "high",
+    0x4000: "system",
+}
+#: High and above count as elevated (an Administrator game).
+_INTEGRITY_ELEVATED_RID = 0x3000
+
+
+def integrity_name(rid: int) -> str:
+    """Name for a mandatory integrity RID ('medium', 'high',
+    ...). An unlisted RID is named with its value, never
+    forced into a known bucket."""
+    try:
+        rid = int(rid)
+    except (TypeError, ValueError):
+        return f"unknown ({rid!r})"
+    return _INTEGRITY_RID_NAMES.get(rid, f"unknown (0x{rid:04x})")
+
+
+class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p),
+                ("Attributes", ctypes.c_uint32)]
+
+
+class _TOKEN_MANDATORY_LABEL(ctypes.Structure):
+    _fields_ = [("Label", _SID_AND_ATTRIBUTES)]
+
+
+class _WindowsIntegritySystem:
+    """The Win32 calls behind the integrity check. One seam so
+    tests can inject a fake system; constructed lazily, Windows
+    only — importing this module never touches ctypes.windll.
+    The integrity RID is the SID's LAST sub-authority."""
+
+    def __init__(self):
+        from ctypes import wintypes
+
+        self._wintypes = wintypes
+        self._advapi32 = ctypes.windll.advapi32
+        self._kernel32 = ctypes.windll.kernel32
+        advapi32 = self._advapi32
+        kernel32 = self._kernel32
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.GetSidSubAuthorityCount.argtypes = [wintypes.LPVOID]
+        advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(
+            wintypes.BYTE)
+        advapi32.GetSidSubAuthority.argtypes = [
+            wintypes.LPVOID, wintypes.DWORD]
+        advapi32.GetSidSubAuthority.restype = ctypes.POINTER(
+            wintypes.DWORD)
+
+    def _error(self, what: str) -> str:
+        code = ctypes.GetLastError()
+        if code == 5:
+            detail = "access denied"
+        elif code:
+            detail = f"Windows error {code}"
+        else:
+            detail = "no error detail reported"
+        return f"{what} ({detail})"
+
+    def current_process(self):
+        # A pseudo-handle: valid for token calls, must NEVER be
+        # passed to CloseHandle.
+        return self._kernel32.GetCurrentProcess()
+
+    def open_process(self, pid: int):
+        handle = self._kernel32.OpenProcess(
+            0x0400, False, int(pid))  # PROCESS_QUERY_INFORMATION
+        if not handle:
+            raise OSError(self._error(
+                f"could not open process {pid}"))
+        return handle
+
+    def open_process_token(self, handle):
+        token = self._wintypes.HANDLE()
+        if not self._advapi32.OpenProcessToken(
+                handle, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            raise OSError(self._error(
+                "could not open the process token"))
+        return token.value
+
+    def token_integrity_rid(self, token) -> int:
+        advapi32 = self._advapi32
+        needed = self._wintypes.DWORD(0)
+        # First call: learn the buffer size (it is expected to
+        # fail with ERROR_INSUFFICIENT_BUFFER).
+        advapi32.GetTokenInformation(
+            token, 25, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            raise OSError(self._error(
+                "could not read the process token: it has no "
+                "integrity level"))
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(
+                token, 25, buf, needed.value,
+                ctypes.byref(needed)):
+            raise OSError(self._error(
+                "could not read the process token's integrity "
+                "level"))
+        label = _TOKEN_MANDATORY_LABEL.from_buffer(buf)
+        sid = label.Label.Sid
+        if not sid:
+            raise OSError(
+                "the process token has no integrity SID.")
+        count_ptr = advapi32.GetSidSubAuthorityCount(sid)
+        if not count_ptr:
+            raise OSError(self._error(
+                "could not read the integrity SID"))
+        count = count_ptr.contents.value
+        if count == 0:
+            raise OSError(
+                "the integrity SID has no sub-authorities.")
+        rid_ptr = advapi32.GetSidSubAuthority(sid, count - 1)
+        if not rid_ptr:
+            raise OSError(self._error(
+                "could not read the integrity level from the SID"))
+        return int(rid_ptr.contents.value)
+
+    def close(self, handle):
+        if handle:
+            self._kernel32.CloseHandle(handle)
+
+
+def get_process_integrity_level(pid=None, *, system=None) -> dict:
+    """A process's mandatory integrity level.
+
+    ``pid`` None means this process. Returns ``{"ok": True,
+    "pid": int, "integrity": "low"|"medium"|"high"|...,
+    "rid": int, "elevated": bool}`` — or ``{"ok": False,
+    "reason": str}`` when the level cannot be read (not
+    Windows, no such process, access denied). Never raises.
+    ``system`` is the injectable Win32 seam (tests pass a fake);
+    production leaves it None.
+    """
+    if system is None:
+        if not _is_windows():
+            return {
+                "ok": False,
+                "reason": (
+                    "process integrity levels are a Windows (UIPI) "
+                    "concept — this system is not Windows, so the "
+                    "level cannot be read."),
+            }
+        try:
+            system = _WindowsIntegritySystem()
+        except Exception as exc:  # noqa: BLE001 — Win32 surface
+            return {"ok": False,
+                    "reason": f"integrity check unavailable: {exc}"}
+    if pid is None:
+        import os
+
+        pid = os.getpid()
+        try:
+            handle = system.current_process()
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        close_handle = False  # a pseudo-handle: never CloseHandle
+    else:
+        if isinstance(pid, bool) or not isinstance(pid, int) \
+                or pid < 0:
+            return {"ok": False,
+                    "reason": f"pid must be a non-negative integer "
+                              f"(got {pid!r})."}
+        try:
+            handle = system.open_process(pid)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        close_handle = True
+    token = None
+    try:
+        try:
+            token = system.open_process_token(handle)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        try:
+            rid = system.token_integrity_rid(token)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+    finally:
+        for owned in (token, handle if close_handle else None):
+            if owned:
+                try:
+                    system.close(owned)
+                except Exception:  # noqa: BLE001 — close is
+                    pass  # best-effort; the read already happened
+    rid = int(rid)
+    return {"ok": True, "pid": pid,
+            "integrity": integrity_name(rid), "rid": rid,
+            "elevated": rid >= _INTEGRITY_ELEVATED_RID}
+
+
+def diagnose_input_blocked(pid, *, system=None, own_pid=None) -> dict:
+    """Will Windows UIPI silently drop VYUK's input to ``pid``?
+
+    Returns ``{"blocked": bool, "checked": bool, "reason": str,
+    "target": {...}|None, "own": {...}|None}``. ``blocked``
+    is True exactly when the target runs at a HIGHER integrity
+    level than VYUK — a lower-integrity process's SendInput
+    never reaches a higher-integrity window, and Windows
+    reports no error for it. When either level cannot be read,
+    ``checked`` is False and ``blocked`` is True: fail closed
+    — the session refuses to start blind rather than spend
+    moves the game will silently ignore. The reason is the
+    pre-flight refusal line, verbatim-ready.
+    """
+    target = get_process_integrity_level(pid, system=system)
+    own = get_process_integrity_level(own_pid, system=system)
+    if not target["ok"]:
+        return {
+            "blocked": True, "checked": False,
+            "reason": (
+                "could not read the game's integrity level "
+                f"({target['reason']}) — starting blind risks "
+                "input the game silently ignores, so the session "
+                "refuses to start."),
+            "target": None,
+            "own": own if own["ok"] else None,
+        }
+    if not own["ok"]:
+        return {
+            "blocked": True, "checked": False,
+            "reason": (
+                "could not read VYUK's own integrity level "
+                f"({own['reason']}) — without it the game cannot "
+                "be proven reachable, so the session refuses to "
+                "start."),
+            "target": target,
+            "own": None,
+        }
+    if target["rid"] > own["rid"]:
+        return {
+            "blocked": True, "checked": True,
+            "reason": (
+                f"the game is running as Administrator "
+                f"({target['integrity']} integrity) and VYUK is not "
+                f"({own['integrity']}) — Windows (UIPI) silently "
+                "drops input from a lower-integrity process, so "
+                "the game would ignore every click and key. "
+                "Restart the game without elevation, or run VYUK "
+                "elevated."),
+            "target": target,
+            "own": own,
+        }
+    return {
+        "blocked": False, "checked": True,
+        "reason": (
+            f"the game runs at {target['integrity']} integrity "
+            f"and VYUK runs at {own['integrity']} — input is not "
+            "blocked by UIPI."),
+        "target": target,
+        "own": own,
+    }
 
 
 OCR_UPSCALE = 2

@@ -261,6 +261,15 @@ class ShellFrameMixin(ShellBootMixin):
         # thread — the slot asks the confirm dialog, then dials.
         self.signals.phone_link_completed.connect(
             self._on_phone_link_completed)
+        # Build Phase 9b (Composition + voice): the typed-chat
+        # "play Minesweeper" payload lands here, on the GUI
+        # thread — the slot asks the confirm dialog, then starts
+        # the session; live progress lines land on the status
+        # signal.
+        self.signals.game_play_completed.connect(
+            self._on_game_play_completed)
+        self.signals.game_play_status.connect(
+            self._on_game_play_status)
         self.signals.key_test_completed.connect(self._on_key_test_completed)
         self.signals.groq_key_test_completed.connect(self._on_groq_key_test_completed)
         self.signals.gemini_signin_completed.connect(self._on_gemini_signin_completed)

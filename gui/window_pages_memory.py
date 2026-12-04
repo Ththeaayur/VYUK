@@ -2146,8 +2146,8 @@ class PagesMemoryMixin:
             self.skills_catalog = None
             self.skills_cat_card = None
         # UI Phase 2, D-P2-17: the count line re-reads from the
-        # registry (never cached) — "774 capabilities — 11 groups",
-        # or "M of 774 shown" while filtering. Empty (rather than
+        # registry (never cached) — "775 capabilities — 11 groups",
+        # or "M of 775 shown" while filtering. Empty (rather than
         # wrong) if the registry cannot be read.
         self._update_skills_count_line()
         # The galaxy container: the star map, full width — hidden
@@ -2539,7 +2539,7 @@ class PagesMemoryMixin:
 
     def _update_skills_count_line(self):
         """The count line re-reads from the registry (D-P2-17) —
-        "774 capabilities — 11 groups", or "M of 774 shown"
+        "775 capabilities — 11 groups", or "M of 775 shown"
         while filtering. Empty (rather than wrong) if the
         registry cannot be read."""
         label = getattr(self, "skills_count_label", None)

@@ -89,6 +89,14 @@ _CONFIRM_GATE_TOOLS = frozenset({
     # ungated (freedom by omission) and six suites failed on
     # the unclassified tool. Confirm-gated, like run_plan.
     "run_anticipation_routine",
+    # Phase 9b (2026-12-04): starting an on-screen game session
+    # runs a chain of live clicks on the user's screen — the
+    # tool itself always asks first, and no always-allow can
+    # cover it (membership here bars the shortcut
+    # structurally). Stopping a session and reading its status
+    # never ask: _gate_action splits them below, exactly like
+    # run_plan / run_anticipation_routine's siblings.
+    "play_game",
     "clean_temp_files",     # deletes temp files in bulk (v4.4)
     "batch_rename",         # renames many files at once (v4.4)
     "send_email",           # mail leaves the machine (v5.2)
@@ -1503,6 +1511,11 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
         # registry (the bookings 'app-state' precedent) — the
         # acting actions are not read-class.
         return action in ("query", "status", "console", "list")
+    if name == "play_game":
+        # Phase 9b: status reads the session record (ChainState /
+        # ledger) and changes nothing; start runs a chain of
+        # live clicks and stop ends a session — neither is a read.
+        return action == "status"
     if name == "ebook_library":
         # R17-5 (komga inspiration): list/search/status are reads
         # of VYUK's own library; scan/progress/serve/stop/remove
@@ -1881,6 +1894,17 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
         action = str((args or {}).get("action", "")).strip().lower()
         return action not in ("query", "status", "console", "list",
                               "add", "remove")
+    if name == "play_game":
+        # Phase 9b: starting an on-screen game session runs a
+        # chain of live clicks — it gates, every time, with no
+        # always-allow. Stopping is always free (stopping is
+        # never gated), and status is a read of the session
+        # record. Unknown or missing action gates fail-closed
+        # (the handler refuses them anyway).
+        action = str((args or {}).get("action", "")).strip().lower()
+        if action in ("stop", "status"):
+            return False
+        return True
     if name == "stage_lighting":
         # R17-7 (qlcplus inspiration): listing/status/events/discover
         # are reads or a LAN probe, and the registry writes (node/

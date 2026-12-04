@@ -296,6 +296,8 @@ TOOL_FRIENDLY_NAMES = {
     "number_guess": "Number guessing",
     "trivia_quiz": "Trivia quiz",
     "word_game": "Word game",
+    # Phase 9b: the on-screen game session tool.
+    "play_game": "Play a game",
     # v5.13 creative (core/skills_creative.py)
     "ascii_art": "ASCII art",
     "generate_palette": "Colour palette",

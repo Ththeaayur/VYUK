@@ -127,6 +127,18 @@ class BridgeSignals(QObject):
     # GUI-thread slot asks the confirm dialog for a resolved
     # call before any dial happens.
     phone_link_completed = Signal(str)
+    # Build Phase 9b (Composition + voice): the typed-chat
+    # "play Minesweeper" turn resolves on a worker thread; the
+    # payload lands here as a JSON string — {"kind":
+    # "resolved"|"final"|"refusal", ...} — same bridge pattern
+    # as phone_link_completed. The GUI-thread slot asks the
+    # confirm dialog for a resolved start before any session
+    # starts. game_play_status carries the session's live
+    # progress lines (start / every-10-moves summary / win /
+    # lose / halt / stop) as plain text from the session
+    # driver's report callback.
+    game_play_completed = Signal(str)
+    game_play_status = Signal(str)
     # Cloud connect fix (v3.2): the Settings "Test key" check runs on a
     # worker thread (a real Google metadata call); the verdict lands
     # here as (kind, raw message) — kinds per core.live_client.

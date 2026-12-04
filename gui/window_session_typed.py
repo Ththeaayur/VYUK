@@ -211,6 +211,18 @@ class SessionTypedMixin:
                 return
         except Exception:  # noqa: BLE001 — hook never breaks send
             pass
+        # Build Phase 9b (Composition + voice): an explicit
+        # "play Minesweeper" / "stop playing" / "game status"
+        # turn starts, stops or reports an on-screen game
+        # session; the answer lands as a system line via the
+        # bridge signals. Any hook failure falls through to the
+        # normal send — a game-hook failure must never break
+        # sending (same principle as the hooks above).
+        try:
+            if self._try_game_play_turn(text):
+                return
+        except Exception:  # noqa: BLE001 — hook never breaks send
+            pass
         self._recall_idx = None
         self.input_cmd.clear()
         # v5.51 (E-1/X-3): the typed path acks at SUBMIT — inline,
@@ -650,6 +662,224 @@ class SessionTypedMixin:
                 pass
 
         threading.Thread(target=run, daemon=True).start()
+
+    def _try_game_play_turn(self, text: str) -> bool:
+        """Build Phase 9b (Composition + voice): typed-chat entry
+        for on-screen game sessions.
+
+        Returns True when ``text`` is an explicit game-session
+        turn (see ``skills_games.matches_game_play_command``):
+        "play Minesweeper" (start), "stop playing" / "stop the
+        game" (while a session runs), "game status" / "how's the
+        game going?". A start is resolved on a daemon worker
+        thread (profile valid + no session already running) and
+        the payload lands through the ``game_play_completed``
+        bridge signal as JSON; the GUI-thread slot asks the
+        shared confirm dialog first (``_views_confirm_write`` —
+        60 s, safe default Don't allow, no always-allow) and
+        only a yes starts the session, on a worker thread so the
+        GUI never blocks on the grab/calibrate/probe pre-flight.
+        Progress lines arrive through ``game_play_status``. A
+        stop or status is answered at once as a system line. A
+        refusal (an unapproved game, a refused mode) posts as a
+        system line. Returns False for anything else — and for
+        "stop playing" with no session running, so the turn can
+        still reach music — and the caller sends the turn
+        normally. Never raises: any failure here (including a
+        missing bridge) falls through to the normal send, and a
+        worker failure posts its honest line instead of silence.
+        """
+        from voice_assistant.core.gui_facade import skills_games
+
+        parsed = skills_games.matches_game_play_command(text)
+        if parsed is None:
+            return False
+        action = parsed["action"]
+        if action == "refuse":
+            try:
+                self._add_system(str(parsed.get("reason") or ""))
+            except Exception:  # noqa: BLE001 — hook never breaks send
+                pass
+            return True
+        if action == "stop":
+            if not skills_games.game_session_active():
+                return False
+            try:
+                self._add_system(skills_games.stop_game_session())
+                self._hide_goal_pill()
+            except Exception as exc:  # noqa: BLE001 — hook never breaks send
+                try:
+                    self._add_system(
+                        "I couldn't stop the game just now (%s)." % exc)
+                except Exception:  # noqa: BLE001
+                    pass
+            return True
+        if action == "status":
+            try:
+                self._add_system(skills_games.game_session_status())
+            except Exception as exc:  # noqa: BLE001 — hook never breaks send
+                try:
+                    self._add_system(
+                        "I couldn't read the game status just now (%s)."
+                        % exc)
+                except Exception:  # noqa: BLE001
+                    pass
+            return True
+        signals = getattr(self, "signals", None)
+        if signals is None or not hasattr(signals,
+                                          "game_play_completed"):
+            return False
+
+        def run():
+            try:
+                if skills_games.game_session_active():
+                    payload = {"kind": "refusal",
+                               "message": ("A game session is already "
+                                           "running — say 'stop playing' "
+                                           "before starting another.")}
+                else:
+                    profile, error = skills_games._get_profile(
+                        parsed["game"])
+                    if profile is None:
+                        payload = {"kind": "refusal", "message": error}
+                    else:
+                        payload = {"kind": "resolved",
+                                   "game": parsed["game"],
+                                   "display": profile["display_name"],
+                                   "caps": profile["caps"],
+                                   "confirm_note": profile.get(
+                                       "confirm_note") or ""}
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                payload = {"kind": "refusal",
+                           "message": ("I couldn't start that game just "
+                                       "now (%s)." % exc)}
+            try:
+                signals.game_play_completed.emit(json.dumps(payload))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _on_game_play_completed(self, payload: str):
+        """Build Phase 9b: GUI-thread slot for a game-play turn.
+
+        "refusal"/"final" payloads post as system lines. A
+        "resolved" payload asks the confirm dialog — one
+        explicit yes, through the Phase 1 confirm contract —
+        and only then starts the session on a worker thread
+        (grab/calibrate/probe pre-flight blocks there, never
+        on the GUI thread), posting the outcome back through
+        the same signal. A started session shows the goal pill
+        ("Minesweeper — playing") with its Stop button, which
+        trips the failsafe the session driver watches, so
+        stopping from the pill halts the session within one
+        tick; a refused or finished session hides the pill.
+        """
+        try:
+            data = json.loads(payload)
+        except Exception:  # noqa: BLE001 — not JSON, post it raw
+            try:
+                self._add_system(str(payload))
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        kind = data.get("kind")
+        if kind in ("refusal", "final"):
+            try:
+                self._add_system(str(data.get("message") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+            if kind == "final" and data.get("started"):
+                try:
+                    self._set_goal_pill(
+                        "%s — playing · 0 moves"
+                        % (data.get("display") or "Minesweeper"))
+                except Exception:  # noqa: BLE001
+                    pass
+            elif kind == "final":
+                try:
+                    self._hide_goal_pill()
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        if kind != "resolved":
+            return
+        display = str(data.get("display") or "the game")
+        caps = data.get("caps") or {}
+        # Proof 4: the confirm's last clause is profile-driven
+        # ("never guesses a 50/50 cell" is Minesweeper's line;
+        # 2048's says what its own chain does instead). The
+        # fallback is the Minesweeper line, so an older payload
+        # without the field still reads correctly.
+        confirm_note = str(data.get("confirm_note") or
+                           "VYUK plays one verified move at a time "
+                           "and never guesses a 50/50 cell.")
+        try:
+            confirmed = self._views_confirm_write(
+                "game_play_start", "Play %s" % display,
+                "Play %s on your screen — up to %s moves, %s minutes, "
+                "one session at a time? %s"
+                % (display, caps.get("max_moves", 100),
+                   caps.get("max_minutes", 30), confirm_note))
+        except Exception:  # noqa: BLE001 — a broken popup denies
+            confirmed = False
+        if not confirmed:
+            try:
+                self._add_system(
+                    "No game started — you didn't confirm playing %s."
+                    % display)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        signals = getattr(self, "signals", None)
+        game = str(data.get("game") or "minesweeper-classic")
+
+        def run():
+            try:
+                from voice_assistant.core.gui_facade import skills_games
+                message = skills_games.start_game_session(
+                    game,
+                    report=lambda line: (
+                        signals.game_play_status.emit(str(line))
+                        if signals is not None
+                        and hasattr(signals, "game_play_status")
+                        else None))
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                message = ("I couldn't start that game just now (%s)."
+                           % exc)
+            try:
+                signals.game_play_completed.emit(json.dumps(
+                    {"kind": "final", "message": message,
+                     "started": message.startswith("Starting"),
+                     "display": display}))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_game_play_status(self, line: str):
+        """Build Phase 9b: GUI-thread slot for a game session's
+        live progress line (start / every-10-moves summary / win
+        / lose / halt / stop). The line posts as a system line;
+        a still-running session updates the goal pill with its
+        headline ("… — unfinished: N verified move(s) …"),
+        and a terminal line hides the pill.
+        """
+        text = str(line or "")
+        try:
+            self._add_system(text)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if " — unfinished:" in text:
+                self._set_goal_pill(text.split(". ")[0])
+            else:
+                self._hide_goal_pill()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _try_teach_turn(self, text: str) -> bool:
         """Build Phase 6 (Teach-it-once, live capture): typed-chat entry.

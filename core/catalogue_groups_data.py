@@ -415,6 +415,8 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "play_music",  # v5.52 (item 4) — actually starting music
         "tic_tac_toe", "hangman", "number_guess", "trivia_quiz",
         "word_game",
+        # Phase 9b (2026-12-04): the on-screen game session tool.
+        "play_game",
         "ascii_art", "generate_palette", "create_art",
         "generate_melody", "writing_prompt",
         # v5.14 (core/skills_creative_generate.py + core/skills_studio.py)

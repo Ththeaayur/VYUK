@@ -421,9 +421,9 @@ class SkillsCatalogWidget(QWidget):
         layout.addWidget(self.empty_state)
 
         # Hunt fix (c) item 3: the card-foot count label is gone
-        # ("774 capabilities" duplicated the page header's
-        # "774 capabilities — 11 groups"). The header covers the
-        # filter state too ("M of 774 shown"); counts_changed
+        # ("775 capabilities" duplicated the page header's
+        # "775 capabilities — 11 groups"). The header covers the
+        # filter state too ("M of 775 shown"); counts_changed
         # still fires below so the header stays in sync.
 
         self._rebuild("")

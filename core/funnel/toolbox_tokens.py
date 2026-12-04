@@ -207,6 +207,18 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "play_music": ("play music", "play some music", "play a song",
                    "put on some music", "play some jazz",
                    "play despacito", "start music"),
+    # Phase 9b (2026-12-04): "play Minesweeper" must route to
+    # play_game, not to play_music ("play" alone) or to the
+    # parlour games — the ROUTE-01 precedent (a tool's own
+    # capability phrases belong in its synonym row). "stop
+    # playing" routes here too while a session runs; the stop
+    # action is decided by the handler/typed hook, so the row
+    # only ranks the tool, never starts anything by itself.
+    "play_game": ("play minesweeper", "play a game of minesweeper",
+                  "play minesweeper classic", "play a game on screen",
+                  "play 2048", "play solitaire",
+                  "play a game of solitaire",
+                  "stop playing", "how's the game going"),
     "set_brightness": ("dim the screen", "brighter display"),
     "web_search": ("google this", "look it up online", "search the internet"),
     "open_url": ("visit a website", "go to a page", "open a link"),
@@ -584,6 +596,28 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                     ("batter",)),
         "forbidden": ("battery_info",),
         "reason": "charge level is not battery health",
+        "unsupported": None,
+    },
+    {
+        # Phase 9b (2026-12-04): "play Minesweeper" must route
+        # to play_game, not to play_music — the keyword
+        # expander turns "play" into a music word (song/music/
+        # media), so without this pair play_music (56) and
+        # media_control (42) both outscore play_game (32) on
+        # the game's own name. The pair fires only when the
+        # query names Minesweeper, so "play music" is untouched.
+        # Proof 4 (2026-12-04): "play 2048" is the same
+        # collision — the game name is a number, so the pair's
+        # second group gains "2048" and "play 2048" routes to
+        # play_game too.
+        # Proof 5 (2026-12-04): "play solitaire" is the same
+        # collision once more — the second group gains
+        # "solitaire" and "play solitaire" routes to play_game
+        # too. One entry, one group, the same table.
+        "id": "game-vs-music",
+        "groups": (("play",), ("minesweep", "2048", "solitaire")),
+        "forbidden": ("play_music", "media_control"),
+        "reason": "playing a game on screen is not playing music",
         "unsupported": None,
     },
 )
