@@ -16,7 +16,10 @@ import threading
 # INTENTIONAL: cross-part names from the defining modules (functions,
 # never mutable state).
 from .injection_scan import looks_like_injection
-from .injection_secondpass import _classifier_escalates
+from .injection_secondpass import (
+    _classifier_decoded_screen_hit,
+    _classifier_escalates,
+)
 
 # Taint state. Module-level on purpose: producers (browser worker,
 # Google fetch, OCR) and consumers (session clients, the executor)
@@ -76,6 +79,18 @@ _SOFT_TAINT_SOURCES = frozenset({
     "calendar",
     "screen text", "screen description", "image",
 })
+
+
+def _is_soft_taint_source(source: str) -> bool:
+    """True when `source` is a soft-taint source: an exact label
+    in _SOFT_TAINT_SOURCES, or any MCP source (Tier 4, T2 — the
+    MCP seam wraps content as f"mcp:{server}", which never
+    matches an exact label, so third-party MCP content met no
+    gate at all; the server name after the prefix is untrusted
+    configuration, never a reason to exempt it)."""
+    if not source:
+        return False
+    return source in _SOFT_TAINT_SOURCES or source.startswith("mcp:")
 # Provenance (v5.45, H18): EVERY source seen this session-segment,
 # in first-seen order, and the subset that actually tainted. The
 # single first-source above stays the headline (taint_source());
@@ -135,28 +150,48 @@ def note_untrusted(source: str, text: str) -> None:
     heuristic score reaches threshold. Soft only, never hard."""
     global _tainted, _taint_source, _taint_kind
     hit = False
+    screen_error = False
     try:
         hit = bool(looks_like_injection(text))
     except Exception:  # noqa: BLE001 — the screen must never break a producer
+        # Tier 4, T3: a screening error soft-taints (fail closed)
+        # instead of recording the content clean.
         hit = False
+        screen_error = True
     # Second pass (v5.49, programme item 37): consulted ONLY when
     # the screen did not trip — a pattern hit is hard regardless
     # of the classifier, and the classifier can never soften it.
     classifier_soft = False
+    decoded_hard = False
     if not hit:
         try:
             classifier_soft = bool(_classifier_escalates(text))
         except Exception:  # noqa: BLE001 — same never-break rule
             classifier_soft = False
+        try:
+            decoded_hard = bool(_classifier_decoded_screen_hit(text))
+        except Exception:  # noqa: BLE001 — same never-break rule
+            decoded_hard = False
+    # Tier 4, T1: the soft-taint decision is computed BEFORE
+    # recording provenance, so a source that soft-taints is
+    # recorded in _taint_sources (taint_sources() used to omit
+    # every soft-tainted source).
+    soft_tainted = (
+        _is_soft_taint_source(source) or classifier_soft or screen_error
+    )
     with _taint_lock:
-        _remember_source(source, hit)
-        if hit:
+        _remember_source(source, hit or soft_tainted or decoded_hard)
+        if hit or decoded_hard:
+            # Tier 4, P1: a base64 payload that trips the real
+            # screen on decode is a hard signal, exactly like the
+            # same instruction in plaintext — the classifier's
+            # "soft only" ceiling applies to its heuristic score,
+            # never to a decoded pattern hit.
             if not _tainted:
                 _tainted = True
                 _taint_source = source
             _taint_kind = "hard"
-        elif not _tainted and (source in _SOFT_TAINT_SOURCES
-                               or classifier_soft):
+        elif not _tainted and soft_tainted:
             # v5.46 provenance soft taint, plus the classifier's
             # one taint power (v5.49 item 37): heuristic suspicion
             # escalates even an excluded machine-state source to

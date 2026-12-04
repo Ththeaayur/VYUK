@@ -6,7 +6,8 @@ inheritance, so the class surface is unchanged: every
 tool's handler, signature and registration is identical.
 """
 
-from .pack_registration import _record_pack_failure  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
+from .pack_registration import (
+    _record_pack_failure, _registered_since, _tool_names)  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
 
 
 class MindWorldPacksMixin:
@@ -343,19 +344,21 @@ class MindWorldPacksMixin:
         module owns its catalogue via register_all; wired in isolation
         like the mega packs so a broken UIA backend can never take the
         registry down."""
+        _before = _tool_names(self)
         try:
             from ..desktop import uia  # Phase 3 D4b: uia hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
 
             uia.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] UIA pack failed to register: {e}")
-            _record_pack_failure("_register_uia_tools", 'uia', e)
+            _record_pack_failure("_register_uia_tools", 'uia', e, partial=_registered_since(self, _before))
         # v5.49 (programme item 30): click_by_mark — the grounding
         # counterpart to the UIA/cursor tools above: it clicks a
         # numbered mark from the last grounding capture's table
         # (core/desktop/uia.py owns the table and the handler). Registered
         # here, beside the packs it belongs with; isolated like
         # them so a failure can never take the registry down.
+        _before = _tool_names(self)
         try:
             from ..desktop import uia as _uia  # Phase 3 D4b: uia hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
 
@@ -375,7 +378,7 @@ class MindWorldPacksMixin:
             )
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] click_by_mark failed to register: {e}")
-            _record_pack_failure("_register_uia_tools", 'uia', e, item="click_by_mark")
+            _record_pack_failure("_register_uia_tools", 'uia', e, item="click_by_mark", partial=_registered_since(self, _before))
 
     def _register_world_tools(self):
         """Registers the Your World pack (core/google_services.py): the

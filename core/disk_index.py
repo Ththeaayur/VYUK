@@ -263,7 +263,8 @@ def _format_when(ts: float) -> str:
 
 
 @_serialize_index_operation
-def index_files(folders: str = "", rebuild: bool = False) -> str:
+def index_files(folders: str = "", rebuild: bool = False,
+                knowledge_db_path=None) -> str:
     """Index the given folders (comma-separated) into the local FTS5 index.
 
     Incremental by default: a file is re-read only when its mtime or
@@ -278,6 +279,11 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
     skipped with a named reason (OCR held). A bounded embed pass
     (50 passages) runs at the end when the embedding model is
     present; with no model the summary says so.
+
+    B-M10: `knowledge_db_path` threads through to the document-memory
+    bridge (reset/sync/purge + the embed pass), so a caller
+    that passes a temp/test knowledge DB indexes THAT DB —
+    never silently the production one.
     """
     # Darwin D1: the bridge lives in document_memory; imported here
     # (not at module level) so neither module owns the other at
@@ -325,7 +331,7 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
             conn.commit()
             before_total = 0
             # Darwin D1: a rebuild re-syncs every document too.
-            reset_document_store()
+            reset_document_store(db_path=knowledge_db_path)
         indexed_roots_before = 0
         for (old_path,) in conn.execute(
             "SELECT path FROM files"
@@ -386,6 +392,15 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
                     is_doc = suffix in DOCUMENT_EXTS
                     if not is_text and not is_doc:
                         continue
+                    # B-L11(e): symlinked FILES are skipped, never
+                    # followed — content from outside the
+                    # user-chosen roots must not land in the index
+                    # (or the document memory) via a link. (os.walk
+                    # with followlinks=False already never descends
+                    # into symlinked DIRECTORIES.)
+                    if fpath.is_symlink():
+                        skipped += 1
+                        continue
                     try:
                         stat = fpath.stat()
                     except OSError:
@@ -393,7 +408,7 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
                         continue
                     seen.add(fkey)
                     if not is_text:
-                        _tally_doc(sync_file(fpath, stat=stat))
+                        _tally_doc(sync_file(fpath, stat=stat, db_path=knowledge_db_path))
                         continue
                     row = conn.execute(
                         "SELECT id, mtime, size FROM files WHERE path = ?",
@@ -409,7 +424,7 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
                         # state may predate D1, so it still syncs
                         # (its own mtime/size check skips the work
                         # when the file is already stored).
-                        _tally_doc(sync_file(fpath, stat=stat))
+                        _tally_doc(sync_file(fpath, stat=stat, db_path=knowledge_db_path))
                         continue
                     text = _readable_text(fpath)
                     if text is None:
@@ -428,7 +443,7 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
                             )
                             removed += 1
                         # The bridge drops the stale passages too.
-                        doc_removed += purge_file(fpath)["files"]
+                        doc_removed += purge_file(fpath, db_path=knowledge_db_path)["files"]
                         continue
                     if row is not None:
                         conn.execute(
@@ -464,7 +479,8 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
                         new += 1
                     # The FTS text is already read — hand it to the
                     # bridge so it does not re-read the file.
-                    _tally_doc(sync_file(fpath, stat=stat, text=text))
+                    _tally_doc(sync_file(fpath, stat=stat, text=text,
+                                   db_path=knowledge_db_path))
         # Files that vanished since the last index leave the index.
         for (old_path,) in conn.execute("SELECT path FROM files").fetchall():
             if old_path not in seen and any(
@@ -482,12 +498,12 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
                 removed += 1
                 # Darwin D1: the vanished file's passages leave
                 # the document memory too.
-                doc_removed += purge_file(old_path)["files"]
+                doc_removed += purge_file(old_path, db_path=knowledge_db_path)["files"]
         conn.commit()
         # Darwin D1: bridge states the walk never saw (Office /
         # PDF files have no FTS row to vanish from) are purged
         # here, by the same seen set.
-        vanished = purge_vanished(seen, good)
+        vanished = purge_vanished(seen, good, db_path=knowledge_db_path)
         doc_removed += vanished["files"]
         # A4-filestat: the count is re-read before the success line
         # names any number — a write that did not land is reported
@@ -516,7 +532,7 @@ def index_files(folders: str = "", rebuild: bool = False) -> str:
     embedded = 0
     model_ready = False
     try:
-        _kstore = KnowledgeStore()
+        _kstore = KnowledgeStore(db_path=knowledge_db_path)
         model_ready = bool(
             _kstore.vector_index_status().get("model_ready"))
         if model_ready:

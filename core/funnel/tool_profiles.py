@@ -98,7 +98,8 @@ DEFAULT_PROFILE = "desktop"
 # declarations and pack docstrings, never guessed:
 #   * skills_fun — its docstring calls it "the play pack";
 #   * skills_fun_party — "a second play pack";
-#   * skills_games — five playable games against VYUK;
+#   * skills_games — five playable games against VYUK, plus
+#     play_game (Phase 9b), the on-screen session driver;
 #   * two chance toys registered outside the play packs:
 #     roll_dice ("for games and random numbers") and
 #     random_choice ("for coin-flip moments, not real
@@ -140,6 +141,11 @@ GIMMICK_TOOLS: frozenset = frozenset({
     # skills_games — playable games against VYUK.
     "tic_tac_toe", "hangman", "number_guess", "trivia_quiz",
     "word_game",
+    # Phase 9b: play_game plays a real game on screen — an
+    # entertainment-only tool like its pack siblings, so it
+    # joins them here (resident profiles keep their counts;
+    # the tool stays router-reachable via use_toolbox).
+    "play_game",
     # skills_smart_chance — random-chance toys: dice for games,
     # random pick "for coin-flip moments, not real decisions".
     "roll_dice", "random_choice",

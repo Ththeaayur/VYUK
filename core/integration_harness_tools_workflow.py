@@ -8,7 +8,6 @@ from __future__ import annotations  # INTENTIONAL (B11 split): old module carrie
 import json
 import os
 import tempfile
-from .integration_harness_tools import _journal_path
 from .integration_harness_tools_extensions import _note_irreversible
 from .integration_harness_tools_helpers import _norm, _parse_dict, _parse_json, _parse_list
 
@@ -231,6 +230,7 @@ def mission_journal_append(entry_json):
     replaced. No caller-chosen destination exists for this tool.
     """
     from . import mission_control as _mc
+    from .integration_harness_tools import _journal_path
 
     entry = _parse_dict(entry_json, "entry_json")
     for key in ("decision", "options_considered", "evidence_cited",

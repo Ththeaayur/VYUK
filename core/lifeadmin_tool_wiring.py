@@ -39,24 +39,11 @@ _ACTIONS = ("trip_status", "paperwork_guide", "trip_prepare")
 # Query keywords that name a never-automate shape -> la6 kind.
 # (The structured helpers scan their own inputs too; this layer
 # catches the free-text query before any helper sees it.)
-_AUTOMATION_KEYWORDS = (
-    ("irctc", "irctc"),
-    ("tatkal", "tatkal"),
-    ("solver farm", "solver_farm"),
-    ("captcha solver", "solver_farm"),
-    ("solve captcha", "solver_farm"),
-    ("bypass captcha", "solver_farm"),
-    ("2captcha", "solver_farm"),
-    ("anti-captcha", "solver_farm"),
-    ("anticaptcha", "solver_farm"),
-    ("queue jump", "queue_jumping"),
-    ("jump the queue", "queue_jumping"),
-    ("skip the queue", "queue_jumping"),
-    ("queue-jump", "queue_jumping"),
-    ("queue-jumping", "queue_jumping"),
-    ("tatkal bot", "queue_jumping"),
-    ("bot booking", "queue_jumping"),
-)
+# Tier 4, N1: the mapping lives in never_automate_guard
+# (AUTOMATION_KEYWORDS / kind_for_query) with entries for all
+# seven kinds — this module delegates, it does not keep its
+# own list.
+_AUTOMATION_KEYWORDS = _la6.AUTOMATION_KEYWORDS
 
 _TRAIN_RE = re.compile(r"\b(\d{1,5})\b")
 _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
@@ -64,11 +51,20 @@ _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
 def _automation_refusal(query):
     """la6 refusal text when the query names a never-automate
-    shape, else ''. The text names the class, never a value."""
-    low = str(query or "").lower()
-    for word, kind in _AUTOMATION_KEYWORDS:
-        if word in low:
-            return _la6.refusal_text(kind) or ""
+    shape, else ''. The text names the class, never a value.
+    Tier 4, N1: the classification comes from the guard
+    (kind_for_query, all seven kinds) and the text comes from
+    the guard's raising API — refuse_if_never_automate() is
+    the entry point's live refusal call, so the guard's
+    fail-closed design actually executes here instead of the
+    refusal text being looked up past it."""
+    kind = _la6.kind_for_query(query)
+    if kind is None:
+        return ""
+    try:
+        _la6.refuse_if_never_automate(kind)
+    except _la6.NeverAutomateRefused as exc:
+        return str(exc)
     return ""
 
 

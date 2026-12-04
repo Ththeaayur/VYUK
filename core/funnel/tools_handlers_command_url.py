@@ -32,6 +32,31 @@ VK_VOLUME_MUTE = 0xAD
 VK_VOLUME_DOWN = 0xAE
 VK_VOLUME_UP = 0xAF
 
+# Tier 7 (M13): the largest HTTP body the web/news search
+# tools will read — the same 64 KB pattern the site-check tool
+# in this file already uses. An unbounded resp.read() let a
+# huge response fill memory before parsing.
+_WEB_SEARCH_MAX_BYTES = 64 * 1024
+# The news RSS feed is a list of items, so it gets a larger
+# bounded cap than the JSON instant-answer body; still capped,
+# still refused past it (the caller falls back to web search).
+_NEWS_MAX_BYTES = 256 * 1024
+
+
+def _read_capped(resp, cap: int):
+    """Read at most `cap` bytes from an HTTP response; None
+    when the body runs past the cap (never read unbounded)."""
+    chunks = []
+    remaining = cap + 1
+    while remaining > 0:
+        chunk = resp.read(min(8192, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    data = b"".join(chunks)
+    return None if len(data) > cap else data
+
 
 _RECALL_STOPWORDS = frozenset({
     "the", "a", "an", "and", "or", "to", "of", "in", "on", "for",
@@ -248,16 +273,24 @@ class ToolHandlersCommandUrlMixin:
         return result + suffix
 
     def _tool_window_control(self, action: str,
-                             title_substring: str = "") -> str:
+                             title_substring: str = "",
+                             left=None, top=None, width=None, height=None) -> str:
         """window_control + H5 probe for the acting actions —
         'list' (a read) delegates untouched. A verified close whose
         title vanishes from the window set is reported as closed;
         other actions report the foreground/focus/screen change,
         or an honest no-change (window actions aren't a retry-
-        ladder rung, so no ladder is suggested for them)."""
+        ladder rung, so no ladder is suggested for them). Phase
+        9b: move/resize forward their geometry (left/top/width/
+        height) to the dispatcher, which reads the geometry back
+        — no move claims success without it."""
         from ..desktop import control  # Phase 3 D4a: control hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
 
         act = (action or "").strip().lower()
+        if act in ("move", "resize"):
+            return control.window_control(
+                action, title_substring, left=left, top=top,
+                width=width, height=height)
         if act not in ("focus", "minimize", "maximize", "close"):
             return control.window_control(action, title_substring)
         from ..desktop import uia as _uia  # Phase 3 D4b: uia hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
@@ -537,9 +570,9 @@ class ToolHandlersCommandUrlMixin:
             # Loophole batch 3 (L-30, #11): refuse BEFORE saving
             # — and before the "already remembered" reply, which
             # would echo a stored secret's value back. The store's
-            # own guard would raise too; the check here is what
-            # makes the refusal a plain-words handler error
-            # instead of a bare store error.
+            # own guard would refuse (False) too; the check here
+            # is what makes the refusal a plain-words handler
+            # error instead of a bare store error.
             raise RuntimeError(
                 "I can't remember that — it looks like a password, "
                 "token or other secret, and secrets are never "
@@ -615,8 +648,8 @@ class ToolHandlersCommandUrlMixin:
             # RAISED, not returned: the funnel maps any handler string
             # to status success, so a returned failure sentence would
             # still report success. Raising surfaces it as a funnel
-            # handler_error, the same honest shape a raising store
-            # already produces.
+            # handler_error, the honest shape for a refused store
+            # write (save_fact returns False — it does not raise).
             raise RuntimeError(
                 "I tried to save that to memory, but the write did not "
                 "land — nothing was stored. Please try again, and if it "
@@ -740,7 +773,12 @@ class ToolHandlersCommandUrlMixin:
             url = f"https://api.duckduckgo.com/?q={encoded}&format=json&no_html=1&skip_disambig=1"
             req = urllib.request.Request(url, headers={"User-Agent": "NovaAI/1.0"})
             with urllib.request.urlopen(req, timeout=6) as resp:
-                data = json.loads(resp.read().decode())
+                data = _read_capped(resp, _WEB_SEARCH_MAX_BYTES)
+                if data is None:
+                    raise ValueError(
+                        "the search response was larger than "
+                        f"{_WEB_SEARCH_MAX_BYTES:,} bytes")
+                data = json.loads(data.decode())
         except Exception as e:  # noqa: BLE001
             if self._open_search_browser(encoded):
                 return (
@@ -850,7 +888,9 @@ class ToolHandlersCommandUrlMixin:
             req = urllib.request.Request(
                 url, headers={"User-Agent": "NovaAI/1.0"})
             with urllib.request.urlopen(req, timeout=6) as resp:
-                payload = resp.read()
+                payload = _read_capped(resp, _NEWS_MAX_BYTES)
+                if payload is None:
+                    return None
             root = ET.fromstring(payload)
             items = root.findall("./channel/item")
         except Exception:  # noqa: BLE001 — any feed failure falls back
@@ -941,11 +981,15 @@ def play_music_wrapped(query: str = "") -> str:
     # lives here, not in play_music itself: the singlesource
     # tests call play_music directly and assertIn on its
     # plain-string return.
+    # Tier 7 (L16): the classification is music_player's own
+    # structured playback_status(), not a substring check
+    # re-typed here — the markers live in one place.
     out = music_player.play_music(query)
-    if "(audio confirmed)" in out or "(playback confirmed)" in out:
+    status = music_player.playback_status(out)
+    if status == "verified":
         return _outcome.verified(
             out, "audio-session / in-page votes confirm playback")
-    if "couldn't confirm" in out:
+    if status == "unverified":
         return _outcome.unverified(
             out, "a source started but playback could not be confirmed")
     return out

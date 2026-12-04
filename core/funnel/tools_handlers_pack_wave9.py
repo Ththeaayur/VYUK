@@ -6,7 +6,8 @@ inheritance, so the class surface is unchanged: every
 tool's handler, signature and registration is identical.
 """
 
-from .pack_registration import _record_pack_failure  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
+from .pack_registration import (
+    _record_pack_failure, _registered_since, _tool_names)  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
 
 
 class Wave9PacksMixin:
@@ -36,13 +37,14 @@ class Wave9PacksMixin:
         mechanism is the build, and actual continuous
         features are separate Wave 9 TENSION builds.
         """
+        _before = _tool_names(self)
         try:
             from .. import firstopen_tools as _firstopen  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _firstopen.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] firstopen_w9 module failed to register: {e}")
-            _record_pack_failure("_register_firstopen_w9_tools", 'firstopen_tools', e)
+            _record_pack_failure("_register_firstopen_w9_tools", 'firstopen_tools', e, partial=_registered_since(self, _before))
 
     def _register_well_w9_tools(self):
         """Registers the Wave 9 Build 1 wellbeing tools
@@ -71,13 +73,14 @@ class Wave9PacksMixin:
         is wired here; any such input refuses whole in
         the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import well_tools as _well  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _well.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] well module failed to register: {e}")
-            _record_pack_failure("_register_well_w9_tools", 'well_tools', e)
+            _record_pack_failure("_register_well_w9_tools", 'well_tools', e, partial=_registered_since(self, _before))
 
     def _register_comms_w9_tools(self):
         """Registers the Wave 9 Build 2 communications tools
@@ -105,13 +108,14 @@ class Wave9PacksMixin:
         pipeline is invented here; any send-shaped input
         refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import comms_tools as _comms  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _comms.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] comms module failed to register: {e}")
-            _record_pack_failure("_register_comms_w9_tools", 'comms_tools', e)
+            _record_pack_failure("_register_comms_w9_tools", 'comms_tools', e, partial=_registered_since(self, _before))
 
     def _register_iotl_w9_tools(self):
         """Registers the Wave 9 Build 3 local IoT tools
@@ -142,13 +146,14 @@ class Wave9PacksMixin:
         external-network, or reach-claim input refuses
         whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import iotl_tools as _iotl  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _iotl.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] iotl module failed to register: {e}")
-            _record_pack_failure("_register_iotl_w9_tools", 'iotl_tools', e)
+            _record_pack_failure("_register_iotl_w9_tools", 'iotl_tools', e, partial=_registered_since(self, _before))
 
     def _register_hardware_w9_tools(self):
         """Registers the Wave 9 Build 4 hardware-adjacent
@@ -184,13 +189,14 @@ class Wave9PacksMixin:
         without a stop, or any safety claim, refuses
         whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import hardware_tools as _hardware  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _hardware.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] hardware module failed to register: {e}")
-            _record_pack_failure("_register_hardware_w9_tools", 'hardware_tools', e)
+            _record_pack_failure("_register_hardware_w9_tools", 'hardware_tools', e, partial=_registered_since(self, _before))
 
     def _register_access_w9_tools(self):
         """Registers the Wave 9 Build 5 accessibility tools
@@ -225,13 +231,14 @@ class Wave9PacksMixin:
         disability or health label, and no score is wired
         here; any such input refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import accessibility_tools as _access  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _access.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] accessibility module failed to register: {e}")
-            _record_pack_failure("_register_access_w9_tools", 'accessibility_tools', e)
+            _record_pack_failure("_register_access_w9_tools", 'accessibility_tools', e, partial=_registered_since(self, _before))
 
     def _register_net_w9_tools(self):
         """Registers the Wave 9 Build 6 network tools
@@ -264,13 +271,14 @@ class Wave9PacksMixin:
         (or, in the read-only check, reports "outside own
         network — refused").
         """
+        _before = _tool_names(self)
         try:
             from .. import net_tools as _net  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _net.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] net module failed to register: {e}")
-            _record_pack_failure("_register_net_w9_tools", 'net_tools', e)
+            _record_pack_failure("_register_net_w9_tools", 'net_tools', e, partial=_registered_since(self, _before))
 
     def _register_gaming_w9_tools(self):
         """Registers the Wave 9 Build 7 gaming tools
@@ -304,13 +312,14 @@ class Wave9PacksMixin:
         competitive-automation action is wired here; any
         such input refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import gaming_tools as _gaming  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _gaming.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] gaming module failed to register: {e}")
-            _record_pack_failure("_register_gaming_w9_tools", 'gaming_tools', e)
+            _record_pack_failure("_register_gaming_w9_tools", 'gaming_tools', e, partial=_registered_since(self, _before))
 
     def _register_pilot_w9_tools(self):
         """Registers the Wave 9 Build 8 pilot tools
@@ -364,13 +373,14 @@ class Wave9PacksMixin:
         action is wired here; any such input refuses
         whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import pilot_tools as _pilot  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _pilot.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] pilot module failed to register: {e}")
-            _record_pack_failure("_register_pilot_w9_tools", 'pilot_tools', e)
+            _record_pack_failure("_register_pilot_w9_tools", 'pilot_tools', e, partial=_registered_since(self, _before))
 
     def _register_travel_w9_tools(self):
         """Registers the Wave 9 Build 9 tools
@@ -429,13 +439,14 @@ class Wave9PacksMixin:
         safety-sizing, or fake-data action is wired here;
         any such input refuses whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import travel_tools as _travel  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _travel.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] travel module failed to register: {e}")
-            _record_pack_failure("_register_travel_w9_tools", 'travel_tools', e)
+            _record_pack_failure("_register_travel_w9_tools", 'travel_tools', e, partial=_registered_since(self, _before))
 
     def _register_grad_w9_tools(self):
         """Registers the Wave 9 Build 10 tools
@@ -472,11 +483,12 @@ class Wave9PacksMixin:
         action is wired here; any such input refuses
         whole in the module.
         """
+        _before = _tool_names(self)
         try:
             from .. import grad_tools as _grad  # Phase 3 F3: file now in core/funnel/; import climbs one more level
 
             _grad.register_all(self)
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] grad module failed to register: {e}")
-            _record_pack_failure("_register_grad_w9_tools", 'grad_tools', e)
+            _record_pack_failure("_register_grad_w9_tools", 'grad_tools', e, partial=_registered_since(self, _before))
 

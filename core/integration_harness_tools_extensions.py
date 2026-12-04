@@ -7,7 +7,6 @@ from __future__ import annotations  # INTENTIONAL (B11 split): old module carrie
 
 import json
 import os
-from .integration_harness_tools import _harness_store_path, shared_harness
 from .integration_harness_tools_helpers import _parse_dict
 
 
@@ -29,6 +28,8 @@ def extension_audit(manifest_json):
 
 def extension_status(name):
     """One extension's state, or 'unknown extension' — never invented."""
+    from .integration_harness_tools import shared_harness
+
     status = shared_harness().status(name)
     if status is None:
         return {"name": name, "state": "unknown extension"}
@@ -48,6 +49,8 @@ def _record_extension_change(name, prior_entry, after_state):
         except Exception:  # noqa: BLE001
             return
     try:
+        from .integration_harness_tools import _harness_store_path
+
         _undo.record_extension_transition(
             str(_harness_store_path()), name, prior_entry, after_state)
     except Exception:  # noqa: BLE001 — recording never breaks a transition
@@ -80,6 +83,7 @@ def extension_register(manifest_json, directory):
     extension lives. Registration does NOT approve or enable.
     """
     from . import extension_safety_harness as _h  # noqa: F401 — see docstring
+    from .integration_harness_tools import shared_harness
 
     manifest = _parse_dict(manifest_json, "manifest_json")
     if not directory or not str(directory).strip():
@@ -101,6 +105,8 @@ def extension_approve(name):
     so the funnel refuses it without a human confirm handler
     before this code runs. The handler never approves on its own.
     """
+    from .integration_harness_tools import shared_harness
+
     harness = shared_harness()
     prior = json.loads(json.dumps(harness.entries.get(name))) \
         if harness.entries.get(name) is not None else None
@@ -112,6 +118,8 @@ def extension_approve(name):
 
 def extension_enable(name):
     """Enable an already-approved extension (funnel confirm first)."""
+    from .integration_harness_tools import shared_harness
+
     harness = shared_harness()
     prior = json.loads(json.dumps(harness.entries.get(name))) \
         if harness.entries.get(name) is not None else None
@@ -123,6 +131,8 @@ def extension_enable(name):
 
 def extension_disable(name, reason=""):
     """Disable an extension (reversible safety action, app-state)."""
+    from .integration_harness_tools import shared_harness
+
     harness = shared_harness()
     prior = json.loads(json.dumps(harness.entries.get(name))) \
         if harness.entries.get(name) is not None else None
@@ -134,6 +144,8 @@ def extension_disable(name, reason=""):
 
 def extension_revoke(name, reason=""):
     """Revoke an extension (terminal; funnel confirm first)."""
+    from .integration_harness_tools import shared_harness
+
     result = shared_harness().revoke(name, reason=reason or "")
     if isinstance(result, dict) and result.get("ok"):
         # Terminal: recorded non-undoable (Wave 7 Build 2),

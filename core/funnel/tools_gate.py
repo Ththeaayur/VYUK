@@ -284,6 +284,9 @@ _OWNER_ONLY_READS = frozenset({
     # Darwin D1: document-memory reads return the owner's stored
     # file content — owner-only like knowledge_search.
     "search_documents", "list_documents",
+    # Build Phase 3: ask_about_file answers from the owner's
+    # stored file content — owner-only like search_documents.
+    "ask_about_file",
     # Plans and routines.
     "list_plans", "get_plan", "list_routines",
     # Personal records.

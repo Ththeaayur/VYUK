@@ -295,12 +295,19 @@ class CorePacksMixin:
         )
         self.register(
             name="window_control",
-            description="List open windows, or focus/minimize/maximize/close a window whose title contains the given text. Windows only. For exact halves and quarters of the screen, window_snap; to keep a window visible on top, window_always_on_top.",
+            description="List open windows, or focus/minimize/maximize/close/move/resize a window whose title contains the given text. Windows only. Move needs left + top (width/height optional, to move-and-resize in one call); resize needs width + height. For exact halves and quarters of the screen, window_snap; to keep a window visible on top, window_always_on_top.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "focus", "minimize", "maximize", "close", "desktop_list", "desktop_switch", "desktop_move", "desktop_pin", "desktop_unpin"], "description": "Window action to perform"},
+                    "action": {"type": "string", "enum": ["list", "focus", "minimize", "maximize", "close", "move", "resize", "desktop_list", "desktop_switch", "desktop_move", "desktop_pin", "desktop_unpin"], "description": "Window action to perform"},
                     "title_substring": {"type": "string", "description": "Part of the window title to match (not needed for list)"},
+                    # Phase 9b: the move/resize verbs (Phase 9a) get
+                    # their coordinate properties named in the schema
+                    # now — the 9a-deferred census exposure.
+                    "left": {"type": "integer", "description": "For action 'move': the window's new left edge in screen pixels"},
+                    "top": {"type": "integer", "description": "For action 'move': the window's new top edge in screen pixels"},
+                    "width": {"type": "integer", "description": "For action 'resize' (or 'move' to resize at the same time): the window's new width in screen pixels"},
+                    "height": {"type": "integer", "description": "For action 'resize' (or 'move' to resize at the same time): the window's new height in screen pixels"},
                 },
                 "required": ["action"],
             },
@@ -464,6 +471,12 @@ class CorePacksMixin:
             description="Look at the screen right now in one call: captures a frame, shows it to the model when the current session can view images, and always returns an OCR summary of the visible text plus the active window's title. Scope is 'foreground' by default (the focused window); pass scope 'whole_desktop' for an explicit whole-desktop capture. For saving a screenshot to a file instead, take_screenshot; for OCR alone, ocr_screen.",
             parameters={"type": "object", "properties": {"scope": {"type": "string", "enum": ["foreground", "whole_desktop"], "description": "What to capture: 'foreground' (the focused window, the default) or 'whole_desktop' (the entire desktop)"}}, "required": []},
             handler=self._tool_screen_look,
+        )
+        self.register(
+            name="ask_screen",
+            description="Ask what's on my screen: answer a question about the screen right now from what's actually visible — the active window, its text, and its controls. Say \"what's on my screen?\" for a description, or ask about something specific (\"ask my screen: what's the total?\"). The answer quotes the screen verbatim, or says honestly when nothing matches — never an invented answer. Read-only, local-only, free by design: one frame, local OCR, no vision call, no upload, no storage. A sensitive window is refused before capture.",
+            parameters={"type": "object", "properties": {"question": {"type": "string", "description": "The question about the screen; empty asks for a description of what's on screen"}}, "required": ["question"]},
+            handler=self._tool_ask_screen,
         )
         self.register(
             name="get_active_window",

@@ -4,8 +4,21 @@ The first-run wizard no longer asks for a Gemini API key. It offers one
 "Continue with Google" button running the standard installed-app OAuth
 flow against VYUK's OWN Desktop-app OAuth client (project vyuk-515320).
 VYUK stores the access + refresh tokens locally and calls the Gemini
-API with Authorization: Bearer instead of an API key. Quota stays on
-the user's own Google account — the same free tier as a key.
+API with Authorization: Bearer instead of an API key.
+
+QUOTA — read this before promising anything (commercial Phase 0,
+2026-12-02): the old line here claimed "Quota stays on the user's
+own Google account — the same free tier as a key." That is very
+likely WRONG. Gemini API quotas are per Google Cloud PROJECT, not
+per user/key/account, and VYUK sends no ``x-goog-user-project``
+header (see build_bearer_client) — so every user's cloud usage
+likely draws from ONE shared free-tier pool owned by project
+vyuk-515320, not each user's own allowance. The local brain is
+therefore the real product and the cloud brain is a best-effort
+bonus; a quota cut must fall back to local, never loop. The
+empirical test that settles it (two Google accounts, one project,
+watch AI Studio usage) is in COMMERCIAL_PHASE0.md — run it
+before writing any cloud promise into user-facing copy.
 
 PROVEN BY THE SPIKE (2026-11-21, SPIKE-EXIT 0; see
 r3oauth_signin_work/spike_oauth_paste.py):
@@ -50,6 +63,19 @@ from . import google_services_token as _token
 # Spike finding 1: exactly these six scopes. The bare
 # generative-language scope is invalid (Google 400 invalid_scope);
 # cloud-platform is NEVER requested.
+#
+# A6 — count reconciliation (the spike comment used to say "six"
+# with no mapping, which looked like a scope was dropped):
+# VYUK asks for NINE scope strings (the nine in
+# core/google_signin.VYUK_SCOPES: these six plus
+# calendar.events.readonly, calendar.events, gmail.send). The
+# Google verification checklist (docs/google-verification/
+# console-checklist.md) lists SEVEN rows — the openid row covers
+# THREE strings (openid, email, profile), so 9 strings = 7 rows.
+# The bare "email" and "profile" aliases are REQUIRED, not
+# redundant: the token exchange fails without all six (spike),
+# so they must never be "cleaned up" as duplicates of the
+# userinfo.* URLs.
 GEMINI_SCOPES = [
     "https://www.googleapis.com/auth/generative-language.retriever",
     "https://www.googleapis.com/auth/userinfo.email",
@@ -76,6 +102,11 @@ LIVE_API_VERSION = "v1beta"
 # in a debugger and is NOT a real key.
 _BEARER_PLACEHOLDER = "OAUTH-BEARER"
 
+# Commercial Phase 1: connect() now delegates to the merged
+# consent (core/google_signin.py) and returns ITS message, so
+# this verdict is kept only for the loophole-batch-8 suite,
+# which asserts on its wording — it is no longer returned
+# by any live path.
 _CONNECTED_OK = (
     "Signed in with Google — VYUK will think with your Google "
     "account. You can sign out any time in Settings."
@@ -96,13 +127,30 @@ def _client_config():
     config (env GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET,
     secret-flagged) — the release packaging injects them; the repo
     must NEVER contain the secret. Returns None when either is
-    missing."""
+    missing.
+
+    Commercial Phase 0 (2026-12-02): when the env/.env codes are
+    absent, fall back to the codes bundled with a frozen release
+    build (``core/packaged_oauth.py`` — the freeze step writes
+    them from the build machine's secret store). A source run has
+    no bundled codes, so it still returns None there — and the
+    sign-in button says so instead of failing silently."""
     from .config import config
 
     client_id = (getattr(config, "gemini_oauth_client_id", "") or "").strip()
     client_secret = (
         getattr(config, "gemini_oauth_client_secret", "") or ""
     ).strip()
+    if not client_id or not client_secret:
+        try:
+            from .packaged_oauth import bundled_oauth_codes
+
+            bundled = bundled_oauth_codes()
+        except Exception:  # noqa: BLE001 — no bundled codes = None
+            bundled = None
+        if bundled is not None:
+            client_id = bundled["client_id"]
+            client_secret = bundled["client_secret"]
     if not client_id or not client_secret:
         return None
     return {
@@ -131,27 +179,20 @@ def _run_flow(client_config: dict):
 def connect() -> str:
     """Runs the "Continue with Google" flow and stores the token.
 
-    Opens the system browser for Google's consent page; stores the
-    resulting token at data/gemini_token.json (protected envelope).
-    Returns a plain-language status line for the wizard/Settings.
+    Commercial Phase 1 (2026-12-03): this is now the ONE
+    Google consent — it delegates to core/google_signin.py,
+    which runs one browser consent against VYUK's own client
+    and saves the token to BOTH token files (Gemini + Google
+    Calendar/Mail). The old Gemini-only flow is gone: there
+    must never be two "Connect to Google" buttons that do
+    different things, and a core caller going through this
+    name must get the merged consent too. (Lazy import: the
+    sign-in module imports this one, so the import lives
+    inside the function, not at module top.)
     """
-    client_config = _client_config()
-    if client_config is None:
-        return _NO_CODES
-    try:
-        creds = _run_flow(client_config)
-    except ImportError:
-        return _token._LIBS_MISSING + " (google-auth-oauthlib is missing)."
-    except Exception as e:  # noqa: BLE001
-        return f"Couldn't sign in with Google ({_token._short(e)})."
-    try:
-        _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
-    except Exception as e:  # noqa: BLE001
-        return (
-            "Google said yes, but VYUK couldn't save the sign-in "
-            f"({_token._short(e)})."
-        )
-    return _CONNECTED_OK
+    from . import google_signin as _signin
+
+    return _signin.connect_all()
 
 
 def disconnect() -> str:
@@ -245,18 +286,25 @@ def resolve_auth():
     ("oauth_expired", None) when a token file exists but the
     sign-in is unusable (expired beyond refresh, revoked, or
     unreadable) — the caller reports "sign-in expired", NOT
-    "no API key"; ("key", api_key) for the legacy key path;
-    (None, None) when neither is available."""
+    "no API key"; (None, None) when there is no usable sign-in.
+
+    A11: the legacy ("key", api_key) fallback is GONE. VYUK is
+    an OAuth-only product (Tier 2 removed the BYOK paste-key
+    UI); a stale api_key left in .env from an old install must
+    not silently become the cloud brain's auth — the live
+    session now requires a Google sign-in, full stop. The
+    ("key", …) factory (build_key_client /
+    build_client_for_auth) still exists and is still tested, but
+    nothing in the product resolves to it any more. Note: the
+    TEXT cloud path (core/voice_agent.py, core/prompt_tune.py)
+    still reads config.api_key directly — closing that door is
+    a separate change to the text-path auth flow, not this
+    one-liner."""
     if is_signed_in():
         creds = get_credentials()
         if creds is not None:
             return ("oauth", creds)
         return ("oauth_expired", None)
-    from .config import config
-
-    key = (getattr(config, "api_key", "") or "").strip()
-    if key:
-        return ("key", key)
     return (None, None)
 
 
@@ -288,7 +336,27 @@ def build_bearer_client(creds=None):
         api_key=_BEARER_PLACEHOLDER,
         http_options=types.HttpOptions(api_version=LIVE_API_VERSION),
     )
-    headers = client._api_client._http_options.headers
+    try:
+        headers = client._api_client._http_options.headers
+    except AttributeError:
+        # A15: the private header surface moved in a newer SDK —
+        # fall back to the public HttpOptions(headers=...) path
+        # instead of crashing on the private attribute.
+        client = genai.Client(
+            api_key=_BEARER_PLACEHOLDER,
+            http_options=types.HttpOptions(
+                api_version=LIVE_API_VERSION,
+                headers={"Authorization": f"Bearer {token}"}),
+        )
+        try:
+            headers = client._api_client._http_options.headers
+        except AttributeError:
+            # No reachable header surface on this SDK: the public
+            # path is the only option — return the client as
+            # built (the Bearer header was passed at construction;
+            # a dummy key header, if the SDK still adds one,
+            # would fail at call time, not here).
+            return client
     headers.pop("x-goog-api-key", None)
     headers["Authorization"] = f"Bearer {token}"
     if "x-goog-api-key" in headers or "Authorization" not in headers:
@@ -359,7 +427,9 @@ def validate_token(model=None) -> tuple[bool, str, str]:
             return (False, "auth",
                     "The Google sign-in has expired or was revoked — "
                     "sign in again.")
-        return (False, _classify_key_error(exc), str(exc)[:300])
+        from .google_services_helpers import _auth_detail
+
+        return (False, _classify_key_error(exc), _auth_detail(exc))
     live = live_support_from_model(info)
     if live == "not_supported":
         return (False, "model",

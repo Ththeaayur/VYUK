@@ -63,11 +63,18 @@ palette" would resolve to a menu item that merely opens the
 palette, and palette command execution is not claimed here.
 "open file" / "open folder" resolve to the File menu items
 that open the Open dialogs; the item-4 engine drives the
-dialog once open. "delete file" resolves as an action because
-deletion goes through the Explorer context menu, which the
-item-3 menu-bar engine does not drive yet (see the
-``explorer_context_menu`` quirk) — the resolution names the
-job, it does not pretend the menu bar drives it.
+dialog once open. "delete file" is REFUSED, not resolved:
+deletion goes through the Explorer context menu, which no
+engine consumes from this resolution yet — the context-menu
+engine (``core/desktop/context_menus.py``) drives a Delete
+leaf only when a caller supplies an explicit target and path,
+and this adapter's action resolution carries neither, so
+resolving it ok would name a job nothing performs. The
+``explorer_context_menu`` quirk is therefore ``working:
+False`` until a driver consumes the resolution, and resolve
+refuses with the manual path (right-click the file in the
+Explorer and choose Delete) instead of an ok. "close without
+saving" is the only action that still resolves.
 
 Quirks: ``dirty_file_indicator`` gates "close without
 saving" (a dot on the tab means unsaved changes; discarding
@@ -77,9 +84,13 @@ terminal" (panel vs editor focus changes what toggle does);
 ``explorer_context_menu`` gates "delete file" (deletion
 goes through the Explorer context menu; delete moves to the
 OS trash, recoverable — permanent delete is NOT in this
-vocabulary and never resolves); ``editor_layout`` gates
-"split editor" (the split target group depends on the
-current layout; Split Right is the default direction).
+vocabulary and never resolves) and is ``working: False``
+until a driver consumes the resolution (see the vocabulary
+paragraph above): a quirk that stops working refuses its
+entries, and the refusal carries the manual path.
+``editor_layout`` gates "split editor" (the split target
+group depends on the current layout; Split Right is the
+default direction).
 ``multi_root_workspace`` and ``extension_host_prompts`` are
 documented adapter knowledge and gate no entry (in a
 multi-root workspace a folder name alone may be ambiguous;
@@ -95,8 +106,12 @@ the item-4 engine additionally stops with needs_confirmation
 when the target exists — the item-3 destructive first-word
 set deliberately excludes "Save", so this gating is the
 caller-declared effectful rule, not the first-word set).
-"close without saving" and "delete file" are confirm-gated
-(destructive leaves). "run task" and "run build task" are
+"close without saving" is confirm-gated (destructive
+leaf). "delete file" is confirm-gated in ``confirm_actions``
+so the gate is already in place when its quirk turns
+working, but resolution currently refuses it outright via
+the ``explorer_context_menu`` quirk (see the vocabulary
+paragraph above) — no confirmed call resolves it yet.
 confirm-gated (task execution is effectful; the task picker
 also asks, but the adapter does not rely on it). Nothing in
 this vocabulary touches a password field, a CAPTCHA, or the
@@ -285,12 +300,16 @@ def vscode_adapter_record():
                 "working": True},
             "explorer_context_menu": {
                 "description": "file deletion goes through the "
-                "Explorer context menu, which the item-3 "
-                "menu-bar engine does not drive yet (menu-bar "
-                "roots only); the resolution names the job, and "
-                "delete moves to the OS trash, recoverable — "
-                "permanent delete is not in this vocabulary.",
-                "working": True},
+                "Explorer context menu, which no engine consumes "
+                "from this resolution yet (the context-menu engine "
+                "drives a Delete leaf only for an explicit target "
+                "and path); until a driver consumes the resolution "
+                "this quirk is not working and 'delete file' "
+                "refuses — do it by hand: right-click the file in "
+                "the Explorer and choose Delete, which moves it to "
+                "the OS trash, recoverable — permanent delete is "
+                "not in this vocabulary.",
+                "working": False},
             "editor_layout": {
                 "description": "the split target group depends "
                 "on the current editor layout; Split Right is "

@@ -193,7 +193,10 @@ class LibwirePacksMixin:
             return "I need the name of a taught sequence to replay."
         try:
             result = _w8.replay_taught_sequence(name, inputs or {})
-        except ValueError as exc:
+        except Exception as exc:  # noqa: BLE001 — Tier 7 (L25):
+            # replay used to catch only ValueError, so any other
+            # failure propagated out of the handler; like record,
+            # it now returns a refusal string instead.
             return "Couldn't replay: %s" % (exc,)
         if result.status == "completed":
             return ("Replay of %r completed: all %d step(s) ran and "

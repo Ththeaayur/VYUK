@@ -499,7 +499,17 @@ class SpeechDetector:
             return failure
 
         # 3. Frame conversion + validation.
-        eng = _load_engine()
+        # Tier 5 L31(a): load numpy inside the guarded engine path
+        # — the old call sat outside any try, so with an injected
+        # backend on a no-numpy interpreter feed() RAISED
+        # _EngineUnavailable instead of returning a failure dict.
+        try:
+            eng = _load_engine()
+        except _EngineUnavailable as e:
+            return self._report(
+                False, self._state, self._backend_name(backend),
+                reason="engine_unavailable",
+                detail=str(e))
         np = eng["numpy"]
         if isinstance(frame, (bytes, str)) or frame is None:
             return self._report(
@@ -514,6 +524,21 @@ class SpeechDetector:
             return self._report(
                 False, self._state, self._backend_name(backend),
                 reason=f"frame could not be read as audio: {e}")
+        # Tier 5 L31(c): a 2-D (stereo) array used to be silently
+        # flattened to mono and scored as interleaved mono — refuse
+        # it instead; the driver downmixes, never this wrapper.
+        if arr.ndim != 1:
+            return self._report(
+                False, self._state, self._backend_name(backend),
+                reason=(f"frame must be 1-D mono audio (got shape "
+                        f"{arr.shape}) — stereo / multi-channel "
+                        "frames are refused, not flattened to mono"))
+        # Tier 5 L31(b): float frames are range-checked to [-1, 1]
+        # (the docstring's input rule, previously unenforced —
+        # out-of-range floats scored as (loud) speech). Integer
+        # frames are scaled into range by construction, so only
+        # float input is checked.
+        _is_float_input = not np.issubdtype(arr.dtype, np.integer)
         try:
             if np.issubdtype(arr.dtype, np.integer):
                 # The dtype declares the encoding: int16/int32
@@ -542,6 +567,18 @@ class SpeechDetector:
             return self._report(
                 False, self._state, self._backend_name(backend),
                 reason=f"frame could not be read as mono audio: {e}")
+        if _is_float_input and arr.size:
+            try:
+                peak = float(np.abs(arr).max())
+            except Exception:  # noqa: BLE001 — unreadable peak is not a range failure
+                peak = 0.0
+            if peak > 1.0:
+                return self._report(
+                    False, self._state, self._backend_name(backend),
+                    reason=(f"float frames must hold samples in "
+                            f"[-1, 1] (peak {peak:.3f}) — out-of-range "
+                            "floats are refused, not scored as (loud) "
+                            "speech"))
         if arr.size == 0:
             return self._report(
                 False, self._state, self._backend_name(backend),

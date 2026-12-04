@@ -89,6 +89,14 @@ _CONFIRM_GATE_TOOLS = frozenset({
     # ungated (freedom by omission) and six suites failed on
     # the unclassified tool. Confirm-gated, like run_plan.
     "run_anticipation_routine",
+    # Phase 9b (2026-12-04): starting an on-screen game session
+    # runs a chain of live clicks on the user's screen — the
+    # tool itself always asks first, and no always-allow can
+    # cover it (membership here bars the shortcut
+    # structurally). Stopping a session and reading its status
+    # never ask: _gate_action splits them below, exactly like
+    # run_plan / run_anticipation_routine's siblings.
+    "play_game",
     "clean_temp_files",     # deletes temp files in bulk (v4.4)
     "batch_rename",         # renames many files at once (v4.4)
     "send_email",           # mail leaves the machine (v5.2)
@@ -341,6 +349,12 @@ _CONFIRM_GATE_TOOLS = frozenset({
                             # (v5.42; paste_text parity, H16)
     "set_process_priority",  # reprioritises other processes —
                             # process_control parity (v5.11)
+    # B-01 (Tier 7): unmuting the live microphone is a privacy
+    # change — mic_control gates like set_process_priority in the
+    # same pack, with status kept free via the args-aware branches
+    # in _needs_confirmation / _is_read_action below (and removed
+    # from _FREE_BY_DESIGN, so the sets stay disjoint).
+    "mic_control",
     "replace_in_file",      # rewrites file contents in place —
                             # write_file parity (v5.12)
     # v5.47 (programme item 11, C5): the taint-only writers are
@@ -552,6 +566,10 @@ _READ_ONLY_TOOLS = frozenset({
     "list_installed_apps", "list_plans", "list_routines",
     "list_services", "list_startup_programs", "ocr_file",
     "ocr_screen", "public_ip", "read_clipboard",
+    # Build Phase 3: ask_screen answers from the live screen
+    # through the Phase 1 engine (one frame, local OCR) — a
+    # read like ocr_screen, never a state change.
+    "ask_screen",
     "read_file", "read_pdf_text", "recall_day", "recall_memories",
     "recent_files", "registry_read", "search_email", "speed_test",
     "transcribe_audio",  # R7-4 meetily: reads one saved .wav, returns text
@@ -1002,6 +1020,10 @@ _READ_ONLY_TOOLS = frozenset({
     # same local store (disk-bridged passages only) — read-class
     # AND local-only, like knowledge_search.
     "search_documents", "list_documents",
+    # Build Phase 3: ask_about_file answers from the same local
+    # store through the Phase 2 engine — read-class AND
+    # local-only, like search_documents.
+    "ask_about_file",
     # Conversion pass, combined W4/W5 registration (v5.64):
     # curl_cffi_read is an egress read by the same precedent:
     # read-class here, deliberately NOT in _LOCAL_ONLY_READS,
@@ -1171,7 +1193,6 @@ _FREE_BY_DESIGN: dict[str, str] = {
     # no egress. (Its `set` action is still state-changing for
     # the taint/lock splits: see _is_read_action.)
     "app_settings": "window/display session state",
-    "mic_control": "window/display session state",
     "set_microphone_mute": "window/display session state",
     "window_control": "window/display session state",
     "window_snap": "window/display session state",
@@ -1495,6 +1516,11 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
         # registry (the bookings 'app-state' precedent) — the
         # acting actions are not read-class.
         return action in ("query", "status", "console", "list")
+    if name == "play_game":
+        # Phase 9b: status reads the session record (ChainState /
+        # ledger) and changes nothing; start runs a chain of
+        # live clicks and stop ends a session — neither is a read.
+        return action == "status"
     if name == "ebook_library":
         # R17-5 (komga inspiration): list/search/status are reads
         # of VYUK's own library; scan/progress/serve/stop/remove
@@ -1675,6 +1701,10 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
             and mode == "list"
     if name in ("firewall_control", "fast_startup_control",
                 "hibernate_setting"):
+        return action == "status"
+    if name == "mic_control":
+        # B-01: status is a read; mute / unmute / toggle /
+        # set_level change the live microphone.
         return action == "status"
     if name == "env_var":
         return action in ("list", "get")
@@ -1873,6 +1903,17 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
         action = str((args or {}).get("action", "")).strip().lower()
         return action not in ("query", "status", "console", "list",
                               "add", "remove")
+    if name == "play_game":
+        # Phase 9b: starting an on-screen game session runs a
+        # chain of live clicks — it gates, every time, with no
+        # always-allow. Stopping is always free (stopping is
+        # never gated), and status is a read of the session
+        # record. Unknown or missing action gates fail-closed
+        # (the handler refuses them anyway).
+        action = str((args or {}).get("action", "")).strip().lower()
+        if action in ("stop", "status"):
+            return False
+        return True
     if name == "stage_lighting":
         # R17-7 (qlcplus inspiration): listing/status/events/discover
         # are reads or a LAN probe, and the registry writes (node/
@@ -2137,6 +2178,11 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
     if name in ("firewall_control", "fast_startup_control",
                 "hibernate_setting"):
         # Status is a read; changing the setting is not (v5.5).
+        action = str((args or {}).get("action", "")).strip().lower()
+        return action != "status"
+    if name == "mic_control":
+        # B-01: status is a read; changing the live microphone
+        # (mute / unmute / toggle / set_level) is not.
         action = str((args or {}).get("action", "")).strip().lower()
         return action != "status"
     if name == "env_var":

@@ -88,9 +88,117 @@ from .updater_transport import _configured_feed_url, _opener_for, _transport_err
 from .updater_verify import PINNED_UPDATE_PUBLIC_KEY, UPDATE_FEED_PUBLIC_KEY_HEX, _ED_BASE, _ED_BASE_X, _ED_BASE_Y, _ED_D, _ED_I, _ED_IDENTITY, _ED_L, _ED_Q, _UNTRUSTED_MESSAGE, _ed25519_verify, _ed_add, _ed_decode_point, _ed_encode, _ed_mul, _ed_xrecover, _verify_feed_signature  # noqa: F401
 from .updater_policy import _policy_refusal  # noqa: F401
 from .updater_check import check  # noqa: F401
-from .updater_stage import _download_and_stage, _download_resumable, _extract_staged, download_and_stage  # noqa: F401
-from .updater_pending import _read_marker, pending_update  # noqa: F401
+from .updater_stage import _download_and_stage, _download_resumable, _extract_staged, download_and_stage as _download_and_stage_tree  # noqa: F401
+from .updater_pending import _read_marker, pending_update as _pending_update_tree  # noqa: F401
 from .updater_protect import _is_protected_rel, _protected_in_inventory  # noqa: F401
 from .updater_manifest import _read_manifest_map, _verify_staged_manifest  # noqa: F401
-from .updater_apply import _apply_staged, _backup_ignore, _clear_staging, _journal_path, _perform_rollback, _read_journal, _recover_interrupted, _remove_journal, _restore_from_backup, _verify_staging, _writable_probe, apply_staged, _write_journal  # noqa: F401
-from .updater_rollback import discard_staged_update, rollback_available, rollback_to_previous  # noqa: F401  # Loophole batch 6 (#9): rollback + discard seams
+from .updater_apply import _apply_staged, _backup_ignore, _clear_staging, _journal_path, _perform_rollback, _read_journal, _recover_interrupted, _remove_journal, _restore_from_backup, _verify_staging, _writable_probe, apply_staged as _apply_staged_tree, _write_journal  # noqa: F401
+from .updater_rollback import discard_staged_update as _discard_staged_update_tree, rollback_available as _rollback_available_tree, rollback_to_previous as _rollback_to_previous_tree  # noqa: F401  # Loophole batch 6 (#9): rollback + discard seams
+
+
+# ---------------------------------------------------------------------------
+# Mac dispatch (Mac Phase 7, Group C).
+#
+# On a FROZEN macOS run the "package tree" is the .app bundle, so
+# the tree updater above cannot apply: core/health/updater_mac.py
+# owns check-free staging/apply/rollback for bundles (see that
+# module's docstring for the design and for what does not hold on
+# Mac). The dispatch is deliberately narrow — darwin AND frozen:
+# a source run on a Mac keeps the tree updater (the package root
+# IS the tree there), and every other platform keeps its existing
+# behaviour byte-identically. check() is platform-neutral and is
+# NOT dispatched: the feed, signature and transport rules are the
+# same on both.
+# ---------------------------------------------------------------------------
+
+
+def _mac_updater_active() -> bool:
+    """True only on a frozen macOS run — the one place the bundle
+    updater applies."""
+    return sys.platform == "darwin" and bool(getattr(sys, "frozen", False))
+
+
+_NOT_MAC = object()
+"""Sentinel: _dispatch_mac returns this when the bundle updater
+is not active — needed because pending_update_mac() legitimately
+returns None (nothing staged), which must not fall through to
+the tree updater on a frozen Mac run."""
+
+
+def _dispatch_mac(fn_name: str, *args, **kwargs):
+    """Calls the Mac updater's `fn_name`, or _NOT_MAC when the
+    bundle updater is not active. Never raises — a dispatch
+    failure is an error dict, never a broken startup."""
+    if not _mac_updater_active():
+        return _NOT_MAC
+    try:
+        from . import updater_mac
+        return getattr(updater_mac, fn_name)(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 — dispatch must not break startup
+        return {"state": "error",
+                "message": f"Mac update failed: {exc}"[:300]}
+
+
+def apply_staged() -> dict:
+    """Applies a staged update (see updater_apply.apply_staged
+    for the Windows states). On a frozen Mac run this dispatches
+    to updater_mac.apply_staged_mac: the swap is a bundle move,
+    and a successful apply returns "applied" with
+    "relaunch_bundle" — main.py launches the new bundle and
+    exits instead of opening the old window."""
+    mac = _dispatch_mac("apply_staged_mac")
+    if mac is not _NOT_MAC:
+        return mac
+    return _apply_staged_tree()
+
+
+def download_and_stage(info: dict) -> dict:
+    """Stages a downloaded update (see
+    updater_stage.download_and_stage). On a frozen Mac run this
+    dispatches to updater_mac.download_and_stage_mac: the zip
+    must contain one .app bundle, staged under the frozen data
+    dir."""
+    mac = _dispatch_mac("download_and_stage_mac", info)
+    if mac is not _NOT_MAC:
+        return mac
+    return _download_and_stage_tree(info)
+
+
+def pending_update() -> dict | None:
+    """The staged update awaiting the next restart, or None (see
+    updater_pending.pending_update). On a frozen Mac run this
+    reads the Mac staging marker."""
+    mac = _dispatch_mac("pending_update_mac")
+    if mac is not _NOT_MAC:
+        return mac
+    return _pending_update_tree()
+
+
+def rollback_available() -> dict:
+    """The previous build that can be restored (see
+    updater_rollback.rollback_available). On a frozen Mac run
+    this scans the Mac update backups for .app bundles."""
+    mac = _dispatch_mac("rollback_available_mac")
+    if mac is not _NOT_MAC:
+        return mac
+    return _rollback_available_tree()
+
+
+def rollback_to_previous() -> dict:
+    """Requests a rollback (see
+    updater_rollback.rollback_to_previous). On a frozen Mac run
+    this writes the Mac rollback journal."""
+    mac = _dispatch_mac("rollback_to_previous_mac")
+    if mac is not _NOT_MAC:
+        return mac
+    return _rollback_to_previous_tree()
+
+
+def discard_staged_update() -> dict:
+    """Discards a staged update (see
+    updater_rollback.discard_staged_update). On a frozen Mac run
+    this clears the Mac staging dir."""
+    mac = _dispatch_mac("discard_staged_update_mac")
+    if mac is not _NOT_MAC:
+        return mac
+    return _discard_staged_update_tree()

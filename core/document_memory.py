@@ -77,8 +77,12 @@ def _store(db_path=None):
 def doc_id_for(source, index):
     """Stable id for one chunk: the file's path hash + chunk
     number. The same file re-indexed after an edit gets the same
-    ids, so a re-sync replaces rather than duplicates."""
-    digest = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:16]
+    ids, so a re-sync replaces rather than duplicates. B-L11(d):
+    the path is normalised + casefolded before hashing, so the
+    same file spelled with different case (or separators)
+    yields one id, not duplicate passages."""
+    norm = os.path.normpath(str(source)).casefold()
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
     return f"disk:{digest}:{index}"
 
 
@@ -210,12 +214,22 @@ def sync_file(path, stat=None, text=None, db_path=None):
                 "removed": removed["documents"]}
     status = "updated" if state is not None else "new"
     title = Path(source).name
-    store.delete_documents_by_source(source)
-    store.add_documents(
-        (doc_id_for(source, index), title, passage, source, LOCAL_LICENCE)
-        for index, passage in enumerate(chunks))
+    # B-L11(c): delete-then-add in ONE transaction (plus the
+    # bridge state row) — a crash mid-sync can no longer lose
+    # the file's passages until the next sync.
+    store.replace_documents_by_source(
+        source,
+        [(doc_id_for(source, index), title, passage, source,
+          LOCAL_LICENCE)
+         for index, passage in enumerate(chunks)],
+        mtime=stat.st_mtime, size=stat.st_size,
+        passages=len(chunks))
     verified = len(store.get_document_passages(source))
-    store.set_file_state(source, stat.st_mtime, stat.st_size, verified)
+    if verified != len(chunks):
+        # The write did not land as expected — correct the
+        # bridge state to the verified count, never claim more.
+        store.set_file_state(source, stat.st_mtime, stat.st_size,
+                             verified)
     return {"ok": True, "status": status, "source": source,
             "passages": verified, "reason": ""}
 
@@ -236,15 +250,21 @@ def purge_vanished(seen, roots, db_path=None):
     that the walk did not see (vanished since the last index).
     `seen` is the set of paths the walk visited this run."""
     store = _store(db_path=db_path)
-    seen = set(str(p) for p in (seen or ()))
+    # B-L11(b): casefold both sides — on Windows a case-variant
+    # root used to mean vanished files were never purged and
+    # kept returning search hits. The seen set is casefolded
+    # too, for the same reason.
+    seen_cf = {str(p).casefold() for p in (seen or ())}
     files = 0
     passages = 0
     for state in store.list_file_states():
         source = state["source"]
-        if source in seen:
+        if source.casefold() in seen_cf:
             continue
+        source_cf = source.casefold()
         under_root = any(
-            source == str(r) or source.startswith(str(r) + os.sep)
+            source_cf == str(r).casefold()
+            or source_cf.startswith(str(r).casefold() + os.sep)
             for r in (roots or ()))
         if not under_root:
             continue
@@ -265,13 +285,25 @@ def reset_document_store(db_path=None):
         files += 1
         passages += removed["documents"]
     # Orphans: documents with no bridge state (a state row lost
-    # under an older build) still leave the store.
-    for entry in store.list_document_files(limit=10000):
-        if store.get_file_state(entry["source"]) is None:
-            removed = store.delete_documents_by_source(
-                entry["source"])
-            files += 1
-            passages += removed["documents"]
+    # under an older build) still leave the store. B-L11(a): the
+    # sweep paginates past list_document_files' per-call cap
+    # (100) — past that cap, orphans used to survive a "reset".
+    # Sources are collected first, then deleted, so paging
+    # offsets stay stable while deleting.
+    orphans = []
+    offset = 0
+    while True:
+        batch = store.list_document_files(limit=100, offset=offset)
+        if not batch:
+            break
+        for entry in batch:
+            if store.get_file_state(entry["source"]) is None:
+                orphans.append(entry["source"])
+        offset += len(batch)
+    for source in orphans:
+        removed = store.delete_documents_by_source(source)
+        files += 1
+        passages += removed["documents"]
     return {"files": files, "passages": passages}
 
 
@@ -390,10 +422,14 @@ def document_memory_status(db_path=None):
 def index_folder(folder, db_path=None):
     """Index one folder into document memory (the GUI's "Add
     folder" path): the disk index walk + the bridge + the
-    bounded embed pass, all through index_files."""
-    return index_files(folders=str(folder or ""))
+    bounded embed pass, all through index_files. B-M10: db_path
+    is threaded through to the disk index, so a caller passing
+    a temp/test DB indexes THAT DB — never silently the
+    production knowledge DB."""
+    return index_files(folders=str(folder or ""),
+                         knowledge_db_path=db_path)
 
 
 def refresh_documents(db_path=None):
     """Re-index the remembered roots (the GUI's Refresh path)."""
-    return index_files(folders="")
+    return index_files(folders="", knowledge_db_path=db_path)

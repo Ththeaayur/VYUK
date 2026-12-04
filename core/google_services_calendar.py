@@ -108,7 +108,8 @@ def _event_sort_key(event: dict):
 
 
 def _fetch_events_paged(svc, start, end, max_per_calendar=None,
-                        updated_min=None):
+                        updated_min=None, calendar_ids=None,
+                        show_deleted=False):
     """Events from every readable calendar in the window, merged in
     start order, through the shared sync engine (GAPS-7): each
     calendar is paged (pageToken until exhausted or
@@ -125,8 +126,20 @@ def _fetch_events_paged(svc, start, end, max_per_calendar=None,
     result incomplete, so one broken shared calendar can't sink the
     whole answer — and the answer discloses the gap. A page walk
     that fails after some pages keeps the pages it fetched and
-    reports partial, instead of losing them to the raise."""
-    ids, primary_id, list_complete = _calendar_ids(svc)
+    reports partial, instead of losing them to the raise.
+
+    ``calendar_ids`` (B3) restricts the walk to those calendars —
+    _resolve_event passes the one calendar the write will act on,
+    so a match can never come from a calendar the write then
+    addresses wrongly. ``show_deleted`` (B6) asks for cancelled
+    events too (sync only); the API requires singleEvents for it,
+    which is already set."""
+    if calendar_ids is not None:
+        ids = [c for c in calendar_ids if c]
+        primary_id = ids[0] if ids else "primary"
+        list_complete = True
+    else:
+        ids, primary_id, list_complete = _calendar_ids(svc)
     items: list[dict] = []
     complete = list_complete
     scope_note = not list_complete
@@ -148,6 +161,8 @@ def _fetch_events_paged(svc, start, end, max_per_calendar=None,
             )
             if updated_min:
                 kwargs["updatedMin"] = updated_min
+            if show_deleted:
+                kwargs["showDeleted"] = True
             if token:
                 kwargs["pageToken"] = token
             result = svc.events().list(**kwargs).execute()
@@ -173,14 +188,16 @@ def _fetch_events_paged(svc, start, end, max_per_calendar=None,
 
 
 def _fetch_events(svc, start, end, max_per_calendar=None,
-                  updated_min=None):
+                  updated_min=None, calendar_ids=None,
+                  show_deleted=False):
     """The old 2-tuple contract (items, complete) — kept for the
     callers outside this module (skills_system6_diag,
     skills_productivity3_focus_day). The callers in this module use
     _fetch_events_paged for the accurate partial trailer."""
     items, report = _fetch_events_paged(
         svc, start, end, max_per_calendar=max_per_calendar,
-        updated_min=updated_min)
+        updated_min=updated_min, calendar_ids=calendar_ids,
+        show_deleted=show_deleted)
     return items, report["complete"]
 
 
@@ -313,29 +330,14 @@ def next_events(within_hours: int = 24, limit: int = 20) -> list[dict]:
     now = datetime.datetime.now().astimezone()
     end = now + datetime.timedelta(hours=within_hours)
     try:
-        # GAPS-7: paged through the shared engine like every other
-        # calendar read — a long upcoming list used to stop at the
-        # first page. A failed walk still degrades to silence (the
-        # heads-ups contract), with whatever pages did land.
-        page_size = max(1, min(int(limit), DEFAULT_PAGE_SIZE))
-
-        def fetch_page(token):
-            kwargs = dict(
-                calendarId="primary",
-                timeMin=now.isoformat(),
-                timeMax=end.isoformat(),
-                maxResults=page_size,
-                singleEvents=True,
-                orderBy="startTime",
-            )
-            if token:
-                kwargs["pageToken"] = token
-            result = svc.events().list(**kwargs).execute()
-            return (result.get("items") or [],
-                    result.get("nextPageToken"))
-
-        walked = paginate(fetch_page, page_size=page_size, limit=limit)
-        raw_items = walked["items"]
+        # B4: read ALL calendars, like every other calendar read —
+        # the old primary-only walk silently missed heads-ups for
+        # events on secondary calendars. A failed walk still
+        # degrades to silence (the heads-ups contract), with
+        # whatever pages did land.
+        items, _report = _fetch_events_paged(
+            svc, now, end, max_per_calendar=limit)
+        raw_items = items
     except Exception:  # noqa: BLE001 — heads-ups degrade to silence
         return []
     events: list[dict] = []
@@ -556,10 +558,16 @@ def create_event(title: str = "", start: str = "", end: str = "",
     try:
         created = svc.events().insert(
             calendarId=calendar_id or "primary", body=event).execute()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — B7 (F-F501): a failed
+        # create must be an _outcome.failed, never a plain string
+        # the receipts would audit as success.
+        from . import tool_outcome as _outcome  # R1b: seam wiring
         if _is_scope_error(e):
-            return _scope_missing_message("adding events")
-        return f"Couldn't create that event just now ({_short(e)})."
+            return _outcome.failed(
+                _scope_missing_message("adding events"), "scope missing")
+        return _outcome.failed(
+            f"Couldn't create that event just now ({_short(e)}).",
+            "create failed")
     eid = (created or {}).get("id") or ""
     today = datetime.datetime.now().astimezone().date()
     line = _format_event(event, today, True)
@@ -634,6 +642,12 @@ def find_free_slots(date: str = "", duration_minutes: int = 60,
         if end_h < 24 else day_start + datetime.timedelta(days=1)
     busy: list[tuple[datetime.datetime, datetime.datetime]] = []
     for event in items or []:
+        # B8: a meeting the user declined is not busy — the old
+        # loop never called _is_self_declined(), so a declined
+        # event blocked free-slot answers (and could falsely
+        # report "the day is full").
+        if _is_self_declined(event):
+            continue
         parsed = _event_start(event)
         if parsed is None:
             continue
@@ -685,7 +699,12 @@ def _resolve_event(svc, event: str, date: str, calendar_id: str):
     """Raw Google events matching a title fragment on one day — or,
     with no date, today through the next 7 days. Returns
     (matches, failure): matches is the list (possibly empty),
-    failure a sentence when the walk itself failed."""
+    failure a sentence when the walk itself failed. B3: the walk
+    is restricted to ``calendar_id`` — the old code searched ALL
+    calendars and then cancel/reschedule acted on ``cid``
+    (default "primary"), so an event found on a secondary
+    calendar yielded a misleading "already gone" (the GET 404d
+    on primary)."""
     fragment = (event or "").strip().lower()
     if date:
         day = _parse_day(date)
@@ -697,7 +716,8 @@ def _resolve_event(svc, event: str, date: str, calendar_id: str):
         start, _ = _day_bounds(today)
         _, end = _day_bounds(today + datetime.timedelta(days=7))
     try:
-        items, _complete = _fetch_events(svc, start, end)
+        items, _complete = _fetch_events(
+            svc, start, end, calendar_ids=[calendar_id or "primary"])
     except Exception as e:  # noqa: BLE001
         return [], f"Couldn't read your calendar just now ({_short(e)})."
     matches = [ev for ev in items or []

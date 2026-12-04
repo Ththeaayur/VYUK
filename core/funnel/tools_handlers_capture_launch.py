@@ -7,6 +7,7 @@ their sole user resolves through self.
 
 # INTENTIONAL (skills split B49): imports exactly the names the moved code
 # resolves by bare name (prover-verified; see prove_tools_handlers_p2.py).
+import atexit
 import os
 import shutil
 import subprocess
@@ -22,6 +23,67 @@ from .tools_handlers_frame_launch import (
     _start_apps_inventory,
     _verify_launch,
 )
+
+# Tier 7 (L18): spawned launch children, tracked so they can
+# be reaped (poll() collects a finished child's exit status
+# instead of leaving a zombie / leaked handle). The list is
+# pruned on every launch; atexit polls once more. Running
+# children are never killed here — they are the user's apps.
+_LAUNCHED_PROCESSES: list = []
+
+
+def _track_launched_process(proc) -> None:
+    """Record a Popen child and reap any finished ones."""
+    _LAUNCHED_PROCESSES.append(proc)
+    for _p in list(_LAUNCHED_PROCESSES):
+        try:
+            if _p.poll() is not None:
+                _LAUNCHED_PROCESSES.remove(_p)
+        except Exception:  # noqa: BLE001 — a dead handle drops out
+            try:
+                _LAUNCHED_PROCESSES.remove(_p)
+            except ValueError:
+                pass
+
+
+def reap_launched_processes() -> int:
+    """Poll every tracked launch child; returns how many are
+    still running. Finished children are collected here."""
+    for _p in list(_LAUNCHED_PROCESSES):
+        try:
+            if _p.poll() is not None:
+                _LAUNCHED_PROCESSES.remove(_p)
+        except Exception:  # noqa: BLE001
+            try:
+                _LAUNCHED_PROCESSES.remove(_p)
+            except ValueError:
+                pass
+    return len(_LAUNCHED_PROCESSES)
+
+
+def _non_clobbering_screenshot(dest):
+    """Tier 7 (L17): a screenshot save path that never silently
+    overwrites an existing file — 'stem (2).suffix', … — the
+    same house rule the creative packs use. Returns
+    (final_path, note)."""
+    from pathlib import Path
+    dest = Path(dest)
+    if not dest.exists():
+        return dest, ""
+    counter = 2
+    while True:
+        candidate = dest.with_name(
+            f"{dest.stem} ({counter}){dest.suffix}")
+        if not candidate.exists():
+            return candidate, (
+                f" '{dest.name}' already existed, so the suffixed "
+                f"name '{candidate.name}' was used instead.")
+        counter += 1
+
+
+@atexit.register
+def _reap_launched_at_exit() -> None:
+    reap_launched_processes()
 
 class ToolHandlersCaptureLaunchMixin:
     def _tool_take_screenshot(self, save_path: str = "",
@@ -206,10 +268,13 @@ class ToolHandlersCaptureLaunchMixin:
 
                             dest = Path(str(save_path)).expanduser()
                             dest.parent.mkdir(parents=True, exist_ok=True)
-                            dest.write_bytes(data)
-                            return _geo(f"Screenshot saved to {dest} "
+                            final, _suffix_note = \
+                                _non_clobbering_screenshot(dest)
+                            final.write_bytes(data)
+                            return _geo(f"Screenshot saved to {final} "
                                         f"({len(data)} bytes, {mime}){waited} "
-                                        f"(whole-desktop capture){monitor_note}.")
+                                        f"(whole-desktop capture){monitor_note}."
+                                        f"{_suffix_note}")
                         except Exception as e:  # noqa: BLE001
                             return _geo(f"Screenshot was captured ({len(data)} bytes) "
                                         f"but could not be saved: {e}")
@@ -310,9 +375,11 @@ class ToolHandlersCaptureLaunchMixin:
 
                 dest = Path(str(save_path)).expanduser()
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
-                return _finish(_geo(f"Screenshot saved to {dest} "
-                            f"({len(data)} bytes, {mime}){waited}{notes}."))
+                final, _suffix_note = _non_clobbering_screenshot(dest)
+                final.write_bytes(data)
+                return _finish(_geo(f"Screenshot saved to {final} "
+                            f"({len(data)} bytes, {mime}){waited}{notes}."
+                            f"{_suffix_note}"))
             except Exception as e:  # noqa: BLE001
                 return _finish(_geo(f"Screenshot was captured ({len(data)} bytes) "
                             f"but could not be saved: {e}"))
@@ -454,6 +521,40 @@ class ToolHandlersCaptureLaunchMixin:
             lines.append(geo_line)
         return "\n".join(lines)
 
+    def _tool_ask_screen(self, question: str = "") -> str:
+        """ask_screen (Build Phase 3): answer a question about
+        what's on the screen right now, grounded in the screen
+        itself — the voice path for the Phase 1 engine
+        (core/screen_qa.py).
+
+        One frame, local OCR, the active window title and UIA
+        control names, ranked against the question by
+        deterministic token overlap. The answer quotes the screen
+        verbatim, names the window, or says honestly when nothing
+        matches — it never invents an answer. An empty question
+        asks for a description of what's on screen.
+
+        Read-only, local-only, free by design. No Gemini vision
+        call, no screenshot upload, storage, or logging — the
+        frame lives in memory only. Capture-gated by the same
+        guard as screen_look: the engine's default capture runs
+        through vision_manager.capture_screen, so a denylisted
+        (sensitive) window is refused before any frame is taken
+        and sensitive text (Aadhaar/OTP) is refused verbatim. The
+        answer is wrapped as untrusted screen text at this seam
+        (the screen_look precedent), so it is taint-screened like
+        every other screen read. Never raises.
+        """
+        from .. import screen_qa
+
+        answer = screen_qa.answer_screen_question(question or "")
+        try:
+            # Screen text is untrusted content (v5.3 H2) — the
+            # same envelope screen_look puts around its output.
+            return injection.wrap_untrusted("screen text", answer)
+        except Exception:  # noqa: BLE001 — wrapping must never
+            return answer  # break the answer
+
     # --- Tool Implementations ---
     # Characters that are shell syntax, never part of an app name.
     # The v4.4 rewrite launches WITHOUT a shell (list-form Popen /
@@ -478,6 +579,11 @@ class ToolHandlersCaptureLaunchMixin:
         # Split with Windows semantics on Windows (posix=False
         # keeps quoted segments the way Windows apps expect them),
         # POSIX rules elsewhere.
+        # Tier 7 (M10): the arguments get the SAME metachar
+        # refusal as the app name — a model-chosen argument
+        # carrying shell syntax (& | ; < > ^ % " ' newline) is
+        # refused outright instead of being handed to the app
+        # (or, for .cmd/.bat targets, to cmd /c) unsanitised.
         arg_text = str(arguments or "").strip()
         arg_list: list[str] = []
         if arg_text:
@@ -492,6 +598,14 @@ class ToolHandlersCaptureLaunchMixin:
                     "the quoting looks unbalanced, so nothing was "
                     "launched."
                 )
+            for _arg in arg_list:
+                if any(ch in self._SHELL_METACHARS for ch in _arg):
+                    return (
+                        f"Refused: the arguments contain characters "
+                        f"that are not valid in a command-line "
+                        f"argument ('{_arg}'), so nothing was "
+                        f"launched. Pass plain arguments only."
+                    )
         name_lower = raw.lower()
         common_aliases = {
             "notepad": "notepad.exe",
@@ -576,9 +690,11 @@ class ToolHandlersCaptureLaunchMixin:
                     # Batch launchers can't be CreateProcess'd directly;
                     # cmd /c with the RESOLVED path as a single list item
                     # is still shell-injection-free (no user text in it).
-                    subprocess.Popen(["cmd", "/c", resolved] + arg_list)
+                    _track_launched_process(subprocess.Popen(
+                        ["cmd", "/c", resolved] + arg_list))
                 else:
-                    subprocess.Popen([resolved] + arg_list)
+                    _track_launched_process(subprocess.Popen(
+                        [resolved] + arg_list))
             except Exception as e:  # noqa: BLE001
                 return f"Could not launch {app_name}: {e}"
             # v5.42 (H1): the spawn succeeded, so an unconfirmed

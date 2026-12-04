@@ -83,6 +83,7 @@ from typing import Any
 
 from . import capture_guard
 from . import loopback
+from . import meeting_live
 from .daily_meeting import MeetingGate, produce_meeting_notes
 from .skills_media_helpers import _DATA_DIR
 from core.funnel.tools_registry_core import _funnel_only_fn
@@ -92,6 +93,13 @@ _SAMPLE_RATE = 16000  # config.py:548 sample_rate_in=16000; asr.py takes 16 kHz 
 _SEGMENT_SECONDS = 120  # transcription segment, matching record_audio's 120 s cap shape
 _MAX_MEETING_SECONDS = 4 * 3600  # guardrail cap; surfaced, never a silent cut
 _MEETING_DIR = "recordings"  # same dir record_audio writes to (skills_media_helpers._DATA_DIR)
+
+# Build Phase 4 (live layer): one live-transcription chunk is 60 s
+# of 16 kHz mono int16 audio — the first live segment appears after
+# about a minute of talking, and a meeting shorter than that has no
+# live transcript (the stop-time full pass still covers it).
+_LIVE_CHUNK_SECONDS = 60
+_LIVE_CHUNK_BYTES = _LIVE_CHUNK_SECONDS * _SAMPLE_RATE * 2
 
 # Honest absence, stated wherever a transcript is shown: no speaker
 # labels until a diarisation path exists (pyannote needs torch +
@@ -335,6 +343,19 @@ class MeetingSession:
         self._system_device: str | None = None
         self._system_backend: str | None = None
         self._last_result: dict[str, Any] | None = None
+        # Build Phase 4 (live layer): the rolling transcript store
+        # (fresh per meeting), the 60 s live-transcription thread,
+        # and the per-track PCM buffers it drains. The buffers hold
+        # at most one chunk per track; the WAV on disk stays the
+        # authoritative recording.
+        self._live = meeting_live.LiveTranscript()
+        self._live_engine_error: str | None = None
+        self._live_thread: Any = None
+        self._live_stop: Any = None
+        self._live_mic_buf = bytearray()
+        self._live_sys_buf = bytearray()
+        self._live_mic_offset = 0
+        self._live_sys_offset = 0
 
     # -- state ---------------------------------------------------------
     @property
@@ -360,7 +381,125 @@ class MeetingSession:
             "system_cap_reached": self._system_cap_reached,
             "system_device": self._system_device,
             "system_backend": self._system_backend,
+            # Build Phase 4: live transcript so far (read-only).
+            "live_segment_count": self._live.segment_count,
+            "live_action_item_count": len(self._live.live_action_items()),
+            "live_engine_error": self._live_engine_error,
         }
+
+    # -- live layer (Build Phase 4) ------------------------------------
+    @property
+    def live(self) -> meeting_live.LiveTranscript:
+        """The rolling live transcript store for this meeting."""
+        return self._live
+
+    def ingest_segment(self, text: str, source: str = "microphone",
+                       offset_s: float | None = None,
+                       segment_id: str | None = None) -> bool:
+        """Append one transcribed segment to the live transcript.
+
+        The seam the live thread (and tests) use; a segment is
+        only added once (see ``meeting_live.LiveTranscript``).
+        """
+        return self._live.append(text, source=source, offset_s=offset_s,
+                                 segment_id=segment_id)
+
+    def live_action_items(self) -> list[str]:
+        """Candidate action items mentioned so far (same extractor
+        as the final notes — see ``meeting_live``)."""
+        return self._live.live_action_items()
+
+    def ask_live(self, question: str) -> str:
+        """Mid-meeting Q&A, grounded in the transcript so far."""
+        return meeting_live.answer_question(
+            question, live=self._live,
+            running=self._state == "recording",
+            engine_error=self._live_engine_error)
+
+    def _live_loop(self) -> None:
+        """Background live transcription: every 60 s of audio per
+        track is transcribed via the same on-device engine the
+        stop-time pass uses, and the text lands in the live
+        transcript. Best-effort by design: an unavailable engine
+        stops the live thread (and is recorded honestly) while
+        the meeting keeps recording — the stop-time pass retries
+        and reports the same error. Never raises."""
+        stop_event = self._live_stop
+        while stop_event is not None and not stop_event.is_set():
+            stop_event.wait(0.25)
+            for source, attr in (("microphone", "_live_mic_buf"),
+                                 ("system audio", "_live_sys_buf")):
+                with self._lock:
+                    buf = getattr(self, attr)
+                    if len(buf) < _LIVE_CHUNK_BYTES:
+                        continue
+                    chunk = bytes(buf[:_LIVE_CHUNK_BYTES])
+                    del buf[:_LIVE_CHUNK_BYTES]
+                    if source == "microphone":
+                        offset = self._live_mic_offset
+                        self._live_mic_offset += _LIVE_CHUNK_SECONDS
+                    else:
+                        offset = self._live_sys_offset
+                        self._live_sys_offset += _LIVE_CHUNK_SECONDS
+                try:
+                    result = _transcribe_pcm(chunk)
+                except Exception as exc:  # noqa: BLE001 — live
+                    # transcription must never break the recording
+                    self._live_engine_error = (
+                        f"live transcription failed: {exc}")
+                    return
+                if result.get("engine") == "unavailable":
+                    self._live_engine_error = str(
+                        result.get("error") or "engine unavailable")
+                    return
+                text = str(result.get("text") or "").strip()
+                if text:
+                    self.ingest_segment(
+                        text, source=source, offset_s=offset,
+                        segment_id=f"live-{source}-{offset}")
+
+    def _start_live_thread(self) -> None:
+        """(Re)start the live-transcription thread for this meeting."""
+        old_thread, self._live_thread = self._live_thread, None
+        if old_thread is not None and old_thread.is_alive():
+            try:
+                if self._live_stop is not None:
+                    self._live_stop.set()
+                old_thread.join(timeout=2)
+            except Exception:  # noqa: BLE001 — defensive only
+                pass
+        self._live = meeting_live.LiveTranscript()
+        self._live_engine_error = None
+        self._live_mic_buf = bytearray()
+        self._live_sys_buf = bytearray()
+        self._live_mic_offset = 0
+        self._live_sys_offset = 0
+        self._live_stop = threading.Event()
+        thread = threading.Thread(target=self._live_loop, daemon=True,
+                                  name="vyuk-meeting-live")
+        self._live_thread = thread
+        try:
+            thread.start()
+        except Exception as exc:  # noqa: BLE001 — a thread that
+            # cannot start only loses the live layer, never the
+            # recording; the stop-time pass still transcribes.
+            self._live_engine_error = (
+                f"live transcription could not start: {exc}")
+            self._live_thread = None
+
+    def _stop_live_thread(self) -> None:
+        """Stop the live thread (called first in ``stop()``)."""
+        if self._live_stop is not None:
+            try:
+                self._live_stop.set()
+            except Exception:  # noqa: BLE001 — best-effort
+                pass
+        thread, self._live_thread = self._live_thread, None
+        if thread is not None:
+            try:
+                thread.join(timeout=5)
+            except Exception:  # noqa: BLE001 — best-effort
+                pass
 
     # -- capture -------------------------------------------------------
     def _on_audio(self, pcm_bytes: bytes) -> None:
@@ -372,6 +511,10 @@ class MeetingSession:
             self._frames += len(pcm_bytes) // 2
             if self._frames >= _MAX_MEETING_SECONDS * _SAMPLE_RATE:
                 self._cap_reached = True
+            # Build Phase 4: the live thread drains this buffer in
+            # 60 s chunks; it never holds more than one chunk past
+            # the WAV write, and the WAV stays authoritative.
+            self._live_mic_buf += pcm_bytes
 
     def _on_system_audio(self, pcm_bytes: bytes) -> None:
         """One loopback callback: stream the converted chunk
@@ -385,6 +528,8 @@ class MeetingSession:
             self._system_frames += len(pcm_bytes) // 2
             if self._system_frames >= _MAX_MEETING_SECONDS * _SAMPLE_RATE:
                 self._system_cap_reached = True
+            # Build Phase 4: same live buffer as the mic track.
+            self._live_sys_buf += pcm_bytes
 
     def start(self, title: str = "", system_audio: str = "") -> tuple[bool, str]:
         """Start recording — explicit per-session say-so only.
@@ -506,6 +651,8 @@ class MeetingSession:
         self._started_wall = datetime.now().isoformat(timespec="seconds")
         self._started_mono = time.monotonic()
         self._state = "recording"
+        # Build Phase 4: fresh live transcript + live thread.
+        self._start_live_thread()
         message = (
             f"Recording the meeting"
             f"{f' ({self._title!r})' if self._title else ''} — the "
@@ -530,6 +677,12 @@ class MeetingSession:
         """
         if self._state != "recording":
             return False, {"error": "No meeting is recording right now."}
+        # Build Phase 4: stop the live thread first — no segment
+        # lands after the recording ends. A partial final chunk
+        # (< 60 s) is NOT live-transcribed here; the full-WAV
+        # pass below covers it, and the reconcile makes the live
+        # store match it exactly.
+        self._stop_live_thread()
         backend, self._backend = self._backend, None
         if backend is not None:
             try:
@@ -743,11 +896,25 @@ class MeetingSession:
             f"{combined}\n",
             encoding="utf-8",
         )
+        # Build Phase 4: reconcile the live store with the
+        # authoritative full transcript, then build the notes
+        # from that same text with the same extractor — so the
+        # live action items shown during the meeting and the
+        # final notes agree exactly. The live segment count is
+        # taken BEFORE the reconcile (segments that actually
+        # arrived live); the live action items AFTER it (so
+        # they are the final notes' items, by construction).
+        live_segments_during = self._live.segment_count
+        self._live.set_final_transcript(combined)
+        result["live_segment_count"] = live_segments_during
+        result["live_action_items"] = self._live.live_action_items()
+        result["live_engine_error"] = self._live_engine_error
         # The gate is honest: opt_in because the user explicitly
         # started this meeting, indicator_on because the recording
         # indicator is still live at this point (it ends below).
         gate = MeetingGate(opt_in=True, indicator_on=True)
-        notes, notes_error = produce_meeting_notes(combined, gate)
+        notes, notes_error = produce_meeting_notes(
+            self._live.transcript_text(), gate)
         if notes_error is not None:
             result["error"] = f"Notes could not be produced: {notes_error}"
             self._last_result = result
@@ -853,6 +1020,10 @@ def _tool_stop_meeting() -> str:
         )
         return "\n".join(lines)
     lines.append(f"Transcript saved at {result.get('transcript_path')}.")
+    if result.get("live_segment_count"):
+        lines.append(
+            f"Live transcript held {result['live_segment_count']} "
+            "segment(s) during the meeting.")
     notes = result.get("notes") or {}
     summary = str(notes.get("summary") or "")
     if summary:
@@ -892,6 +1063,23 @@ def _tool_meeting_status() -> str:
         )
         if status.get("system_cap_reached"):
             line += " The system-audio track has hit the 4-hour cap."
+    # Build Phase 4: what the live transcript holds so far.
+    if status.get("live_engine_error"):
+        line += (
+            " Live transcription isn't running: "
+            f"{status['live_engine_error']} — the recording "
+            "continues, and the full transcript is made when "
+            "you stop the meeting.")
+    elif status.get("live_segment_count"):
+        line += (
+            f" Live transcript so far: "
+            f"{status['live_segment_count']} segment(s), "
+            f"{status.get('live_action_item_count') or 0} action "
+            "item(s) mentioned.")
+    else:
+        line += (
+            " Nothing has been transcribed yet — the first part "
+            "is transcribed after about a minute of talking.")
     return line
 
 

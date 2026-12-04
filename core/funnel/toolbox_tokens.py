@@ -207,6 +207,18 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "play_music": ("play music", "play some music", "play a song",
                    "put on some music", "play some jazz",
                    "play despacito", "start music"),
+    # Phase 9b (2026-12-04): "play Minesweeper" must route to
+    # play_game, not to play_music ("play" alone) or to the
+    # parlour games — the ROUTE-01 precedent (a tool's own
+    # capability phrases belong in its synonym row). "stop
+    # playing" routes here too while a session runs; the stop
+    # action is decided by the handler/typed hook, so the row
+    # only ranks the tool, never starts anything by itself.
+    "play_game": ("play minesweeper", "play a game of minesweeper",
+                  "play minesweeper classic", "play a game on screen",
+                  "play 2048", "play solitaire",
+                  "play a game of solitaire",
+                  "stop playing", "how's the game going"),
     "set_brightness": ("dim the screen", "brighter display"),
     "web_search": ("google this", "look it up online", "search the internet"),
     "open_url": ("visit a website", "go to a page", "open a link"),
@@ -328,6 +340,21 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "teach_list_sequences": ("the routine I taught",
                             "show my taught sequences"),
     "teach_replay_sequence": ("replay the routine I taught",),
+    # Tier 8 fix 0b: teach_record_sequence had NO synonym row,
+    # so for its own canonical phrase "teach me a routine" it
+    # scored only on its name (12) + description (4) = 16 and
+    # ranked #10, outside the router's top 8 — while its two
+    # sibling teach tools (list/replay) already had rows from
+    # the fix #32 follow-up above. The row below lifts it to
+    # 32 for that phrase (record-first, which is the intent:
+    # teaching a routine means recording one). Guard rails
+    # hold: "list my routines" still routes to list_routines
+    # (the plural stem "routin" never matches the singular
+    # "routine" in this row), "replay my routine" still
+    # routes to run_routine (30 > ~8), and "remember how to
+    # do this" shares no token with the row, so the deliberate
+    # memory non-steal is untouched.
+    "teach_record_sequence": ("teach me a routine",),
     "speed_test": ("how fast is my internet", "check connection speed"),
     "public_ip": ("my ip address", "what is my ip"),
     "open_path": ("open this folder", "open the file"),
@@ -584,6 +611,28 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                     ("batter",)),
         "forbidden": ("battery_info",),
         "reason": "charge level is not battery health",
+        "unsupported": None,
+    },
+    {
+        # Phase 9b (2026-12-04): "play Minesweeper" must route
+        # to play_game, not to play_music — the keyword
+        # expander turns "play" into a music word (song/music/
+        # media), so without this pair play_music (56) and
+        # media_control (42) both outscore play_game (32) on
+        # the game's own name. The pair fires only when the
+        # query names Minesweeper, so "play music" is untouched.
+        # Proof 4 (2026-12-04): "play 2048" is the same
+        # collision — the game name is a number, so the pair's
+        # second group gains "2048" and "play 2048" routes to
+        # play_game too.
+        # Proof 5 (2026-12-04): "play solitaire" is the same
+        # collision once more — the second group gains
+        # "solitaire" and "play solitaire" routes to play_game
+        # too. One entry, one group, the same table.
+        "id": "game-vs-music",
+        "groups": (("play",), ("minesweep", "2048", "solitaire")),
+        "forbidden": ("play_music", "media_control"),
+        "reason": "playing a game on screen is not playing music",
         "unsupported": None,
     },
 )
