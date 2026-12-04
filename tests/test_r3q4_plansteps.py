@@ -65,6 +65,14 @@ class _Base(unittest.TestCase):
                     _planner_checkpoint):
             mod._PLANS_PATH = self._tmp / "plans.json"
         confirm_gate.clear_handler()
+        # Tier 8 (P2): create_plan is confirm-gated, so the funnel
+        # refuses at _exec_confirm without an approving handler and
+        # the parser / validation outcomes under test never run.
+        # The gate-membership pins (create_plan NOT in
+        # _CONFIRM_GATE_TOOLS, run_plan still in) assert on the
+        # classification table, not on execution, so they are
+        # unaffected.
+        confirm_gate.register_handler(lambda *a, **k: True)
 
     def tearDown(self):
         confirm_gate.clear_handler()

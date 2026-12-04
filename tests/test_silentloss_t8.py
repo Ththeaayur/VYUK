@@ -159,7 +159,16 @@ class ActivityUnavailableTests(unittest.TestCase):
         rows = af.read_unified(limit=50, data_dir=self.tmp)
         markers = _unavailable(rows)
         self.assertEqual(len(markers), 1)
-        self.assertEqual(rows[-1], markers[0])
+        # Tier 8 fixes Group C: the garbage chain now produces TWO
+        # markers — unavailable/activity plus degraded/observability
+        # (field-check fix #16) — both sort after dated content,
+        # unavailable second-to-last, degraded last.
+        self.assertEqual(rows[-2], markers[0])
+        self.assertEqual(rows[-1].get("kind"), "degraded")
+        self.assertEqual(rows[-1].get("source"), "observability")
+        self.assertEqual(
+            len([r for r in rows
+                 if r.get("source") == "observability"]), 1)
         self.assertEqual(rows[0].get("source"), "log")
 
 

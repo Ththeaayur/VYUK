@@ -76,9 +76,11 @@ except Exception:  # noqa: BLE001
 from voice_assistant.core import confirm_gate as va_gate  # noqa: E402
 from voice_assistant.core import permission_grants as va_pg  # noqa: E402
 from voice_assistant.core import tool_receipts as va_receipts  # noqa: E402
+from voice_assistant.core.funnel import tools_gate as va_tools_gate  # noqa: E402
 from voice_assistant.core.funnel import tools_registry_core as va_core  # noqa: E402
 from voice_assistant.core.voice.live_client import GeminiLiveSession  # noqa: E402
 import core.confirm_gate as bare_gate  # noqa: E402
+import core.funnel.tools_gate as bare_tools_gate  # noqa: E402
 import core.funnel.tools_registry as bare_reg  # noqa: E402
 import core.funnel.tools_registry_core as bare_core  # noqa: E402
 from core import injection as _inj  # noqa: E402
@@ -162,6 +164,23 @@ class _FF204Base(unittest.TestCase):
         va_receipts.reset_receipt_degraded()
         type(self).decision = True
         type(self).asked.clear()
+        # Tier 8 (P1): the VA session is a live-origin voice
+        # session, so _exec_owner_read refuses owner-only reads
+        # (meeting_status) while the session is unproven — the
+        # test's premise is a user-started session, so mark it
+        # one on BOTH identities (the file's dual-import shape
+        # means the VA and bare tools_gate modules hold separate
+        # state). set_session_provenance("user") also marks the
+        # session owner-proven. The deny test is unaffected: it
+        # denies at the confirm ask, not at the owner-read stage.
+        self._orig_prov_va = va_tools_gate.session_provenance()
+        va_tools_gate.set_session_provenance("user")
+        self.addCleanup(va_tools_gate.set_session_provenance,
+                        self._orig_prov_va)
+        self._orig_prov_bare = bare_tools_gate.session_provenance()
+        bare_tools_gate.set_session_provenance("user")
+        self.addCleanup(bare_tools_gate.set_session_provenance,
+                        self._orig_prov_bare)
         _fresh_state()
 
     def tearDown(self):

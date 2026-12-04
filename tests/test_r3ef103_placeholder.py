@@ -61,6 +61,13 @@ except Exception:  # noqa: BLE001 — Qt unavailable, GUI tests skip
     WindowBase = unittest.TestCase  # type: ignore[assignment]
 
 _FULL = "Type, or hold mic"
+# Tier 8 fixes Group C: the HOME window's placeholder is
+# deliberately "Ask anything" (gui/window_home_hud.py:3349/3359)
+# — the "Type, or hold mic" copy lives in the shell assistant
+# window (window_shell_assistant.py, pinned by the source tests
+# below). The GUI tests below drive the Home window, so they
+# assert the Home copy.
+_HOME_FULL = "Ask anything"
 _OLD = "Type, or hold the mic to speak"
 
 
@@ -113,7 +120,7 @@ class PlaceholderGuiTests(WindowBase):
         full = edit.placeholderText()
         text_w = (edit.viewport().width()
                   - 2 * edit.document().documentMargin())
-        self.assertEqual(full, _FULL)
+        self.assertEqual(full, _HOME_FULL)
         self.assertLessEqual(fm.horizontalAdvance(full), text_w,
                              f"text_w={text_w:.0f} "
                              f"advance={fm.horizontalAdvance(full)}")
@@ -132,22 +139,49 @@ class PlaceholderGuiTests(WindowBase):
 
     @unittest.skipIf(not _QT, "Qt only")
     def test_narrow_rule_button_states(self):
+        # Tier 8 fixes Group C: retargeted to the current tiered
+        # layout (probed live offscreen). At 1280 the chat panel
+        # is tier-clamped to 400 px whatever is asked, and the
+        # panel floor is 400 — the old 300 px floor leg (Dictate
+        # hidden below 380) is unreachable by dragging; the
+        # hide-below-380 rule itself is still source-pinned by
+        # test_narrow_thresholds below.
         # At the 400 px default panel: screen-share hidden (the
         # E-F103 threshold move), Dictate visible and icon-only.
         self._show_composer(width=1280, panel=400)
+        self.assertEqual(self.window.chat_panel.width(), 400)
         self.assertFalse(self.window.btn_screen.isVisible())
         self.assertTrue(self.window._btn_dictate.isVisible())
         self.assertEqual(self.window._btn_dictate.text(), "")
-        # At the 300 px panel floor: Dictate hidden too, so the
-        # input keeps its room; the mic button stays visible.
-        self._show_composer(width=1280, panel=300)
-        self.assertFalse(self.window._btn_dictate.isVisible())
         self.assertTrue(self.window.btn_mic.isVisible())
-        # Dragged wide again: screen-share comes back (the button
-        # is hidden, not deleted, and the overflow menu keeps the
-        # same action at every width).
-        self._show_composer(width=1280, panel=500)
+        # Asking for the old 300 px floor: the panel stays at its
+        # 400 px floor, so Dictate stays visible and icon-only
+        # and the mic stays visible.
+        self._show_composer(width=1280, panel=300)
+        self.assertEqual(self.window.chat_panel.width(), 400)
+        self.assertTrue(self.window._btn_dictate.isVisible())
+        self.assertEqual(self.window._btn_dictate.text(), "")
+        self.assertTrue(self.window.btn_mic.isVisible())
+        # Wide again — at 1920 the tier gives a 620 px panel, so
+        # screen-share comes back and Dictate shows its label
+        # (the button is hidden, not deleted, and the overflow
+        # menu keeps the same action at every width).
+        # KNOWN BUG (Tier 8 fixes Group C, left failing on
+        # purpose): after the 1280 legs above cleared the label,
+        # widening does NOT restore it — the Home override only
+        # ever clears the text (w < 420) and the base rule that
+        # would restore it never runs (the override calls
+        # super()._apply_dock_narrow_rule(panel_w) but the base
+        # takes no argument, so it raises and is swallowed).
+        # The expectation below is the CORRECT behaviour; the
+        # app fix (set the text both ways in the override) is
+        # owed and out of scope for this test-only group.
+        self._show_composer(width=1920, panel=700)
+        self.assertGreaterEqual(self.window.chat_panel.width(), 420)
         self.assertTrue(self.window.btn_screen.isVisible())
+        self.assertTrue(self.window._btn_dictate.isVisible())
+        self.assertEqual(self.window._btn_dictate.text(), "Dictate")
+        self.assertTrue(self.window.btn_mic.isVisible())
 
     @unittest.skipIf(not _QT, "Qt only")
     def test_home_frozen_control(self):

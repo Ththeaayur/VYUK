@@ -98,6 +98,11 @@ class TestGuardBeforeCooldown(unittest.TestCase):
         cfg.tool_timeout_cooldown_s = 30.0
         self._saved_handler = confirm_gate._handler
         confirm_gate.clear_handler()
+        # Tier 8 (P2): the type_text probe must dispatch (and time
+        # out) for the cool-down tests to observe anything — without
+        # an approving handler the funnel refuses at _exec_confirm
+        # first. tearDown already restores the saved handler.
+        confirm_gate.register_handler(lambda *a, **k: True)
         injection.clear_taint(force=True)
         # The cool-down registry is module-global shared state
         # (like the budget window L3 isolated): a previous test's

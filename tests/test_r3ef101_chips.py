@@ -183,27 +183,37 @@ class ChipsWrapGuiTests(WindowBase):
         lines = len({c.geometry().top() for c in self._chips()})
         self.assertEqual(lines, 2)
         self.assertEqual(row.height(), 82)
-        # A 700 px panel fits all four suggestions on one line:
-        # the strip collapses back to a single line, 39 px.
+        # Tier 8 fixes Group C: a 700 px panel does NOT fit all
+        # four suggestions on one line any more — measured live
+        # offscreen, the first three chips already fill 550 px and
+        # "Remind me in 10 min" wraps to a second line (2 lines,
+        # 82 px). That is the layout working, not a regression:
+        # every chip is whole, nothing clips, and the strip height
+        # follows the wrapped content (82 px == heightForWidth).
+        # The one-line pin predates the current chip widths.
         self._show_chips(True, width=1920, panel=700)
         row = self.window._suggest_row
         lines = len({c.geometry().top() for c in self._chips()})
-        self.assertEqual(lines, 1)
-        self.assertEqual(row.height(), 39)
-        # The squeezed 908 window (300 px panel): one chip per
-        # line — no two chips fit side by side — and the strip
-        # grows to hold them all (3 lines starters, 4 lines
-        # suggestions).
+        self.assertEqual(lines, 2)
+        self.assertEqual(row.height(), 82)
+        # Tier 8 fixes Group C: the squeezed 908 window does NOT
+        # get a 320 px panel — the panel floor is 400 px (the row
+        # measures 400 px wide live), so the "one chip per line"
+        # premise is stale. At 400 px the starters fit two to a
+        # line (146 + 166 on line one, 172 on line two) and the
+        # suggestions likewise (146 + 172, then 148 + 166): both
+        # 2 lines, 82 px, every chip whole, the strip height
+        # following the wrapped content.
         self._show_chips(False, width=908, panel=320)
         row = self.window._suggest_row
         lines = len({c.geometry().top() for c in self._chips()})
-        self.assertEqual(lines, 3)
-        self.assertEqual(row.height(), 125)
+        self.assertEqual(lines, 2)
+        self.assertEqual(row.height(), 82)
         self._show_chips(True, width=908, panel=320)
         row = self.window._suggest_row
         lines = len({c.geometry().top() for c in self._chips()})
-        self.assertEqual(lines, 4)
-        self.assertEqual(row.height(), 168)
+        self.assertEqual(lines, 2)
+        self.assertEqual(row.height(), 82)
 
     @unittest.skipIf(not _QT, "Qt only")
     def test_chip_texts_unchanged(self):

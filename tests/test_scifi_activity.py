@@ -542,10 +542,14 @@ class TestActivityGuards(unittest.TestCase):
         # One new site styles one new widget; no widget is styled
         # twice. Same count as the audit2s1 pin, same delta. The
         # audit2s1 ceiling pin moves with it (<= 306 -> <= 307).
+        # Commercial Phase 1 (commit 619ac84): 307 -> 308. Net +1 —
+        # gui/onboarding_pages.py +1 (the status label's own
+        # sheet). Same count as the audit2s1 pin, same delta.
+        # Tier 8 fixes Group C.
         count = 0
         for path in (ROOT / "gui").glob("*.py"):
             count += path.read_text().count("setStyleSheet")
-        self.assertEqual(count, 307)
+        self.assertEqual(count, 308)
 
     def test_error_paths_never_touch_the_orb(self):
         for path in ("gui/window_memory_activity.py",

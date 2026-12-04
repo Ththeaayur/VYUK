@@ -189,11 +189,16 @@ class MemcapBypassTests(unittest.TestCase):
         self.assertEqual(self._total(), 4)
 
     def test_non_capped_category_uncapped(self):
-        # Only the user-fact categories are capped; a tool write to
-        # any other category (internal/app-state use) is unaffected.
+        # Only the user-fact categories are capped; a write to any
+        # other category (internal/app-state use) is unaffected.
+        # Tier 8 fixes Group C: the TOOL seam deliberately refuses
+        # non-user-fact categories ("stores still write their own
+        # categories through save_fact() directly — this refusal is
+        # the tool seam only"), so the internal-category path must
+        # go through save_fact directly, not the tool.
         self._fill_learned(100)
-        out = self._remember("my_zzzq", "value 103", "custom")
-        self.assertTrue(out.startswith("Saved to memory"), out)
+        self.assertTrue(self.store.save_fact(
+            "custom", "my_zzzq", "value 103"))
         self.assertEqual(self._total(), 101)
 
     def test_count_facts_helper(self):

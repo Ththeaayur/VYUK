@@ -69,7 +69,10 @@ EXPECTED_VOCABULARY = {
 }
 
 # Confirm-gated phrases (stop without confirmation, resolve with it).
-CONFIRM_PHRASES = ("save as", "close without saving", "delete file",
+# "delete file" is NOT here: D-23 refuses it outright (its quirk is
+# not working until a driver consumes the resolution), confirmed
+# or not — pinned by test_delete_file_refuses_until_drivable.
+CONFIRM_PHRASES = ("save as", "close without saving",
                     "run task", "run build task")
 
 # TEST-ONLY synthetic version pin. This is not a VS Code version
@@ -240,6 +243,11 @@ class VSCodeAdapterTests(unittest.TestCase):
     def test_all_nineteen_phrases_resolve_to_targets_not_execution(self):
         _registered()
         for phrase, (kind, target) in EXPECTED_VOCABULARY.items():
+            # D-23: "delete file" refuses outright (its quirk is
+            # not working until a driver consumes the resolution),
+            # so it is pinned separately and skipped here.
+            if phrase == "delete file":
+                continue
             # Confirm-gated phrases resolve confirmed here (the
             # stop-then-resolve behaviour is pinned separately).
             result = aa.resolve(phrase, foreground=FG_VSCODE,
@@ -260,14 +268,23 @@ class VSCodeAdapterTests(unittest.TestCase):
         self.assertIn("open command palette",
                       result["refusal"]["reason"])
 
-    def test_delete_file_resolves_only_as_a_declared_action(self):
-        # Resolution, not execution: the adapter names the job;
-        # nothing here deletes anything.
+    def test_delete_file_refuses_until_drivable(self):
+        # D-23: the "delete file" resolution names a job no
+        # engine consumes (the context-menu engine drives a
+        # Delete leaf only for an explicit target and path), so
+        # it refuses with the manual path — confirmed or not —
+        # instead of resolving ok. The vocabulary entry stays
+        # (the job is real); only the resolution is refused.
         _registered()
-        result = aa.resolve("delete file", foreground=FG_VSCODE,
-                            confirmed=True)
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["action"], "action:delete file")
+        for confirmed in (False, True):
+            result = aa.resolve("delete file", foreground=FG_VSCODE,
+                                confirmed=confirmed)
+            self.assertFalse(result["ok"], confirmed)
+            self.assertEqual(result["refusal"]["code"], "quirk-failed")
+            self.assertIn("explorer_context_menu",
+                          result["refusal"]["reason"])
+            self.assertIn("right-click", result["refusal"]["reason"])
+            self.assertIsNone(result["target"])
 
     # -- quirks ---------------------------------------------------------
 

@@ -81,6 +81,18 @@ class RefusalDetectorTests(unittest.TestCase):
 class FunnelFailureTests(unittest.TestCase):
     """The funnel surfaces non-computations as failure/refused."""
 
+    def setUp(self):
+        # Tier 8 (P2): the q1 probe tools below are unclassified,
+        # so the funnel refuses them at _exec_confirm without an
+        # approving handler and the outcome-verdict code under test
+        # never runs. The validation / handler-failure legs in this
+        # class refuse or fail before confirm, so they are
+        # unaffected.
+        from core import confirm_gate
+
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def test_quick_math_bad_expression_is_failure(self):
         out = TOOLS.execute("quick_math", {"expression": "2+"})
         self.assertEqual(out.get("status"), "failure")

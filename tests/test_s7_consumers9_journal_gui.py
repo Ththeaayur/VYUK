@@ -323,12 +323,20 @@ class TestQtSurface(unittest.TestCase):
             result = js.refresh_journal_list(lst, label_widget=label,
                                              store_path=path)
             self.assertTrue(result["ok"])
-            self.assertEqual(lst.count(), 4)
+            # Tier 8 fixes Group C: refresh shows ATTENTION rows
+            # only since Phase 1 (A-06) — unknown + done-with-comp
+            # (2 rows); done rows live in History / Mission Log.
+            # The header count is owned by the Activity refresh,
+            # so this function leaves the label untouched; the
+            # item text is empty too (the row's text lives on its
+            # widget) — the tool rides on UserRole instead.
+            self.assertEqual(lst.count(), 2)
             first = lst.item(0).data(Qt.ItemDataRole.UserRole)
             self.assertEqual(first["class"], "unknown")
-            self.assertIn("(1)", label.text())
-            texts = [lst.item(i).text() for i in range(lst.count())]
-            self.assertTrue(texts[0].startswith("menu_action"))
+            self.assertEqual(first["tool"], "menu_action")
+            self.assertEqual(label.text(), "")
+            second = lst.item(1).data(Qt.ItemDataRole.UserRole)
+            self.assertEqual(second["tool"], "file_dialog_action")
 
     def test_refresh_corrupt_loud_row(self):
         from PySide6.QtCore import Qt

@@ -218,10 +218,14 @@ class TestDictOutcomeForResult(_ReceiptBase):
         self.assertEqual(status, "failed")
         self.assertIn("couldn't click", summary)
 
-    def test_explicit_unverified_dict_stays_success(self):
-        # B13: an unverified act is an honest success, never a
-        # failure — even when the payload carries ok False, the
-        # explicit verdict already said exactly what happened.
+    def test_explicit_unverified_dict_stays_unknown(self):
+        # Tier 4: an unverified act is NOT a success — the old
+        # B13 reading recorded it "succeeded", resolving the
+        # attempt and releasing the guard on a possibly-unlanded
+        # effect. It is "unknown" now (never a failure either —
+        # the explicit verdict already said exactly what
+        # happened), so the guard keeps blocking a re-run until
+        # the state is verified.
         status, summary = tool_receipts.receipt_outcome_for_result({
             "status": "success",
             "result": {"ok": False, "reason": CDP_CLICK_REASON,
@@ -229,7 +233,7 @@ class TestDictOutcomeForResult(_ReceiptBase):
             "outcome_verified": False,
             "outcome_evidence": "no re-read available",
             "outcome_kind": "unverified"})
-        self.assertEqual(status, "succeeded")
+        self.assertEqual(status, "unknown")
         self.assertIn("couldn't click", summary)
 
 

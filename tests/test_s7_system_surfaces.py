@@ -42,8 +42,11 @@ class FakeBackend:
             "t2": ([_node("m9", "Open")], "stamp-t2"),
         }
         self.expansions = {
+            # The stamp is the TREE's version: expanding a submenu
+            # of the same tree returns the same stamp (D-05, as in
+            # menu_paths). Only a rebuild bumps it.
             "m2": ([_node("m4", "General"),
-                    _node("m5", "Advanced", enabled=False)], "stamp-m2"),
+                    _node("m5", "Advanced", enabled=False)], "stamp-t1"),
         }
         self.taskbar = [
             {"button_id": "b1", "app": "Browser", "title": "Browser",
@@ -151,6 +154,16 @@ class WallTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertEqual(result["refusal"]["code"], "wall-refused")
 
+    def test_wall_keywords_match_whole_words_only(self):
+        # D-22: "clock" contains "lock" as a substring but is not
+        # the lock screen — it is unknown, not wall-refused.
+        result = s.route_surface("clock")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["refusal"]["code"], "unknown-surface")
+        for name in ("lock", "password", "my password manager"):
+            result = s.route_surface(name)
+            self.assertEqual(result["refusal"]["code"], "wall-refused")
+
     def test_known_and_unknown_surfaces(self):
         self.assertEqual(s.route_surface("tray")["surface"], "tray")
         self.assertEqual(s.route_surface("settings")["surface"],
@@ -246,6 +259,26 @@ class TrayTests(unittest.TestCase):
             expected_tree_stamp="different-stamp")
         self.assertEqual(result["refusal"]["code"], "menu-rebuilt")
         self.assertTrue(opened["ok"])
+
+    def test_rebuilt_mid_walk_refuses(self):
+        # D-05: the submenu expand reports a new tree stamp —
+        # the walk stops instead of invoking a same-named item
+        # from the rebuilt menu.
+        self.backend.expansions["m2"] = (
+            [_node("m4", "General")], "stamp-rebuilt")
+        result = s.invoke_tray_menu_path(
+            "t1", ["Settings", "General"], backend=self.backend)
+        self.assertEqual(result["refusal"]["code"], "menu-rebuilt")
+        self.assertNotIn(("invoke_tray", "m4"), self.backend.calls)
+
+    def test_rebuilt_before_leaf_open_refuses(self):
+        # D-05: the leaf expand (a submenu leaf is opened, not
+        # invoked) reports a new stamp — nothing is opened.
+        self.backend.expansions["m2"] = (
+            [_node("m4", "General")], "stamp-rebuilt")
+        result = s.invoke_tray_menu_path(
+            "t1", ["Settings"], backend=self.backend)
+        self.assertEqual(result["refusal"]["code"], "menu-rebuilt")
 
     def test_cross_target_handle_refuses(self):
         opened = s.open_tray_menu("t1", backend=self.backend)
@@ -409,6 +442,31 @@ class NotificationTests(unittest.TestCase):
                                      backend=self.backend)
         self.assertEqual(result["refusal"]["code"],
                          "action-unexposed")
+
+    def test_missing_title_refuses(self):
+        # D-07: an empty expected title must not let a
+        # notification be acted on by id alone.
+        for title in ("", "   ", None):
+            result = sh.act_notification("n1", title, "open",
+                                         backend=self.backend)
+            self.assertEqual(result["refusal"]["code"],
+                             "notification-title-required")
+        self.assertEqual(self.backend.calls, [])
+
+    def test_effectful_action_needs_confirmation(self):
+        # D-07: a non-dismiss action the caller declares
+        # effectful is confirm-gated like dismissal.
+        result = sh.act_notification("n1", "New mail", "open",
+                                     backend=self.backend,
+                                     effectful=True)
+        self.assertEqual(result["refusal"]["code"],
+                         "needs-confirmation")
+        self.assertEqual(self.backend.calls, [])
+        done = sh.act_notification("n1", "New mail", "open",
+                                   backend=self.backend,
+                                   effectful=True, confirmed=True)
+        self.assertTrue(done["ok"])
+        self.assertIn(("act", "n1", "open"), self.backend.calls)
 
 
 class SettingsTests(unittest.TestCase):

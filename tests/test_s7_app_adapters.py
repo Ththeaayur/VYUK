@@ -77,6 +77,30 @@ class AdapterFrameworkTests(unittest.TestCase):
         self.assertIsNone(aa.get_adapter("notes"))
         self.assertIn("must start", result["refusal"]["reason"])
 
+    def test_registry_is_not_mutable_through_copies(self):
+        # D-04: neither the caller's record after registration
+        # nor a get_adapter copy may mutate the live registry —
+        # the nested vocabulary / quirks / signature dicts are
+        # deep-copied both ways.
+        record = _adapter(quirks={"slow-save": {"working": False,
+                                                "description": "slow"}})
+        self.assertTrue(aa.register(record)["ok"])
+        record["vocabulary"]["save"]["path"] = ["File", "Hijacked"]
+        record["quirks"]["slow-save"]["working"] = True
+        record["identity_signatures"][0]["proc"] = "evil.exe"
+        stored = aa.get_adapter("notes")
+        self.assertEqual(stored["vocabulary"]["save"]["path"],
+                         ["File", "Save"])
+        self.assertFalse(stored["quirks"]["slow-save"]["working"])
+        self.assertEqual(stored["identity_signatures"][0]["proc"],
+                         "notes.exe")
+        stored["vocabulary"]["save"]["path"] = ["File", "Hijacked"]
+        stored["quirks"]["slow-save"]["working"] = True
+        again = aa.get_adapter("notes")
+        self.assertEqual(again["vocabulary"]["save"]["path"],
+                         ["File", "Save"])
+        self.assertFalse(again["quirks"]["slow-save"]["working"])
+
     def test_record_terms_without_evidence_refuses(self):
         aa.register(_adapter())
         result = aa.record_terms("notes")

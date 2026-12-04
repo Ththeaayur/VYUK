@@ -143,10 +143,20 @@ class TestRoutedFunnel(_RouterBase):
         return reg, called
 
     def test_routed_read_executes_through_funnel(self):
-        reg, called = self._probe_registry()
-        router = self._router_for(reg, "router_probe_read")
-        out = routers_mod.dispatch_route(
-            reg, router, "router_probe_read", {"level": 0.5})
+        # Tier 8 (P2): the probe read is unclassified, so the
+        # funnel refuses it at _exec_confirm without an approving
+        # handler. Scoped to this test only: the sibling
+        # test_routed_gated_tool_fails_closed_then_runs_approved
+        # pins the fail-closed-with-no-handler behaviour first,
+        # so no handler may be registered in setUp.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        try:
+            reg, called = self._probe_registry()
+            router = self._router_for(reg, "router_probe_read")
+            out = routers_mod.dispatch_route(
+                reg, router, "router_probe_read", {"level": 0.5})
+        finally:
+            confirm_gate.clear_handler()
         self.assertEqual(out.get("status"), "success", out)
         self.assertEqual(len(called), 1)
         self.assertEqual(called[0].get("level"), 0.5)

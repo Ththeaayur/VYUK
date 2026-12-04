@@ -146,11 +146,18 @@ class RotationMarkerTests(_Base):
         for i in range(3):
             rf.log_activity_human(f"after rotation {i}")
         rows = af.read_unified(limit=50, data_dir=self.tmp)
-        activity = [r for r in rows if r.get("kind") == "activity"]
-        live_activity = [e for e in self._live_entries()
-                         if e.get("kind") == "activity"]
-        self.assertEqual(len(activity), len(live_activity))
-        self.assertTrue(all(r.get("title") for r in activity))
+        # Tier 8 fixes Group C: read_activity deliberately returns
+        # live + archived entries, so the feed correctly shows the
+        # archived seed entries as activity rows — comparing counts
+        # can never pass. Assert the intent instead: no feed row
+        # carries the checkpoint (the feed's one non-activity row
+        # is the 'archived' marker, not the checkpoint).
+        self.assertTrue(all(r.get("title") for r in rows
+                            if r.get("kind") == "activity"))
+        checkpoints = [r for r in rows
+                       if "checkpoint" in str(r.get("title", "")).lower()
+                       or "checkpoint" in str(r.get("detail", "")).lower()]
+        self.assertEqual(checkpoints, [])
 
 
 class MarkerShapeTests(_Base):

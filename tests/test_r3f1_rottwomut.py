@@ -47,6 +47,7 @@ from unittest import mock
 from core import confirm_gate, injection
 import core.funnel.tools_handlers_command_url as _cmdurl
 from core.funnel import rule_of_two as _rot
+from core.funnel import tools_gate as tools_gate_mod
 from core.funnel.tools_gate import _confirmation_args
 from core.funnel.tools_registry import tools
 from core.funnel.tools_registry_exec_setup import _ExecuteContext
@@ -89,6 +90,20 @@ class _RotTwomutBase(unittest.TestCase):
     """Temp memory store + a confirm handler, per test."""
 
     def setUp(self):
+        # Tier 8 (P1+P2): _confer_leg_b drives remember_user_fact /
+        # recall_memories through the funnel, so it needs an
+        # approving handler here (the per-test _register comes too
+        # late for it); and the no-union legs need a user-started
+        # session, or the provenance lock gates browser_read and the
+        # rule-of-two stage asks when nothing is at stake. The
+        # per-test _register(approve=...) still replaces this
+        # handler where a test pins the denied path, and the
+        # union legs still ask on taint + recall, not on the lock.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
+        self.addCleanup(tools_gate_mod.set_session_provenance,
+                        self._orig_prov)
+        confirm_gate.register_handler(lambda *a, **k: True)
         self._tmp = tempfile.TemporaryDirectory(prefix="r3f1_")
         self._store = MemoryStore(
             str(pathlib.Path(self._tmp.name) / "assistant.db"))

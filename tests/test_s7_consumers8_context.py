@@ -14,9 +14,11 @@ walks it with the item-3 engine itself. This suite proves:
   not-found + siblings, rebuilt, not-a-submenu, C-14
   stop-then-resolve with zero invokes, Save exclusion,
   invoked-without-verification honesty, invoke-failed).
-- VS Code "delete file": the adapter phrase resolves
-  confirm-gated with the explorer_context_menu quirk, and
-  the context engine drives a Delete path for a target
+- VS Code "delete file": the adapter phrase REFUSES (D-23:
+  its explorer_context_menu quirk is not working until a
+  driver consumes the resolution, with the manual path in
+  the refusal), while the context engine independently
+  drives a Delete path for an explicit target
   (engine-level + funnel-level).
 - funnel: registration + count 655 (stale-pin sweep: INTENTIONAL — 653 -> 654: wallpaper_apply; wallpaper-revert batch (2026-11-05): INTENTIONAL — 654 -> 655: wallpaper_revert), gate legs (trigger /
   invoke gated, list free), approved paths reach the
@@ -209,11 +211,11 @@ def _snapshot_with_controls(controls):
 
 
 class TestRegistration(unittest.TestCase):
-    def test_context_menu_tool_registered_and_count_is_772(self):  # INTENTIONAL — Click-anywhere (2026-11-14): stale method-name label renamed; field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+    def test_context_menu_tool_registered_and_count_is_772(self):  # INTENTIONAL — Click-anywhere (2026-11-14): stale method-name label renamed; field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         names = [d["name"] for d in TOOLS.get_declarations()]
         # §7 consumers batch 8: INTENTIONAL — 1 tool added
         # (652 -> 653): context_menu_action. Stale-pin sweep: INTENTIONAL — 1 tool added (653 -> 654): wallpaper_apply (count proof: registry 655, no duplicates); wallpaper-revert batch (2026-11-05): INTENTIONAL — 1 tool added (654 -> 655): wallpaper_revert
-        self.assertEqual(len(names), 772, "registry must be 758 + 11")  # INTENTIONAL — 673 -> 677: score_intervention, run_proactivity_bench, list_proactivity_scores, proactivity_bench_results (R7-8 proactive-agent, 2026-11-10).; R8-1 fastembed port: 677 -> 680 (+3, not recorded in this file); R8-3 sumy port (2026-11-10): 680 -> 681 — summarise_text; R8-4 screen-break port (2026-11-10): 681 -> 684 — eye_rest_timer, breathing_guide, log_glass added; R8-5 magic-wormhole port (2026-11-10): 684 -> 687 — wormhole_offer, wormhole_receive, wormhole_status added; R8-6 yasb port (2026-11-10): 687 -> 688 — status_strip added; R8-7 basic-pitch port (2026-11-10): 688 -> 690 — audio_to_midi, audio_to_midi_status added; R8-8 mftool port (2026-11-10): 690 -> 692 — fund_returns, mutual_fund_nav added; R8-9 pypresence adoption (2026-11-10): 692 -> 694 — discord_presence, set_discord_client_id added; R9-2 rustic adoption (2026-11-10): 694 -> 699 — init_backup_repo, backup_files, list_backup_snapshots, restore_backup, backup_status added; R9-3 whoosh port (2026-11-10): 699 -> 702 — index_files, search_indexed_files, disk_index_status added; R9-4 mutagen port (2026-11-10): 702 -> 704 — sync_folders_two_way, two_way_sync_status added; R9-8 elodie port (2026-11-10): 704 -> 706 — organise_photos, preview_photo_organisation added; R10-1 chrome-devtools-mcp port (2026-11-10): 706 -> 709 — browser_console, browser_network, browser_performance added; R10-3 browser-history port (2026-11-10): 709 -> 711 — browser_history, browser_bookmarks added; R10-4 python-adblock port (2026-11-10): 711 -> 713 — check_url_blocked, filter_list_status added; R10-5 python-readability port (2026-11-10): 713 -> 714 — extract_article added; R11-1 ollama port (2026-11-10): 714 -> 717 — ollama_status + ollama_pull + ollama_delete added; R16-8 event-planning pack (2026-11-11): 717 -> 723 — event_plan + event_guest + event_vendor + event_budget + event_milestone + event_schedule added; R16-9 attic pack (2026-11-11): 723 -> 724 — home_inventory added; R16-10 GreaterWMS pack (2026-11-11): 724 -> 725 — warehouse_stock added; R17-1 bookrail pack (2026-11-11): 725 -> 726 — bookings added; R17-2 trivy pack (2026-11-11): 726 -> 727 — security_scan added (read-only); R17-3 go2rtc pack (2026-11-11): 727 -> 728 — ip_camera added (effectful, capture); R17-4 MCSManager pack (2026-11-11): 728 -> 729 — game_server added (effectful, confirm-gated); R17-5 komga pack (2026-11-11): 729 -> 730 — ebook_library added (effectful, free by design); R17-6 openstays pack (2026-11-11): 730 -> 731 — lodging added (effectful, free by design); R17-7 qlcplus pack (2026-11-12): 731 -> 732 — stage_lighting added (effectful, confirm-gated); R17-8 pvlib pack (2026-11-12): 732 -> 733 — solar_yield added (read-only); R17-9 wardrobe pack (2026-11-12): 733 -> 734 — wardrobe added (effectful, free by design); R18-1 stripe pack (2026-11-12): 734 -> 735 — billing added (effectful, confirm-gated); R18-3 mcp-context-forge pack (2026-11-12): 735 -> 736; R18-4 a2a pack (2026-11-12): 736 -> 737; R18-5 dspy pack (2026-11-12): 737 -> 738; R18-6 fonoster pack (2026-11-12): 738 -> 739; R18-7 attendize pack (2026-11-12): 739 -> 740; R18-8 ta pack (2026-11-12): 740 -> 741; R18-10 timetrace pack (2026-11-12): 741 -> 742; R19-1 videolingo pack (2026-11-12): 742 -> 743; R19-2 ortools pack (2026-11-12): 743 -> 744; R19-3 aureuserp pack (2026-11-12): 744 -> 745; R19-4 vidbee pack (2026-11-12): 745 -> 746; R19-5 invoify pack (2026-11-12): 746 -> 747; R19-6 tolgee pack (2026-11-12): 747 -> 748; R19-7 spoolman pack (2026-11-12): 748 -> 749; R19-8 djangocrm pack (2026-11-12): 749 -> 750; R19-10 vroom pack (2026-11-12): 750 -> 751; GAPS-7 connectors pack (2026-11-13): 751 -> 752; SOCIAL Phase 1 (2026-11-13): 752 -> 753; GAPS-8 scheduled-agents pack (2026-11-13): 753 -> 754; Click-anywhere (2026-11-14): 754 -> 755 — one new tool click_anywhere; field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(len(names), 775, "registry must be 758 + 16")  # INTENTIONAL — 673 -> 677: score_intervention, run_proactivity_bench, list_proactivity_scores, proactivity_bench_results (R7-8 proactive-agent, 2026-11-10).; R8-1 fastembed port: 677 -> 680 (+3, not recorded in this file); R8-3 sumy port (2026-11-10): 680 -> 681 — summarise_text; R8-4 screen-break port (2026-11-10): 681 -> 684 — eye_rest_timer, breathing_guide, log_glass added; R8-5 magic-wormhole port (2026-11-10): 684 -> 687 — wormhole_offer, wormhole_receive, wormhole_status added; R8-6 yasb port (2026-11-10): 687 -> 688 — status_strip added; R8-7 basic-pitch port (2026-11-10): 688 -> 690 — audio_to_midi, audio_to_midi_status added; R8-8 mftool port (2026-11-10): 690 -> 692 — fund_returns, mutual_fund_nav added; R8-9 pypresence adoption (2026-11-10): 692 -> 694 — discord_presence, set_discord_client_id added; R9-2 rustic adoption (2026-11-10): 694 -> 699 — init_backup_repo, backup_files, list_backup_snapshots, restore_backup, backup_status added; R9-3 whoosh port (2026-11-10): 699 -> 702 — index_files, search_indexed_files, disk_index_status added; R9-4 mutagen port (2026-11-10): 702 -> 704 — sync_folders_two_way, two_way_sync_status added; R9-8 elodie port (2026-11-10): 704 -> 706 — organise_photos, preview_photo_organisation added; R10-1 chrome-devtools-mcp port (2026-11-10): 706 -> 709 — browser_console, browser_network, browser_performance added; R10-3 browser-history port (2026-11-10): 709 -> 711 — browser_history, browser_bookmarks added; R10-4 python-adblock port (2026-11-10): 711 -> 713 — check_url_blocked, filter_list_status added; R10-5 python-readability port (2026-11-10): 713 -> 714 — extract_article added; R11-1 ollama port (2026-11-10): 714 -> 717 — ollama_status + ollama_pull + ollama_delete added; R16-8 event-planning pack (2026-11-11): 717 -> 723 — event_plan + event_guest + event_vendor + event_budget + event_milestone + event_schedule added; R16-9 attic pack (2026-11-11): 723 -> 724 — home_inventory added; R16-10 GreaterWMS pack (2026-11-11): 724 -> 725 — warehouse_stock added; R17-1 bookrail pack (2026-11-11): 725 -> 726 — bookings added; R17-2 trivy pack (2026-11-11): 726 -> 727 — security_scan added (read-only); R17-3 go2rtc pack (2026-11-11): 727 -> 728 — ip_camera added (effectful, capture); R17-4 MCSManager pack (2026-11-11): 728 -> 729 — game_server added (effectful, confirm-gated); R17-5 komga pack (2026-11-11): 729 -> 730 — ebook_library added (effectful, free by design); R17-6 openstays pack (2026-11-11): 730 -> 731 — lodging added (effectful, free by design); R17-7 qlcplus pack (2026-11-12): 731 -> 732 — stage_lighting added (effectful, confirm-gated); R17-8 pvlib pack (2026-11-12): 732 -> 733 — solar_yield added (read-only); R17-9 wardrobe pack (2026-11-12): 733 -> 734 — wardrobe added (effectful, free by design); R18-1 stripe pack (2026-11-12): 734 -> 735 — billing added (effectful, confirm-gated); R18-3 mcp-context-forge pack (2026-11-12): 735 -> 736; R18-4 a2a pack (2026-11-12): 736 -> 737; R18-5 dspy pack (2026-11-12): 737 -> 738; R18-6 fonoster pack (2026-11-12): 738 -> 739; R18-7 attendize pack (2026-11-12): 739 -> 740; R18-8 ta pack (2026-11-12): 740 -> 741; R18-10 timetrace pack (2026-11-12): 741 -> 742; R19-1 videolingo pack (2026-11-12): 742 -> 743; R19-2 ortools pack (2026-11-12): 743 -> 744; R19-3 aureuserp pack (2026-11-12): 744 -> 745; R19-4 vidbee pack (2026-11-12): 745 -> 746; R19-5 invoify pack (2026-11-12): 746 -> 747; R19-6 tolgee pack (2026-11-12): 747 -> 748; R19-7 spoolman pack (2026-11-12): 748 -> 749; R19-8 djangocrm pack (2026-11-12): 749 -> 750; R19-10 vroom pack (2026-11-12): 750 -> 751; GAPS-7 connectors pack (2026-11-13): 751 -> 752; SOCIAL Phase 1 (2026-11-13): 752 -> 753; GAPS-8 scheduled-agents pack (2026-11-13): 753 -> 754; Click-anywhere (2026-11-14): 754 -> 755 — one new tool click_anywhere; field-check fix #32 (2026-11-18): 755 -> 756 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 756 -> 757 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 757 -> 758 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         self.assertIn("context_menu_action", names)
 
 
@@ -592,7 +594,13 @@ class TestVSCodeDeleteFile(unittest.TestCase):
     def tearDown(self):
         aa.reset_registry()
 
-    def test_adapter_delete_file_resolves_confirm_gated(self):
+    def test_adapter_delete_file_refuses_until_drivable(self):
+        # D-23: the adapter phrase refuses (its quirk is not
+        # working until a driver consumes the resolution) with
+        # the manual path — confirmed or not — instead of
+        # resolving ok. The vocabulary entry and the
+        # confirm-gating stay in the record for when the quirk
+        # turns working.
         record = va.vscode_adapter_record()
         entry = record["vocabulary"]["delete file"]
         self.assertEqual(entry["kind"], "action")
@@ -600,14 +608,15 @@ class TestVSCodeDeleteFile(unittest.TestCase):
         self.assertIn("action:delete file", record["confirm_actions"])
         fg = {"proc": "Code.exe", "title": "file.txt - VS Code",
               "hwnd": 5, "pid": 9}
-        stopped = aa.resolve("delete file", foreground=fg,
-                             confirmed=False)
-        self.assertFalse(stopped["ok"])
-        self.assertTrue(stopped["needs_confirmation"])
-        resolved = aa.resolve("delete file", foreground=fg,
-                              confirmed=True)
-        self.assertTrue(resolved["ok"])
-        self.assertEqual(resolved["target"]["name"], "delete file")
+        for confirmed in (False, True):
+            result = aa.resolve("delete file", foreground=fg,
+                                confirmed=confirmed)
+            self.assertFalse(result["ok"], confirmed)
+            self.assertEqual(result["refusal"]["code"], "quirk-failed")
+            self.assertIn("explorer_context_menu",
+                          result["refusal"]["reason"])
+            self.assertIn("right-click", result["refusal"]["reason"])
+            self.assertIsNone(result["target"])
 
     def test_context_engine_drives_delete_path(self):
         # The adapter names the job; the context engine drives
@@ -765,8 +774,10 @@ class FunnelTests(unittest.TestCase):
         self.assertEqual(out["status"], "refused", out)
 
     def test_vscode_delete_file_funnel_path(self):
-        # Adapter resolution (confirm-gated) + context engine
-        # drive of the Delete leaf, through the funnel.
+        # D-23: the adapter resolution refuses (no driver
+        # consumes it yet), while the context engine drive of
+        # the Delete leaf — for an explicit target and path —
+        # still works through the funnel.
         aa.reset_registry()
         va.register_vscode_adapter()
         try:
@@ -774,9 +785,9 @@ class FunnelTests(unittest.TestCase):
                   "title": "file.txt - VS Code", "hwnd": 5, "pid": 9}
             resolution = aa.resolve("delete file", foreground=fg,
                                     confirmed=True)
-            self.assertTrue(resolution["ok"])
-            self.assertEqual(resolution["target"]["name"],
-                             "delete file")
+            self.assertFalse(resolution["ok"])
+            self.assertEqual(resolution["refusal"]["code"],
+                             "quirk-failed")
             snap = self._snap_arg()
             out = self.call("context_menu_action",
                             {"action": "invoke", "target": "report.txt",
@@ -910,6 +921,74 @@ class TestCoordinatorRuns(unittest.TestCase):
         receipt2 = coord.resolve_pending(task.id, approved=True)
         self.assertIsNone(coord.pending_approval(task.id))
         self.assertEqual(task.outcomes[0].status, "success")
+
+class _FakeRect:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top = left, top
+        self.right, self.bottom = right, bottom
+
+
+class _FakeInfo:
+    def __init__(self, name, control_type, rect):
+        self.name = name
+        self.class_name = "FakeMenuClass"
+        self.control_type = control_type
+        self.rectangle = rect
+
+
+class _FakeElement:
+    def __init__(self, name, control_type, rect):
+        self.element_info = _FakeInfo(name, control_type, rect)
+
+
+class DefaultBackendPopupDiffTests(unittest.TestCase):
+    """D-06: the default backend finds the popup that appeared
+    after the right-click, not the first Menu in the walk."""
+
+    def setUp(self):
+        from core.desktop import context_menus_default as cmd
+        from core.desktop import uia as _uia
+        self.cmd = cmd
+        self.uia = _uia
+        self.backend = cmd._DefaultContextBackend()
+        self._uia_window = _uia._uia_window
+        self._descendants = _uia._descendants
+
+    def tearDown(self):
+        self.uia._uia_window = self._uia_window
+        self.uia._descendants = self._descendants
+
+    def _walk(self, elements):
+        self.uia._uia_window = lambda title: (object(), "")
+        self.uia._descendants = lambda win: (list(elements), None)
+
+    def _menu(self, name, rect):
+        return _FakeElement(name, "Menu", rect)
+
+    def test_prefers_menu_that_appeared_after_trigger(self):
+        old = self._menu("Old menu", _FakeRect(0, 0, 10, 10))
+        new = self._menu("Popup", _FakeRect(100, 100, 200, 200))
+        before = {self.backend._menu_key(
+            self.uia._element_facts(old))}
+        self._walk([old, new])
+        found, note = self.backend._find_menu_popup(before=before)
+        self.assertIs(found, new)
+
+    def test_no_new_menu_refuses_instead_of_first_menu(self):
+        old = self._menu("Old menu", _FakeRect(0, 0, 10, 10))
+        before = {self.backend._menu_key(
+            self.uia._element_facts(old))}
+        self._walk([old])
+        found, note = self.backend._find_menu_popup(before=before)
+        self.assertIsNone(found)
+        self.assertIn("no new Menu popup", note)
+
+    def test_re_read_without_trigger_keeps_first_menu(self):
+        first = self._menu("Open menu", _FakeRect(0, 0, 10, 10))
+        second = self._menu("Other", _FakeRect(50, 50, 60, 60))
+        self._walk([first, second])
+        found, note = self.backend._find_menu_popup()
+        self.assertIs(found, first)
 
 
 if __name__ == "__main__":

@@ -101,9 +101,11 @@ class TestFixInSource(unittest.TestCase):
         self.assertIn('ACCENT_2 = "%s"' % CYAN_2, src)
 
     def test_pulse_set_palette_takes_accent_pair(self):
+        # Tier 8 fixes Group C: set_palette grew theme params —
+        # the new form is (accent, accent_2, text, text_muted).
         self.assertEqual(
             _func_args(PULSE, "set_palette"),
-            ["self", "accent", "accent_2"])
+            ["self", "accent", "accent_2", "text", "text_muted"])
         src = PULSE.read_text(encoding="utf-8")
         self.assertIn("self.dials[key].set_base_color(accent)", src)
         self.assertIn("self.dials[key].set_base_color(accent_2)", src)
@@ -119,9 +121,11 @@ class TestFixInSource(unittest.TestCase):
         self.assertIn("chart.set_bar_color(accent)", src)
 
     def test_overview_set_palette_and_series_colour(self):
+        # Tier 8 fixes Group C: set_palette grew theme params —
+        # the new form is (accent, accent_2, bg, text_muted).
         self.assertEqual(
             _func_args(OVERVIEW, "set_palette"),
-            ["self", "accent", "accent_2"])
+            ["self", "accent", "accent_2", "bg", "text_muted"])
         src = OVERVIEW.read_text(encoding="utf-8")
         self.assertIn("def set_series_color(self, color: str)", src)
         self.assertIn("self._series_color", src)
@@ -129,9 +133,20 @@ class TestFixInSource(unittest.TestCase):
     def test_hook_wires_painted_pages(self):
         src = APPEARANCE.read_text(encoding="utf-8")
         self.assertIn("def _apply_theme_to_painted_pages", src)
-        self.assertIn("pulse.set_palette(accent, accent_2)", src)
-        self.assertIn("overview.set_palette(accent, accent_2)", src)
-        self.assertIn("senses.set_palette(highlight, accent)", src)
+        # Tier 8 fixes Group C: the call sites pass the full
+        # theme-param form now (accent, accent_2 + text/bg/
+        # text_muted) — the 2-arg pins are stale. Senses picks
+        # its highlight by luminance (accent if light else
+        # highlight), not a bare highlight.
+        self.assertIn(
+            "pulse.set_palette(accent, accent_2, text, text_muted)",
+            src)
+        self.assertIn(
+            "overview.set_palette(accent, accent_2, bg, text_muted)",
+            src)
+        self.assertIn(
+            "senses.set_palette(accent if light else highlight,",
+            src)
         self.assertIn("_apply_theme_to_painted_pages(theme_arg)", src)
         built = BUILDERS.read_text(encoding="utf-8")
         self.assertEqual(
