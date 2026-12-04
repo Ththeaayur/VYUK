@@ -6,8 +6,29 @@ from .browser_session import (_active_page, _log_browser_event, _need_connection
 _PLAYBACK_PROBE_JS = """() => {
   const bodyText = document.body ? (document.body.innerText || '') : '';
   const playerError = /something went wrong/i.test(bodyText);
-  const v = document.querySelector('video');
-  if (!v) return {video: false, playerError: playerError};
+  const videos = Array.from(document.querySelectorAll('video'));
+  if (!videos.length) return {video: false, playerError: playerError};
+  // Tier 5 C-L45: prefer the video actually playing; else the
+  // largest by on-screen area; else the first. The old probe
+  // read document.querySelector('video') — the FIRST video —
+  // so an ad/tracking video could misreport the state of the
+  // video the user is actually watching.
+  let v = null;
+  for (const e of videos) {
+    if (!e.paused && !e.ended && !e.error) { v = e; break; }
+  }
+  if (!v) {
+    let bestArea = -1;
+    for (const e of videos) {
+      let area = 0;
+      try {
+        const r = e.getBoundingClientRect();
+        area = (r.width || 0) * (r.height || 0);
+      } catch (err) { area = 0; }
+      if (area > bestArea) { bestArea = area; v = e; }
+    }
+  }
+  if (!v) v = videos[0];
   return {video: true, playerError: playerError,
           paused: !!v.paused, ended: !!v.ended,
           mediaError: v.error ? v.error.code : 0};

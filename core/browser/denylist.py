@@ -24,6 +24,7 @@ in this module.
 
 import json
 import os
+import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -32,6 +33,17 @@ _FILENAME = "browser_denylist.json"
 
 
 def _app_data_dir() -> Path:
+    """The app-data dir for browser-leg state files.
+
+    Windows: %APPDATA% (roaming). macOS (Phase 5): the VYUK dir
+    under ~/Library/Application Support — the same home
+    core/config.py uses for DATA_DIR, minus /data. A bare
+    ~/AppData/Roaming on a Mac would be a stray folder a user
+    never expects; the channel, the native host, the denylist
+    and the site grants all share this one rule, so they keep
+    agreeing with each other on every platform."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "VYUK"
     return Path(os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming"))
 
 

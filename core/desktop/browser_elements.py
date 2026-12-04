@@ -1,6 +1,7 @@
 """browser_elements concern extracted from core/browser.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/browser."""
 
 from urllib.parse import urlparse
+from .browser_gates import _narrow_visible
 from .browser_session import (_page_label, _next_snapshot_seq, _store_snapshot)  # GAPS-18: narrowed to the 3 used names
 
 
@@ -34,7 +35,12 @@ _ELEMENT_JS_HELPERS = r"""
     return null;
   };
   const nameOf = (el) => {
-    const cands = [el.getAttribute('aria-label'), el.innerText, el.value,
+    // Tier 5 C-H3: el.value is NEVER a name candidate — a
+    // password field with no aria-label used to get its live
+    // value as its element "name", and every input/textarea
+    // value landed in snapshot rows. aria-label / innerText /
+    // placeholder / title / alt only.
+    const cands = [el.getAttribute('aria-label'), el.innerText,
                    el.getAttribute('placeholder'),
                    el.getAttribute('title'), el.getAttribute('alt')];
     for (const c of cands) {
@@ -90,9 +96,15 @@ _ELEMENT_JS_HELPERS = r"""
       expanded = el.getAttribute('aria-expanded') === 'true';
     }
     let value = '';
+    // Tier 5 C-H3: values are never read into snapshot rows —
+    // not for passwords, not for any input/textarea. A filled
+    // field is reported as filled (presence only), never with
+    // its content. The old code read el.value (<=60 chars)
+    // straight into the row.
     if ((tag === 'input' || tag === 'textarea')
-        && el.value !== undefined && el.value !== null) {
-      value = String(el.value).slice(0, 60);
+        && el.value !== undefined && el.value !== null
+        && String(el.value) !== '') {
+      value = '[filled]';
     }
     // Shadow residence (v5.7): an element whose root node is a
     // shadow root lives inside a web component; describe its host
@@ -432,7 +444,10 @@ def _snapshot_from_candidates(page, locs, frame: int = 0) -> list[str]:
         row = _element_row(ref, info, "")
         rows.append(row)
         refs[ref] = {
-            "frame": int(frame),
+            # Tier 5 C-M7: frame may arrive as None from a
+            # duck-typed scope (main frame) — read it as 0
+            # instead of raising int(None).
+            "frame": int(frame or 0),
             "name": str(info.get("name") or ""),
             "role": str(info.get("role") or ""),
             "shadow": str(info.get("shadow") or ""),
@@ -464,19 +479,26 @@ def _base_locator(page, by: str, target: str):
 def _scoped_locator(page, by: str, target: str):
     """(locator, frame_index) — the search scope for a by/target pair.
 
-    The main frame is the scope whenever it has at least one match:
-    its behaviour is exactly what it was before frames were searched
-    at all. Only on a main-frame MISS do we look inside the embedded
-    frames, in page order — page-level Playwright getters never
-    pierce iframes, while the v5.6 snapshot (and ref clicks) have
-    always reached frame content, so the text/label/selector paths
-    were blind to elements VYUK could list and click by ref (proven
-    against a real page, v5.10). The first frame with a match
-    becomes the scope; the caller's visibility narrowing, no-guess
-    discipline and gate pipeline then run inside that scope,
-    unchanged. frame_index is the scope's index in page.frames
-    (0 = the page itself), so results can name the frame and
-    refusal candidates can be snapshotted against the right frame.
+    The main frame is the scope whenever it has at least one
+    VISIBLE match: its behaviour is exactly what it was before
+    frames were searched at all. Only on a main-frame miss — no
+    visible match — do we look inside the embedded frames, in
+    page order — page-level Playwright getters never pierce
+    iframes, while the v5.6 snapshot (and ref clicks) have
+    always reached frame content, so the text/label/selector
+    paths were blind to elements VYUK could list and click by
+    ref (proven against a real page, v5.10). The first frame
+    with a VISIBLE match becomes the scope; the caller's
+    visibility narrowing, no-guess discipline and gate pipeline
+    then run inside that scope, unchanged. Tier 5 C-L33: the old
+    rule took the first frame with ANY match, so a frame whose
+    matches were all hidden won the scope and hid a visible
+    match in a later frame. When no frame has a visible match,
+    the scope falls back to the first frame with any match, so
+    the caller's "none visible" wording stays accurate.
+    frame_index is the scope's index in page.frames (0 = the
+    page itself), so results can name the frame and refusal
+    candidates can be snapshotted against the right frame.
 
     Guarded throughout: a main-frame search error hands the locator
     back so the caller's own error wording stays in charge, and a
@@ -485,21 +507,34 @@ def _scoped_locator(page, by: str, target: str):
     error of this helper's own."""
     base = _base_locator(page, by, target)
     try:
-        if base.count() > 0:
-            return base, 0
+        count = base.count()
     except Exception:  # noqa: BLE001 — caller's search error rules
         return base, 0
+    if count > 0:
+        visible, _scanned, _early = _narrow_visible(base, count)
+        if visible:
+            return base, 0
     try:
         frames = list(page.frames or [])
     except Exception:  # noqa: BLE001 — treat as main-frame-only
         return base, 0
+    first_with_matches = (base, 0) if count > 0 else None
     for fi in range(1, len(frames)):
         try:
             candidate = _base_locator(frames[fi], by, target)
-            if candidate.count() > 0:
-                return candidate, fi
+            candidate_count = candidate.count()
         except Exception:  # noqa: BLE001 — unsearchable frame: skip
             continue
+        if candidate_count <= 0:
+            continue
+        if first_with_matches is None:
+            first_with_matches = (candidate, fi)
+        visible, _scanned, _early = _narrow_visible(
+            candidate, candidate_count)
+        if visible:
+            return candidate, fi
+    if first_with_matches is not None:
+        return first_with_matches
     return base, 0
 
 

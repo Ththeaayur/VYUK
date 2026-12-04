@@ -20,6 +20,7 @@ from .desktop.browser_session import (
     _need_connection,
     _page_label,
     _active_page,
+    _NO_ACTIVE_PAGE,
 )
 from .desktop.browser_nav import (
     _impl_goto,
@@ -90,7 +91,10 @@ def _browser_control_dispatch(action: str, url: str = "", tab_index: int = -1,
     if act == "close_tab":
         return _submit(_impl_close_tab)
     if act == "switch_tab":
-        return _submit(lambda: _impl_switch_tab(int(tab_index)))
+        # Tier 5 C-L49: pass the value through — _impl_switch_tab
+        # takes an index OR a URL/title identity. The old
+        # int(tab_index) crashed on an identity string.
+        return _submit(lambda: _impl_switch_tab(tab_index))
     if act == "list_tabs":
         return _submit(_impl_list_tabs)
     if act == "scroll":
@@ -141,7 +145,11 @@ def _browser_read_dispatch(action: str, query: str = "",
         def _title_url():
             if (msg := _need_connection()) is not None:
                 return msg
-            return _page_label(_active_page())
+            page = _active_page()
+            if page is None:
+                # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+                return _NO_ACTIVE_PAGE
+            return _page_label(page)
         return _submit(_title_url)
     return (
         f"Unknown browser_read action: '{action}'. Valid actions: "
@@ -254,7 +262,7 @@ def register_all(registry) -> None:
                     "description": "What the browser should do",
                 },
                 "url": {"type": "string", "description": "For goto / new_tab: the address to open (https:// is added if missing)"},
-                "tab_index": {"type": "integer", "description": "For switch_tab: which tab (see list_tabs)"},
+                "tab_index": {"type": ["integer", "string"], "description": "For switch_tab: which tab — an index (see list_tabs) or part of its URL/title"},
                 "direction": {"type": "string", "description": "For scroll: up, down, top or bottom"},
                 "amount": {"type": "integer", "description": "For scroll: pixels (default 600)"},
                 "path": {"type": "string", "description": "For screenshot: where to save the PNG (default ~/Pictures)"},

@@ -54,6 +54,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "media_control", "set_brightness", "power_control",
         "write_clipboard", "open_path", "take_screenshot",
         "screen_look",  # v5.42 — E1 (core/tools.py): take_screenshot's sibling
+        # Build Phase 3: the voice path for the Phase 1 screen
+        # engine — same group as screen_look / ocr_screen.
+        "ask_screen",
         "get_active_window", "ocr_screen", "get_activity_log",
         "click_text", "get_window_controls", "click_element",
         "set_volume_level", "network_control", "display_control",
@@ -125,6 +128,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # Darwin D1: the document-memory tools join the knowledge
         # family — same local store, same Mind group.
         "search_documents", "list_documents", "forget_documents",
+        # Build Phase 3: ask_about_file answers from the same
+        # local store through the Phase 2 engine — same group.
+        "ask_about_file",
         # Research wiring batch: deep_research joins its family —
         # the A6 loop over the local store, via the funnel.
         "deep_research",
@@ -409,6 +415,8 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "play_music",  # v5.52 (item 4) — actually starting music
         "tic_tac_toe", "hangman", "number_guess", "trivia_quiz",
         "word_game",
+        # Phase 9b (2026-12-04): the on-screen game session tool.
+        "play_game",
         "ascii_art", "generate_palette", "create_art",
         "generate_melody", "writing_prompt",
         # v5.14 (core/skills_creative_generate.py + core/skills_studio.py)

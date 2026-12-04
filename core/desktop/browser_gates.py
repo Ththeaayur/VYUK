@@ -187,12 +187,19 @@ def _is_submit_key(key: str) -> bool:
     """True when a browser_press key can submit a form: Enter
     itself, or an Enter combo (Ctrl+Enter / Cmd+Enter, the
     chat/compose submit chord). Tab, Escape, arrows and text
-    keys are never submit keys and keep their current paths."""
+    keys are never submit keys and keep their current paths.
+
+    Tier 5 C-L31: Shift+Enter is NOT a submit key — in
+    chat/compose boxes it is a newline, and routing it through
+    the submit gate (confirm popup) instead of inserting the
+    newline was wrong."""
     parts = [p.strip().lower() for p in (key or "").split("+")
              if p.strip()]
     if not parts:
         return False
-    return parts[-1] in ("enter", "return", "numpadenter")
+    if parts[-1] not in ("enter", "return", "numpadenter"):
+        return False
+    return "shift" not in parts[:-1]
 
 
 def _dangerous_submit_verdict(tool_name: str, target: str,
@@ -394,15 +401,22 @@ def _submit_gate(page, tool_name: str, target_desc: str,
 def _loc_visible(loc) -> bool:
     """Best-effort visibility probe for one resolved element.
 
-    Playwright's is_visible() answers immediately (no waiting). Any
-    failure — including a locator that cannot be probed at all —
-    reads as VISIBLE: the pre-v5.6 behaviour was to act on the first
-    match, and an element whose visibility cannot be proven must
-    degrade to that, never to a silent skip."""
+    Playwright's is_visible() answers immediately (no waiting).
+    Tier 5 C-L30: a probe FAILURE reads as NOT visible — the old
+    code returned True on any exception, so an element whose
+    visibility could not be proven was acted on as if seen. A
+    locator object with no is_visible method at all (a
+    duck-typed test double, not a real locator) still reads as
+    visible — that is the legacy double behaviour, not a probe
+    failure.
+    """
     try:
         return bool(loc.is_visible())
-    except Exception:  # noqa: BLE001
+    except AttributeError:
+        # No probe method: not a real locator (test double).
         return True
+    except Exception:  # noqa: BLE001 — un-probable: not visible
+        return False
 
 
 def _narrow_visible(base, count: int):

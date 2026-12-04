@@ -3,7 +3,7 @@
 import re
 import time
 from pathlib import Path
-from .browser_session import (_GOTO_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _tracked_page, _set_active_page, _context_pages, _new_context_page)  # GAPS-18: narrowed + state accessors
+from .browser_session import (_GOTO_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _tracked_page, _set_active_page, _context_pages, _new_context_page, _focused_live_page, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed + state accessors
 from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result)
 
 
@@ -107,6 +107,9 @@ def _impl_goto(url: str) -> str:
     if refusal is not None:
         return refusal
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     try:
         # v5.53 (F5): the page counts as opened at
         # DOMContentLoaded, not at the full load event — heavy
@@ -130,19 +133,28 @@ def _impl_goto(url: str) -> str:
                 "read the page."
             )
         return f"Browser action failed: couldn't open {clean} ({_short(e)})."
-    _settle(page)
+    # Tier 5 C-M6: surface the unsettled state — the navigation
+    # committed but the page is still loading, so the "Opened"
+    # report must not read as settled. (`is False`: a seam that
+    # returns None reads as unknown, not unsettled.)
+    still_loading = "" if _settle(page) is not False else (
+        " The page is still loading, so what I read from it right "
+        "now may be from the half-loaded page — ask me to wait, or to read it again.")
     # v5.66 (MN-6): local-hash scam consult, warn-only, default-off
     # (no data/scam_hashes.txt -> byte-identical result).
     _scam_note = _scam_hash_warning(clean)
     if _scam_note:
-        return f"Opened {_page_label(page)}. {_scam_note}"
-    return f"Opened {_page_label(page)}."
+        return f"Opened {_page_label(page)}. {_scam_note}{still_loading}"
+    return f"Opened {_page_label(page)}.{still_loading}"
 
 
 def _impl_history(action: str) -> str:
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     try:
         # v5.53 (F5): DOMContentLoaded, as in _impl_goto — a
         # reload of a heavy page is a refresh once it commits,
@@ -166,8 +178,12 @@ def _impl_history(action: str) -> str:
                 "read the page."
             )
         return f"Browser action failed: '{action}' didn't work ({_short(e)})."
-    _settle(page)
-    return f"Went {action}. Now on {_page_label(page)}."
+    # Tier 5 C-M6: surface the unsettled state (see _impl_goto).
+    # (`is False`: a seam that returns None reads as unknown.)
+    still_loading = "" if _settle(page) is not False else (
+        " The page is still loading, so what I read from it right "
+        "now may be from the half-loaded page.")
+    return f"Went {action}. Now on {_page_label(page)}.{still_loading}"
 
 
 def _impl_new_tab(url: str) -> str:
@@ -184,6 +200,10 @@ def _impl_close_tab() -> str:
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — nothing to close, and no
+        # conjured tab to close instead.
+        return "No tab is open — there's nothing to close."
     label = _page_label(page)
     try:
         page.close()
@@ -192,28 +212,84 @@ def _impl_close_tab() -> str:
     _set_active_page(None)
     remaining = [p for p in _context_pages() if not p.is_closed()]
     if remaining:
-        _set_active_page(remaining[-1])
-        return f"Closed tab {label}. Now on {_page_label(remaining[-1])}."
-    new_page = _new_context_page()
-    return f"Closed tab {label}. That was the last one, so I opened a blank tab."
+        # Tier 5 C-M4: the new active tab is the one in front
+        # (focus/visibility), not the last-created one — Chrome
+        # activates a neighbour on close, and that neighbour is
+        # the visible tab. When none can be identified (Chrome
+        # minimised), track nothing and say so.
+        front = _focused_live_page(remaining)
+        if front is not None:
+            _set_active_page(front)
+            return f"Closed tab {label}. Now on {_page_label(front)}."
+        return (
+            f"Closed tab {label}. I couldn't tell which tab Chrome "
+            "put in front — switch to the tab you mean and I'll pick it up."
+        )
+    # Tier 5 C-M5: that was the last tab — no blank tab is opened
+    # to replace it. The user asked to close a tab, not to have a
+    # new one conjured.
+    return f"Closed tab {label}. That was the last one — no tabs are open now."
 
 
-def _impl_switch_tab(tab_index: int) -> str:
+def _impl_switch_tab(tab_index) -> str:
+    # Tier 5 C-L49: switch by tab IDENTITY (part of the URL or
+    # title) first, with an index fallback that re-lists first.
+    # The old code took a bare int index — tabs reorder on any
+    # open/close, so a stale index named the wrong tab. The
+    # list is always re-read here, so an index is at least the
+    # CURRENT list's index; an identity match is preferred
+    # because it survives reordering entirely.
     if (msg := _need_connection()) is not None:
         return msg
     pages = _context_pages()
-    if tab_index < 0 or tab_index >= len(pages):
-        return (
-            f"There's no tab {tab_index} — {len(pages)} tab(s) are open "
-            f"(indexes 0..{len(pages) - 1}). Use action 'list_tabs' to see them."
-        )
-    page = pages[tab_index]
+    if not pages:
+        return "No tabs are open — nothing to switch to."
+    # -1 is the dispatch default: no tab was named at all.
+    if tab_index is None or tab_index == -1:
+        return "switch_tab needs a tab — an index (see list_tabs) or part of its URL/title."
+    label = str(tab_index).strip()
+    if label:
+        # A plain integer (or a numeric string) is an index into
+        # the FRESH list; anything else is an identity match.
+        try:
+            index = int(label)
+            is_index = str(index) == label.lstrip("+")
+        except (TypeError, ValueError):
+            is_index = False
+        if is_index:
+            if index < 0 or index >= len(pages):
+                return (
+                    f"There's no tab {index} — {len(pages)} tab(s) are open "
+                    f"(indexes 0..{len(pages) - 1}). Use action 'list_tabs' to see them."
+                )
+            page = pages[index]
+        else:
+            needle = label.lower()
+            matches = [
+                (i, p) for i, p in enumerate(pages)
+                if needle in _page_label(p).lower()
+            ]
+            if not matches:
+                lines = [f"No tab matches '{label}' — {len(pages)} tab(s) open:"]
+                for i, p in enumerate(pages):
+                    lines.append(f"{i}: {_page_label(p)}")
+                return "\n".join(lines)
+            if len(matches) > 1:
+                lines = [f"{len(matches)} tabs match '{label}' — say which one:"]
+                for i, p in matches:
+                    lines.append(f"{i}: {_page_label(p)}")
+                return "\n".join(lines)
+            page = matches[0][1]
+    else:
+        return "switch_tab needs a tab — an index (see list_tabs) or part of its URL/title."
     _set_active_page(page)
     try:
         page.bring_to_front()
     except Exception:  # noqa: BLE001
         pass
-    return f"Switched to tab {tab_index}: {_page_label(page)}."
+    # Report the full identity of the tab landed on, so a stale
+    # index is visible in the receipt instead of silent.
+    return f"Switched to tab: {_page_label(page)}."
 
 
 def _impl_list_tabs() -> str:
@@ -239,8 +315,17 @@ def _impl_scroll(direction: str, amount: int) -> str:
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     d = (direction or "down").strip().lower()
-    px = max(50, min(int(amount or 600), 5000))
+    # Tier 5 C-L35: the amount parse used to run outside the
+    # try — a non-numeric amount raised ValueError out of the
+    # tool handler. Parse it here, with a plain-words refusal.
+    try:
+        px = max(50, min(int(amount or 600), 5000))
+    except (TypeError, ValueError):
+        return "The scroll amount needs to be a number of pixels (e.g. 600)."
     try:
         before_y = page.evaluate("() => window.scrollY")
         before_url = page.url
@@ -293,6 +378,14 @@ def _impl_wait(seconds: float) -> str:
         return msg
     secs = max(0.0, min(float(seconds or 1.0), 10.0))
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: waiting needs no tab — the wait still runs,
+        # it just has no tab to report afterwards.
+        try:
+            time.sleep(secs)
+        except Exception as e:  # noqa: BLE001
+            return f"Browser action failed: wait interrupted ({_short(e)})."
+        return f"Waited {secs:g}s. No tab is open right now."
     try:
         page.wait_for_timeout(int(secs * 1000))
     except Exception as e:  # noqa: BLE001
@@ -304,11 +397,42 @@ def _impl_screenshot(path: str) -> str:
     if (msg := _need_connection()) is not None:
         return msg
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
+    # Tier 5 C-L36: a model-supplied path used to be used as-is
+    # (parents created) — it could clobber any file the user can
+    # write. Screenshots go to the default Pictures location
+    # only: a supplied path must resolve inside it, and must not
+    # overwrite an existing file.
+    pictures = Path.home() / "Pictures"
     if (path or "").strip():
-        dest = Path(path).expanduser()
+        try:
+            dest = Path(path).expanduser().resolve()
+        except Exception:  # noqa: BLE001 — unresolvable path
+            return f"That screenshot path couldn't be read: {path!r}."
+        try:
+            inside = dest.is_relative_to(pictures.resolve())
+        except Exception:  # noqa: BLE001 — unresolvable Pictures
+            inside = False
+        if not inside:
+            return (
+                "Screenshots go to your Pictures folder — I won't "
+                f"write outside it ({path!r} is not inside {pictures})."
+            )
+        if dest.exists():
+            return (
+                f"A file already exists at {dest} — I won't overwrite "
+                "it. Give me a different file name."
+            )
+        if dest.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+            return (
+                "Screenshots are saved as .png — give me a file name "
+                f"ending in .png, not {dest.suffix!r}."
+            )
     else:
         dest = (
-            Path.home() / "Pictures"
+            pictures
             / f"nova_web_{time.strftime('%Y%m%d_%H%M%S')}.png"
         )
     try:

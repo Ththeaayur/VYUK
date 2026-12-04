@@ -70,8 +70,29 @@ _NO_MESSAGE = object()
 # SetProcessDpiAwarenessContext: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 _DPI_AWARENESS_CONTEXT_V2 = -4
 
+# Largest over-cap payload read_message drains before refusing
+# (Tier 5 C-M9): beyond this the stream cannot be reframed, and
+# the host exits rather than blocking forever on a drain.
+_OVER_CAP_DRAIN_LIMIT = 16 * 1024 * 1024
+
+# Host-side observation element cap (Tier 5 C-M9): a frame's
+# element list past this is truncated with a flag, never sent
+# whole to the channel.
+_OBSERVATION_ELEMENT_CAP = 2000
+
 
 def _app_data_dir() -> Path:
+    """The app-data dir for browser-leg state files.
+
+    Windows: %APPDATA% (roaming). macOS (Phase 5): the VYUK dir
+    under ~/Library/Application Support — the same home
+    core/config.py uses for DATA_DIR, minus /data. A bare
+    ~/AppData/Roaming on a Mac would be a stray folder a user
+    never expects; the channel, the native host, the denylist
+    and the site grants all share this one rule, so they keep
+    agreeing with each other on every platform."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "VYUK"
     return Path(os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming"))
 
 
@@ -84,7 +105,10 @@ def read_rendezvous() -> dict:
     """Read ``<app data>/browser_host.json`` (``{port, token, pid,
     started}``). Raises :class:`FileNotFoundError` when VYUK has not
     written one — the caller reports "VYUK not running — start the
-    app", never a silent hang."""
+    app", never a silent hang. A corrupt file raises
+    :class:`ValueError` with the same honest wording (Tier 5
+    C-M10: a half-written rendezvous used to kill the host with a
+    traceback)."""
     path = rendezvous_path()
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -92,6 +116,11 @@ def read_rendezvous() -> dict:
         raise FileNotFoundError(
             "VYUK not running — start the app (no browser rendezvous file "
             f"at {path})"
+        ) from None
+    except (ValueError, OSError) as exc:
+        raise ValueError(
+            "VYUK's browser rendezvous file is unreadable "
+            f"({path}: {exc}) — restart VYUK so it writes a fresh one"
         ) from None
 
 
@@ -154,7 +183,11 @@ def read_message(stream):
     """Read one length-prefixed message from a binary stream.
     Returns the decoded dict, or None on clean EOF before any byte.
     Raises :class:`ValueError` when the length exceeds the 1 MB
-    browser->host cap."""
+    browser->host cap — the over-cap payload is drained first
+    (bounded: absurd lengths are not drained), so the stream
+    stays framed and the caller can refuse the message instead
+    of treating it as stdin-closed (Tier 5 C-M9: an oversized
+    observation used to kill the host with a clean exit)."""
     header = stream.read(4)
     if not header:
         return None
@@ -162,8 +195,19 @@ def read_message(stream):
         raise EOFError("stdin closed mid-length-prefix")
     (length,) = struct.unpack("<I", header)
     if length > BROWSER_TO_HOST_CAP:
+        if length > _OVER_CAP_DRAIN_LIMIT:
+            raise ValueError(
+                f"message over the 1 MB browser->host cap ({length} bytes) "
+                "and too large to drain — the stream cannot be reframed")
+        try:
+            _read_exact(stream, length)  # discard the payload, keep framing
+        except EOFError:
+            # Truncated stream: still an over-cap refusal, not a
+            # stdin-closed verdict — the next read reports EOF.
+            pass
         raise ValueError(
-            f"message over the 1 MB browser->host cap ({length} bytes)")
+            f"message over the 1 MB browser->host cap ({length} bytes) "
+            "— discarded, refused as an observation, host stays up")
     payload = _read_exact(stream, length)
     data = json.loads(payload.decode("utf-8", "replace"))
     if not isinstance(data, dict):
@@ -230,6 +274,19 @@ class ChannelClient:
     def post_observation(self, observation):
         return self._request("POST", "/observation", observation, timeout=10.0)
 
+    def post_act_result(self, payload):
+        return self._request("POST", "/act-result", payload, timeout=10.0)
+
+    def post_disconnect(self):
+        """Tell the channel this host is going away (Tier 5 C-H9),
+        so the probe fails fast. Best-effort: any failure is
+        swallowed — the host is exiting either way."""
+        try:
+            return self._request("POST", "/disconnect", {"v": 1},
+                                 timeout=5.0)
+        except Exception:  # noqa: BLE001 — exiting anyway
+            return None, {}
+
     def get_goal(self):
         return self._request("GET", "/goal", timeout=10.0)
 
@@ -247,6 +304,12 @@ class BridgeHost:
         self.client = None
         self.latest_pass_id = None
         self._stop = threading.Event()
+        # The stdio stream the extension is written to, set by
+        # run(). _dispatch_command forwards act/observe commands
+        # over it; the run loop's replies use the same stream,
+        # so writes go through one lock.
+        self._stdout = None
+        self._stdout_lock = threading.Lock()
 
     # -- connection + rotation -----------------------------------------
     def connect(self):
@@ -274,6 +337,10 @@ class BridgeHost:
             rendezvous = read_rendezvous()
         except FileNotFoundError:
             return {"rotated": False, "reason": "VYUK not running — start the app"}
+        except ValueError as exc:
+            # Tier 5 C-M10: a corrupt rendezvous is an honest
+            # refusal, not a host crash.
+            return {"rotated": False, "reason": str(exc)}
         try:
             client = ChannelClient(rendezvous)
             status, payload = client.handshake(
@@ -327,6 +394,52 @@ class BridgeHost:
             return {"ok": False, "reason": f"conversion failed: {exc}"}
 
     # -- native messages from the extension ------------------------------
+    @staticmethod
+    def _truncate_observation(obs):
+        """Enforce the observation budget on the host side (Tier 5
+        C-M9): per-element text is capped at ELEMENT_TEXT_CAP and
+        a frame's element list at _OBSERVATION_ELEMENT_CAP, with
+        flags. Returns the (mutated) observation dict. The
+        extension caps first (observe.js); this is the second
+        line, so a hostile or buggy page cannot kill the route
+        with an oversized observation."""
+        def _truncate_frame(frame):
+            if not isinstance(frame, dict):
+                return
+            elements = frame.get("elements")
+            if isinstance(elements, list):
+                if len(elements) > _OBSERVATION_ELEMENT_CAP:
+                    frame["elements"] = elements[:_OBSERVATION_ELEMENT_CAP]
+                    frame["elements_truncated"] = True
+                for el in frame["elements"]:
+                    if not isinstance(el, dict):
+                        continue
+                    for key in ("name",):
+                        if isinstance(el.get(key), str):
+                            text, truncated = truncate_element_text(el[key])
+                            el[key] = text
+                            if truncated:
+                                el["name_truncated"] = True
+                    for box in (el.get("text_boxes") or []):
+                        if isinstance(box, dict) and isinstance(
+                                box.get("text"), str):
+                            text, truncated = truncate_element_text(
+                                box["text"])
+                            box["text"] = text
+                            if truncated:
+                                box["truncated"] = True
+            for sub in (frame.get("frames") or []):
+                _truncate_frame(sub)
+
+        if not isinstance(obs, dict):
+            return obs
+        for record in (obs.get("observations") or []):
+            if not isinstance(record, dict):
+                continue
+            for frame in (record.get("frames") or []):
+                _truncate_frame(frame)
+        return obs
+
     def handle_native_message(self, message: dict):
         """One message arrived over stdio from the extension. Returns
         a reply dict to write back, or None. The token never leaves
@@ -338,7 +451,7 @@ class BridgeHost:
         if kind == "observation":
             if self.client is None:
                 return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
-            obs = dict(message)
+            obs = self._truncate_observation(dict(message))
             try:
                 status, payload = self.client.post_observation(obs)
             except (ConnectionError, OSError, http.client.HTTPException) as exc:
@@ -349,6 +462,28 @@ class BridgeHost:
                 self.latest_pass_id = obs["observation_pass_id"]
             return {"v": 1, "kind": "observation-ack",
                     "latest_pass_id": payload.get("latest_pass_id")}
+        if kind == "act-result":
+            # The extension answered an act command: forward the
+            # answer to the channel, where the waiter on that
+            # command_id is holding. A failed forward is a
+            # rotation (the channel moved) or an honest error —
+            # never a silent drop.
+            if self.client is None:
+                return {"v": 1, "kind": "error", "error": "not connected — handshake first"}
+            try:
+                status, _payload = self.client.post_act_result({
+                    "v": 1, "command_id": message.get("command_id"),
+                    "result": message.get("result") or {},
+                })
+            except (ConnectionError, OSError, http.client.HTTPException) as exc:
+                return {"v": 1, "kind": "rotation", "status": self._rotate_after(exc)}
+            if status == 403:
+                return {"v": 1, "kind": "rotation", "status": self.rotate()}
+            if status != 200:
+                return {"v": 1, "kind": "error",
+                        "error": f"POST /act-result failed ({status})"}
+            return {"v": 1, "kind": "act-result-ack",
+                    "command_id": message.get("command_id")}
         if kind == "goal-status":
             # The orphaned-alarm clearer (N-19, R-7) asks through here:
             # the host GETs /goal and applies alarm_clear_decision.
@@ -392,24 +527,41 @@ class BridgeHost:
         """
         stdin = stdin if stdin is not None else sys.stdin.buffer
         stdout = stdout if stdout is not None else sys.stdout.buffer
+        self._stdout = stdout
         try:
             self.connect()
         except FileNotFoundError as exc:
             return {"ok": False, "reason": str(exc)}
         except RuntimeError as exc:
             return {"ok": False, "reason": str(exc)}
+        except (ValueError, OSError) as exc:
+            # Tier 5 C-M10: a corrupt rendezvous (ValueError) or a
+            # refused channel (OSError) is an honest failure, not
+            # a traceback out of the host process.
+            return {"ok": False, "reason": str(exc)}
 
         inbound = queue.Queue()
         events_q = queue.Queue()
 
         def _stdin_reader():
+            # Tier 5 C-M9: an over-cap or malformed message is
+            # refused in-loop (read_message already drained its
+            # payload, so the stream stays framed) — never
+            # treated as stdin-closed, so the host stays up for
+            # the next message. Only EOF / a real stdin error
+            # ends the host.
             try:
                 while not self._stop.is_set():
-                    message = read_message(stdin)
+                    try:
+                        message = read_message(stdin)
+                    except ValueError as exc:
+                        print(f"bridge_host: refused a native message "
+                              f"({exc})", file=sys.stderr, flush=True)
+                        continue
                     if message is None:
                         break
                     inbound.put(message)
-            except (EOFError, ValueError, OSError):
+            except (EOFError, OSError):
                 pass
             finally:
                 inbound.put(None)  # stdin closed
@@ -441,6 +593,13 @@ class BridgeHost:
         threading.Thread(target=_stdin_reader, name="vyuk-host-stdin", daemon=True).start()
         threading.Thread(target=_events_poller, name="vyuk-host-events", daemon=True).start()
 
+        def _finish(status):
+            # Tier 5 C-H9: the host is going away — tell the
+            # channel before returning, so the probe fails fast
+            # instead of trusting the stale handshake.
+            self._notify_disconnect()
+            return status
+
         while not self._stop.is_set():
             try:
                 message = inbound.get(timeout=0.05)
@@ -449,26 +608,52 @@ class BridgeHost:
             if message is not _NO_MESSAGE:
                 if message is None:
                     self._stop.set()
-                    return {"ok": True, "reason": "stdin closed"}
+                    return _finish({"ok": True, "reason": "stdin closed"})
                 reply = self.handle_native_message(message)
                 if reply is not None:
-                    stdout.write(encode_message(reply))
-                    stdout.flush()
+                    try:
+                        framed = encode_message(reply)
+                    except ValueError:
+                        # Tier 5 C-L5: an over-cap reply used to
+                        # raise out of the run loop and kill the
+                        # host — send a capped error instead.
+                        framed = encode_message({
+                            "v": 1, "kind": "error",
+                            "error": ("reply over the 256 KB "
+                                      "host->browser cap — refused")})
+                    with self._stdout_lock:
+                        try:
+                            stdout.write(framed)
+                            stdout.flush()
+                        except (OSError, ValueError):
+                            pass
             # Then drain channel events.
             try:
                 while True:
                     tag, value = events_q.get_nowait()
                     if tag == "rotation":
                         self._stop.set()
-                        return value
+                        return _finish(value)
                     if tag == "error":
                         self._stop.set()
-                        return value
+                        return _finish(value)
                     if tag == "command":
                         self._dispatch_command(value)
             except queue.Empty:
                 pass
-        return {"ok": True, "reason": "stopped"}
+        return _finish({"ok": True, "reason": "stopped"})
+
+    def _notify_disconnect(self):
+        """Best-effort POST /disconnect (Tier 5 C-H9): the
+        channel clears its handshake timestamp so the probe
+        fails fast. No client yet (connect failed) means
+        nothing to notify."""
+        if self.client is None:
+            return
+        try:
+            self.client.post_disconnect()
+        except Exception:  # noqa: BLE001 — exiting anyway
+            pass
 
     def _dispatch_command(self, cmd: dict):
         """A command arrived from the main process over /events."""
@@ -491,9 +676,43 @@ class BridgeHost:
             # The main process sends "clear-alarm" on the next /events
             # poll when a goal ends (secondary to the N-19 clearer).
             return
-        # Other command kinds (observe, click, ...) are dispatched to
-        # the extension over stdio by the main loop's caller; the host
-        # itself only bridges — nothing to do here for unknown kinds.
+        # Act / observe commands (Phase 3, extension-first) are
+        # forwarded to the extension over stdio as native messages
+        # — the extension dispatches them (background.js dispatch)
+        # and answers with an observation or an act-result. The
+        # host itself only bridges; the answer comes back as a
+        # native message and is handled in handle_native_message.
+        # Unknown kinds are forwarded too: the extension refuses
+        # what it does not know, honestly, rather than the host
+        # guessing.
+        if self._stdout is None:
+            return
+        try:
+            framed = encode_message(cmd)
+        except ValueError:
+            # Tier 5 C-L4: an over-cap command used to be silently
+            # dropped — the waiter then timed out after 30 s with
+            # a generic message. Post an honest error result for
+            # the command_id instead, so the waiter fails at once.
+            command_id = cmd.get("command_id")
+            if command_id and self.client is not None:
+                try:
+                    self.client.post_act_result({
+                        "v": 1, "command_id": command_id,
+                        "result": {"ok": False, "error": (
+                            "command over the 256 KB host->browser "
+                            "cap — refused, nothing was done")},
+                    })
+                except (ConnectionError, OSError,
+                        http.client.HTTPException):
+                    pass
+            return  # over the host->browser cap: never sent
+        with self._stdout_lock:
+            try:
+                self._stdout.write(framed)
+                self._stdout.flush()
+            except (OSError, ValueError):
+                pass
 
 
 def main(argv=None):

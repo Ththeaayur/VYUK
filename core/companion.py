@@ -119,6 +119,7 @@ import ipaddress
 import json
 import secrets
 import socket
+import sys
 import threading
 import time
 from http.cookies import SimpleCookie
@@ -145,6 +146,69 @@ _CLIPBOARD_WRITE_MAX = 100_000
 _FILE_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 _QR_FILENAME = "companion_qr.png"
 _COOKIE_NAME = "vyuk-companion"
+
+# Mac Phase 6 (Group C) — the macOS firewall prompt (plan loophole
+# L-M3). Binding a LAN port makes macOS ask once whether VYUK may
+# accept incoming connections. A Deny does NOT fail the bind and
+# does NOT crash or hang the start: the server still listens, the
+# phone just cannot connect. macOS gives the app no API to learn
+# the user's answer, so the flow documents the expected prompt
+# before it matters (first start, once — marker file next to the
+# QR) and names the fix path in every status() on darwin, instead
+# of pretending to detect the denial.
+_MAC_FIREWALL_PROMPT_TEXT = (
+    "On this Mac, macOS asks once when the companion first "
+    "listens: \u201cDo you want the application VYUK.app to accept "
+    "incoming network connections?\u201d \u2014 click Allow so your "
+    "phone can reach this laptop. If you click Deny, the companion "
+    "still starts, but the phone cannot connect; allow it later in "
+    "System Settings \u2192 Network \u2192 Firewall \u2192 Options "
+    "\u2192 VYUK.")
+_MAC_FIREWALL_FIX = ("System Settings \u2192 Network \u2192 Firewall "
+                    "\u2192 Options \u2192 VYUK")
+_MAC_FIREWALL_MARKER = "companion_firewall_explained"
+
+
+def mac_firewall_prompt_text(platform=None):
+    """The expected macOS firewall prompt, in plain words, or
+    None off macOS. `platform` is a test seam (None =
+    sys.platform)."""
+    if (platform if platform is not None else sys.platform) != "darwin":
+        return None
+    return _MAC_FIREWALL_PROMPT_TEXT
+
+
+def mac_firewall_fix_path(platform=None):
+    """Where to allow VYUK in after a firewall Deny, or None off
+    macOS."""
+    if (platform if platform is not None else sys.platform) != "darwin":
+        return None
+    return _MAC_FIREWALL_FIX
+
+
+def _mac_firewall_first_start_note(platform=None):
+    """The firewall explainer for a first companion start on
+    macOS, or \"\" when it was already shown or this is not a
+    Mac. The marker lives next to the QR file (the companion's
+    data dir); a marker that cannot be written still returns
+    the note — explaining twice beats never explaining."""
+    if (platform if platform is not None else sys.platform) != "darwin":
+        return ""
+    try:
+        marker = Path(_DATA_DIR) / _MAC_FIREWALL_MARKER
+    except Exception:  # noqa: BLE001 — no marker path, explain anyway
+        return _MAC_FIREWALL_PROMPT_TEXT
+    try:
+        if marker.is_file():
+            return ""
+    except Exception:  # noqa: BLE001 — an unreadable marker explains again
+        return _MAC_FIREWALL_PROMPT_TEXT
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("explained\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001 — marker write is best-effort
+        pass
+    return _MAC_FIREWALL_PROMPT_TEXT
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +565,16 @@ class _CompanionSession:
                 f"Companion running at {self.url}",
                 f"PIN: {pin} — enter it on the phone (it changes every start; never share it).",
             ]
+            # Mac Phase 6 (Group C): the firewall prompt (L-M3).
+            # The prompt appears when the server first listens —
+            # the bind above already succeeded, and a Deny would
+            # not have failed it — so the explainer rides the
+            # start message once, and the fix path rides every
+            # status() on darwin. The start never crashes or hangs
+            # on a Deny: the server is already listening.
+            firewall_note = _mac_firewall_first_start_note()
+            if firewall_note:
+                lines.append(firewall_note)
             if qr_path:
                 lines.append(f"QR code (open to show the phone): {qr_path}")
             else:
@@ -577,7 +651,7 @@ class _CompanionSession:
         with self._lock:
             if not self.is_running():
                 return {"running": False}
-            return {
+            info = {
                 "running": True,
                 "url": self.url,
                 "port": self.port,
@@ -590,6 +664,18 @@ class _CompanionSession:
                 "max_devices": _MAX_DEVICES,
                 "screen_size": list(self.frame_size) if self.frame_size else None,
             }
+            # Mac Phase 6 (Group C): a firewall Deny is invisible
+            # to the app, so the fix path rides every status on
+            # darwin — if the phone cannot connect, the user is
+            # told where to allow VYUK instead of debugging the
+            # server. Off macOS the key is absent (Windows text
+            # byte-identical).
+            if sys.platform == "darwin":
+                info["firewall_hint"] = (
+                    "If the phone cannot reach this laptop, macOS "
+                    "may be blocking incoming connections — allow "
+                    f"VYUK in {_MAC_FIREWALL_FIX}.")
+            return info
 
     def pairing_info(self) -> tuple[bool, dict | str]:
         with self._lock:
@@ -1218,6 +1304,10 @@ def _tool_companion_status() -> str:
             f"shared from {info['files_root']}." if info["files_on"]
             else "off (no files_root)."),
     ]
+    # Mac Phase 6 (Group C): the firewall fix path rides the
+    # status on darwin (see status()).
+    if info.get("firewall_hint"):
+        lines.append(str(info["firewall_hint"]))
     return "\n".join(lines)
 
 

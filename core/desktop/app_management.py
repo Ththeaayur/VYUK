@@ -413,12 +413,14 @@ class AppManagement:
              "--accept-source-agreements"],
             _LIST_TIMEOUT_S,
         )
+        if "No installed package" in out:
+            # D-10: winget's own "no such package" answer comes
+            # first — winget can exit non-zero for an absent
+            # package, and that must read as "not installed",
+            # not "the installed list couldn't be read".
+            return None, True
         if rc != 0:
             return None, False
-        if "No installed package" in out:
-            # winget's own "no such package" answer — readable,
-            # genuinely absent, not an unreadable list.
-            return None, True
         for kind, columns in (
             ("search", ["Name", "Id", "Version", "Source"]),
             ("upgrade", ["Name", "Id", "Version", "Available", "Source"]),

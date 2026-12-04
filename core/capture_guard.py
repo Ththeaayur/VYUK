@@ -60,7 +60,9 @@ core/config.py): capture_policy, capture_denylist_processes and
 capture_denylist_title_keywords are read via getattr from
 core.config (the module, then its `config` object) on every
 call, falling back to the defaults below when unset. A configured
-denylist REPLACES the default list for that half.
+denylist MERGES into the defaults for that half (Tier 4: it used
+to replace them wholesale, so a partial config silently dropped
+the password-manager/banking entries).
 
 v5.56 (Wave 2, Stream G — S-6 machinery extension; the v5.48
 behaviour above is unchanged):
@@ -140,6 +142,11 @@ DEFAULT_DENYLIST_TITLE_KEYWORDS = frozenset({
     "online banking", "internet banking", "bank login",
     "banking login", "bank sign in", "bank sign-in",
     "online bank", "my bank account",
+    # Tier 4: a bare bank-brand title matches none of the phrases
+    # above, so ordinary banking tabs were capturable. "bank" as
+    # a substring keyword closes that gap (fail-closed direction:
+    # a lookalike title such as "Riverbank News" is refused too).
+    "bank",
 })
 
 _CAPTURE_KIND_LABELS = {
@@ -206,14 +213,18 @@ def capture_policy() -> str:
 
 
 def _denylist_processes() -> frozenset:
+    # Tier 4: a configured denylist MERGES into the defaults — a
+    # partial config used to REPLACE them wholesale, silently
+    # dropping the password-manager/banking entries.
     configured = _config_value("capture_denylist_processes", None)
     if configured is None:
         return DEFAULT_DENYLIST_PROCESSES
     try:
-        return frozenset(
+        extra = frozenset(
             str(p).strip().lower() for p in configured if str(p).strip())
     except TypeError:
-        return frozenset({str(configured).strip().lower()})
+        extra = frozenset({str(configured).strip().lower()})
+    return DEFAULT_DENYLIST_PROCESSES | extra
 
 
 def _denylist_title_keywords() -> frozenset:
@@ -221,10 +232,11 @@ def _denylist_title_keywords() -> frozenset:
     if configured is None:
         return DEFAULT_DENYLIST_TITLE_KEYWORDS
     try:
-        return frozenset(
+        extra = frozenset(
             str(k).strip().lower() for k in configured if str(k).strip())
     except TypeError:
-        return frozenset({str(configured).strip().lower()})
+        extra = frozenset({str(configured).strip().lower()})
+    return DEFAULT_DENYLIST_TITLE_KEYWORDS | extra
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +320,42 @@ def _normalise_process(name) -> str:
     return text
 
 
+def window_capture_block(process_name=None, title=None) -> str | None:
+    """The denylist reason for an arbitrary window (by process
+    name and/or title), else None (proceed). Never raises; an
+    unknown process/title is NOT blocked. This is the per-window
+    form of the foreground gate below — a caller that already
+    knows which window it is about to read (e.g. a focus search
+    OCRing one candidate rect at a time) checks each candidate
+    through here instead of only the foreground."""
+    try:
+        proc = _normalise_process(process_name)
+        if proc:
+            for entry in _denylist_processes():
+                if proc == _normalise_process(entry):
+                    return (
+                        f"capture refused — the window belongs to "
+                        f"'{process_name}', which is on the "
+                        "sensitive-window denylist (password managers, "
+                        "authenticators and banking apps are never "
+                        "captured).")
+        window_title = str(title or "").strip()
+        if window_title:
+            lowered = window_title.lower()
+            for keyword in _denylist_title_keywords():
+                if keyword and keyword in lowered:
+                    return (
+                        f"capture refused — the window "
+                        f"('{window_title[:80]}') matches the "
+                        "sensitive-window denylist keyword "
+                        f"'{keyword}' (private browsing, password "
+                        "vaults and banking pages are never "
+                        "captured).")
+        return None
+    except Exception:  # noqa: BLE001 — a broken denylist never blocks
+        return None
+
+
 def foreground_capture_block() -> str | None:
     """The denylist gate every capture path calls FIRST: an
     honest reason string when the foreground window is a
@@ -317,29 +365,10 @@ def foreground_capture_block() -> str | None:
         proc_raw, title_raw = foreground_info()
     except Exception:  # noqa: BLE001
         return None
-    proc = _normalise_process(proc_raw)
-    if proc:
-        for entry in _denylist_processes():
-            if proc == _normalise_process(entry):
-                return (
-                    f"capture refused — the foreground window belongs "
-                    f"to '{proc_raw}', which is on the sensitive-window "
-                    f"denylist (password managers, authenticators and "
-                    f"banking apps are never captured). Bring a "
-                    f"different window to the front and try again.")
-    title = str(title_raw or "").strip()
-    if title:
-        lowered = title.lower()
-        for keyword in _denylist_title_keywords():
-            if keyword and keyword in lowered:
-                return (
-                    f"capture refused — the foreground window "
-                    f"('{title[:80]}') matches the sensitive-window "
-                    f"denylist keyword '{keyword}' (private browsing, "
-                    f"password vaults and banking pages are never "
-                    f"captured). Bring a different window to the "
-                    f"front and try again.")
-    return None
+    blocked = window_capture_block(proc_raw, title_raw)
+    if blocked is None:
+        return None
+    return blocked + " Bring a different window to the front and try again."
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +481,14 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
     `message` is "" when allowed, else the honest refusal text in
     the caller's own voice."""
     kind = str(kind or "").strip().lower()
+    # Tier 4: the sensitive-window denylist is honoured FIRST, as
+    # the docstring states — the durable-grant pre-checks below
+    # used to run before it, so a denylisted foreground yielded a
+    # "switched off in Settings" refusal instead of the denylist
+    # reason. Both paths refuse; only the message changes.
+    blocked = foreground_capture_block()
+    if blocked is not None:
+        return False, blocked
     if kind == "camera":
         # PF-18 batch 2: durable camera denial refuses at the guard
         # too, consistent with the funnel refusal. Lazy import: the
@@ -486,6 +523,24 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
                 "was captured. To use it again, switch camera back "
                 "on in Settings.")
     if kind == "microphone":
+        # Mac Phase 6 (Group C): the microphone is a first-use
+        # TCC grant — the first mic capture asks once, with the
+        # plain-words explanation, and a remembered denial
+        # refuses here with the Settings path instead of
+        # re-prompting. Off macOS this is a no-op, and a flow
+        # fault falls through to the existing in-app checks and
+        # the mic open below (whose permission error is still
+        # classified honestly) — the TCC flow must never be the
+        # thing that breaks voice.
+        try:
+            from . import macos_permissions as _mp
+
+            _tcc_ok, _tcc_why = _mp.ensure_permission(
+                "microphone", "hear your spoken commands")
+            if not _tcc_ok:
+                return False, _tcc_why
+        except Exception:  # noqa: BLE001 — flow fault never sinks the mic
+            pass
         # PF-18 batch 3: mic-at-guard symmetry, mirroring the camera
         # pre-check above. A direct handler call bypassing the funnel
         # (record_audio) must not bypass the durable mic grant — the
@@ -507,15 +562,28 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
             _mic_denied = True
             _mic_never = False
         if _mic_denied:
+            # Mac Phase 2: on macOS the refusal names the exact
+            # Settings path — the generic "in Settings" is not
+            # enough for a stranger on a Mac. The helper returns
+            # None off macOS, so Windows text is byte-identical.
+            _settings = "Settings"
+            try:
+                from . import macos_permissions as _mp
+
+                if _mp.mic_denied_hint() is not None:
+                    _settings = ("System Settings → Privacy & Security "
+                                 "→ Microphone → VYUK")
+            except Exception:  # noqa: BLE001 — a helper fault
+                pass           # never changes the refusal
             if _mic_never:
                 return False, (
                     "Microphone has never been granted, so nothing "
                     "was captured. To use it, switch microphone on "
-                    "in Settings.")
+                    f"in {_settings}.")
             return False, (
                 "Microphone is switched off in Settings, so nothing "
                 "was captured. To use it again, switch microphone "
-                "back on in Settings.")
+                f"back on in {_settings}.")
     if kind == "screenshot_save":
         # PF-18 batch 4: durable screen denial refuses at the guard
         # too, mirroring camera/mic — but ONLY for the save path,
@@ -547,9 +615,6 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
                 "Screen is switched off in Settings, so nothing "
                 "was captured. To use it again, switch screen back "
                 "on in Settings.")
-    blocked = foreground_capture_block()
-    if blocked is not None:
-        return False, blocked
     policy = capture_policy()
     if policy == "pre-allowed":
         return True, ""
@@ -660,13 +725,14 @@ def note_capture_ended(kind: str) -> None:
 # a capture-derived span may carry (OCR text, transcripts, watcher
 # summaries). Two patterns, both conservative by design:
 #   * Aadhaar number: a 12-digit run (12 continuous digits, or
-#     4-4-4 groups joined by single spaces and/or hyphens) that
-#     ALSO passes the Verhoeff checksum Aadhaar numbers carry
-#     (verhoeff_valid(), written here from the published tables —
-#     no dependency). v5.56 flagged ANY 12-digit run; v5.70
-#     narrows it, because a bare 12-digit run that fails the
-#     checksum cannot be an Aadhaar number and flagging it dropped
-#     innocent spans (order IDs, counts). A 10-digit phone number
+#     4-4-4 groups joined by spaces, hyphens and/or dots — OCR
+#     output has irregular spacing, so any run of those separators
+#     counts) that ALSO passes the Verhoeff checksum Aadhaar
+#     numbers carry (verhoeff_valid(), written here from the
+#     published tables — no dependency). v5.56 flagged ANY
+#     12-digit run; v5.70 narrows it, because a bare 12-digit run
+#     that fails the checksum cannot be an Aadhaar number and
+#     flagging it dropped innocent spans (order IDs, counts). A 10-digit phone number
 #     does NOT match; a 16-digit card number does not match as a
 #     whole (\b anchors the run, and its 12-digit substrings are
 #     not separately matched either). MASKED FORMS ARE NOT
@@ -695,7 +761,13 @@ def note_capture_ended(kind: str) -> None:
 
 import re as _re
 
-_AADHAAR_RE = _re.compile(r"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b")
+# Tier 4: one-or-more separators (space, hyphen, OR dot) between
+# groups — OCR output routinely has irregular spacing, so double
+# spaces and dots evaded the old single-optional-separator class.
+# Zero separators still match (the `*` keeps the continuous
+# 12-digit shape the v5.56 comment promises); the finding's
+# literal `+` would have dropped that shape.
+_AADHAAR_RE = _re.compile(r"\b\d{4}[\s\-.]*\d{4}[\s\-.]*\d{4}\b")
 
 # OTP context keywords — tight by design (see the header note).
 # Word-boundaried, so "otp" inside another word never fires.
@@ -761,7 +833,7 @@ def _aadhaar_match_valid(match) -> bool:
     """True when one _AADHAAR_RE match is a real Aadhaar shape:
     exactly 12 digits once its space/hyphen separators are
     stripped, passing the Verhoeff checksum."""
-    digits = _re.sub(r"[\s\-]", "", match.group(0))
+    digits = _re.sub(r"[\s\-.]", "", match.group(0))
     return len(digits) == 12 and verhoeff_valid(digits)
 
 
@@ -794,14 +866,12 @@ def check_text(text) -> str | None:
     (no redacted-output path exists for these classes).
 
     WIRING: capture-derived SPANS already reach this through
-    gate_evidence_span() / evidence_span_allowed() below. The
-    raw OCR return path (core/desktop/control.ocr_screen) does NOT yet
-    call it — that is a coordinator-owned one-line hook in
-    control.py (outside this worker's file allowance): after the
-    OCR text is produced and before it is wrapped/returned,
-    `refusal = capture_guard.check_text(text); if refusal is
-    not None: return refusal`. Until that line lands, OCR text
-    is screened only once it becomes a span, not at return."""
+    gate_evidence_span() / evidence_span_allowed() below. The raw
+    OCR return path calls it too: core/desktop/control_system.py
+    ocr_screen (lines ~650-658) calls check_text() fail-closed,
+    so OCR text is screened at return, not only once it becomes
+    a span. (Tier 4: this docstring used to say the OCR hook did
+    NOT yet exist — it has landed; the code was already correct.)"""
     label = contains_sensitive_content(text)
     if label is None:
         return None
@@ -896,11 +966,15 @@ def evidence_span_allowed(source: str, text=None) -> tuple[bool, str]:
 def gate_evidence_span(span: dict) -> tuple[dict | None, str | None]:
     """Gate one capture-derived span dict before emission.
 
-    `span` carries "source" plus its text under "text", "content"
-    or "summary" (first present wins). Returns (span, None) when
-    allowed, (None, reason) when denied — the caller drops the span
-    and may record only a "blocked-sensitive" counter, never the
-    span text. A non-dict span is denied fail-closed. Never raises.
+    `span` carries "source" plus its text under any key — every
+    string value in the span dict is screened (Tier 4: only
+    "text"/"content"/"summary" used to be screened, so sensitive
+    content under another key, e.g. "detail"/"body"/"value",
+    passed with the content check never running). Returns (span,
+    None) when allowed, (None, reason) when denied — the caller
+    drops the span and may record only a "blocked-sensitive"
+    counter, never the span text. A non-dict span is denied
+    fail-closed. Never raises.
     """
     try:
         if not isinstance(span, dict):
@@ -908,10 +982,10 @@ def gate_evidence_span(span: dict) -> tuple[dict | None, str | None]:
                 "capture-derived span refused — span is not an object.")
         source = span.get("source")
         text = None
-        for key in ("text", "content", "summary"):
-            if span.get(key) is not None:
-                text = span.get(key)
-                break
+        parts = [v for v in span.values() if isinstance(v, str)
+                 and v.strip()]
+        if parts:
+            text = "\n".join(parts)
         allowed, reason = evidence_span_allowed(source, text)
         if allowed:
             return span, None

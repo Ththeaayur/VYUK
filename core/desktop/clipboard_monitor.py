@@ -126,12 +126,24 @@ class ClipboardMonitor:
         self.min_length = min_length
         self.debounce_seconds = debounce_seconds
         self._running = False
+        self._thread = None
         self._last_text = ""
+        # Tier 5 B-L22: the last probe outcome — True when the last
+        # distinct text probed EXCLUDED, so a later None (clipboard
+        # busy / probe failed) can suppress instead of announcing.
+        self._last_excluded = False
         self.on_new_content: Callable[[str], None] | None = None
 
     def start(self):
+        # Tier 5 B-L21: a second start() used to spawn a second
+        # watch thread and fire on_new_content twice per copy.
+        # Already running is a no-op (restart cleanly via stop()
+        # then start()).
+        if self._running:
+            return
         self._running = True
         t = threading.Thread(target=self._watch_loop, daemon=True, name="ClipboardMonitor")
+        self._thread = t
         t.start()
 
     def stop(self):
@@ -165,9 +177,24 @@ class ClipboardMonitor:
                     # sight. A genuinely NEW copy (different text)
                     # is probed and announced normally.
                     self._last_text = text
-                    if clipboard_excluded_from_history() is True:
+                    # Tier 5 B-L22: only `is True` suppressed, so a
+                    # None probe (clipboard busy / probe failed)
+                    # announced — failing open to announce. A None
+                    # now suppresses this poll when the previous
+                    # poll proved exclusion (the probe most likely
+                    # failed transiently on the same excluded
+                    # content); a None with no prior proof still
+                    # announces — the documented trade-off, and the
+                    # notice itself is count-only, so no content
+                    # leaks either way.
+                    _excluded = clipboard_excluded_from_history()
+                    if _excluded is True:
+                        self._last_excluded = True
                         pass  # excluded: suppress the callback entirely
+                    elif _excluded is None and self._last_excluded:
+                        pass  # unknown, previous poll proved exclusion
                     elif self.on_new_content:
+                        self._last_excluded = False
                         self.on_new_content(text.strip())
             except Exception:  # noqa: BLE001, S110
                 pass

@@ -95,6 +95,7 @@ from typing import Any
 __all__ = [
     "CostLedger",
     "DEFAULT_DB_FILENAME",
+    "DEFAULT_DAILY_CLOUD_REQUESTS",
     "WARN_FRACTION",
     "CAP_FRACTION",
     "DEFAULT_RATES",
@@ -115,6 +116,27 @@ __all__ = [
 DEFAULT_DB_FILENAME = "cost_ledger.sqlite3"
 WARN_FRACTION = 0.80
 CAP_FRACTION = 1.00
+
+# Commercial Phase 4 (2026-12-03): advisory daily cloud-request
+# budget. Gemini free-tier quota is per Google Cloud PROJECT,
+# and VYUK's OAuth client is one shared project (vyuk-515320),
+# so every VYUK user's cloud turns draw from ONE shared pool —
+# not each user's own allowance (see core/gemini_oauth.py and
+# the revised commercial plan §3). This ledger can only see
+# THIS device's turns, never the pool's, and it can be wiped
+# by deleting the ledger file — so this budget is ADVISORY,
+# never enforcement: it warns the user before the shared pool
+# is likely gone, it never blocks a turn. The number is a
+# conservative guess: third-party late-2026 readings range
+# ~20–250 requests/day for Flash text, with Live/native-audio
+# models far scarcer (some tables show 5/day for preview
+# native-audio). 50 sits below the Flash range for a mixed
+# Live+text day. Override with VYUK_DAILY_CLOUD_REQUEST_BUDGET
+# (a power-user escape hatch, not a setting the UI offers).
+# The empirical quota-attribution test (two real Google
+# accounts, one project) is still open — until it lands, this
+# budget stays a guess and says so wherever it is shown.
+DEFAULT_DAILY_CLOUD_REQUESTS = 50
 
 # Fallback placeholder rates (USD per million tokens), recorded
 # with rate_source="default" — see the module docstring. These
@@ -343,6 +365,25 @@ def _env_cap(name: str) -> float | None:
     return value if value > 0 else None
 
 
+def _env_request_budget() -> int | None:
+    """VYUK_DAILY_CLOUD_REQUEST_BUDGET as a positive int, or
+    None when unset / unparsable (the caller falls back to
+    DEFAULT_DAILY_CLOUD_REQUESTS). Read straight from
+    os.environ, not config_spec.explicit() — that helper
+    raises KeyError for keys outside the config spec, and
+    this advisory knob is deliberately not a config field
+    (it is a power-user escape hatch, never a persisted
+    setting the UI offers)."""
+    raw = (os.environ.get("VYUK_DAILY_CLOUD_REQUEST_BUDGET") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 class CostLedger:
     """Append-only per-turn cost ledger over one SQLite file."""
 
@@ -351,7 +392,8 @@ class CostLedger:
                  daily_cap_usd: float | None = None,
                  monthly_cap_usd: float | None = None,
                  per_turn_cap_usd: float | None = None,
-                 confirm_callback: Any = None):
+                 confirm_callback: Any = None,
+                 daily_cloud_request_budget: int | None = None):
         self.db_path = Path(db_path) if db_path is not None \
             else _default_db_path()
         self._rates: dict[str, tuple[float, float]] = dict(DEFAULT_RATES)
@@ -365,6 +407,16 @@ class CostLedger:
         self.daily_cap_usd = daily_cap_usd
         self.monthly_cap_usd = monthly_cap_usd
         self.per_turn_cap_usd = per_turn_cap_usd
+        # Commercial Phase 4: advisory daily cloud-request
+        # budget (requests, not dollars — see the module-level
+        # note on DEFAULT_DAILY_CLOUD_REQUESTS). Explicit arg
+        # wins, then the env override, then the default.
+        if daily_cloud_request_budget is not None:
+            self.daily_cloud_request_budget = int(
+                daily_cloud_request_budget)
+        else:
+            self.daily_cloud_request_budget = (
+                _env_request_budget() or DEFAULT_DAILY_CLOUD_REQUESTS)
         # Caller-owned yes/no prompt for post-cap cloud spend.
         # None = fail closed (no approval ever assumed).
         self.confirm_callback = confirm_callback
@@ -623,6 +675,79 @@ class CostLedger:
                 (month,)).fetchone()
         return float(row[0])
 
+    # -- daily cloud-request count (Commercial Phase 4) --------
+
+    def cloud_requests_day(self, day: str | None = None) -> int:
+        """Cloud turns recorded for one local day, as a COUNT
+        of rows (live + cloud_text) — requests, not dollars.
+        A turn counts only once its row lands: a Live turn
+        counts at turn end, a cloud-text turn when its call
+        returns, and a private-mode turn counts never (its row
+        is suppressed, by design). Local turns never count.
+        Never raises on a missing table (0)."""
+        if day is None:
+            day = time.strftime("%Y-%m-%d", time.localtime())
+        with self._session_conn() as conn:
+            try:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM turns"
+                    " WHERE day = ? AND brain IN ('live',"
+                    " 'cloud_text')",
+                    (day,)).fetchone()
+            except sqlite3.OperationalError:
+                return 0
+        return int(row[0])
+
+    def cloud_request_status(self, day: str | None = None) -> dict[str, Any]:
+        """Advisory daily cloud-request status for one day.
+
+        Returns {"requests_today", "budget", "fraction",
+        "action", "warning"} with action "ok" | "warn" |
+        "over": "warn" at >= 80% of the budget (WARN_FRACTION,
+        the same ladder the USD caps use), "over" at/over
+        100%. The warning is plain words and says the honest
+        limit: the count sees THIS DEVICE only, not the shared
+        pool — other devices and other VYUK users draw from
+        the same allowance, so the cloud can run out sooner
+        than this count suggests, and deleting the ledger file
+        wipes the count. Advisory only: this status never
+        blocks a turn (preflight() is untouched) — the
+        enforcement is the mid-session quota fallback, which
+        switches to local when Google actually refuses.
+        Never raises."""
+        try:
+            requests = self.cloud_requests_day(day)
+            budget = int(self.daily_cloud_request_budget)
+        except Exception:  # noqa: BLE001 — a broken count warns nothing
+            return {"requests_today": 0,
+                    "budget": DEFAULT_DAILY_CLOUD_REQUESTS,
+                    "fraction": 0.0, "action": "ok", "warning": None}
+        fraction = (requests / budget) if budget > 0 else 0.0
+        shared_note = (
+            "This count sees only this device — the cloud brain "
+            "is a shared, limited free allowance, not unlimited, "
+            "and other VYUK users draw from the same allowance, "
+            "so it can run out sooner.")
+        if fraction >= CAP_FRACTION:
+            action, warning = "over", (
+                "Cloud brain: %d of about %d cloud requests used "
+                "today on this device — the shared free allowance "
+                "is likely used up. The on-device brain takes "
+                "over until it resets at midnight Pacific. %s"
+                % (requests, budget, shared_note))
+        elif fraction >= WARN_FRACTION:
+            action, warning = "warn", (
+                "Cloud brain: %d of about %d cloud requests used "
+                "today on this device — the free cloud allowance "
+                "is nearly used up. When it's gone, the on-device "
+                "brain takes over until it resets at midnight "
+                "Pacific. %s" % (requests, budget, shared_note))
+        else:
+            action, warning = "ok", None
+        return {"requests_today": requests, "budget": budget,
+                "fraction": fraction, "action": action,
+                "warning": warning}
+
     def recent_turns(self, limit=20) -> list[dict[str, Any]]:
         """The newest turns, newest-first, as plain dicts — the
         read side the cost GUI and the unified activity feed
@@ -663,12 +788,18 @@ class CostLedger:
                 " GROUP BY brain, measurement").fetchall()
             spend_today = self.spend_day()
             spend_month = self.spend_month()
+            request_status = self.cloud_request_status()
         return {
             "db_path": str(self.db_path),
             "spend_today_usd": spend_today,
             "spend_month_usd": spend_month,
             "daily_cap_usd": self.daily_cap_usd,
             "monthly_cap_usd": self.monthly_cap_usd,
+            # Commercial Phase 4: advisory request count (new
+            # keys only — existing readers are unaffected).
+            "cloud_requests_today": request_status["requests_today"],
+            "cloud_request_budget": request_status["budget"],
+            "cloud_request_warning": request_status["warning"],
             "by_brain": [
                 {"brain": b, "measurement": m, "turns": n, "cost_usd": c}
                 for b, m, n, c in rows],

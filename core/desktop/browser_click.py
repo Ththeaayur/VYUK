@@ -1,6 +1,6 @@
 """browser_click concern extracted from core/browser.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/browser."""
 
-from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _read_snapshot)  # GAPS-18: narrowed to the 7 used names
+from .browser_session import (_ELEMENT_TIMEOUT_MS, _active_page, _need_connection, _page_label, _settle, _short, _read_snapshot, _NO_ACTIVE_PAGE)  # GAPS-18: narrowed to the 7 used names
 from .browser_gates import (_DANGEROUS_CLICK_RE, _MATCH_SCAN_CAP, _DESTRUCTIVE_SUBMIT_RE, _FORM_INTENT_JS, _FOCUSED_FORM_INTENT_JS, _is_submit_key, _dangerous_click_verdict, _dangerous_submit_verdict, _uninspectable_submit_verdict, _raw_point_verdict, _classify_submit_intent, _submit_gate, _loc_visible, _narrow_visible, _LOGIN_WALL_JS, _login_wall_result, _element_kind, _file_input_verdict)
 from .browser_read import (_FIELDS_JS, _LINKS_JS, _EXTRACT_LIMITS_NOTE, _page_text_usage, _page_text, _fields_payload, _field_lines, _impl_read_text, _impl_read_find, _impl_read_links, _impl_read_fields, _impl_read_elements)
 from .browser_elements import (_ELEMENTS_CAP, _ELEMENT_JS_HELPERS, _COLLECT_ELEMENTS_JS, _TAG_REFS_JS, _SINGLE_ELEMENT_JS, _element_row, _frame_marker, _KIND_FILTERS, _take_snapshot, _snapshot_from_candidates, _base_locator, _scoped_locator, _element_identity, _probe_int, _PAGE_PROBE_JS, _page_probe, _change_sentence)
@@ -142,7 +142,7 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             f"Browser action failed: couldn't {_CLICK_NOUNS[kind]} "
             f"{display} ({_short(e)})."
         )
-    _settle(page)
+    settled = _settle(page)
     after = _page_probe(page)
     echo = ""
     ident = identity.strip()
@@ -173,6 +173,17 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
         # probe cannot see (a download, a clipboard copy, a
         # background request) is reported as "may not", never
         # as a certain failure.
+        if settled is False:
+            # Tier 5 C-M6: the page is still loading — an
+            # "unchanged" verdict now would blame the click for
+            # a half-loaded page. Report the click and the
+            # loading state instead of the no-effect verdict.
+            return (
+                f"{_CLICK_VERBS[kind]} {display}{echo}{note}. "
+                "The page is still loading, so I can't tell yet "
+                "whether the click did anything — ask me to check "
+                "once it loads."
+            )
         return (
             f"{_CLICK_VERBS[kind]} {display}{echo}{note}. "
             "No effect followed — no navigation, title change, "
@@ -182,7 +193,12 @@ def _act_on_element(page, loc, *, display: str, ask: str, kind: str,
             "clicking by ref names the exact control. "
             f"{change}"
         )
-    return f"{_CLICK_VERBS[kind]} {display}{echo}{note}. {change}"
+    # Tier 5 C-M6: surface the unsettled state — the change
+    # sentence may be read from a half-loaded page.
+    still_loading = "" if settled is not False else (
+        " The page is still loading, so the change above may be "
+        "from the half-loaded page.")
+    return f"{_CLICK_VERBS[kind]} {display}{echo}{note}. {change}{still_loading}"
 
 
 def _impl_click(target: str, by: str, confirm: bool,
@@ -196,6 +212,9 @@ def _impl_click(target: str, by: str, confirm: bool,
     if not t:
         return "browser_click needs a target (the text, label or selector to click)."
     page = _active_page()
+    if page is None:
+        # Tier 5 C-M5: no live tab — refuse instead of conjuring one.
+        return _NO_ACTIVE_PAGE
     if (wall := _login_wall_result(page)) is not None:
         return wall  # v5.52 login-wall terminal state
     b = (by or "").strip().lower()
@@ -271,6 +290,14 @@ def _impl_click(target: str, by: str, confirm: bool,
             "its e-number as the target — and I'll click exactly that."
         )
     note = f" (only visible match of {count})" if count > 1 else ""
+    # Tier 5 C-L32: when the scan stopped early, the "only
+    # visible match" claim covers only the first 20 checked — the
+    # unchecked tail could hold another visible match. The >1
+    # branch discloses the stop; this branch must too.
+    if count > 1 and stopped_early:
+        note += (f" (checked the first {scanned} of {count} — "
+                 "the rest were not checked, so another visible "
+                 "match may exist)")
     note += frame_note
     return _act_on_element(page, visible[0], display=f"'{t}'", ask=t,
                             kind=kind, confirm=confirm, note=note)
@@ -477,13 +504,17 @@ def _raw_point_click(page, x: int, y: int, kind: str,
             f"Browser action failed: couldn't "
             f"{_RAW_POINT_NOUNS[kind]} at ({x}, {y}) ({_short(e)})."
         )
-    _settle(page)
+    # Tier 5 C-M6: surface the unsettled state (see _act_on_element).
+    settled = _settle(page)
     after = _page_probe(page)
     change = _change_sentence(page, before, after)
+    still_loading = "" if settled is not False else (
+        " The page is still loading, so the change above may be "
+        "from the half-loaded page.")
     return (
         f"{_RAW_POINT_VERBS[kind]} at ({x}, {y}) — {reason}, so "
         f"this was a raw coordinate {_RAW_POINT_NOUNS[kind]}. "
-        f"{change}"
+        f"{change}{still_loading}"
     )
 
 

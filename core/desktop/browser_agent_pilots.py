@@ -431,7 +431,36 @@ def run_trial(pilot, task: TrialTask, worker,
 def mark_live(result: TrialResult, host: str) -> TrialResult:
     """Mark a result as live-trial data. ONLY the live runner on
     a Windows box with a real browser may call this, with the
-    host recorded. Stub results stay live=False forever."""
+    host recorded. Stub results stay live=False forever.
+
+    Tier 5 C-L39: the gate is ENFORCED, not documented-only.
+    A result goes live only on Windows (a trial run anywhere
+    else is a stub run by definition) and only when the recorded
+    host is THIS machine — a foreign host never marks a result
+    live. Anything else raises ValueError and the result stays
+    stub (live=False). select_winner trusts .live, so an
+    unenforced mark_live was a winner-selection hole.
+    """
+    import socket
+    import sys
+
+    if not sys.platform.startswith("win"):
+        raise ValueError(
+            "mark_live is for the live runner on a Windows box — "
+            "this is not Windows, so the result stays stub "
+            "(live=False)")
+    host = (host or "").strip()
+    if not host:
+        raise ValueError(
+            "mark_live needs the live runner's host recorded")
+    try:
+        local = socket.gethostname()
+    except Exception:  # noqa: BLE001 — hostname unreadable: no match
+        local = ""
+    if host.lower() != (local or "").lower():
+        raise ValueError(
+            f"mark_live host {host!r} is not this machine "
+            f"({local!r}) — the result stays stub (live=False)")
     result.live = True
     result.live_host = host
     return result

@@ -39,7 +39,12 @@ Endpoints (every request carries the token in the
 - GET ``/events`` — 30 s long-poll: responds immediately when a
   command is queued, else ``{"v": 1, "command": null}`` on timeout.
 - POST ``/observation`` — body ``{v, observation_pass_id, ...}``;
-  updates the goal's in-memory ``latest_pass_id``.
+  updates the goal's in-memory ``latest_pass_id``. A body with
+  ``kind: "act-result"`` and a ``command_id`` is stored as that
+  act's answer instead (the host's compat path; the primary
+  act-answer endpoint is ``POST /act-result``).
+- POST ``/act-result`` — body ``{v, command_id, result}``; stores
+  the extension's answer for the waiter on that command_id.
 - GET ``/goal`` — ``{goal, state_version, latest_pass_id}``; the live
   goal record (state ``"running" | "paused"``) or ``null`` when no
   goal is running. A PAUSED goal is live.
@@ -47,6 +52,7 @@ Endpoints (every request carries the token in the
 
 import json
 import os
+import sys
 import secrets
 import socket
 import threading
@@ -60,6 +66,10 @@ _DEFAULT_PORT = 49152
 _PORT_SCAN_END = 49252
 _LONG_POLL_S = 30.0
 _PAUSED_ALARM_EXPIRY_S = 30 * 60  # R-7: paused > 30 min -> alarm cleared
+# Act-result entries older than this are evicted (Tier 5 C-L6):
+# twice the act timeout, so a late answer still finds its waiter
+# on a retry but never piles up unboundedly.
+_ACT_RESULT_TTL_S = 60.0
 
 # DPI-awareness levels, weakest first. "unknown" is not a Windows
 # level at all (Linux host) — it is accepted, never faked.
@@ -68,7 +78,71 @@ _DPI_LEVELS_ACCEPTED = {"per-monitor-v1", "per-monitor-v2", "unknown"}
 
 
 def _app_data_dir() -> Path:
+    """The app-data dir for browser-leg state files.
+
+    Windows: %APPDATA% (roaming). macOS (Phase 5): the VYUK dir
+    under ~/Library/Application Support — the same home
+    core/config.py uses for DATA_DIR, minus /data. A bare
+    ~/AppData/Roaming on a Mac would be a stray folder a user
+    never expects; the channel, the native host, the denylist
+    and the site grants all share this one rule, so they keep
+    agreeing with each other on every platform."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "VYUK"
     return Path(os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming"))
+
+
+def _restrict_file_owner_only(path) -> None:
+    """Best-effort owner-only permissions for a file carrying a
+    secret (Tier 5 C-L8). POSIX: chmod 0600. Windows: a
+    current-user-only DACL via SetNamedSecurityInfo (the file
+    keeps its owner; everyone else loses all access). Any
+    failure is swallowed — the file stays usable, just less
+    restricted — because a permission failure must never break
+    a start."""
+    try:
+        os.chmod(path, 0o600)
+    except Exception:  # noqa: BLE001 — chmod is advisory on Windows
+        pass
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        advapi32 = ctypes.windll.advapi32
+        # Build a DACL with one ACE: current user, GENERIC_ALL.
+        # Get the current user's SID via GetTokenInformation.
+        kernel32 = ctypes.windll.kernel32
+        token = wintypes.HANDLE()
+        if not kernel32.OpenProcessToken(
+                kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+            return
+        try:
+            size = wintypes.DWORD(0)
+            advapi32.GetTokenInformation(
+                token, 1, None, 0, ctypes.byref(size))
+            buf = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(
+                    token, 1, buf, size, ctypes.byref(size)):
+                return
+            user_sid = ctypes.cast(
+                buf, ctypes.POINTER(ctypes.c_void_p))
+            # TOKEN_USER starts with a SID_AND_ATTRIBUTES; its first
+            # field is the user's SID pointer.
+            sid = user_sid[0]
+            acl = ctypes.create_string_buffer(1024)
+            acl_size = wintypes.DWORD(1024)
+            if not advapi32.InitializeAcl(acl, acl_size, 2):
+                return
+            if not advapi32.AddAccessAllowedAce(
+                    acl, 2, 0x10000000, sid):  # GENERIC_ALL
+                return
+            advapi32.SetNamedSecurityInfoW(
+                str(path), 1, 0x00000004, None, None, acl, None)
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:  # noqa: BLE001 — DACL is best-effort
+        pass
 
 
 def rendezvous_path() -> Path:
@@ -145,6 +219,27 @@ class BrowserHostChannel:
         self._goal = None
         self._state_version = 0
         self._latest_pass_id = None
+        # Act results (Phase 3, extension-first): a queued act
+        # command's answer, keyed by command_id, waited on by
+        # extension_route.send_act_command. The extension answers
+        # over POST /act-result (or POST /observation with
+        # kind "act-result"); the waiter pops the entry.
+        self._results = {}
+        self._results_cond = threading.Condition(self._lock)
+        # Latest observation (Tier 5 C-H8): the channel is the
+        # observation CONSUMER — POST /observation stores the
+        # whole observation body here (not just its pass id), and
+        # extension_route.request_observation waits on it. The
+        # observation is the flat frames[].elements list
+        # observe.js produces; pick_browser consumes that shape.
+        self._latest_observation = None
+        self._observation_cond = threading.Condition(self._lock)
+        # Last handshake from the native host (epoch float, or
+        # None before any extension has connected). The route
+        # probe treats "channel up, never handshaken" as not
+        # live — a queued act with no extension listening would
+        # sit in /events until it timed out.
+        self.last_handshake_at = None
 
     # -- port pick (companion _pick_port shape) -----------------------
     @staticmethod
@@ -214,12 +309,18 @@ class BrowserHostChannel:
     def stop(self):
         """Stop serving. The rendezvous file is left in place — a
         restart rewrites it with a fresh token; a stale file is what
-        the host's rotation path re-reads."""
+        the host's rotation path re-reads. Stopping ends any live
+        goal (Tier 5 C-H9): the goal record is cleared so a later
+        start never inherits a stale goal, and the handshake is
+        cleared so the probe reports the route dead at once."""
         with self._lock:
             server, thread = self.server, self.thread
             self.server = None
             self.thread = None
             self.port = None
+            self._goal = None
+            self.last_handshake_at = None
+            self._commands = []
         if server is not None:
             try:
                 server.shutdown()
@@ -240,6 +341,13 @@ class BrowserHostChannel:
         }
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        # Tier 5 C-L8: the rendezvous file carries the per-start
+        # channel token — owner-only permissions (0600). On
+        # Windows the same intent is a current-user-only DACL
+        # (best-effort: a failure to tighten leaves the file in
+        # place, never breaks the start). The token already
+        # rotates every start; this only narrows who can read it.
+        _restrict_file_owner_only(tmp)
         os.replace(tmp, path)
 
     # -- in-process API (main process / tests) ------------------------
@@ -249,13 +357,103 @@ class BrowserHostChannel:
             self._commands.append(cmd)
             self._cond.notify_all()
 
+    def queue_act_command(self, cmd):
+        """Queue an act command and return its command_id (minted
+        when absent). The answer arrives via ``POST /act-result``
+        and is waited on with :meth:`wait_for_act_result`."""
+        import secrets as _secrets
+        cmd = dict(cmd or {})
+        command_id = str(cmd.get("command_id") or _secrets.token_hex(8))
+        cmd["command_id"] = command_id
+        self.queue_command(cmd)
+        return command_id
+
+    def store_act_result(self, command_id, result):
+        """Store an act answer for its waiter (popped on read).
+        Tier 5 C-L6: entries are timestamped and evicted past
+        twice the act timeout — a result arriving AFTER its
+        waiter timed out used to linger in _results forever
+        (one entry per late result, unbounded)."""
+        with self._results_cond:
+            self._results[str(command_id)] = (time.monotonic(), result)
+            cutoff = time.monotonic() - 2 * _ACT_RESULT_TTL_S
+            for key in [k for k, (when, _r) in self._results.items()
+                        if when < cutoff]:
+                self._results.pop(key, None)
+            self._results_cond.notify_all()
+
+    def wait_for_act_result(self, command_id, timeout=30.0):
+        """Wait up to ``timeout`` seconds for the act answer with
+        this command_id; the result dict, or None on timeout."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._results_cond:
+            while True:
+                key = str(command_id)
+                if key in self._results:
+                    _when, result = self._results.pop(key)
+                    return result
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._results_cond.wait(timeout=min(remaining, 0.5))
+
+    def store_observation(self, observation):
+        """Store the latest observation body (Tier 5 C-H8 consumer).
+        ``observation`` is the POST /observation body dict."""
+        with self._observation_cond:
+            self._latest_observation = dict(observation or {})
+            self._observation_cond.notify_all()
+
+    def get_latest_observation(self):
+        """A copy of the latest stored observation, or None."""
+        with self._observation_cond:
+            obs = self._latest_observation
+            return dict(obs) if isinstance(obs, dict) else None
+
+    def wait_for_observation(self, pass_id=None, timeout=30.0):
+        """Wait up to ``timeout`` seconds for an observation (with
+        ``observation_pass_id == pass_id`` when given); the
+        observation dict, or None on timeout. A newer stored
+        observation that already matches returns at once."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._observation_cond:
+            while True:
+                obs = self._latest_observation
+                if isinstance(obs, dict):
+                    if pass_id is None or str(
+                            obs.get("observation_pass_id") or "") == str(pass_id):
+                        return dict(obs)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._observation_cond.wait(timeout=min(remaining, 0.5))
+
+    def _note_handshake(self):
+        """Record that the native host handshook (the extension
+        is connected)."""
+        with self._lock:
+            self.last_handshake_at = time.time()
+
+    def note_disconnect(self):
+        """The native host went away (Tier 5 C-H9): clear the
+        handshake timestamp so extension_probe() fails fast
+        instead of reporting a dead route live until the next
+        handshake. The goal record is NOT cleared here — the
+        goal may resume when the host reconnects; the alarm
+        clearer (GET /goal) still governs that."""
+        with self._lock:
+            self.last_handshake_at = None
+
     def set_goal(self, goal_dict):
         """Store the live goal record (a copy). Bumps state_version.
-        ``None`` clears the goal (goal ended)."""
+        ``None`` clears the goal (goal ended). Clearing also drains
+        the queued commands (Tier 5 C-L7): commands queued by the
+        ended goal must not dispatch to the next host."""
         with self._lock:
             self._goal = dict(goal_dict) if goal_dict is not None else None
             if goal_dict is None:
                 self._latest_pass_id = None
+                self._commands = []
             self._state_version += 1
 
     def get_goal(self):
@@ -362,6 +560,7 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 })
                 return
             goal = channel.get_goal()
+            channel._note_handshake()
             self._send_json(200, {
                 "v": 1,
                 "goal": goal,
@@ -369,6 +568,23 @@ class _ChannelHandler(BaseHTTPRequestHandler):
                 "state_version": channel.state_version,
                 "dpi_awareness": level,
             })
+            return
+        if self.path == "/act-result":
+            if not self._check_token():
+                return
+            body = self._read_json()
+            if body is None:
+                self._send_json(400, {"v": 1, "error": "act-result body must be a JSON object"})
+                return
+            if body.get("v") != 1:
+                self._send_json(400, {"v": 1, "error": "act-result v must be 1"})
+                return
+            command_id = body.get("command_id")
+            if not command_id:
+                self._send_json(400, {"v": 1, "error": "act-result needs a command_id"})
+                return
+            channel.store_act_result(command_id, body.get("result") or {})
+            self._send_json(200, {"v": 1, "stored": True})
             return
         if self.path == "/observation":
             if not self._check_token():
@@ -380,8 +596,31 @@ class _ChannelHandler(BaseHTTPRequestHandler):
             if body.get("v") != 1:
                 self._send_json(400, {"v": 1, "error": "observation v must be 1"})
                 return
+            if body.get("kind") == "act-result" and body.get("command_id"):
+                channel.store_act_result(
+                    body.get("command_id"), body.get("result") or {})
+                self._send_json(200, {"v": 1, "stored": True})
+                return
+            # Tier 5 C-H8 (consumer): store the whole observation,
+            # not just its pass id — request_observation waits on
+            # it and pick_browser consumes the flat elements list.
+            channel.store_observation(body)
             channel._note_observation(body.get("observation_pass_id"))
             self._send_json(200, {"v": 1, "latest_pass_id": channel.latest_pass_id})
+            return
+        if self.path == "/disconnect":
+            # Tier 5 C-H9 (disconnect hook): the native host
+            # notifies the channel as it exits (stdin closed), so
+            # the probe fails fast instead of trusting a stale
+            # handshake for the next act's 30 s timeout.
+            if not self._check_token():
+                return
+            body = self._read_json()
+            if body is None:
+                self._send_json(400, {"v": 1, "error": "disconnect body must be a JSON object"})
+                return
+            channel.note_disconnect()
+            self._send_json(200, {"v": 1, "disconnected": True})
             return
         self._send_json(404, {"v": 1, "error": f"unknown endpoint {self.path}"})
 

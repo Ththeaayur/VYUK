@@ -18,8 +18,9 @@ class _DefaultContextBackend:
     additions: the trigger right-clicks the tree-matched
     element (``click_input(button='right')`` on the UIA
     wrapper — the element comes from the live walk, never
-    from memorised coordinates), then re-walks for a Menu
-    popup element. Popup ownership varies by app and toolkit:
+    from memorised coordinates), then re-walks for the Menu
+    popup that appeared after the click (diffed against the
+    pre-click walk, never the first Menu in document order). Popup ownership varies by app and toolkit:
     this backend looks for the popup in the foreground
     window's descendant walk; a popup owned by the desktop
     window (or another owner) is NOT found here and the
@@ -45,11 +46,54 @@ class _DefaultContextBackend:
     def invoke(self, node):
         return self._menu_backend.invoke(node)
 
-    def _find_menu_popup(self):
+    def _menu_key(self, facts):
+        """Stable identity for one Menu element across walks.
+
+        Wrappers are re-created per walk, so identity is the
+        element's own facts — type, name, class, and rect.
+        Two genuinely distinct menus with identical facts
+        collide, so the diff is best-effort; the failure mode
+        is a refusal, never a wrong-menu pick."""
+        return (facts.get("control_type") or "",
+                facts.get("name") or "",
+                facts.get("class_name") or "",
+                facts.get("rect") or "")
+
+    def _menu_keys(self):
+        """Keys of every Menu element in the current walk, or
+        None when the walk itself fails."""
+        try:
+            from . import uia as _uia  # Phase 3 D4b: uia hub now in core/desktop/; S7a-2 interim closed
+            fg = self.foreground_identity()
+            win, _desc = _uia._uia_window(str(fg.get("title") or ""))
+            elements, failure = _uia._descendants(win)
+            if failure is not None or elements is None:
+                return None
+            keys = set()
+            for el in elements:
+                facts = _uia._element_facts(el)
+                if facts is None:
+                    continue
+                if facts.get("control_type") == "Menu":
+                    keys.add(self._menu_key(facts))
+            return keys
+        except Exception:  # noqa: BLE001 — degrade, never raise
+            return None
+
+    def _find_menu_popup(self, before=None):
         """(menu wrapper, note) for a Menu element in the
         foreground window's current descendant walk, else
         (None, reason). MenuBar elements are skipped: a
-        context popup is a Menu, not the app's menu bar."""
+        context popup is a Menu, not the app's menu bar.
+
+        ``before`` is the set of Menu keys from a walk taken
+        before the trigger (D-06): the popup that appeared
+        after the right-click is preferred, and when no new
+        Menu appeared the call refuses rather than taking the
+        first Menu in document order — which could be an
+        already-open menu, a second popup, or a docked menu.
+        With ``before=None`` (a re-read, not a trigger) the
+        first Menu is the open popup, as before."""
         try:
             from . import uia as _uia  # Phase 3 D4b: uia hub now in core/desktop/; S7a-2 interim closed
             fg = self.foreground_identity()
@@ -57,12 +101,24 @@ class _DefaultContextBackend:
             elements, failure = _uia._descendants(win)
             if failure is not None or elements is None:
                 return None, failure or "window walk failed"
+            first = None
             for el in elements:
                 facts = _uia._element_facts(el)
                 if facts is None:
                     continue
-                if facts.get("control_type") == "Menu":
+                if facts.get("control_type") != "Menu":
+                    continue
+                if first is None:
+                    first = el
+                if before is not None and \
+                        self._menu_key(facts) not in before:
                     return el, ""
+            if before is not None:
+                return None, ("no new Menu popup appeared after the "
+                              "right-click — the walk shows only "
+                              "menus that were already present")
+            if first is not None:
+                return first, ""
             return None, "no Menu popup element in the window walk"
         except Exception as exc:  # noqa: BLE001 — degrade, never raise
             return None, "menu popup walk unavailable: %s" % exc
@@ -109,11 +165,15 @@ class _DefaultContextBackend:
         element, note = self._find_target_element(target or {})
         if element is None:
             return None, note
+        # D-06: snapshot the menus present BEFORE the trigger,
+        # so the popup found afterwards is the one the
+        # right-click opened — not a menu that was already open.
+        before = self._menu_keys()
         try:
             element.click_input(button="right")
         except Exception as exc:  # noqa: BLE001 — trigger failure is a refusal
             return None, "right-click on the target failed: %s" % exc
-        popup, popup_note = self._find_menu_popup()
+        popup, popup_note = self._find_menu_popup(before=before)
         if popup is None:
             return None, ("no context menu appeared after the "
                           "right-click (%s)" % popup_note)

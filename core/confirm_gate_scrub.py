@@ -15,6 +15,7 @@ import re
 # is the recursive dict/list form of the same scrub.
 from .distribution_hardening import _dict_names_credential  # noqa: F401
 from .distribution_hardening import _scrub_text  # noqa: F401
+from .distribution_hardening import _sanitize_value
 
 
 # Exact sensitive key NAMES (v5.45, H22b): a value under a key that
@@ -128,6 +129,11 @@ def _looks_like_secret(text: str) -> bool:
             return False
         # Shannon entropy over the token: random keys sit > ~4.2
         # bits/char; English words and repeated padding sit below.
+        # charset >= 2 (was 3): a long lowercase+digit token
+        # (base32-style) has charset 2 and used to evade this
+        # branch entirely — too few character classes, but still
+        # a random-looking token. Paths are exempt above, so
+        # ordinary filenames still do not mask.
         freq: dict[str, int] = {}
         for ch in t:
             freq[ch] = freq.get(ch, 0) + 1
@@ -137,7 +143,7 @@ def _looks_like_secret(text: str) -> bool:
             any(c.islower() for c in t), any(c.isupper() for c in t),
             any(c.isdigit() for c in t),
             any(not c.isalnum() for c in t)])
-        if entropy >= 4.2 and charset >= 3:
+        if entropy >= 4.2 and charset >= 2:
             return True
     return False
 
@@ -148,6 +154,31 @@ def _looks_like_secret(text: str) -> bool:
 # ---------------------------------------------------------------------------
 # Args summary (masked — safe to show on screen and to log)
 # ---------------------------------------------------------------------------
+
+
+def _mask_nested(value):
+    """A nested value with every string leaf masked.
+
+    A dict/list under a generic (non-decision-critical) key is
+    opaque: a short string inside it ("hunter2") is shaped
+    exactly like an innocent label ("hello"), so no shape rule
+    can tell a nested secret from a nested label — and
+    _sanitize_value alone leaves it in clear (verified in
+    process: it masks only sensitive key names and secret
+    shapes). The fail-closed rendering therefore masks every
+    string leaf and keeps only the structure (keys, numbers,
+    bools, None), so the human still sees WHAT was passed
+    without ever seeing a nested secret. Decision-critical
+    keys never reach this function: they render through
+    _scrub_text instead (F-F201).
+    """
+    if isinstance(value, dict):
+        return {key: _mask_nested(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_mask_nested(item) for item in value]
+    if isinstance(value, str):
+        return "•••"
+    return value
 
 
 def _is_sensitive(key: str) -> bool:
@@ -200,7 +231,18 @@ def summarize_args(args: dict | None, limit: int = 300,
     normal_parts = []
     for key in sorted(args, key=str):
         value = args[key]
-        text = value if isinstance(value, str) else repr(value)
+        if isinstance(value, (dict, list, tuple)):
+            # Nested values are sanitised recursively FIRST: a
+            # secret under a generic key inside a nested dict/list
+            # ("cfg={'v': 'hunter2'}") used to be repr()'d in
+            # clear onto the popup and into activity.log. Only
+            # the sanitised structure is ever rendered, never
+            # the raw one; _sanitize_value masks sensitive key
+            # names at every nesting level and scrubs secret
+            # shapes out of nested strings.
+            text = repr(_sanitize_value(value))
+        else:
+            text = value if isinstance(value, str) else repr(value)
         if _is_sensitive(key):
             # Exact sensitive key name: masked whatever it looks
             # like — this outranks the decision-critical display.
@@ -216,6 +258,15 @@ def summarize_args(args: dict | None, limit: int = 300,
         if names_cred or _looks_like_secret(text):
             normal_parts.append(f"{key}=•••")
             continue
+        if isinstance(value, (dict, list, tuple)):
+            # Opaque nested structure under a generic key: its
+            # string leaves are masked wholesale (see
+            # _mask_nested) — _sanitize_value above already
+            # handled the sensitive-key / secret-shape leaves,
+            # but a short string under a generic nested key is
+            # indistinguishable from an innocent label, so the
+            # leaves cannot be shown at all.
+            text = repr(_mask_nested(value))
         if len(text) > _NONCRITICAL_CLIP:
             text = text[: _NONCRITICAL_CLIP - 3] + "..."
         normal_parts.append(f"{key}={text}")

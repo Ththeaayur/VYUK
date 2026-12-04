@@ -1,10 +1,27 @@
 """control_base concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
+import logging
 import sys
 from pathlib import Path
 
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 D2b: one level deeper in core/desktop/
+_logger = logging.getLogger(__name__)
+_failsafe_consult_warned = False
+
+
+
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 
 
 def _is_windows() -> bool:
@@ -57,6 +74,18 @@ def _input_blocked() -> str | None:
                 "VYUK's failsafe has tripped — her hands are stopped "
                 "until a human re-arms them from the tray menu."
             )
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        # Tier 5 L1: the consult still fails open (a broken
+        # failsafe module must not disable the hands wholesale),
+        # but it no longer fails SILENTLY — a broken safety stop
+        # is logged once per process so it can be noticed and
+        # fixed instead of silently disabling the stop.
+        global _failsafe_consult_warned
+        if not _failsafe_consult_warned:
+            _failsafe_consult_warned = True
+            _logger.warning(
+                "Failsafe consult failed (%s) — treating input as "
+                "not blocked (fail-open). The safety stop may be "
+                "unavailable; investigate core/failsafe.py.",
+                type(exc).__name__)
     return None

@@ -32,12 +32,21 @@ _ELEMENT_TIMEOUT_MS = 8_000
 _SETTLE_TIMEOUT_MS = 4_000
 
 
-_ACTIVITY_LOG_PATH = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "activity.log"  # Phase 3 D2a: one level deeper in core/desktop/
-)
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
 
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 D2a: one level deeper in core/desktop/
+_ACTIVITY_LOG_PATH = _DATA_DIR / "activity.log"
 
 
 def _is_windows() -> bool:
@@ -68,11 +77,17 @@ class BrowserWorker(threading.Thread):
         while True:
             fn, box, done = self.jobs.get()
             self.job_started_at = time.monotonic()
+            # Tier 5 C-L40: the generation this job started in —
+            # a late failure from an abandoned worker must not
+            # reset the fresh worker's new session (see
+            # _reset_state).
+            job_generation = _state.get("generation", 0)
             try:
                 box.append(fn())
             except Exception as e:  # noqa: BLE001 — a job must never kill the worker
                 if _looks_like_target_closed(e):
-                    _reset_state("the browser or page was closed")
+                    _reset_state("the browser or page was closed",
+                                 generation=job_generation)
                     box.append(
                         "Browser action failed: the browser or page was "
                         f"closed ({_short(e)}). The connection has been "
@@ -253,16 +268,39 @@ _state: dict = {
                        # or an ambiguous-click listing): {url, title,
                        # seq, refs: {ref: {frame, name, role, line}}}
     "snap_seq": 0,     # monotonic snapshot counter (token uniqueness)
+    # Tier 5 C-L40: the session generation — bumped on every
+    # reset (see _reset_state). A reset carrying an older
+    # generation is a stale reset from an abandoned worker and
+    # is ignored instead of wiping the fresh session.
+    "generation": 0,
 }
 
 
-def _reset_state(reason: str = ""):
+def _reset_state(reason: str = "", generation: int | None = None):
     """Drop every Playwright handle (worker thread only). Never raises.
 
     v5.70: there is no launched process to terminate any more —
     attach-only sessions never owned the Chrome process, so
     close stays detach-only. Every reset is written to the
-    activity log: a connection reset is never silent again."""
+    activity log: a connection reset is never silent again.
+
+    Tier 5 C-L40: generation-tagged. A reset carrying a
+    generation older than the current one is a late failure from
+    an abandoned worker thread (its stuck job finally raised
+    after _abandon_worker swapped in a fresh worker) — it is
+    ignored, with a log line, instead of wiping the fresh
+    worker's new session. A reset with generation=None is an
+    explicit current-thread reset (close, or the fresh worker's
+    own abandon reset) and always runs. Every reset that runs
+    bumps the generation, so in-flight jobs from the old epoch
+    go stale.
+    """
+    if generation is not None and generation != _state.get("generation", 0):
+        _log_browser_event(
+            "browser state reset IGNORED (stale generation "
+            f"{generation} != {_state.get('generation', 0)}"
+            + (f" — {reason}" if reason else "") + ")")
+        return
     try:
         if _state["pw"] is not None:
             _state["pw"].stop()
@@ -270,6 +308,7 @@ def _reset_state(reason: str = ""):
         pass
     _state.update(pw=None, browser=None, context=None, page=None, mode=None,
                   snapshot=None)
+    _state["generation"] = int(_state.get("generation", 0)) + 1
     _log_browser_event(
         "browser state reset" + (f" ({reason})" if reason else ""))
 
@@ -378,11 +417,48 @@ def _start_pw():
 _BROWSERS_DIR = browsers_dir()  # GAPS-18: single source of truth in browser_engine
 
 
-def _active_page():
-    """Return a live page from the active context (worker thread only).
+def _focused_live_page(pages):
+    """The live page in front of the user, or None.
 
-    Recovers if the tracked page (or all pages) were closed externally
-    — e.g. the user closed a tab in their own Chrome window.
+    The tab in front is the one whose document has focus, or —
+    when Chrome itself is in the background — the one whose
+    document is visible (only the active tab in a window is
+    'visible'; background tabs are 'hidden'). Either is a real
+    signal of the front tab; creation order is not, so there is
+    no pages[-1] fallback here (Tier 5 C-M4). One evaluate per
+    candidate, first True wins — this runs only on the recovery
+    path, when the tracked page is gone."""
+    for p in pages:
+        try:
+            if p.evaluate(
+                "() => document.hasFocus() "
+                "|| document.visibilityState === 'visible'"):
+                return p
+        except Exception:  # noqa: BLE001 — unreadable page: skip
+            continue
+    return None
+
+
+# Tier 5 C-M5: the honest refusal when no live page can be
+# identified — callers return this instead of acting on a
+# conjured blank tab.
+_NO_ACTIVE_PAGE = (
+    "No tab is open in your Chrome right now — the tab I was on "
+    "was closed. Open a tab (or switch to the one you mean) and ask again."
+)
+
+
+def _active_page():
+    """Return the live page in front of the user (worker thread only).
+
+    Tier 5 C-M4/M5: the tracked page when it is still live; else
+    the page in front (focus/visibility — see
+    _focused_live_page), never pages[-1] (creation order is not
+    the front tab) and never a conjured blank tab — a
+    status/read getter used to open a tab in the user's Chrome
+    as the side effect of asking a question. None when no live
+    page can be identified; callers refuse honestly with
+    _NO_ACTIVE_PAGE.
     """
     ctx = _state["context"]
     if ctx is None:
@@ -397,12 +473,15 @@ def _active_page():
         pages = [p for p in ctx.pages if not p.is_closed()]
     except Exception:  # noqa: BLE001
         pages = []
-    if pages:
-        _state["page"] = pages[-1]
-        return pages[-1]
-    page = ctx.new_page()
-    _state["page"] = page
-    return page
+    if not pages:
+        _state["page"] = None
+        return None
+    front = _focused_live_page(pages)
+    if front is None:
+        _state["page"] = None
+        return None
+    _state["page"] = front
+    return front
 
 
 def _page_label(page) -> str:
@@ -679,22 +758,56 @@ def _impl_attach_cdp(port=None) -> str:
                 return _attach_failure(port, cdp_url, e2)
         else:
             return _attach_failure(port, cdp_url, e)
-    _adopt_browser(browser, mode="cdp")
+    # Tier 5 C-L41: _adopt_browser returns False when the
+    # attached browser has no context — refuse instead of
+    # adopting a fresh, login-less context.
+    if not _adopt_browser(browser, mode="cdp"):
+        _reset_state("attach refused — browser has no context")
+        return (
+            "Connected to Chrome, but it has no open window or tab "
+            "right now — a fresh context would have no logins, so I "
+            "didn't create one. Open a tab in Chrome first, then ask again."
+        )
     page = _active_page()
+    n_tabs = len(_state["context"].pages)
+    if page is None:
+        # Tier 5 C-M5: attached, but no front tab can be
+        # identified (Chrome is in the background or minimised,
+        # or no tab is open) — say so instead of reporting a
+        # conjured or last-created tab as active.
+        return (
+            "Attached to your Chrome (your real session — logins and open "
+            f"tabs included). {n_tabs} tab(s) open, but I couldn't tell "
+            "which tab is in front (Chrome is in the background or "
+            "minimised) — bring the tab you mean to the front and I'll pick it up."
+        )
     return (
         "Attached to your Chrome (your real session — logins and open "
         f"tabs included). Active tab: {_page_label(page)}. "
-        f"{len(_state['context'].pages)} tab(s) open."
+        f"{n_tabs} tab(s) open."
     )
 
 
-def _adopt_browser(browser, mode: str):
+def _adopt_browser(browser, mode: str) -> bool:
+    """Adopt the browser's first context; True when adopted.
+
+    Tier 5 C-L41: False when the browser has no context at all
+    — the old code created a fresh context, which has no logins
+    or tabs, so the session silently became a no-logins context.
+    A fresh context is never created here; the caller refuses
+    instead (see _impl_attach_cdp).
+    """
     _state["browser"] = browser
     _state["mode"] = mode
     contexts = browser.contexts
-    _state["context"] = contexts[0] if contexts else browser.new_context()
+    if not contexts:
+        _state["context"] = None
+        _state["page"] = None
+        return False
+    _state["context"] = contexts[0]
     _state["page"] = None
     _active_page()
+    return True
 
 
 def _impl_close() -> str:
@@ -750,6 +863,19 @@ def _impl_status() -> str:
         )
     page = _active_page()
     n_tabs = len(_state["context"].pages)
+    if page is None:
+        # Tier 5 C-M5: no front tab to report — never a conjured one.
+        if n_tabs == 0:
+            return (
+                "Connected to your Chrome (CDP attach). "
+                "0 tab(s) open — no tab is open right now."
+            )
+        return (
+            "Connected to your Chrome (CDP attach). "
+            f"{n_tabs} tab(s) open. "
+            "No tab is in front right now (Chrome is in the background "
+            "or minimised) — bring the tab you mean to the front and I'll pick it up."
+        )
     return (
         "Connected to your Chrome (CDP attach). "
         f"{n_tabs} tab(s) open. "
@@ -757,8 +883,18 @@ def _impl_status() -> str:
     )
 
 
-def _settle(page):
+def _settle(page) -> bool:
+    """Wait briefly for the page to settle; True when it did,
+    False when the load is still under way.
+
+    Tier 5 C-M6: the load timeout used to be swallowed (pass),
+    so clicks/types proceeded to report on half-loaded pages.
+    Now the unsettled state is returned — callers surface
+    'still_loading' instead of reporting a settled page.
+    Callers must test `is False`: a seam that returns None
+    (older stubs) reads as "unknown", not "unsettled"."""
     try:
         page.wait_for_load_state("domcontentloaded", timeout=_SETTLE_TIMEOUT_MS)
+        return True
     except Exception:  # noqa: BLE001
-        pass
+        return False

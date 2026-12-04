@@ -82,6 +82,13 @@ import typing
 from dataclasses import dataclass, field, fields
 from typing import Any, Callable, Mapping
 
+# Commercial Phase 2: the update feed's default URL lives in
+# core/install_polish.py (the one home for install facts) — this
+# module must not import anything that imports config_spec back,
+# and install_polish imports only stdlib + model_tiers, so this
+# is cycle-free.
+from .install_polish import UPDATE_FEED_URL
+
 log = logging.getLogger(__name__)
 
 CONFIG_VERSION = 1
@@ -335,7 +342,11 @@ class ConfigSpec:
     # value's home (the calendar_quiet_enabled dual pattern).
     hud_profile: str = field(default="Cinematic", metadata={"env": "VYUK_HUD_PROFILE"})
     briefing_speed: float = field(default=1.0, metadata={"env": "BRIEFING_SPEED"})
-    update_feed_url: str = field(default="", metadata={"env": "UPDATE_FEED_URL"})
+    # Commercial Phase 2: the default is the GitHub Pages feed
+    # (core/install_polish.UPDATE_FEED_URL); env UPDATE_FEED_URL
+    # still overrides it. Empty used to mean "no feed" — a fresh
+    # install now checks the real feed instead of never checking.
+    update_feed_url: str = field(default=UPDATE_FEED_URL, metadata={"env": "UPDATE_FEED_URL"})
     google_client_id: str = field(default="", metadata={"env": "GOOGLE_CLIENT_ID"})
     # Google OAuth client secret. SECRET: never logged, never in a repr.
     google_client_secret: str = field(default="", metadata={"env": "GOOGLE_CLIENT_SECRET", "secret": True}, repr=False)

@@ -74,6 +74,8 @@ work per adapter and is not claimed here.
 
 from __future__ import annotations
 
+import copy
+
 GENERIC_NOTE = "no profile for this app — using generic controls"
 
 TERMS_UNREAD = "unread"
@@ -105,9 +107,11 @@ def list_adapters() -> list:
 
 def get_adapter(app_id):
     """A COPY of the registered record, or None. Callers never get
-    the live record, so a caller cannot mutate the registry."""
+    the live record, so a caller cannot mutate the registry.
+    The copy is deep: the nested vocabulary / quirks / signature
+    dicts are copied too (a shallow copy would share them)."""
     record = _REGISTRY.get(str(app_id or ""))
-    return dict(record) if record is not None else None
+    return copy.deepcopy(record) if record is not None else None
 
 
 def remove_adapter(app_id) -> bool:
@@ -283,7 +287,7 @@ def register(record) -> dict:
                 "refusal": _refusal(
                     "duplicate-adapter",
                     "adapter '%s' is already registered" % app_id)}
-    stored = {
+    stored = copy.deepcopy({
         "app_id": app_id,
         "identity_signatures": [dict(sig) for sig in record["identity_signatures"]],
         "vocabulary": {_clean_phrase(p): dict(e)
@@ -296,7 +300,7 @@ def register(record) -> dict:
         "terms_evidence": None,
         "adapter_version": str(record["adapter_version"]).strip(),
         "verified_app_versions": list(record.get("verified_app_versions") or []),
-    }
+    })
     _REGISTRY[app_id] = stored
     return {"ok": True, "adapter_id": app_id}
 

@@ -21,7 +21,6 @@ silent-failure class v5.54.1 kills elsewhere).
 import json
 import logging
 import os
-import pathlib
 import tempfile
 import time
 
@@ -31,11 +30,12 @@ _TOGGLE_FILE = "browser_toggle_left_on.json"
 
 
 def _flag_path():
-    # browser_toggle.py lives in core/desktop/, so the tree root
-    # is three parents up (the paused store's two-parent climb
-    # is for core/confirm_gate_allowlist.py, one level shallower).
-    return (pathlib.Path(__file__).resolve().parent.parent.parent
-            / "data" / _TOGGLE_FILE)
+    # Tier 5 C-L42: the flag lives in the per-user data dir
+    # (%LOCALAPPDATA%/VYUK/data on Windows), not the
+    # install-tree data/ dir — a reinstall used to wipe it.
+    from .control_files import _vyuk_data_dir
+
+    return _vyuk_data_dir() / _TOGGLE_FILE
 
 
 def toggle_flag() -> dict | None:
