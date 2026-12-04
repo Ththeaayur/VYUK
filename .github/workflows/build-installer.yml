@@ -1,0 +1,171 @@
+# VYUK Windows release build - freeze + installer (commercial Phase 2).
+#
+# The freeze and Inno Setup only run on Windows, so this builds on a
+# GitHub-hosted Windows runner instead of a dev machine. Run it
+# manually from the Actions tab (workflow_dispatch) on the branch
+# you want to release - normally commercial-phase1.
+#
+# Required repository secrets (Settings > Secrets and variables >
+# Actions) - the OAuth codes for VYUK's own Desktop client. The
+# freeze FAILS loudly without them (VYUK_REQUIRE_OAUTH_CODES=1),
+# because a release without them ships a dead "Continue with
+# Google" button. Values never appear in logs.
+#   GEMINI_OAUTH_CLIENT_ID
+#   GEMINI_OAUTH_CLIENT_SECRET
+#
+# Outputs (Actions > this run > Artifacts):
+#   vyuk-installer-6.3.0 - VYUK-Setup-6.3.0.exe (Inno Setup)
+#   vyuk-frozen-6.3.0    - dist/vyuk (the frozen app, as installed)
+# The frozen bundle contains the bundled OAuth codes file
+# (_internal/vyuk_oauth_codes.json) - that is the documented
+# Google desktop-app model (a desktop client secret is
+# extractable from any desktop binary by design), same as the
+# installer ships. Do not publish the artifacts publicly beyond
+# the release itself.
+
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: voice_assistant
+    steps:
+      - name: Check out (folder must be named voice_assistant)
+        uses: actions/checkout@v4
+        with:
+          path: voice_assistant
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies + PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Install Inno Setup 6
+        run: choco install innosetup -y
+
+      - name: Find mt.exe (Windows SDK) and put it on PATH
+        shell: powershell
+        run: |
+          $mt = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter mt.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $mt) { Write-Error "mt.exe not found in Windows Kits - cannot embed the DPI manifest"; exit 1 }
+          Add-Content $env:GITHUB_PATH $mt.DirectoryName
+          Write-Host "mt.exe: $($mt.FullName)"
+
+      - name: Check OAuth codes are present (fails loudly if not)
+        env:
+          GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
+          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+          VYUK_REQUIRE_OAUTH_CODES: "1"
+        run: python installer\check_oauth_codes.py --require
+
+      - name: Stage the Lite pack into assets (before the freeze)
+        shell: powershell
+        run: |
+          # The freeze bundles whatever sits under assets/. The tree as
+          # checked out carries only the 5 MB OCR tessdata there, so a
+          # freeze without this step ships an installer with no brain.
+          # Stage the 6 Lite files (core/install_polish.py LITE_PACK_FILES
+          # minus Whisper) from the same URLs the app's own first-run
+          # downloader uses, then gate with
+          # installer/check_lite_pack.py --require --verify-sha
+          # --without-whisper. Staged total is about 1.5 GB: GGUF
+          # ~1.1 GB, Kokoro ~337 MB, Piper ~63 MB, Vosk ~71 MB
+          # extracted. Whisper (~486 MB snapshot) is NOT staged: it
+          # would push the installer over the 2 GiB GitHub Releases
+          # per-asset cap once the frozen app is added, so
+          # faster-whisper fetches it on first run instead. The gate
+          # below refuses the build if the staged pack does not fit.
+          function Get-StagedFile {
+            param([string]$Url, [string]$Dest)
+            New-Item -ItemType Directory -Force -Path (Split-Path $Dest -Parent) | Out-Null
+            Write-Host "Downloading $Url -> $Dest"
+            curl.exe --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o $Dest $Url
+            if ($LASTEXITCODE -ne 0) { Write-Error "Download failed: $Url (curl exit $LASTEXITCODE)"; exit 1 }
+            if (-not (Test-Path $Dest)) { Write-Error "Download produced no file: $Dest"; exit 1 }
+          }
+          Get-StagedFile "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf" "assets\models\Qwen3-1.7B-Q4_K_M.gguf"
+          Get-StagedFile "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx" "assets\voices\kokoro\kokoro-v1.0.onnx"
+          Get-StagedFile "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin" "assets\voices\kokoro\voices-v1.0.bin"
+          Get-StagedFile "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx" "assets\voices\en_US-amy-medium.onnx"
+          Get-StagedFile "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json" "assets\voices\en_US-amy-medium.onnx.json"
+          Get-StagedFile "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip" "$env:TEMP\vosk-model-small-en-us-0.15.zip"
+          New-Item -ItemType Directory -Force -Path "assets\voices\vosk" | Out-Null
+          Expand-Archive -Force -Path "$env:TEMP\vosk-model-small-en-us-0.15.zip" -DestinationPath "assets\voices\vosk"
+          Remove-Item "$env:TEMP\vosk-model-small-en-us-0.15.zip" -Force
+          if (-not (Test-Path "assets\voices\vosk\vosk-model-small-en-us-0.15\am\final.mdl")) { Write-Error "Vosk model did not unpack with am\final.mdl"; exit 1 }
+          Get-ChildItem assets -Recurse -File | Measure-Object -Property Length -Sum | ForEach-Object { Write-Host ("Staged under assets/: {0:N0} bytes" -f $_.Sum) }
+          python installer\check_lite_pack.py --require --verify-sha --without-whisper
+
+      - name: Freeze with PyInstaller
+        env:
+          GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
+          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+          VYUK_REQUIRE_OAUTH_CODES: "1"
+        run: pyinstaller --noconfirm --clean installer\vyuk.spec
+
+      - name: Relayout frozen bundle (PyInstaller 6 puts datas under _internal)
+        shell: powershell
+        run: |
+          if (-not (Test-Path "dist\vyuk\_internal\assets")) { Write-Error "frozen bundle missing _internal\assets to relayout"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\browser_extension")) { Write-Error "frozen bundle missing _internal\browser_extension to relayout"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\install_manifest.json")) { Write-Error "frozen bundle missing _internal\install_manifest.json to relayout"; exit 1 }
+          Move-Item "dist\vyuk\_internal\assets" "dist\vyuk\assets"
+          Move-Item "dist\vyuk\_internal\browser_extension" "dist\vyuk\browser_extension"
+          Copy-Item "dist\vyuk\_internal\install_manifest.json" "dist\vyuk\install_manifest.json"
+          if (Test-Path "dist\vyuk\_internal\install_manifest.json.sig") { Copy-Item "dist\vyuk\_internal\install_manifest.json.sig" "dist\vyuk\install_manifest.json.sig" }
+          Write-Host "Relayout OK: assets + browser_extension + install manifest at dist root"
+
+      - name: DPI gate on the loose manifest
+        run: python installer\dpi_gate.py installer\vyuk.exe.manifest
+
+      - name: Embed manifest, then gate the exe
+        run: |
+          mt.exe -manifest installer\vyuk.exe.manifest -outputresource:dist\vyuk\vyuk.exe;#1
+          python installer\dpi_gate.py --exe dist\vyuk\vyuk.exe
+
+      - name: Verify the frozen bundle (no secret values printed)
+        shell: powershell
+        run: |
+          if (-not (Test-Path "dist\vyuk\vyuk.exe")) { Write-Error "dist\vyuk\vyuk.exe missing after freeze"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\vyuk_oauth_codes.json")) { Write-Error "bundled OAuth codes file missing - sign-in would be dead"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\assets")) { Write-Error "dist\vyuk\assets missing"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf")) { Write-Error "dist\vyuk\assets is missing the staged Lite GGUF - the freeze ran without the staged pack"; exit 1 }
+          Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + assets with the staged Lite pack present"
+
+      - name: Compile the installer with Inno Setup
+        shell: powershell
+        run: |
+          $iscc = Get-ChildItem "C:\Program Files (x86)\Inno Setup 6" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { Write-Error "ISCC.exe not found after installing Inno Setup"; exit 1 }
+          & $iscc.FullName installer\vyuk.iss
+          if (-not (Test-Path "installer\Output\VYUK-Setup-6.3.0.exe")) { Write-Error "installer exe missing after ISCC"; exit 1 }
+          $size = (Get-Item "installer\Output\VYUK-Setup-6.3.0.exe").Length
+          Write-Host ("Installer size: {0:N0} bytes" -f $size)
+          if ($size -ge 2147483648) { Write-Error "Installer is at/over the GitHub Releases 2 GiB per-asset cap - it cannot be published as a release asset. Slim the staged pack or the frozen app before releasing (Whisper is already left to first-run download)."; exit 1 }
+          if ($size -gt 1900000000) { Write-Host "WARNING: installer is over 1.9 GB - very close to the 2 GiB release cap; check the size before releasing." }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyuk-installer-6.3.0
+          path: voice_assistant/installer/Output/VYUK-Setup-6.3.0.exe
+
+      - name: Upload frozen app
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyuk-frozen-6.3.0
+          path: voice_assistant/dist/vyuk

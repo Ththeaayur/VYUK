@@ -1,0 +1,288 @@
+# VYUK Mac release build - freeze + .dmg (Mac Phase 7, Group B).
+#
+# The freeze and the .dmg only run on macOS, so this builds on a
+# GitHub-hosted macOS runner instead of a dev machine. Run it
+# manually from the Actions tab (workflow_dispatch) on the branch
+# you want to release. It is a SEPARATE file from the Windows job
+# (.github/workflows/build-installer.yml) — the Windows workflow
+# is untouched by this file, and a test pins its content hash.
+#
+# Required repository secrets (Settings > Secrets and variables >
+# Actions) - the OAuth codes for VYUK's own Desktop client. The
+# freeze FAILS loudly without them (VYUK_REQUIRE_OAUTH_CODES=1),
+# because a release without them ships a dead "Continue with
+# Google" button. Values never appear in logs.
+#   GEMINI_OAUTH_CLIENT_ID
+#   GEMINI_OAUTH_CLIENT_SECRET
+#
+# Outputs (Actions > this run > Artifacts):
+#   vyuk-mac-dmg-6.3.0    - VYUK-6.3.0-mac.dmg (the release artifact)
+#   vyuk-mac-frozen-6.3.0 - dist/VYUK.app (the frozen .app)
+# The frozen bundle contains the bundled OAuth codes file
+# (vyuk_oauth_codes.json under Contents/Resources) - that is the
+# documented Google desktop-app model (a desktop client secret is
+# extractable from any desktop binary by design), same as the
+# installer ships. Do not publish the artifacts publicly beyond
+# the release itself.
+#
+# Runner build status: UNVERIFIED. This file was written and
+# YAML-checked on Linux; no macos-15 runner has run it yet
+# (D-MAC-6: no real Mac is available). The verify steps below
+# fail loudly on the runner instead of shipping a broken .app.
+#
+# Group A assumptions (Mac Phase 7, Group A owns these; the merge
+# reconciles them if they land differently — see
+# ~/workspace/VYUK-mac-phase7-groupB.md):
+#   * installer/vyuk-mac.spec exists, is a BUNDLE spec whose
+#     bundle is named VYUK.app and whose executable is vyuk
+#     (Contents/MacOS/vyuk), target_arch universal2 (D-MAC-2),
+#     .icns icon from the mini orb, same datas shape as the
+#     Windows spec (assets/, gui/assets/, plugins/,
+#     browser_extension/, vyuk_oauth_codes.json, install manifest).
+#   * installer/check_mac_pack.py exists and gates the staged
+#     Mac pack with the flags `--require --verify-sha`, mirroring
+#     installer/check_lite_pack.py on Windows.
+#   * The Tesseract staging contract is the one in code
+#     (core/voice/local_assets_tesseract.py): a `tesseract`
+#     binary, executable bit preserved, at assets/ocr/tesseract
+#     inside the bundle, on BOTH chips of the universal2 .app.
+#     The staging step below satisfies the path; the both-chips
+#     half is a known open item (the runner stages its own arch;
+#     see the step comment and the group record).
+#
+# Signing honesty (plan §7b): the .app is AD-HOC signed
+# (`codesign -s -`) so Apple Silicon can execute it. Ad-hoc
+# signing does NOT bypass Gatekeeper and must never be presented
+# as if it did — the release page + in-app first-run guide carry
+# the exact Open Anyway steps instead. There is no Developer ID
+# and no notarization: the $99 Apple Developer Program is OUT
+# (owner ruling, plan §7a).
+
+name: Build Mac .dmg
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: voice_assistant
+    steps:
+      - name: Check out (folder must be named voice_assistant)
+        uses: actions/checkout@v4
+        with:
+          path: voice_assistant
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies + PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Check OAuth codes are present (fails loudly if not)
+        env:
+          GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
+          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+          VYUK_REQUIRE_OAUTH_CODES: "1"
+        run: python installer/check_oauth_codes.py --require
+
+      - name: Stage the Whisper snapshot into assets/whisper
+        run: |
+          # The Mac slim pack bundles Whisper (unlike Windows, where
+          # faster-whisper fetches it on first run): Whisper is the
+          # most necessary part of VYUK, so the .dmg must not ship
+          # a voice that cannot hear on first run. Same repo the
+          # app's own first-run downloader uses
+          # (Systran/faster-whisper-small — see
+          # core/voice/local_assets_whisper.py whisper_repo_for),
+          # fetched with curl -C - so an interrupted staging
+          # download resumes instead of restarting. The Group A
+          # gate below (check_mac_pack.py --verify-sha) verifies
+          # model.bin against the SHA-256 pin in
+          # local_assets_whisper.py — this step only fetches.
+          mkdir -p assets/whisper
+          for f in model.bin config.json preprocessor_config.json tokenizer.json vocabulary.txt; do
+            echo "Downloading Systran/faster-whisper-small $f -> assets/whisper/$f"
+            curl --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o "assets/whisper/$f" "https://huggingface.co/Systran/faster-whisper-small/resolve/main/$f"
+          done
+          if [ ! -s assets/whisper/model.bin ]; then echo "Whisper model.bin missing after staging"; exit 1; fi
+          du -sh assets/whisper
+
+      - name: Stage the Tesseract binary into assets/ocr
+        run: |
+          # D-MAC-8 (bundle the binary): the runtime resolves a
+          # bundled binary at assets/ocr/tesseract
+          # (core/voice/local_assets_tesseract.py tesseract_path,
+          # bundled first, executable bit preserved), with the
+          # traineddata that already ships in-repo under
+          # assets/ocr/tessdata. Homebrew is preinstalled on the
+          # runner, so install there and stage the binary plus
+          # the Homebrew libraries it links, rewritten to load
+          # from beside the binary (@executable_path/lib) so the
+          # frozen .app does not depend on the user's Homebrew.
+          # Smoke test: the staged binary must actually run
+          # (a binary whose libraries did not survive the move
+          # fails HERE, loudly, instead of shipping dead OCR).
+          # OPEN LIMITATION (merge item): this stages the
+          # runner-arch binary (arm64 on macos-15 runners).
+          # The code contract asks for BOTH chips in the one
+          # universal2 .app; merging the Intel Homebrew bottle
+          # with lipo is not done here and is unproven from
+          # Linux. Until it is, an Intel Mac falls back to a
+          # Homebrew/PATH tesseract, which the runtime already
+          # does honestly (tesseract_path order). The gate below
+          # is the check that must enforce whatever the merge
+          # decides — a missing Intel binary must be a recorded
+          # limitation, never a silent pass.
+          brew install tesseract
+          TESS_BIN="$(brew --prefix)/bin/tesseract"
+          mkdir -p assets/ocr/lib
+          cp "$TESS_BIN" assets/ocr/tesseract
+          for lib in $(otool -L "$TESS_BIN" | awk '/\/opt\/homebrew\/|\/usr\/local\// {print $1}'); do
+            base="$(basename "$lib")"
+            cp "$lib" "assets/ocr/lib/$base" 2>/dev/null || true
+            install_name_tool -change "$lib" "@executable_path/lib/$base" assets/ocr/tesseract || true
+          done
+          chmod +x assets/ocr/tesseract
+          TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --version
+          TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --list-langs
+          ls -la assets/ocr/
+
+      - name: Gate the staged Mac pack (Group A check)
+        run: python installer/check_mac_pack.py --require --verify-sha
+
+      - name: Build the host launcher (must come before the freeze)
+        run: |
+          # The native-messaging host launcher is a Mach-O
+          # universal2 binary (Phase 5,
+          # browser_extension/host_launcher_mac.c). It must exist
+          # BEFORE the freeze: the Mac spec's browser_extension
+          # datas carry it into the .app, and the manifest VYUK
+          # registers points at the compiled launcher. The script
+          # refuses off macOS and verifies both lipo slices, so a
+          # missing or single-arch launcher fails the build here
+          # instead of shipping a dead browser route (merge fix:
+          # Group D's checklist required this step; the workflow
+          # did not have it).
+          bash installer/build_host_launcher_mac.sh
+          if [ ! -x "browser_extension/host_launcher" ]; then echo "FAIL: host launcher missing after build"; exit 1; fi
+
+      - name: Freeze with PyInstaller
+        env:
+          GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
+          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+          VYUK_REQUIRE_OAUTH_CODES: "1"
+        run: pyinstaller --noconfirm --clean installer/vyuk-mac.spec
+
+      - name: Copy the signed install manifest to the bundle root (Mac updater contract)
+        run: |
+          # The Mac updater (core/health/updater_mac.py) requires
+          # the signed install_manifest.json (+ .sig) at the bundle
+          # root: it verifies the staged bundle's manifest before
+          # any live change. The spec ships the manifest as datas,
+          # which BUNDLE places under Contents/Resources/_internal/
+          # — so copy it to the bundle root here, mirroring the
+          # Windows workflow's relayout copy to the dist root. Fail
+          # loudly if the frozen bundle has no manifest at all
+          # (merge fix: the workflow had no such step, and the
+          # updater would have refused every staged bundle).
+          APP="dist/VYUK.app"
+          found=""
+          for cand in "$APP/Contents/Resources/_internal/install_manifest.json" "$APP/Contents/Resources/install_manifest.json" "$APP/Contents/Frameworks/_internal/install_manifest.json"; do
+            if [ -f "$cand" ]; then found="$cand"; break; fi
+          done
+          if [ -z "$found" ]; then echo "FAIL: install_manifest.json missing from the frozen bundle"; find "$APP" -name "install_manifest.json" | head; exit 1; fi
+          echo "Install manifest found at: $found"
+          cp "$found" "$APP/install_manifest.json"
+          sig="${found%.json}.json.sig"
+          if [ -f "$sig" ]; then cp "$sig" "$APP/install_manifest.json.sig"; fi
+          if [ ! -f "$APP/install_manifest.json.sig" ]; then echo "FAIL: install_manifest.json.sig missing — the updater cannot verify the bundle"; exit 1; fi
+          echo "Install manifest (+ signature) at the bundle root"
+
+      - name: Verify the .app bundle layout (relayout only if misplaced)
+        run: |
+          # PyInstaller 6 BUNDLE (verified from the PyInstaller 6.0
+          # changelog + 6.20 docs — the runner build is UNVERIFIED):
+          # all data files land under Contents/Resources, shared
+          # libraries under Contents/Frameworks, and ONLY the
+          # program executable under Contents/MacOS, with the
+          # Resources/Frameworks trees cross-linked by symlinks.
+          # So — unlike Windows, where the workflow moves assets
+          # out of _internal — there is NOTHING to move here: the
+          # frozen code already resolves the .app candidates
+          # (core/voice/local_assets_model.bundled_assets_dir
+          # tries exe_dir/assets, exe_dir/_internal/assets,
+          # Contents/Resources/assets and
+          # Contents/Resources/_internal/assets on darwin;
+          # core/packaged_oauth._candidate_dirs tries exe dir,
+          # _internal, and sys._MEIPASS). This step therefore
+          # VERIFIES the files are where the runtime actually
+          # reads them, and fails loudly — printing the real
+          # layout — if PyInstaller produced something else.
+          # It moves nothing; a genuine misplacement is a build
+          # failure to fix in the spec, not a silent move here.
+          APP="dist/VYUK.app"
+          if [ ! -x "$APP/Contents/MacOS/vyuk" ]; then echo "FAIL: $APP/Contents/MacOS/vyuk missing after freeze"; find dist -maxdepth 4 | head -50; exit 1; fi
+          found=""
+          for cand in "$APP/Contents/Resources/vyuk_oauth_codes.json" "$APP/Contents/Resources/_internal/vyuk_oauth_codes.json" "$APP/Contents/MacOS/_internal/vyuk_oauth_codes.json" "$APP/Contents/MacOS/vyuk_oauth_codes.json"; do
+            if [ -f "$cand" ]; then found="$cand"; break; fi
+          done
+          if [ -z "$found" ]; then echo "FAIL: bundled OAuth codes file missing from every runtime candidate path — sign-in would be dead"; find "$APP" -name "vyuk_oauth_codes.json" | head; exit 1; fi
+          echo "Bundled OAuth codes found at: $found"
+          found=""
+          for cand in "$APP/Contents/Resources/assets" "$APP/Contents/Resources/_internal/assets" "$APP/Contents/MacOS/_internal/assets" "$APP/Contents/MacOS/assets"; do
+            if [ -d "$cand" ]; then found="$cand"; break; fi
+          done
+          if [ -z "$found" ]; then echo "FAIL: bundled assets missing from every runtime candidate path"; find "$APP" -maxdepth 4 -type d | head -50; exit 1; fi
+          echo "Bundled assets found at: $found"
+          if [ ! -s "$found/whisper/model.bin" ]; then echo "FAIL: staged Whisper snapshot missing model.bin under $found/whisper — the freeze ran without the staged pack"; exit 1; fi
+          if [ ! -x "$found/ocr/tesseract" ]; then echo "FAIL: staged Tesseract binary missing or not executable at $found/ocr/tesseract"; exit 1; fi
+          echo ".app layout OK: binary + bundled OAuth codes + assets with Whisper + Tesseract present"
+
+      - name: Check the binary is universal2 (D-MAC-2)
+        run: |
+          # One download covers Intel and Apple Silicon. lipo
+          # lists the architectures in the frozen binary; anything
+          # other than both x86_64 and arm64 fails the build —
+          # a single-arch .dmg must never ship as "the Mac build".
+          lipo -info dist/VYUK.app/Contents/MacOS/vyuk
+          lipo -info dist/VYUK.app/Contents/MacOS/vyuk | grep -q "x86_64" || { echo "FAIL: frozen binary is not universal2 — x86_64 missing"; exit 1; }
+          lipo -info dist/VYUK.app/Contents/MacOS/vyuk | grep -q "arm64" || { echo "FAIL: frozen binary is not universal2 — arm64 missing"; exit 1; }
+          echo "universal2 OK: x86_64 + arm64"
+
+      - name: Ad-hoc sign the .app (NOT a Gatekeeper bypass)
+        run: |
+          # Ad-hoc signing satisfies Apple Silicon execution.
+          # It does NOT bypass Gatekeeper — the release page +
+          # in-app first-run guide carry the Open Anyway steps,
+          # and this step must never be described as making the
+          # app "trusted". There is no Developer ID and no
+          # notarization ($99 OUT, plan §7a).
+          codesign --force --deep --sign - dist/VYUK.app
+          codesign --verify --verbose dist/VYUK.app
+          echo "Ad-hoc sign OK (execution only — Gatekeeper still applies)"
+
+      - name: Build the .dmg with hdiutil
+        run: bash installer/build_mac_dmg.sh dist/VYUK.app installer/VYUK-6.3.0-mac.dmg
+
+      - name: Upload Mac .dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyuk-mac-dmg-6.3.0
+          path: voice_assistant/installer/VYUK-6.3.0-mac.dmg
+
+      - name: Upload frozen .app
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyuk-mac-frozen-6.3.0
+          path: voice_assistant/dist/VYUK.app
