@@ -645,7 +645,7 @@ class WindowBase(unittest.TestCase):
         # failed) — all three are the stub, not the product. The
         # fakes stay for the isolated names (memory_store, scheduler);
         # the plugin_loader stub is popped so the real loader runs
-        # (the 2 plugin tools are part of the 772 census).
+        # (the 2 plugin tools are part of the 774 census).
         from core.memory import memory as _real_mem
         _mem_stub = sys.modules["voice_assistant.core.memory.memory"]
         for _name in dir(_real_mem):

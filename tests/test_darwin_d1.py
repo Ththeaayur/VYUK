@@ -783,11 +783,11 @@ class CensusTests(unittest.TestCase):
         params = sum(
             len((d.get("parameters") or {}).get("properties") or {})
             for d in decls)
-        self.assertEqual(len(decls), 772)
-        self.assertEqual(params, 2126)
+        self.assertEqual(len(decls), 774)
+        self.assertEqual(params, 2128)
         self.assertEqual(len([d for d in decls
                               if d["name"] in tc._READ_ONLY_TOOLS]),
-                         386)
+                         388)
         self.assertEqual(len([d for d in decls
                               if d["name"] not in tc._READ_ONLY_TOOLS]),
                          386)
@@ -805,7 +805,7 @@ class CensusTests(unittest.TestCase):
                             if d["name"] in tc._CONFIRM_GATE_TOOLS]),
         }
         totals["free"] = len(decls) - totals["read"] - totals["confirm"]
-        self.assertEqual(totals, {"read": 386, "confirm": 170,
+        self.assertEqual(totals, {"read": 388, "confirm": 170,
                                   "free": 216})
 
     def test_grouped_closed_labels_verified(self):
@@ -813,15 +813,15 @@ class CensusTests(unittest.TestCase):
         import core.tool_labels as labels  # noqa: E402
         from core.catalogue_groups_data import GROUP_MEMBERS  # noqa: E402
         grouped = sum(len(v) for v in GROUP_MEMBERS.values())
-        self.assertEqual(grouped, 772)  # UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue
+        self.assertEqual(grouped, 774)  # UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue; Build Phase 3 (2026-12-04): grouped 772 -> 774
         self.assertEqual(snap.GROUP_MEMBERS, GROUP_MEMBERS)
         decls = tools.get_declarations()
         closed = sum(
             1 for d in decls
             if (d.get("parameters") or {}).get(
                 "additionalProperties") is False)
-        self.assertEqual(closed, 771)
-        self.assertEqual(len(labels.TOOL_FRIENDLY_NAMES), 697)
+        self.assertEqual(closed, 773)
+        self.assertEqual(len(labels.TOOL_FRIENDLY_NAMES), 699)
 
     def test_already_verified_and_family(self):
         doc = (_TREE / "TOOLS_LOOPHOLES_AUDIT.md").read_text(
@@ -829,10 +829,10 @@ class CensusTests(unittest.TestCase):
         totals = __import__("json").loads(re.search(
             r"AUDIT-TOTALS:\s*(\{[^}]*\})", doc).group(1))
         self.assertEqual(totals["already_verified_in_handler"], 320)
-        self.assertEqual(totals["total"], 772)
+        self.assertEqual(totals["total"], 774)
         counts = __import__("json").loads(re.search(
             r"AUDIT-COUNTS:\s*(\{[^}]*\})", doc).group(1))
-        self.assertEqual(counts["info_lookup"], 32)
+        self.assertEqual(counts["info_lookup"], 33)
 
     def test_profiles(self):
         from core.funnel import tool_profiles as profiles  # noqa: E402
@@ -861,7 +861,7 @@ class Section2cTests(unittest.TestCase):
         self.assertIn("forget_documents", self.rows_2c)
 
     def test_family_row_info_lookup(self):
-        self.assertIn("| info_lookup | 32 | 3 |", self.doc)
+        self.assertIn("| info_lookup | 33 | 3 |", self.doc)
 
 
 if __name__ == "__main__":

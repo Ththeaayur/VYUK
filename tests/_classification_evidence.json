@@ -87,6 +87,14 @@
     "basis": "Render text in a chunky 5-row block-letter font drawn into VYUK itself (no external fonts). Handler core.skills_creative_visual.ascii_art.",
     "class": "read"
   },
+  "ask_about_file": {
+    "basis": "Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) \u2014 matched passages quoted with their file and location. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_ask_about_file.",
+    "class": "read"
+  },
+  "ask_screen": {
+    "basis": "Ask what's on my screen: answer a question about the screen right now from what's actually visible \u2014 the active window, its text, and its controls. Handler core.funnel.tools_handlers_capture_launch.ToolHandlersCaptureLaunchMixin._tool_ask_screen.",
+    "class": "read"
+  },
   "asset_inventory": {
     "basis": "Keep an inventory of what's owned, with a value on each item and a total across the shelf. Handler core.skills_admin_lend_assets.asset_inventory.",
     "class": "free"

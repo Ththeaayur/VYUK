@@ -239,6 +239,28 @@ class ShellFrameMixin(ShellBootMixin):
         self.signals.world_status.connect(self._on_world_status)
         self.signals.browser_enable_completed.connect(
             self._on_browser_enable_completed)
+        # Build Phase 1 (Ask about my screen): the typed-chat
+        # screen-Q&A answer lands here, on the GUI thread.
+        self.signals.screen_qa_completed.connect(
+            self._on_screen_qa_completed)
+        # Build Phase 2 (Ask about my files): the typed-chat
+        # file-Q&A answer lands here, on the GUI thread.
+        self.signals.file_qa_completed.connect(
+            self._on_file_qa_completed)
+        # Build Phase 4 (Meeting copilot, live layer): the
+        # typed-chat mid-meeting answer lands here, on the GUI
+        # thread.
+        self.signals.meeting_qa_completed.connect(
+            self._on_meeting_qa_completed)
+        # Build Phase 5 (Study buddy wiring): the typed-chat
+        # study answer lands here, on the GUI thread.
+        self.signals.study_qa_completed.connect(
+            self._on_study_qa_completed)
+        # Build Phase 8 (Phone Link calling): the typed-chat
+        # "call X on my phone" payload lands here, on the GUI
+        # thread — the slot asks the confirm dialog, then dials.
+        self.signals.phone_link_completed.connect(
+            self._on_phone_link_completed)
         self.signals.key_test_completed.connect(self._on_key_test_completed)
         self.signals.groq_key_test_completed.connect(self._on_groq_key_test_completed)
         self.signals.gemini_signin_completed.connect(self._on_gemini_signin_completed)

@@ -109,6 +109,16 @@
     "free": null,
     "read": true
   },
+  "ask_about_file": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "ask_screen": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "asset_inventory": {
     "confirm": false,
     "free": "app-state",
