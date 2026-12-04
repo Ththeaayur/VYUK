@@ -221,7 +221,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="set_volume_level",
-        description="Set the master volume to an EXACT percentage (0-100), unlike adjust_volume which only steps up/down. The level is read back from the device afterwards and the actual percentage reported; a request outside 0-100 is clamped and the clamp is disclosed. Windows only: uses pycaw when it is part of the build, else nircmd if present, else reports that the exact level is unavailable. For step up/down instead use adjust_volume; for one app only, app_volume.",
+        description="Set the master volume to an EXACT percentage (0-100), unlike adjust_volume which only steps up/down. The level is read back from the device afterwards and the actual percentage reported; a request outside 0-100 is clamped and the clamp is disclosed. Windows: uses pycaw when it is part of the build, else nircmd if present, else reports that the exact level is unavailable. macOS: the master volume through CoreAudio (per-app volume does not exist on macOS — use this for the whole system). For step up/down instead use adjust_volume; for one app only, app_volume.",
         parameters={
             "type": "object",
             "properties": {

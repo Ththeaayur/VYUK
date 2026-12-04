@@ -4,6 +4,7 @@ from .control_plus_helpers import _is_windows  # INTENTIONAL (B26: cross-part ba
 import re
 import shutil
 import subprocess
+import sys
 
 def _pycaw_volume():
     """The pycaw IAudioEndpointVolume for the default speakers.
@@ -40,6 +41,19 @@ def set_volume_level(percent: int) -> str:
         f" (The request for {requested}% was clamped to the 0–100 range.)"
         if requested != percent else ""
     )
+    if sys.platform == "darwin":
+        # Mac Phase 6, Group A: the exact master volume through
+        # CoreAudio (core/platform/_macos_audio.py, via the
+        # volume_control wrapper — same read-back comparison as
+        # the pycaw path below, so a set the device half-applies
+        # is a failure here too, never a success claim).
+        from . import volume_control as _volume_control
+
+        result = _volume_control.set_master_volume(percent)
+        if result["ok"]:
+            return (f"Volume set to exactly {result['volume']}% "
+                    f"(read back from the device to confirm).{clamp_note}")
+        return result["reason"]
     if not _is_windows():
         return "Exact volume level needs Windows audio endpoints (pycaw) — this system is not Windows, so the volume was not changed."
     # Preferred path: pycaw endpoint volume

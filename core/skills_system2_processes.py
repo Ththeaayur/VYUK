@@ -12,6 +12,11 @@ from .skills_system2_helpers import (
     _ps_structured,
     _tail,
 )
+# Mac Phase 6 Group D: the darwin branch routes through the shared
+# Mac seam (core/skills_mac.py) — the unified log (``log show``).
+# top_processes and search_file_contents are portable (psutil /
+# os.walk) and already work on macOS.
+from .skills_mac import _is_macos, log_show
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +225,29 @@ _EVENT_LEVELS = {"errors": "Critical and error", "warnings": "Warning",
                  "all": "All"}
 
 
+def _system_event_log_mac(chan: str, lvl: str, n: int, h: int) -> str:
+    """The macOS side of system_event_log (see its docstring)."""
+    lines = log_show(lvl, h, n)
+    if lines is None:
+        return ("Couldn't read the macOS unified log — the `log` "
+                "command didn't answer.")
+    window_note = (f" in the last {h} hour{'s' if h != 1 else ''}"
+                   if h else " in the last 24 hours")
+    if not lines:
+        return (f"No {_EVENT_LEVELS[lvl].lower()} events in the "
+                f"unified log{window_note} matched.")
+    head = (f"{len(lines)} {_EVENT_LEVELS[lvl].lower()} event(s) "
+            f"from the macOS unified log{window_note} (the {chan} "
+            "channel is the same stream on macOS — there is only "
+            "one log):")
+    if lvl == "warnings":
+        head += ("\n(The unified log has no distinct warning level — "
+                 "this is the error/fault/default stream, the "
+                 "closest answer.)")
+    body = "\n".join(f"• {line[:200]}" for line in lines)
+    return head + "\n" + body
+
+
 def _event_log_command(chan: str, level_filter, n: int, hours: int = 0) -> str:
     """Build the Get-WinEvent command for system_event_log. Pure string
     construction — no PowerShell runs here — so the exact query is
@@ -245,7 +273,14 @@ def system_event_log(channel: str = "System", level: str = "errors",
                      count: int = 10, hours: int = 0) -> str:
     """Recent entries from the Windows System or Application event log.
     hours (default 0 = no time limit) restricts the query to entries
-    from the last N hours via the FilterHashtable's StartTime."""
+    from the last N hours via the FilterHashtable's StartTime.
+
+    Mac: the same question over the unified log (``log show``).
+    macOS has ONE log stream, so System and Application are the
+    same stream here (the result says so), and the unified log has
+    no distinct warning level — 'warnings' reads the error/fault/
+    default stream, the closest answer, and says so. hours 0
+    means the last 24 hours."""
     chan = (channel or "System").strip().capitalize()
     if chan not in ("System", "Application"):
         return (f"Unknown log channel: '{channel}'. "
@@ -256,6 +291,8 @@ def system_event_log(channel: str = "System", level: str = "errors",
                 "Use 'errors', 'warnings' or 'all'.")
     n = _clamp_int(count, 1, 25, 10)
     h = _clamp_int(hours, 0, 720, 0)
+    if _is_macos():
+        return _system_event_log_mac(chan, lvl, n, h)
     if not _is_windows():
         return f"The Windows event log only exists on Windows — {_NOT_WINDOWS}"
     level_filter = {"errors": "@(1,2)", "warnings": "@(3)", "all": None}[lvl]

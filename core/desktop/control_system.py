@@ -566,10 +566,7 @@ def ocr_words_native(full_screen: bool = False):
     from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/ (D2b: level .., file now in core/desktop/)
 
     if not local_assets.configure_pytesseract(pytesseract):
-        return None, ("Text reading isn't set up on this machine yet "
-                      "— the OCR engine that comes with VYUK isn't in "
-                      "place. It arrives with the installer; nothing "
-                      "for you to download."), None
+        return None, local_assets.tesseract_missing_reason(), None
     try:
         attempts = _ocr_captures(full_screen=full_screen)
         image, meta = next(attempts)
@@ -607,7 +604,7 @@ def ocr_screen() -> str:
     from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/ (D2b: level .., file now in core/desktop/)
 
     if not local_assets.configure_pytesseract(pytesseract):
-        return "Text reading isn't set up on this machine yet — the OCR engine that comes with VYUK isn't in place. It arrives with the installer; nothing for you to download."
+        return local_assets.tesseract_missing_reason()
     notes: list[str] = []
     text = ""
     fell_back = False

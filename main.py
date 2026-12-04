@@ -99,9 +99,12 @@ if (len(sys.argv) >= 3 and sys.argv[1] == "-m"
         from core.browser import bridge_host as _bridge_host
     raise SystemExit(_bridge_host.main(sys.argv[3:]))
 
-# Presence (v2.1): the Windows auto-start entry (core/presence.py)
+# Presence (v2.1) / Mac Phase 6 (Group C): the auto-start entry
+# (Windows Run key, macOS launchd plist — core/presence.py)
 # launches VYUK with --minimized. Translate the flag into the env var
 # the window reads BEFORE the gui app is imported/constructed.
+# Platform-neutral by design: on macOS the same translation hides
+# the window to tray / mini orb at a minimized launch.
 if "--minimized" in sys.argv:
     os.environ["NOVA_START_MINIMIZED"] = "1"
 

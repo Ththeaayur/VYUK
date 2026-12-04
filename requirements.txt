@@ -679,6 +679,7 @@ keyring>=25,<26
 #   ApplicationServices (dist pyobjc) — core/platform/_macos_native.py, loaded best-effort for the Phase 3b/3c AXUIElement seams; darwin-only, lazy via importlib; absence is tolerated in 3a.
 #   apprise — core/reach.py:184, notification dispatch (BSD-2-Clause; pin >=1.0,<2.0 recorded in reach.py); absence reports the channel not-configured.
 #   av (dist av) — TRANSITIVE with aiortc: core/desktop/call_control.py:347,396 function-level from av import AudioFrame/VideoFrame; aiortc requires av for audio, no separate declaration.
+#   CoreAudio (dist pyobjc) — core/platform/_macos_audio.py, AudioObjectGet/SetPropertyData master volume + mute; darwin-only, lazy via importlib; absence reports the volume engine unavailable.
 #   curl_cffi (dist curl-cffi) — core/curl_cffi_lane.py:89, TLS-fingerprint HTTP lane; absence reports the lane engine_unavailable.
 #   darkdetect — core/theme_sync.py:18, OS dark-mode detection; absence keeps the configured theme default.
 #   easy_uiauto (dist easy-uiauto) — core/desktop/desktop_pilots.py, UIA pilot helpers; absence refuses the pilots honestly.

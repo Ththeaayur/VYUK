@@ -92,8 +92,10 @@ Total new weight on Windows ≈ 1.6 MB — no weight concern, and
 nothing new to declare.
 
 The engine is pycaw itself (real Core Audio sessions), never a
-home-grown ctypes WASAPI wrapper. On non-Windows, or when
-pycaw is absent, every call degrades honestly to
+home-grown ctypes WASAPI wrapper. On macOS the engine is
+CoreAudio (``core/platform/_macos_audio.py`` — master volume
+only, D-MAC-9). On any other non-Windows system, or when the
+engine is absent, every call degrades honestly to
 engine_unavailable — the Linux lab runs the logic against an
 injected fake backend (see the backend protocol below); the
 real-Windows leg (real volumes moving on his machine) is a
@@ -102,8 +104,13 @@ field leg, owed, not this batch.
 BACKEND PROTOCOL (what a backend must provide)
 ----------------------------------------------
 A backend is any object with these methods; the real one is
-``_PycawBackend`` (pycaw, lazy-imported), the tests and the
-prover inject a fake with the same shape:
+``_PycawBackend`` on Windows (pycaw, lazy-imported) and
+``CoreAudioBackend`` on macOS (``core/platform/_macos_audio.py``,
+CoreAudio via pyobjc — Mac Phase 6, Group A; D-MAC-9 master-only,
+so its ``sessions()`` is ``[]`` and its session methods raise).
+The ``sessions()`` list is the per-app surface; on macOS there
+is none, and the wrapper routes per-app requests to the master
+(see ``set_app_volume``) instead of pretending a session exists.
 
 * ``sessions()`` -> list of dicts, one per session that has a
   volume interface: {"key": opaque handle, "pid": int,
@@ -167,10 +174,60 @@ def _is_windows() -> bool:
     return sys.platform.startswith("win")
 
 
+def _is_darwin() -> bool:
+    return sys.platform == "darwin"
+
+
+# Mac Phase 6, Group A (D-MAC-9): per-app volume is master-only
+# on macOS — there is no public API matching pycaw sessions —
+# so a per-app request changes the master volume, and the
+# user is told so ONCE per session (this flag), never per call.
+# The flag resets per process start (module state); tests reset
+# it directly. It is consumed only when the note is actually
+# attached to a returned result — a failed call does not spend
+# it, so the next attempt still says it.
+_MAC_MASTER_ONLY_TOLD = False
+
+_MAC_MASTER_ONLY_NOTE = (
+    "On this Mac, volume is master-only: macOS has no per-app "
+    "volume control.")
+
+
+def _mac_master_only_note() -> str:
+    """The D-MAC-9 sentence, once per process: the note on the
+    first call, "" afterwards. Shared by the wrapper's darwin
+    per-app path and the app_volume tool's darwin read/list
+    paths, so the user hears it exactly once however they ask.
+    """
+    global _MAC_MASTER_ONLY_TOLD
+    if _MAC_MASTER_ONLY_TOLD:
+        return ""
+    _MAC_MASTER_ONLY_TOLD = True
+    return _MAC_MASTER_ONLY_NOTE
+
+
 def _real_backend():
-    """The real pycaw backend, or raise _EngineUnavailable
-    naming what is missing. pycaw is imported lazily, here —
-    importing THIS module never touches it (the sympy pattern)."""
+    """The real backend, or raise _EngineUnavailable naming what
+    is missing. pycaw / CoreAudio are imported lazily, here —
+    importing THIS module never touches either (the sympy
+    pattern)."""
+    if _is_darwin():
+        # Mac Phase 6, Group A: CoreAudio master volume via
+        # pyobjc (core/platform/_macos_audio.py). A missing
+        # framework is the same honest unavailability pycaw
+        # reports on Windows.
+        try:
+            from ..platform import _macos_audio
+        except ImportError as e:
+            raise _EngineUnavailable(
+                "CoreAudio is not available in this build of "
+                "VYUK — the macOS audio part didn't make it "
+                f"into the package ({e})"
+            ) from e
+        try:
+            return _macos_audio.CoreAudioBackend()
+        except _macos_audio.CoreAudioUnavailable as e:
+            raise _EngineUnavailable(e.detail) from e
     if not _is_windows():
         raise _EngineUnavailable(
             "volume control needs Windows audio endpoints (pycaw) — "
@@ -186,9 +243,9 @@ def _real_backend():
 
 
 def engine_available() -> bool:
-    """True when the real pycaw backend can be built (Windows +
-    pycaw importable). False on the Linux lab — and that is an
-    honest answer, not a skip."""
+    """True when the real backend can be built (Windows + pycaw
+    importable, macOS + CoreAudio importable). False on the Linux
+    lab — and that is an honest answer, not a skip."""
     try:
         _real_backend()
     except _EngineUnavailable:
@@ -197,13 +254,15 @@ def engine_available() -> bool:
 
 
 def engine_status() -> dict:
-    """Honest engine report: {"available", "backend", "error"}."""
+    """Honest engine report: {"available", "backend", "error"}.
+    "backend" is "pycaw" on Windows, "coreaudio" on macOS."""
     try:
-        _real_backend()
+        be = _real_backend()
     except _EngineUnavailable as e:
         return {"available": False, "backend": None,
                 "error": e.detail}
-    return {"available": True, "backend": "pycaw", "error": None}
+    return {"available": True,
+            "backend": getattr(be, "name", "pycaw"), "error": None}
 
 
 # ----------------------------------------------------------------
@@ -222,6 +281,8 @@ class _PycawBackend:
     carries its own so the driver surface is self-contained —
     the tool path is untouched.)
     """
+
+    name = "pycaw"
 
     def sessions(self) -> list:
         from pycaw.pycaw import AudioUtilities
@@ -450,7 +511,33 @@ def list_sessions(backend=None) -> dict:
     state, session}], "reason"}. ``session`` is the index of
     the session among its pid's sessions in THIS listing — the
     handle a set call uses together with the pid.
+
+    Mac Phase 6, Group A (D-MAC-9): macOS has no per-app audio
+    sessions to list, so on darwin (real backend only — an
+    injected backend is the engine under test, as everywhere)
+    this refuses honestly, naming the master volume when it
+    can be read. The app_volume tool does not call this on
+    darwin; it reports the master volume directly.
     """
+    if backend is None and _is_darwin():
+        try:
+            be = _real_backend()
+            current = be.master()
+        except _EngineUnavailable as e:
+            return {"ok": False, "sessions": [],
+                    "reason": e.detail}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "sessions": [],
+                    "reason": "macOS has no per-app audio sessions, "
+                              "so apps can't be listed by volume — "
+                              "and the master volume could not be "
+                              f"read either: {e}"}
+        state = ("muted" if current["muted"]
+                 else f"{_pct(current['volume'])}%")
+        return {"ok": False, "sessions": [],
+                "reason": "macOS has no per-app audio sessions, so "
+                          "apps can't be listed by volume — the "
+                          f"master volume is {state}."}
     try:
         be = _backend_or_real(backend)
         raw = be.sessions()
@@ -469,6 +556,49 @@ def list_sessions(backend=None) -> dict:
     return {"ok": True, "sessions": sessions, "reason": ""}
 
 
+def _set_app_volume_via_master(*, pid, name, level, mute) -> dict:
+    """The darwin leg of ``set_app_volume`` (Mac Phase 6, Group A;
+    D-MAC-9): macOS has no per-app sessions, so the requested
+    level/mute is applied to the MASTER volume instead. The set
+    reuses the wrapper's own master functions (same validation
+    already done by the caller, same read-back comparison), and
+    the D-MAC-9 note rides ``reason`` on the first successful
+    call only — a failed call does not spend it. A request with
+    neither a pid nor a name still refuses: the wrapper's
+    identity contract (a change needs a session to target)
+    holds on macOS too, and the tool never calls this without
+    one (list mode intercepts it)."""
+    if pid is None and (name is None or not str(name).strip()):
+        return {"ok": False, "pid": pid, "name": name, "volume": None,
+                "muted": None,
+                "reason": "Name one app or give a process id — "
+                          "a volume change needs a session to target."}
+    try:
+        be = _real_backend()
+    except _EngineUnavailable as e:
+        return {"ok": False, "pid": pid, "name": name, "volume": None,
+                "muted": None, "reason": e.detail}
+    now_level = now_muted = None
+    if level is not None:
+        result = set_master_volume(level, backend=be)
+        if not result["ok"]:
+            return {"ok": False, "pid": pid, "name": name,
+                    "volume": result["volume"],
+                    "muted": result["muted"],
+                    "reason": result["reason"]}
+        now_level, now_muted = result["volume"], result["muted"]
+    if mute is not None:
+        result = master_mute(mute, backend=be)
+        if not result["ok"]:
+            return {"ok": False, "pid": pid, "name": name,
+                    "volume": result["volume"],
+                    "muted": result["muted"],
+                    "reason": result["reason"]}
+        now_level, now_muted = result["volume"], result["muted"]
+    return {"ok": True, "pid": pid, "name": name, "volume": now_level,
+            "muted": now_muted, "reason": _mac_master_only_note()}
+
+
 def set_app_volume(*, pid=None, name=None, session=None, level=None,
                    mute=None, backend=None) -> dict:
     """Set ONE app's volume and/or mute, by session identity.
@@ -482,6 +612,14 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
     asked and what the app reads back. A session that died
     between list and set fails honestly — nothing is claimed
     changed that did not change.
+
+    Mac Phase 6, Group A (D-MAC-9): on macOS there are no
+    per-app sessions, so a call with the real backend (no
+    injected backend) applies the level/mute to the MASTER
+    volume instead, and ``reason`` carries the master-only note
+    on the first successful call per session ("" afterwards).
+    An injected backend is the engine under test, so this
+    branch never runs for it.
 
     Returns {"ok", "pid", "name", "volume" (actual read-back),
     "muted" (actual read-back), "reason"}.
@@ -501,6 +639,17 @@ def set_app_volume(*, pid=None, name=None, session=None, level=None,
         return {"ok": False, "pid": pid, "name": name, "volume": None,
                 "muted": None,
                 "reason": f"Mute must be true or false (got {mute!r})."}
+    if backend is None and _is_darwin():
+        # Mac Phase 6, Group A (D-MAC-9): no per-app sessions
+        # exist to resolve, so a per-app request changes the
+        # MASTER volume instead — and says so once per session
+        # (the note rides "reason" on the first successful call
+        # only; a failed call does not spend it). An injected
+        # backend is the engine under test, so this branch never
+        # runs for it — the fake-backend suites keep the
+        # session-identity behaviour byte-identical.
+        return _set_app_volume_via_master(
+            pid=pid, name=name, level=wanted_level, mute=mute)
     try:
         be = _backend_or_real(backend)
         raw = be.sessions()

@@ -22,20 +22,34 @@ from unittest import mock
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ["VYUK_PLATFORM"] = "darwin"
 
 
-def teardown_module():
-    """Undo the module-level VYUK_PLATFORM=darwin above: it is
-    only needed while this file's tests import main, and leaking
-    it into later test modules makes get_backend() serve a
-    MacBackend on Linux — which starves the stubbed Windows
-    paths (desktopdetect's fake elements) and the fake ImageGrab
-    (desktopreach's GrabScope). The backend cache is reset too:
-    get_backend() caches the MacBackend the moment any test in
-    this file asks for it, and restoring the env alone would not
-    drop it."""
-    os.environ.pop("VYUK_PLATFORM", None)
+@pytest.fixture(scope="module", autouse=True)
+def _darwin_platform():
+    """VYUK_PLATFORM=darwin only while THIS file's tests run.
+
+    The module-level assignment this replaces leaked into every
+    test file collected after this one — pytest imports all
+    modules before running any test, and teardown_module only
+    undoes the leak after this file's own tests finish. Any
+    tool that honours the override (skills_mac._is_macos,
+    core.platform._requested_platform) then took darwin
+    branches inside Windows-behaviour tests that run earlier
+    in the session (Mac Phase 6 Group D exposed this: 10
+    test_tools_loopholes failures for print_file / speak_text
+    / focus_assist / eject_drive). Same coverage, no leak:
+    the env is set before this file's first test and restored
+    after its last, and the backend cache is reset too, as
+    teardown_module did — get_backend() caches the MacBackend
+    the moment any test here asks for it, and restoring the
+    env alone would not drop it."""
+    old = os.environ.get("VYUK_PLATFORM")
+    os.environ["VYUK_PLATFORM"] = "darwin"
+    yield
+    if old is None:
+        os.environ.pop("VYUK_PLATFORM", None)
+    else:
+        os.environ["VYUK_PLATFORM"] = old
     from core.platform import reset_backend_cache
 
     reset_backend_cache()

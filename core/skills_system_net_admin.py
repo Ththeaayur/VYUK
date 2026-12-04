@@ -23,6 +23,12 @@ import os
 import sys
 from pathlib import Path
 
+# Mac Phase 6 Group D: the darwin branch routes through the shared
+# Mac seam (core/skills_mac.py) — systemsetup for clock sync.
+# hosts_view and path_audit are plain file/environment reads and
+# already work on macOS.
+from .skills_mac import _is_macos, systemsetup_time_status
+
 # ---------------------------------------------------------------------------
 # Helpers (each pack carries its own copies — the house convention)
 # ---------------------------------------------------------------------------
@@ -270,9 +276,33 @@ def _timedatectl_report(rc: int, out: str, err: str) -> str:
             "clock is synchronized, so I won't guess either way.")
 
 
+def _systemsetup_report(status: dict) -> str:
+    """Plain verdict from systemsetup's network-time reading."""
+    using = (status.get("using_network_time") or "").lower()
+    server = status.get("server") or ""
+    if using == "on":
+        src = f", from {server}" if server else ""
+        return ("The clock is being kept in sync — macOS reports "
+                f"network time as on{src}.")
+    if using == "off":
+        return ("The clock is NOT being kept in sync — macOS reports "
+                "network time as off, so the time may have drifted. "
+                "Turn on 'Set time and date automatically' in System "
+                "Settings → General → Date & Time.")
+    return ("systemsetup answered but didn't state whether network "
+            "time is on, so I won't guess either way.")
+
+
 def time_sync_status() -> str:
     """Plain verdict on clock sync: last sync + source on
-    Windows, the synchronized yes/no on Linux."""
+    Windows, the synchronized yes/no on Linux, network time
+    on/off + server on macOS (systemsetup)."""
+    if _is_macos():
+        status = systemsetup_time_status()
+        if status is None:
+            return ("Couldn't read the clock-sync status — "
+                    "systemsetup didn't answer.")
+        return _systemsetup_report(status)
     rc, out, err = _sync_query()
     if _is_windows():
         return _w32tm_report(rc, out, err)
@@ -289,19 +319,19 @@ def register_all(registry) -> None:
     object."""
     registry.register(
         name="hosts_view",
-        description="Show the hosts file's active name-to-address mappings, with comments and blank lines skipped and a count of what's there. Use when a website resolves to the wrong place, a name is being blocked or redirected locally, or the user asks what the hosts file says. Read-only — nothing is edited.",
+        description="Show the hosts file's active name-to-address mappings, with comments and blank lines skipped and a count of what's there. Use when a website resolves to the wrong place, a name is being blocked or redirected locally, or the user asks what the hosts file says. Read-only — nothing is edited. Works the same on macOS — it reads /etc/hosts.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=hosts_view,
     )
     registry.register(
         name="path_audit",
-        description="Audit PATH for rot: entries that no longer exist on disk (the classic leftovers from uninstalled or moved programs), entries listed more than once, and relative entries. Use when a program 'isn't found' from one place but works from another, or for a general PATH tidy-up check. Read-only — it reports and never edits PATH.",
+        description="Audit PATH for rot: entries that no longer exist on disk (the classic leftovers from uninstalled or moved programs), entries listed more than once, and relative entries. Use when a program 'isn't found' from one place but works from another, or for a general PATH tidy-up check. Read-only — it reports and never edits PATH. Works the same on macOS — it reads the PATH.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=path_audit,
     )
     registry.register(
         name="time_sync_status",
-        description="Say plainly whether this PC's clock is actually being kept in sync: on Windows, the last successful sync time and its source from w32tm — or that it has never synced, or that the Windows Time service isn't running; on Linux, timedatectl's synchronized verdict. Use when timestamps look wrong, meetings land at odd times, or sign-ins complain about clock skew. Read-only.",
+        description="Say plainly whether this PC's clock is actually being kept in sync: on Windows, the last successful sync time and its source from w32tm — or that it has never synced, or that the Windows Time service isn't running; on Linux, timedatectl's synchronized verdict; on macOS, whether network time is on and which server (systemsetup). Use when timestamps look wrong, meetings land at odd times, or sign-ins complain about clock skew. Read-only.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=time_sync_status,
     )

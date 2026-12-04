@@ -96,13 +96,13 @@ def register_all(registry) -> None:
     """Register every System & Apps III pack tool on a ToolRegistry-like object."""
     registry.register(
         name="hardware_info",
-        description="Full hardware inventory of this PC: CPU model, graphics card(s) with VRAM, motherboard, BIOS version and date, and each RAM stick (size and speed) with the total. Read from Windows CIM in one query. Use when the user asks what's inside the PC or what GPU/RAM it has. Read-only. This is the static inventory of what's installed; for live CPU/RAM/disk usage right now use get_system_info, and for GPU driver/VRAM depth use gpu_info.",
+        description="Full hardware inventory of this PC: CPU model, graphics card(s) with VRAM, motherboard, BIOS version and date, and each RAM stick (size and speed) with the total. Read from Windows CIM in one query on Windows; from system_profiler on macOS (no motherboard/BIOS record there). Use when the user asks what's inside the PC or what GPU/RAM it has. Read-only. This is the static inventory of what's installed; for live CPU/RAM/disk usage right now use get_system_info, and for GPU driver/VRAM depth use gpu_info.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=hardware_info,
     )
     registry.register(
         name="list_drivers",
-        description="List signed device drivers (device name, driver version, provider), optionally filtered by part of a device name. Shows 40 by default (limit raises it) with the true total disclosed. Note: this reads Win32_PnpSignedDriver, one of the slower Windows inventory queries, so it can take a while. Read-only.",
+        description="List signed device drivers (device name, driver version, provider), optionally filtered by part of a device name. Shows 40 by default (limit raises it) with the true total disclosed. Note: this reads Win32_PnpSignedDriver, one of the slower Windows inventory queries, so it can take a while. Read-only. Windows only — macOS has no driver inventory.",
         parameters={
             "type": "object",
             "properties": {
@@ -117,25 +117,25 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="drive_info",
-        description="Show every mounted drive with its free space, total size and percent used, e.g. 'C:\\ — 212 GB free of 476 GB (55% used)'. Drives that can't be read are counted, not hidden. Use when the user asks about disk space. Read-only.",
+        description="Show every mounted drive with its free space, total size and percent used, e.g. 'C:\\ — 212 GB free of 476 GB (55% used)'. Drives that can't be read are counted, not hidden. Use when the user asks about disk space. Read-only. Works the same on macOS (psutil).",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=drive_info,
     )
     registry.register(
         name="list_restore_points",
-        description="List the system restore points that already exist on this PC (date and description, newest first, at most 15 shown). 'No restore points found' means System Restore has none recorded — different from a read failure, which is reported as one. Read-only.",
+        description="List the system restore points that already exist on this PC (date and description, newest first, at most 15 shown). Windows only — macOS has no System Restore. 'No restore points found' means System Restore has none recorded — different from a read failure, which is reported as one. Read-only.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=list_restore_points,
     )
     registry.register(
         name="security_status",
-        description="Windows security posture in one summary: whether Defender antivirus and real-time protection are on, when signatures last updated and the last quick scan ended, plus the on/off state of the Domain/Private/Public firewall profiles. If the Defender cmdlets are unavailable (some third-party antivirus setups) the summary says so instead of guessing. Read-only.",
+        description="Security posture in one summary: on Windows, whether Defender antivirus and real-time protection are on, when signatures last updated and the last quick scan ended, plus the on/off state of the Domain/Private/Public firewall profiles. On macOS: Gatekeeper, FileVault, the application firewall and SIP. If the Defender cmdlets are unavailable (some third-party antivirus setups) the summary says so instead of guessing. Read-only.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=security_status,
     )
     registry.register(
         name="firewall_control",
-        description="Read or change the Windows firewall across all profiles (Domain, Private, Public). action='status' just reports the states. 'enable'/'disable' set every profile and then re-read them, reporting the states actually found; changing the firewall needs an administrator context and the result says plainly when Windows refuses.",
+        description="Read or change the firewall across all profiles (Domain, Private, Public on Windows). On macOS, status reads the application firewall; enable/disable refuse — they need an administrator. action='status' just reports the states. 'enable'/'disable' set every profile and then re-read them, reporting the states actually found; changing the firewall needs an administrator context and the result says plainly when Windows refuses.",
         parameters={
             "type": "object",
             "properties": {
@@ -149,13 +149,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="list_users",
-        description="List the local user accounts on this PC, marking which one is the current user and which are disabled. Read-only. Local accounts only — Microsoft and domain accounts aren't listed.",
+        description="List the local user accounts on this PC, marking which one is the current user (and which are disabled, on Windows). Read-only. Local accounts only — Microsoft and domain accounts aren't listed. On macOS the accounts come from dscl.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=list_users,
     )
     registry.register(
         name="list_fonts",
-        description="List installed font family names, optionally filtered by part of a name. Shows at most 60 with the true total disclosed. Use when the user asks what fonts they have or whether a font is installed. Read-only.",
+        description="List installed font family names, optionally filtered by part of a name. Shows at most 60 with the true total disclosed. Use when the user asks what fonts they have or whether a font is installed. Read-only. On macOS the fonts come from the font directories.",
         parameters={
             "type": "object",
             "properties": {
@@ -168,19 +168,19 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="power_requests",
-        description="Show what is currently keeping this PC awake — processes, drivers or settings that have filed power requests blocking sleep or display-off (powercfg /requests). When every category reports None, the answer says plainly that nothing is keeping the PC awake. Reading this needs an administrator context on most systems; the result says so when Windows refuses. Read-only.",
+        description="Show what is currently keeping this PC awake — processes, drivers or settings that have filed power requests blocking sleep or display-off (powercfg /requests on Windows; pmset assertions on macOS). When every category reports None, the answer says plainly that nothing is keeping the PC awake. Reading this needs an administrator context on most systems; the result says so when Windows refuses. Read-only.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=power_requests,
     )
     registry.register(
         name="sleep_states",
-        description="Show which sleep states this PC supports (S3 sleep, hibernate, hybrid sleep, fast startup availability and friends) as reported by powercfg /a, including why any state is unavailable. Read-only. To change the hibernate or fast-startup behaviour it reports, hibernate_setting and fast_startup_control.",
+        description="Show which sleep states this PC supports (S3 sleep, hibernate, hybrid sleep, fast startup availability and friends) as reported by powercfg /a, including why any state is unavailable. Read-only. On macOS it reports the pmset sleep settings instead — macOS publishes no ACPI sleep states. To change the hibernate or fast-startup behaviour it reports, hibernate_setting and fast_startup_control.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=sleep_states,
     )
     registry.register(
         name="hibernate_setting",
-        description="Read or change hibernation on this PC. action='status' reports the registry state; 'on'/'off' run powercfg /hibernate and confirm against the registry afterwards. Changing it needs an administrator context and the result says plainly when Windows refuses.",
+        description="Read or change hibernation on this PC. action='status' reports the registry state; 'on'/'off' run powercfg /hibernate and confirm against the registry afterwards. Changing it needs an administrator context and the result says plainly when Windows refuses. On macOS, status reads the hibernate mode from pmset; on/off refuse — they need an administrator.",
         parameters={
             "type": "object",
             "properties": {
@@ -194,7 +194,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="fast_startup_control",
-        description="Read or change Windows Fast Startup (the HiberbootEnabled registry setting). action='status' reports it, noting when it is unset and the Windows default (on) applies; 'on'/'off' write it and read it back to confirm. Writing needs an administrator context and the result says plainly when Windows refuses.",
+        description="Read or change Windows Fast Startup (the HiberbootEnabled registry setting). action='status' reports it, noting when it is unset and the Windows default (on) applies; 'on'/'off' write it and read it back to confirm. Writing needs an administrator context and the result says plainly when Windows refuses. Windows only — macOS has no Fast Startup.",
         parameters={
             "type": "object",
             "properties": {

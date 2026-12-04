@@ -591,13 +591,27 @@ class LocalLiveSessionSpeechMixin:
                 import pyttsx3  # noqa: F401 — presence check, as in _speak_nsspeech
             except ImportError:
                 return False
-            # B-R1-3s: NSSpeech is the rung that speaks here.
-            self._last_tts_rung = "nsspeech"
-            print("[LocalBrain] Spoke via nsspeech")
+            # Mac Phase 6, Group A: the rung is claimed ONLY when
+            # it actually spoke — a _speak_nsspeech that declines
+            # (no voice for the chunk's language) or fails must
+            # not read as "Spoke via nsspeech", and a reply none
+            # of whose chunks spoke returns False so the caller
+            # falls through to the whole-text chain (which ends
+            # text-only with NSSpeech named). The Windows SAPI
+            # block above still claims before speaking; that is
+            # the same shape, owed on the Windows side, not
+            # changed here.
+            spoke_any = False
             for _raw, spoken in sentences:
                 if not self._speaking or not self._running:
                     break
-                await self._speak_nsspeech(spoken)
+                if await self._speak_nsspeech(spoken):
+                    spoke_any = True
+            if not spoke_any:
+                return False
+            # B-R1-3s: NSSpeech is the rung that speaks here.
+            self._last_tts_rung = "nsspeech"
+            print("[LocalBrain] Spoke via nsspeech")
             return True
         return False
 

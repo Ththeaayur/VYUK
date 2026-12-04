@@ -252,7 +252,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="app_volume",
-        description="Control ONE app's volume instead of the whole PC's: call with no app name to list every app that can make sound and its level; call with an app's process name (e.g. 'chrome', 'spotify') to read it, or pass level (0–100) and/or mute to change just that app. For everything at once use set_volume_level. For master-volume steps use adjust_volume; media keys (play/pause, next track) are media_control.",
+        description="Control ONE app's volume instead of the whole PC's: call with no app name to list every app that can make sound and its level; call with an app's process name (e.g. 'chrome', 'spotify') to read it, or pass level (0–100) and/or mute to change just that app. For everything at once use set_volume_level. For master-volume steps use adjust_volume; media keys (play/pause, next track) are media_control. On macOS there is no per-app volume, so this reports or changes the master volume instead.",
         parameters={
             "type": "object",
             "properties": {

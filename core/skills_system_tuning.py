@@ -21,6 +21,20 @@ module never touches the registry singleton itself.
 import sys
 from datetime import datetime, timedelta, timezone
 
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — osascript volume settings for the
+# microphone input level. macOS has no separate input-mute flag:
+# mute IS input volume 0, and the level is restored from VYUK's
+# memory (see _MAC_LAST_INPUT_LEVEL).
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    osascript_set_input_volume,
+    osascript_volume_settings,
+)
+
+_MAC_LAST_INPUT_LEVEL: int | None = None
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -33,6 +47,81 @@ def _is_windows() -> bool:
 # ---------------------------------------------------------------------------
 # MICROPHONE — mute state and input level of the default mic (pycaw)
 # ---------------------------------------------------------------------------
+
+
+def _mic_control_mac(act: str, level) -> str:
+    """The macOS side of mic_control (see its docstring)."""
+    global _MAC_LAST_INPUT_LEVEL
+    settings = osascript_volume_settings()
+    if settings is None:
+        return ("Couldn't read the microphone's state — osascript "
+                "didn't answer.")
+    current = int(settings["input_volume"])
+    muted = current == 0
+    if act == "status":
+        state = "muted" if muted else "live (not muted)"
+        return (f"Microphone is {state}; input level is {current}%. "
+                "(On macOS, mute is input volume 0 — there is no "
+                "separate input-mute flag.)")
+    if act == "set_level":
+        if level is None:
+            return ("Setting the input level needs a level — pass "
+                    "level as a percentage from 0 to 100.")
+        try:
+            wanted = int(level)
+        except (TypeError, ValueError):
+            return (f"That input level isn't a number: "
+                    f"'{level}'. Give a percentage from 0 to 100.")
+        clamped = max(0, min(100, wanted))
+        if not osascript_set_input_volume(clamped):
+            return "Couldn't set the microphone's input level: osascript refused."
+        now = osascript_volume_settings()
+        if now is None:
+            return (f"Told the microphone to set its input level to "
+                    f"{clamped}%, but couldn't read its level back to "
+                    "confirm the change took.")
+        now_level = int(now["input_volume"])
+        if now_level != clamped:
+            return (f"Tried to set the microphone input level to "
+                    f"{clamped}%, but it still reads {now_level}% — "
+                    "the change didn't take.")
+        if clamped > 0:
+            _MAC_LAST_INPUT_LEVEL = clamped
+        verdict = (f"Microphone input level: {current}% → {now_level}% "
+                   "(confirmed by reading it back).")
+        if clamped != wanted:
+            verdict += (f" The requested {wanted}% was clamped to "
+                        f"{clamped}% — levels run 0-100.")
+        return verdict
+    target = {"mute": 0, "unmute": None}.get(act)
+    if target is None:  # toggle, or unmute
+        if act == "unmute":
+            target = _MAC_LAST_INPUT_LEVEL or 50
+        else:  # toggle
+            target = 0 if not muted else (_MAC_LAST_INPUT_LEVEL or 50)
+    if target == 0 and muted:
+        return f"Microphone is already muted; input level is {current}%."
+    if target > 0 and not muted:
+        return f"Microphone is already live; input level is {current}%."
+    if current > 0 and target == 0:
+        _MAC_LAST_INPUT_LEVEL = current
+    if not osascript_set_input_volume(target):
+        return "Couldn't change the microphone's mute state: osascript refused."
+    now = osascript_volume_settings()
+    if now is None:
+        said = "mute" if target == 0 else "unmute"
+        return (f"Told the microphone to {said}, but couldn't read "
+                "its state back to confirm the change took.")
+    now_level = int(now["input_volume"])
+    if (target == 0) != (now_level == 0):
+        actual = "muted" if now_level == 0 else "unmuted"
+        return (f"Tried to {'mute' if target == 0 else 'unmute'} the "
+                f"microphone, but it still reads as {actual} — the "
+                "change didn't take.")
+    if now_level == 0:
+        return "Microphone muted (confirmed). Input level is 0%."
+    return (f"Microphone unmuted — it's live now (confirmed). "
+            f"Input level is {now_level}%.")
 
 
 def _pycaw_mic_volume():
@@ -63,11 +152,18 @@ def _mic_state(volume) -> tuple[bool, int]:
 def mic_control(action: str = "status", level=None) -> str:
     """Read or change the default microphone's mute state, or
     (action='set_level' with the level parameter) set its input
-    level to an exact percentage, confirmed by reading it back."""
+    level to an exact percentage, confirmed by reading it back.
+
+    Mac: the same actions over ``osascript`` volume settings —
+    the input level is the mic level, and mute is input volume 0
+    (macOS exposes no separate input-mute flag). Unmute restores
+    the level VYUK last saw, or 50% when it never saw one."""
     act = (action or "status").strip().lower()
     if act not in ("status", "mute", "unmute", "toggle", "set_level"):
         return (f"Unknown microphone action: '{action}'. "
                 "Use one of: status, mute, unmute, toggle, set_level.")
+    if _is_macos():
+        return _mic_control_mac(act, level)
     if not _is_windows():
         return ("Microphone control needs Windows audio endpoints "
                 "(pycaw) — this system is not Windows, so the "
@@ -180,7 +276,13 @@ def _priority_label_text(label: str) -> str:
 
 
 def set_process_priority(target: str, priority: str) -> str:
-    """Set one process's CPU priority class, verified by read-back."""
+    """Set one process's CPU priority class, verified by read-back.
+
+    Mac: the same tool over POSIX nice values (psutil) — the
+    Windows priority-class constants do not exist on macOS, so
+    the labels map to nice levels (idle 19 … high -20) instead.
+    Raising priority (negative nice) needs privileges macOS will
+    refuse for other users' processes, and the refusal says so."""
     label = (priority or "").strip().lower()
     if label not in _PRIORITY_LABELS:
         return (f"Unknown priority: '{priority}'. Use one of: "
@@ -206,7 +308,8 @@ def set_process_priority(target: str, priority: str) -> str:
         except psutil.NoSuchProcess:
             return f"No process with PID {pid} is running."
         except psutil.AccessDenied:
-            return (f"Process {pid} exists but Windows won't let "
+            os_word = "macOS" if _is_macos() else "Windows"
+            return (f"Process {pid} exists but {os_word} won't let "
                     "VYUK inspect it — its priority was not changed.")
     else:
         matches = []
@@ -240,8 +343,9 @@ def set_process_priority(target: str, priority: str) -> str:
     try:
         proc.nice(new_value)
     except psutil.AccessDenied:
+        os_word = "macOS" if _is_macos() else "Windows"
         return (f"Couldn't change the priority of '{name}' "
-                f"(PID {pid}) — Windows refused access. System "
+                f"(PID {pid}) — {os_word} refused access. System "
                 "processes and other users' processes are protected "
                 "this way; the priority was not changed.")
     except psutil.NoSuchProcess:
@@ -254,7 +358,8 @@ def set_process_priority(target: str, priority: str) -> str:
                 "couldn't read it back to confirm.")
     actual_label = _priority_label(psutil, actual_value)
     if actual_label != label:
-        return (f"Asked Windows to set '{name}' (PID {pid}) to "
+        os_word = "macOS" if _is_macos() else "Windows"
+        return (f"Asked {os_word} to set '{name}' (PID {pid}) to "
                 f"{_priority_label_text(label)} priority, but it "
                 f"still reads {_priority_label_text(actual_label)} — "
                 "the change didn't take.")
@@ -422,7 +527,19 @@ def _format_usage(records: list[dict], now: datetime) -> str:
 
 
 def privacy_usage() -> str:
-    """Which apps last used the camera, microphone, or location."""
+    """Which apps last used the camera, microphone, or location.
+
+    Mac: refused — there is no consent-store equivalent. macOS
+    keeps TCC grants in a root-protected database that records
+    no last-used timestamps, so 'which app used the mic last'
+    has no honest answer here."""
+    if _is_macos():
+        return _mac_refusal(
+            "Sensor usage history",
+            "macOS keeps camera/microphone/location grants in the "
+            "TCC database, which is root-protected and records no "
+            "last-used timestamps — there is no record of which app "
+            "used a sensor last to read.")
     if not _is_windows():
         return ("Sensor usage history is a Windows record (the "
                 "CapabilityAccessManager consent store) — this "
@@ -449,7 +566,7 @@ def register_all(registry) -> None:
     """Register every System IV pack tool on a ToolRegistry-like object."""
     registry.register(
         name="mic_control",
-        description="Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Changes are confirmed by reading the state back. It can also set the input level to an exact percentage: action='set_level' with level 0-100, likewise read back. Use when the user asks if their mic is muted, wants it muted/unmuted for a call, or wants the mic louder or quieter.",
+        description="Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Changes are confirmed by reading the state back. It can also set the input level to an exact percentage: action='set_level' with level 0-100, likewise read back. Use when the user asks if their mic is muted, wants it muted/unmuted for a call, or wants the mic louder or quieter. On macOS it uses the input volume (mute is input volume 0).",
         parameters={
             "type": "object",
             "properties": {
@@ -465,7 +582,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="set_process_priority",
-        description="Set one running process's CPU priority (idle, below_normal, normal, above_normal, high) — higher priority gets CPU first under load. The target is a PID or an exact process name; if several processes share the name it refuses and lists their PIDs rather than guessing. The new priority is confirmed by reading it back. Realtime priority is deliberately NOT offered: it can starve Windows itself and freeze the PC.",
+        description="Set one running process's CPU priority (idle, below_normal, normal, above_normal, high) — higher priority gets CPU first under load. The target is a PID or an exact process name; if several processes share the name it refuses and lists their PIDs rather than guessing. The new priority is confirmed by reading it back. Realtime priority is deliberately NOT offered: it can starve the OS itself and freeze the PC. On macOS the labels map to POSIX nice levels.",
         parameters={
             "type": "object",
             "properties": {
@@ -481,7 +598,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="privacy_usage",
-        description="Show which apps most recently used this PC's camera, microphone, and location (from Windows' own CapabilityAccessManager consent records), including anything that appears to be using a sensor right now. Use when the user asks what used their camera or mic, or is checking for suspicious sensor access. Read-only.",
+        description="Show which apps most recently used this PC's camera, microphone, and location (from Windows' own CapabilityAccessManager consent records), including anything that appears to be using a sensor right now. Use when the user asks what used their camera or mic, or is checking for suspicious sensor access. Read-only. Windows only — macOS records no sensor-use history.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=privacy_usage,
     )

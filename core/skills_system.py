@@ -83,7 +83,7 @@ def register_all(registry) -> None:
     """Register every System & Apps pack tool on a ToolRegistry-like object."""
     registry.register(
         name="winget_install",
-        description="Install a desktop app using winget, the Windows package manager. VYUK resolves the request against winget search first and installs ONLY an exact name or package-id match; if there is no exact match it installs nothing and returns the closest candidates, so ask again with the exact name or id from that list. The confirmation message and the result name the resolved package precisely. Downloading software onto the PC requires confirm=true.",
+        description="Install a desktop app using winget, the Windows package manager. Windows only — winget has no macOS equivalent. VYUK resolves the request against winget search first and installs ONLY an exact name or package-id match; if there is no exact match it installs nothing and returns the closest candidates, so ask again with the exact name or id from that list. The confirmation message and the result name the resolved package precisely. Downloading software onto the PC requires confirm=true.",
         parameters={
             "type": "object",
             "properties": {
@@ -96,13 +96,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="list_app_updates",
-        description="List the apps that winget says have a newer version available, showing current and new version numbers. Use when the user asks what's out of date. Apply them all with winget_upgrade_all; install something new with winget_install.",
+        description="List the apps that winget says have a newer version available, showing current and new version numbers. Windows only — winget has no macOS equivalent. Use when the user asks what's out of date. Apply them all with winget_upgrade_all; install something new with winget_install.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=list_app_updates,
     )
     registry.register(
         name="winget_upgrade_all",
-        description="Update every app that winget manages to its latest version, in one go. This downloads and installs updates across the PC, so it requires confirm=true. See what's pending first with list_app_updates.",
+        description="Update every app that winget manages to its latest version, in one go. Windows only — winget has no macOS equivalent. This downloads and installs updates across the PC, so it requires confirm=true. See what's pending first with list_app_updates.",
         parameters={
             "type": "object",
             "properties": {
@@ -114,13 +114,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="list_startup_programs",
-        description="List everything that runs automatically when the user signs in to Windows — registry Run entries (this user and all users) and Startup folder items — including any that VYUK previously disabled, marked as disabled. To stop one of them starting, set_startup_program; for what each costs at sign-in, startup_impact.",
+        description="List everything that runs automatically when the user signs in — registry Run entries (this user and all users) and Startup folder items on Windows; Login Items and LaunchAgents on macOS — including any that VYUK previously disabled, marked as disabled. To stop one of them starting, set_startup_program; for what each costs at sign-in, startup_impact.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=list_startup_programs,
     )
     registry.register(
         name="set_startup_program",
-        description="Enable or disable a startup program for THIS user's account, reversibly: disabling moves its entry into VYUK's safekeeping (never deletes it), enabling restores it exactly. Entries that start for all users need an administrator and are refused with an explanation. Changing sign-in behaviour requires confirm=true.",
+        description="Enable or disable a startup program for THIS user's account, reversibly: disabling moves its entry into VYUK's safekeeping (never deletes it), enabling restores it exactly. Entries that start for all users need an administrator and are refused with an explanation. Changing sign-in behaviour requires confirm=true. On macOS it manages Login Items and LaunchAgents.",
         parameters={
             "type": "object",
             "properties": {
@@ -134,7 +134,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="list_services",
-        description="List Windows services (name, description, and whether each is RUNNING or STOPPED). Optionally filter by a word matching the name, description or state, e.g. 'audio' or 'stopped'. The listing is read-only — to start, stop or restart one, service_control.",
+        description="List services (name, description, and whether each is RUNNING or STOPPED) — Windows services on Windows, launchd jobs on macOS. Optionally filter by a word matching the name, description or state, e.g. 'audio' or 'stopped'. The listing is read-only — to start, stop or restart one, service_control.",
         parameters={
             "type": "object",
             "properties": {
@@ -147,7 +147,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="service_control",
-        description="Start, stop or restart a Windows service by its service name (see list_services). Many services need VYUK to be running as administrator; if Windows refuses, the result says so. Requires confirm=true.",
+        description="Start, stop or restart a service by name (see list_services) — a Windows service on Windows, a launchd job on macOS. Many services need VYUK to be running as administrator; if Windows refuses, the result says so. Requires confirm=true.",
         parameters={
             "type": "object",
             "properties": {
@@ -161,7 +161,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="power_plans",
-        description="List Windows power plans (Balanced, High performance, Power saver...) showing which is active, or switch the active plan by name. Switching requires confirm=true. The battery's own state and health are in battery_info.",
+        description="List Windows power plans (Balanced, High performance, Power saver...) showing which is active, or switch the active plan by name. Windows only — macOS has no named power plans. Switching requires confirm=true. The battery's own state and health are in battery_info.",
         parameters={
             "type": "object",
             "properties": {
@@ -175,13 +175,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="battery_health",
-        description="Report the laptop battery's health: design capacity vs the capacity it can still hold, the wear percentage, and how many charge cycles it has done — from Windows' own battery report. For the current charge level and time left, use battery_info.",
+        description="Report the laptop battery's health: design capacity vs the capacity it can still hold, the wear percentage, and how many charge cycles it has done — from Windows' own battery report on Windows, from the battery's own figures (ioreg) on macOS. For the current charge level and time left, use battery_info.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=battery_health,
     )
     registry.register(
         name="env_var",
-        description="Work with the current user's environment variables: 'list' shows them all, 'get' reads one, 'set' changes one (user scope only — never system variables). Setting requires confirm=true, and programs only pick up the change when they next start. Values of secret-named variables (KEY, TOKEN, SECRET, PASSWORD…) are shown masked — first/last 2 characters plus a length — because results land in chat and logs; 'get' with confirm=true reveals the full value.",
+        description="Work with the current user's environment variables: 'list' shows them all, 'get' reads one, 'set' changes one (user scope only — never system variables). Setting requires confirm=true, and programs only pick up the change when they next start. On macOS it works on the launchd user environment instead (set is session-only, not surviving logout). Values of secret-named variables (KEY, TOKEN, SECRET, PASSWORD…) are shown masked — first/last 2 characters plus a length — because results land in chat and logs; 'get' with confirm=true reveals the full value.",
         parameters={
             "type": "object",
             "properties": {
@@ -196,7 +196,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="registry_read",
-        description="Look INSIDE the Windows registry without changing anything (read-only by design — VYUK never writes to the registry with this tool): give a path starting with HKCU, HKLM or HKCR to list its values, and optionally a value name to read just that one.",
+        description="Look INSIDE the Windows registry without changing anything (read-only by design — VYUK never writes to the registry with this tool). Windows only — macOS has no registry.: give a path starting with HKCU, HKLM or HKCR to list its values, and optionally a value name to read just that one.",
         parameters={
             "type": "object",
             "properties": {
@@ -209,13 +209,13 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="disk_health",
-        description="Show the PC's physical disks — model, type (SSD/HDD), size, and the health status Windows reports for each. For how full each drive is, drive_info.",
+        description="Show the PC's physical disks — model, type (SSD/HDD), size, and the health status Windows reports for each (diskutil on macOS). For how full each drive is, drive_info.",
         parameters={"type": "object", "properties": {}, "required": []},
         handler=disk_health,
     )
     registry.register(
         name="clean_temp_files",
-        description="Measure or clear the Windows temp folders. Without confirm, it only reports how much junk there is and how much is older than 7 days. With confirm=true it deletes the files older than 7 days (files in use are skipped and counted). Pass days to use a different age threshold than 7 days for both the report and the deletion.",
+        description="Measure or clear the temp folders (the Windows temp folders on Windows, $TMPDIR on macOS). Without confirm, it only reports how much junk there is and how much is older than 7 days. With confirm=true it deletes the files older than 7 days (files in use are skipped and counted). Pass days to use a different age threshold than 7 days for both the report and the deletion.",
         parameters={
             "type": "object",
             "properties": {
@@ -228,7 +228,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="largest_files",
-        description="Find the biggest files in a place (home folder by default, or Desktop/Documents/Downloads, or any folder path) and list them biggest-first with sizes. Use when the user asks what's eating their disk space. For ONE folder's total use folder_size; for a per-folder breakdown of where bytes live use folder_size_map.",
+        description="Find the biggest files in a place (home folder by default, or Desktop/Documents/Downloads, or any folder path) and list them biggest-first with sizes. Use when the user asks what's eating their disk space. For ONE folder's total use folder_size; for a per-folder breakdown of where bytes live use folder_size_map. Works the same on macOS — a plain filesystem walk.",
         parameters={
             "type": "object",
             "properties": {
@@ -241,7 +241,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="find_duplicates",
-        description="Find duplicate files inside a folder — files with identical content — and report each group with the disk space the extra copies waste. It only reports; it never deletes anything. Pass min_size_kb to skip files below a size (e.g. min_size_kb=100 to ignore tiny identical files); exclusions are stated in the result.",
+        description="Find duplicate files inside a folder — files with identical content — and report each group with the disk space the extra copies waste. It only reports; it never deletes anything. Pass min_size_kb to skip files below a size (e.g. min_size_kb=100 to ignore tiny identical files); exclusions are stated in the result. Works the same on macOS — a plain filesystem walk.",
         parameters={
             "type": "object",
             "properties": {

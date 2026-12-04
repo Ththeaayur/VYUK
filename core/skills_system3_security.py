@@ -16,11 +16,61 @@ from .skills_system3_helpers import (
     _run,
     _tail,
 )
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — spctl (Gatekeeper), fdesetup
+# (FileVault), socketfilterfw (firewall), csrutil (SIP). There is
+# no Microsoft Defender on macOS; XProtect has no user-facing
+# status command, and the result says so.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    csrutil_status,
+    fdesetup_status,
+    firewall_state,
+    spctl_status,
+)
 
 
 # ---------------------------------------------------------------------------
 # SECURITY — Defender + firewall posture (read-only)
 # ---------------------------------------------------------------------------
+
+
+def _security_status_mac() -> str:
+    """The macOS side of security_status."""
+    lines = ["Security status:"]
+    partial: list[str] = []
+    gatekeeper = spctl_status()
+    if gatekeeper is None:
+        partial.append("Gatekeeper")
+        lines.append("• Gatekeeper: couldn't be read.")
+    else:
+        lines.append(f"• Gatekeeper (app notarisation checks): {gatekeeper}.")
+    vault = fdesetup_status()
+    if vault is None:
+        partial.append("FileVault")
+        lines.append("• FileVault (disk encryption): couldn't be read.")
+    else:
+        lines.append(f"• FileVault (disk encryption): {vault}.")
+    fw = firewall_state()
+    if fw is None:
+        partial.append("firewall")
+        lines.append("• Firewall: couldn't be read.")
+    else:
+        lines.append(f"• Firewall: {'on' if fw else 'off'}.")
+    sip = csrutil_status()
+    if sip is None:
+        partial.append("System Integrity Protection")
+        lines.append("• System Integrity Protection: couldn't be read.")
+    else:
+        lines.append(f"• {sip}")
+    lines.append("• Antivirus: no Microsoft Defender on macOS — XProtect "
+                 "is built in and has no user-facing status command, so "
+                 "no antivirus state is claimed here.")
+    if partial:
+        lines.append(f"(Partial picture: {', '.join(partial)} "
+                     "unavailable — the rest is as shown.)")
+    return "\n".join(lines)
 
 
 def _format_security(rc: int, rows: list[list[str]], err: str) -> str:
@@ -74,7 +124,14 @@ def _format_security(rc: int, rows: list[list[str]], err: str) -> str:
 
 
 def security_status() -> str:
-    """Defender state + firewall profile states. Read-only."""
+    """Defender state + firewall profile states. Read-only.
+
+    Mac: Gatekeeper (spctl), FileVault (fdesetup), the application
+    firewall (socketfilterfw) and SIP (csrutil). There is no
+    Microsoft Defender on macOS — XProtect is built in and has no
+    user-facing status command, so no antivirus line is claimed."""
+    if _is_macos():
+        return _security_status_mac()
     if not _is_windows():
         return f"Windows security status has no meaning here — {_NOT_WINDOWS}"
     sep = "[char]0x1f"
@@ -117,11 +174,31 @@ def _format_firewall(rows: list[list[str]]) -> str:
 
 
 def firewall_control(action: str = "status") -> str:
-    """Read or set the Windows firewall across all profiles."""
+    """Read or set the Windows firewall across all profiles.
+
+    Mac: status reads the application firewall via
+    ``socketfilterfw --getglobalstate``. Enabling/disabling needs
+    administrator privileges (``sudo socketfilterfw
+    --setglobalstate``), which VYUK does not escalate to — those
+    actions refuse with that reason."""
     act = (action or "status").strip().lower()
     if act not in ("status", "enable", "disable"):
         return (f"Unknown firewall action: '{action}'. "
                 "Use one of: status, enable, disable.")
+    if _is_macos():
+        if act == "status":
+            state = firewall_state()
+            if state is None:
+                return ("Couldn't read the firewall state — "
+                        "socketfilterfw didn't answer.")
+            return f"Firewall: {'on' if state else 'off'}."
+        return _mac_refusal(
+            f"Turning the firewall {act}d",
+            "it needs administrator privileges (sudo "
+            "/usr/libexec/ApplicationFirewall/socketfilterfw "
+            "--setglobalstate on/off), and VYUK does not escalate "
+            "to administrator. Change it in System Settings → "
+            "Network → Firewall, or with sudo in Terminal.")
     if not _is_windows():
         return f"The Windows firewall only exists on Windows — {_NOT_WINDOWS}"
     if act == "status":

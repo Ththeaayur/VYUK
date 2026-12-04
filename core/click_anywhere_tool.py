@@ -2749,6 +2749,21 @@ def capture_grounding_shot(*, max_dim=_VISION_MAX_DIM, capture_fn=None):
         blocked = None
     if blocked:
         return None, blocked
+    # Mac Phase 6 (Group C): Screen Recording is a first-use TCC
+    # grant — the vision rung asks once, with the plain-words
+    # explanation, and a remembered denial degrades here instead
+    # of re-prompting or shipping a wallpaper frame. Off macOS
+    # this is a no-op; a flow fault falls through to the capture,
+    # whose own probe still refuses honestly.
+    try:
+        from . import macos_permissions as _mp
+        ok, why = _mp.ensure_permission(
+            "screen_recording",
+            "read the screen to find what you named")
+        if not ok:
+            return None, why
+    except Exception:  # noqa: BLE001 — flow fault never sinks vision
+        pass
     if capture_fn is not None:
         try:
             return capture_fn()
@@ -3071,6 +3086,25 @@ def click_anywhere(action, target="", by="dom", action_class="",
     # browser_click / browser_type / browser_press (hunt fix #2b);
     # the extension route acts at DOM level through the add-on
     # (Phase 3).
+    if live_route in ("sight", "desktop") and action in (
+            "click", "type", "press"):
+        # Mac Phase 6 (Group C): Accessibility is a first-use TCC
+        # grant — a visible click/type/press asks once, with the
+        # plain-words explanation, and a remembered denial
+        # degrades here instead of re-prompting or silently
+        # dropping the input. Browser routes act at DOM level and
+        # need no Accessibility, so they are not gated. Off macOS
+        # this is a no-op; a flow fault falls through to the act,
+        # whose own backend probe still refuses honestly.
+        try:
+            from . import macos_permissions as _mp
+            ok, why = _mp.ensure_permission(
+                "accessibility",
+                "click and type on the desktop by voice")
+            if not ok:
+                return _fail(why, rule="mac-accessibility-denied")
+        except Exception:  # noqa: BLE001 — flow fault never sinks the act
+            pass
     if live_route == "extension":
         return _extension_act(action, target, by, role, name, text,
                               confirm)

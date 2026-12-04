@@ -15,6 +15,18 @@ from pathlib import Path
 # skills_system_helpers (plan P3(c)); this module imports them
 # rather than duplicating them.
 from .skills_system_helpers import _NOT_WINDOWS, _is_windows, _run, _tail
+# Mac Phase 6 Group D: the darwin branches route through the shared
+# Mac seam (core/skills_mac.py) — launchctl for services, ioreg for
+# the battery; power plans have no macOS equivalent and refuse.
+from .skills_mac import (
+    _is_macos,
+    _mac_refusal,
+    ioreg_battery,
+    launchctl_job_state,
+    launchctl_list,
+    launchctl_start,
+    launchctl_stop,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -44,8 +56,47 @@ def _parse_sc_query(text: str) -> list[dict]:
     return services
 
 
+def _list_services_mac(state_filter: str, limit: int) -> str:
+    """The macOS side of list_services: user-domain launchd jobs."""
+    jobs = launchctl_list()
+    if jobs is None:
+        return ("Couldn't list the launchd jobs — launchctl didn't "
+                "answer. Nothing was listed.")
+    needle = (state_filter or "").strip().lower()
+    if needle:
+        jobs = [j for j in jobs if needle in j["label"].lower()
+                or needle in ("running" if j["running"] else "stopped")]
+        if not jobs:
+            return f"No launchd job matches '{state_filter}'."
+    try:
+        cap = max(1, min(int(limit), 300))
+    except (TypeError, ValueError):
+        cap = 80
+    lines = []
+    for job in jobs[:cap]:
+        state = "RUNNING" if job["running"] else "STOPPED"
+        extra = (f" (last exit {job['status']})"
+                 if not job["running"] and job["status"] else "")
+        lines.append(f"• {job['label']} [{state}]{extra}")
+    suffix = (f"\nShowing {len(lines)} of {len(jobs)} — filter by name "
+              "to narrow it down." if len(jobs) > cap else "")
+    heading = (f"Launchd jobs matching '{state_filter}'" if needle
+               else "Launchd jobs (your user domain)")
+    note = ("\nNote: these are the jobs in your user domain only — "
+            "system daemons (the root domain) need administrator "
+            "privileges to list, so they are not shown here.")
+    return f"{heading} ({len(jobs)}):\n" + "\n".join(lines) + suffix + note
+
+
 def list_services(state_filter: str = "", limit: int = 80) -> str:
-    """List Windows services with their state, optionally filtered by text."""
+    """List Windows services with their state, optionally filtered by text.
+
+    Mac: the launchd jobs in the user's domain (``launchctl list``) —
+    macOS background jobs are launchd agents/daemons, not Windows
+    services; system daemons (the root domain) are not listed here,
+    and the result says so."""
+    if _is_macos():
+        return _list_services_mac(state_filter, limit)
     if not _is_windows():
         return f"Windows services only exist on Windows — {_NOT_WINDOWS}"
     rc, out, err = _run(["sc", "query", "state=", "all"], timeout=60)
@@ -127,6 +178,52 @@ def _service_poll_budget_s() -> float:
     return (_SERVICE_POLL_ATTEMPTS - 1) * _SERVICE_POLL_INTERVAL_S
 
 
+def _service_control_mac(name: str, act: str) -> str:
+    """The macOS side of service_control: start/stop/restart a
+    user-domain launchd job by label, verified by re-reading its
+    state — the same verify-after-act shape as the Windows path.
+    System daemons are refused: they live in the root domain and
+    need administrator privileges VYUK does not escalate to."""
+    target = (name or "").strip()
+    if not target:
+        return "Give the name of a launchd job (see list_services)."
+    state = launchctl_job_state(target)
+    if state is None:
+        return (f"No launchd job named '{target}' in your user domain. "
+                "Use list_services to see the exact labels — system "
+                "daemons (the root domain) can't be started or stopped "
+                "from here; they need an administrator.")
+    if act in ("stop", "restart"):
+        if not launchctl_stop(target):
+            return (f"Couldn't stop the launchd job '{target}' — "
+                    "launchctl refused the stop.")
+        seen = launchctl_job_state(target)
+        if seen is not None and seen["running"]:
+            return (f"launchctl accepted the stop for '{target}', but "
+                    "it still shows as running — the stop didn't take.")
+    if act in ("start", "restart"):
+        if not launchctl_start(target):
+            return (f"Couldn't start the launchd job '{target}' — "
+                    "launchctl refused the start.")
+        seen = launchctl_job_state(target)
+        if seen is not None and seen["running"]:
+            if act == "restart":
+                return (f"Launchd job '{target}' — restart done; "
+                        "launchctl confirms it is now running.")
+            return (f"Launchd job '{target}' — start done; launchctl "
+                    "confirms it is now running.")
+        if seen is None:
+            return (f"launchctl accepted the start for '{target}', but "
+                    "the job can no longer be read back — whether it "
+                    "is running is unconfirmed.")
+        return (f"launchctl accepted the start for '{target}', but it "
+                "still shows as not running — the start didn't take "
+                "(check the job's own logs; a job that exits "
+                "immediately reports this way).")
+    return (f"Launchd job '{target}' — stop done; launchctl confirms "
+            "it is no longer running.")
+
+
 def service_control(name: str, action: str, confirm: bool = False) -> str:
     """Start, stop or restart a Windows service by name (confirm-gated).
 
@@ -134,7 +231,11 @@ def service_control(name: str, action: str, confirm: bool = False) -> str:
     the service's state is polled with `sc query` until it reaches
     the target state (RUNNING for start/restart, STOPPED for stop),
     and the receipt reports the state actually observed — a service
-    still in a pending state is reported as pending, not "done"."""
+    still in a pending state is reported as pending, not "done".
+
+    Mac: the same shape over launchd — start/stop/restart a
+    user-domain launchd job by label, verified by re-reading its
+    state with ``launchctl list``."""
     act = (action or "").strip().lower()
     if act not in ("start", "stop", "restart"):
         return f"Unknown service action: '{action}'. Use one of: start, stop, restart."
@@ -142,6 +243,8 @@ def service_control(name: str, action: str, confirm: bool = False) -> str:
         gerund = {"start": "Starting", "stop": "Stopping", "restart": "Restarting"}[act]
         return (f"{gerund} the service '{name}' changes how Windows "
                 "runs and needs confirm=true. Ask again with confirmation.")
+    if _is_macos():
+        return _service_control_mac(name, act)
     if not _is_windows():
         return f"Windows services only exist on Windows — {_NOT_WINDOWS}"
     target = (name or "").strip()
@@ -256,6 +359,13 @@ def power_plans(action: str = "list", plan: str = "", confirm: bool = False) -> 
     if act == "set" and not confirm:
         return ("Switching the power plan changes how this PC balances speed and "
                 "battery, and needs confirm=true. Ask again with confirmation.")
+    if _is_macos():
+        return _mac_refusal(
+            "Named power plans",
+            "macOS has no named power plans to list or switch — power "
+            "behaviour is set per power source with pmset (sleep, "
+            "display sleep, disk sleep), not by choosing a plan, so "
+            "there is nothing here to switch between.")
     if not _is_windows():
         return f"Power plans are a Windows feature — {_NOT_WINDOWS}"
     rc, out, err = _run(["powercfg", "/list"], timeout=30)
@@ -386,8 +496,48 @@ def _battery_figures(html: str) -> tuple[float | None, float | None, str | None]
     return design, full, cycles
 
 
+def _battery_health_mac() -> str:
+    """The macOS side of battery_health: wear from ioreg figures."""
+    figures = ioreg_battery()
+    if figures is None:
+        return ("This Mac reports no battery — a desktop Mac has none, "
+                "or the battery could not be read from the system. "
+                "Nothing was measured.")
+    design = figures["design_mah"]
+    full = figures["max_mah"]
+    cycles = figures["cycles"]
+    if design <= 0:
+        return ("The battery's design capacity read as zero, so wear "
+                "can't be computed.")
+    health_pct = full / design * 100.0
+    wear_pct = 100.0 - health_pct
+    lines = [
+        f"Design capacity: {design:,.0f} mAh",
+        f"Full-charge capacity now: {full:,.0f} mAh",
+        f"Battery health: {health_pct:.1f}% of new (wear {wear_pct:.1f}%)",
+    ]
+    if cycles is not None:
+        lines.append(f"Charge cycles so far: {cycles:,}")
+    else:
+        lines.append("Charge cycles: not reported by this battery.")
+    if health_pct >= 90:
+        lines.append("Verdict: the battery is in good shape.")
+    elif health_pct >= 75:
+        lines.append("Verdict: normal ageing — noticeably less than new, still serviceable.")
+    else:
+        lines.append("Verdict: heavily worn — expect much shorter unplugged time than when new.")
+    return "Battery health:\n" + "\n".join(lines)
+
+
 def battery_health() -> str:
-    """Generate Windows' battery report and summarise capacity wear + cycles."""
+    """Generate Windows' battery report and summarise capacity wear + cycles.
+
+    Mac: the same wear maths from the battery's own figures —
+    ``ioreg`` reads DesignCapacity / MaxCapacity / CycleCount
+    straight off AppleSmartBattery (a desktop Mac has no battery,
+    and the result says so instead of inventing one)."""
+    if _is_macos():
+        return _battery_health_mac()
     if not _is_windows():
         return f"Battery health reports are a Windows feature — {_NOT_WINDOWS}"
     report_path = Path(tempfile.gettempdir()) / "nova_battery_report.html"

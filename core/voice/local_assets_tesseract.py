@@ -75,6 +75,34 @@ def tesseract_path() -> Path | None:
     return Path(found) if found else None
 
 
+def tesseract_missing_reason(action: str = "Text reading") -> str:
+    """The refusal when no Tesseract binary resolves (Mac Phase 6,
+    Group A; D-MAC-8: bundle the binary).
+
+    On macOS the refusal NAMES the missing binary and the
+    fallbacks that were checked: the bundled binary at
+    ``assets/ocr/tesseract`` inside the app (staged by Phase 7
+    packaging — it is not in the tree yet), the Homebrew
+    locations, and PATH. On every other platform the refusal is
+    the pre-existing sentence, byte-identical — Windows and
+    Linux behaviour does not change. ``action`` is the feature
+    asking ("Text reading", "Click-by-text"), so each tool's
+    refusal reads as its own."""
+    if sys.platform == "darwin":
+        return (f"{action} isn't set up on this machine yet — no "
+                "Tesseract binary was found. VYUK bundles one at "
+                "assets/ocr/tesseract inside the app, but it isn't "
+                "staged yet (it arrives with the Mac installer), "
+                "and no Homebrew tesseract "
+                "(/opt/homebrew/bin/tesseract or "
+                "/usr/local/bin/tesseract) or PATH tesseract was "
+                "found either. Nothing for you to download.")
+    return (f"{action} isn't set up on this machine yet — the OCR "
+            "engine that comes with VYUK isn't in place. It "
+            "arrives with the installer; nothing for you to "
+            "download.")
+
+
 def configure_pytesseract(pytesseract_module) -> bool:
     """Point pytesseract at the resolved engine. Returns
     True when OCR is usable on this machine."""

@@ -319,15 +319,49 @@ class TestMacosPermissionsInventory(unittest.TestCase):
         self.assertEqual(len(items), 3)
 
     def test_no_prompting_api_in_the_module(self):
+        # Phase 6 supersedes the Phase 1 blanket ban: the
+        # prompting variants now exist in this module, but ONLY
+        # in the first-use requesters (request_permission, behind
+        # the ensure_permission gate) — permission_inventory()
+        # itself, and the probes it reads, still never prompt.
+        # The ban therefore moves from "nowhere in the module" to
+        # "nowhere on the inventory path", pinned by source, and
+        # the prompting names are pinned to live ONLY in their
+        # requester functions.
+        import inspect
+
+        banned = ("AXIsProcessTrustedWithOptions",
+                  "CGRequestScreenCaptureAccess",
+                  "requestAccessForMediaType",
+                  "objc_msgSend")
+        inventory_path = (
+            inspect.getsource(self.perms.permission_inventory)
+            + inspect.getsource(self.perms._probe_bool)
+            + inspect.getsource(self.perms._probe_microphone_pyobjc))
+        for name in banned:
+            self.assertNotIn(name, inventory_path, name)
+        # The no-prompt preflight probes ARE the ones the
+        # inventory path uses.
         src = _PERMS_PATH.read_text(encoding="utf-8")
-        for banned in ("AXIsProcessTrustedWithOptions",
-                       "CGRequestScreenCaptureAccess",
-                       "requestAccessForMediaType",
-                       "objc_msgSend"):
-            self.assertNotIn(banned, src, banned)
-        # The no-prompt preflight probes ARE the ones used.
         self.assertIn("AXIsProcessTrusted(", src)
         self.assertIn("CGPreflightScreenCaptureAccess", src)
+        # And the prompting variants live only in the Phase 6
+        # first-use requesters: no other function in the module
+        # may name them. (The names also appear in explanatory
+        # comments/docstrings, which is why this pins functions,
+        # not raw file text.)
+        requester_names = {
+            "_request_accessibility_ctypes",
+            "_request_screen_recording_ctypes",
+            "_request_microphone_pyobjc",
+        }
+        for fname, fn in inspect.getmembers(
+                self.perms, inspect.isfunction):
+            if fname in requester_names:
+                continue
+            fn_src = inspect.getsource(fn)
+            for name in banned:
+                self.assertNotIn(name, fn_src, f"{fname}: {name}")
 
 
 class TestCheckMacosPermissions(unittest.TestCase):

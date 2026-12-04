@@ -486,6 +486,24 @@ def ensure_capture_allowed(kind: str) -> tuple[bool, str]:
                 "was captured. To use it again, switch camera back "
                 "on in Settings.")
     if kind == "microphone":
+        # Mac Phase 6 (Group C): the microphone is a first-use
+        # TCC grant — the first mic capture asks once, with the
+        # plain-words explanation, and a remembered denial
+        # refuses here with the Settings path instead of
+        # re-prompting. Off macOS this is a no-op, and a flow
+        # fault falls through to the existing in-app checks and
+        # the mic open below (whose permission error is still
+        # classified honestly) — the TCC flow must never be the
+        # thing that breaks voice.
+        try:
+            from . import macos_permissions as _mp
+
+            _tcc_ok, _tcc_why = _mp.ensure_permission(
+                "microphone", "hear your spoken commands")
+            if not _tcc_ok:
+                return False, _tcc_why
+        except Exception:  # noqa: BLE001 — flow fault never sinks the mic
+            pass
         # PF-18 batch 3: mic-at-guard symmetry, mirroring the camera
         # pre-check above. A direct handler call bypassing the funnel
         # (record_audio) must not bypass the durable mic grant — the

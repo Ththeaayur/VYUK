@@ -189,7 +189,7 @@ def ocr_file(path: str) -> str:
     from .voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/
 
     if not local_assets.configure_pytesseract(pytesseract):
-        return "Text reading isn't set up on this machine yet — the OCR engine that comes with VYUK isn't in place. It arrives with the installer; nothing for you to download."
+        return local_assets.tesseract_missing_reason()
     Image, err = _load_pil()
     if err:
         return err

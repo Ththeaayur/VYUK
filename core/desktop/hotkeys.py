@@ -34,6 +34,19 @@ _WIN32_HOTKEYS = {
     5: ("panic", _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT, 0x13),      # Pause/Break
 }
 
+# Mac combos (Mac Phase 6 Group B): the same five actions, as
+# key-name sets for core/platform/_macos_hotkeys.py. Mac
+# keyboards have no Break/Pause key, so panic is Ctrl+Option+P
+# on Mac instead of Ctrl+Alt+Break — documented in the Phase 6
+# Group B record; the field check can revisit the choice.
+_MAC_HOTKEYS = {
+    "ptt": {"ctrl", "shift", "n"},
+    "screen": {"ctrl", "shift", "s"},
+    "mute": {"ctrl", "shift", "m"},
+    "summon": {"ctrl", "shift", "space"},
+    "panic": {"ctrl", "alt", "p"},
+}
+
 
 class HotkeyDaemon:
     """
@@ -44,8 +57,10 @@ class HotkeyDaemon:
         Ctrl+Shift+M  -> toggle mute
         Ctrl+Shift+Space -> summon / hide the main window (v4.1)
         Ctrl+Alt+Break (Pause) -> panic stop (v5.42, H14)
+        (on Mac the panic combo is Ctrl+Option+P — Mac keyboards
+        have no Break key; Mac Phase 6 Group B)
 
-    Backends (v5.42): on Windows the combos go through the Win32
+    Backends (v5.42, Mac Phase 6 Group B): on Windows the combos go through the Win32
     RegisterHotKey API, so the OS CONSUMES them — they no longer also
     reach the foreground app (a raw key listener never suppressed,
     so Ctrl+Shift+N used to open a Chrome incognito window too).
@@ -53,7 +68,15 @@ class HotkeyDaemon:
     `suppress`. RegisterHotKey owns Windows hotkeys outright: when
     registration fails there is no fallback listener — global
     hotkeys are honestly unavailable, never silently half-working.
-    Off Windows there is no hotkey backend in this build.
+    On macOS the same five combos go through a CGEventTap
+    (core/platform/_macos_hotkeys.py): the tap swallows a matched
+    key event, so the combo is consumed the same way, and key-up
+    is visible natively, so push-to-talk release needs no polling.
+    A combo that conflicts with a macOS system shortcut, or one
+    VYUK already owns, is refused with the combo named.
+    Accessibility trust is required for the tap; untrusted, the
+    hotkeys refuse honestly with the Settings path. Off Windows
+    and macOS there is no hotkey backend in this build.
     The daemon stays policy-free for every action EXCEPT panic
     (v5.46, programme item 5, A3): _fire trips the failsafe
     itself, on this daemon's own thread, BEFORE invoking the
@@ -67,11 +90,18 @@ class HotkeyDaemon:
         self._ptt_active = False
         self._summon_active = False
         self._panic_active = False
-        # Which backend is live: "win32" or None. Tests read this
+        # Which backend is live: "win32", "mac", or None. Tests read this
         # and can force a backend by patching _use_win32_backend /
-        # _start_win32_backend on the instance.
+        # _start_win32_backend on the instance (and the _use_mac_backend /
+        # _start_mac_backend pair for the Mac tap).
         self._backend: str | None = None
         self._win32_thread_id: int | None = None
+        # Mac CGEventTap backend (Mac Phase 6 Group B): the live tap,
+        # or None. _mac_frameworks is the test seam — tests inject
+        # fake frameworks here; production leaves it None (the tap
+        # loads pyobjc lazily).
+        self._mac_tap = None
+        self._mac_frameworks = None
 
         # Callbacks — wired up by the main window
         self.on_ptt_start: Callable[[], None] | None = None
@@ -87,12 +117,16 @@ class HotkeyDaemon:
         """True on Windows, where RegisterHotKey should own the combos."""
         return sys.platform.startswith("win")
 
+    def _use_mac_backend(self) -> bool:
+        """True on macOS, where a CGEventTap should own the combos."""
+        return sys.platform == "darwin"
+
     def start(self):
         """Starts the global hotkey listener in a background thread.
 
-        Windows only, via RegisterHotKey. Anywhere else — or when
-        registration fails — global hotkeys are honestly
-        unavailable: there is no fallback listener.
+        Windows via RegisterHotKey, macOS via a CGEventTap. Anywhere
+        else — or when registration fails — global hotkeys are
+        honestly unavailable: there is no fallback listener.
         """
         self._running = True
         self._ptt_active = False
@@ -110,6 +144,21 @@ class HotkeyDaemon:
                     return
             except Exception as e:  # noqa: BLE001 — unavailable, never die
                 print(f"[Hotkeys] RegisterHotKey backend failed ({e}) "
+                      "— global hotkeys are unavailable on this system.")
+            self._backend = None
+            return
+        if self._use_mac_backend():
+            try:
+                if self._start_mac_backend():
+                    self._backend = "mac"
+                    print("[Hotkeys] Global hotkeys registered via "
+                          "CGEventTap (consumed by the tap): "
+                          "Ctrl+Shift+N (PTT), Ctrl+Shift+S (Screen), "
+                          "Ctrl+Shift+M (Mute), Ctrl+Shift+Space "
+                          "(Summon), Ctrl+Option+P (Panic)")
+                    return
+            except Exception as e:  # noqa: BLE001 — unavailable, never die
+                print(f"[Hotkeys] CGEventTap backend failed ({e}) "
                       "— global hotkeys are unavailable on this system.")
             self._backend = None
             return
@@ -338,6 +387,72 @@ class HotkeyDaemon:
             return False
         return bool(outcome.get("ok"))
 
+    # -- macOS CGEventTap backend (Mac Phase 6 Group B) ---------------
+    # The same five combos, owned by a Quartz event tap instead of
+    # RegisterHotKey: the tap swallows a matched key event, so the
+    # combo is consumed the same way, and key-up is visible
+    # natively, so push-to-talk release needs no polling loop.
+
+    def _dispatch_mac_press(self, action: str):
+        """One matched key-DOWN from the Mac tap (also the suite seam).
+
+        Mirrors _dispatch_win32, minus the PTT release poller: the
+        release arrives through _dispatch_mac_release instead."""
+        if action == "ptt":
+            if not self._ptt_active:
+                self._ptt_active = True
+                self._fire("ptt_start")
+        elif action == "panic":
+            if not self._panic_active:
+                self._panic_active = True
+                self._fire("panic")
+                self._panic_active = False
+        else:
+            self._fire(action)
+
+    def _dispatch_mac_release(self, action: str):
+        """One matched key-UP from the Mac tap (also the suite seam).
+
+        Only PTT has release behaviour: the mic stops when the
+        combo lets go. Summon/panic re-arm on release, mirroring
+        _handle_release."""
+        if action == "ptt" and self._ptt_active:
+            self._ptt_active = False
+            if self.on_ptt_stop:
+                try:
+                    self.on_ptt_stop()
+                except Exception:  # noqa: BLE001
+                    pass
+        if self._summon_active and action == "summon":
+            self._summon_active = False
+        if self._panic_active and action == "panic":
+            self._panic_active = False
+
+    def _start_mac_backend(self) -> bool:
+        """Register the five combos on a CGEventTap + run it.
+
+        Returns False when the tap module, trust, or tap creation
+        fails. A refused combo is reported and the rest still
+        register, so one conflict never kills the other four
+        hotkeys."""
+        from ..platform import _macos_hotkeys as mac_hotkeys
+
+        tap = mac_hotkeys.MacHotkeyTap(
+            on_press=self._dispatch_mac_press,
+            on_release=self._dispatch_mac_release,
+            frameworks=self._mac_frameworks)
+        for action, keys in _MAC_HOTKEYS.items():
+            ok, reason = tap.register(action, keys)
+            if not ok:
+                print(f"[Hotkeys] Mac hotkey refused: {reason}")
+        ok, reason = tap.start()
+        if not ok:
+            print(f"[Hotkeys] CGEventTap backend failed ({reason}) — "
+                  "global hotkeys are unavailable on this system.")
+            return False
+        self._mac_tap = tap
+        return True
+
     def stop(self):
         self._running = False
         # Voice-control batch (2026-11-16, P1): the edge flags are
@@ -358,6 +473,12 @@ class HotkeyDaemon:
             except Exception:  # noqa: BLE001
                 pass
             self._win32_thread_id = None
+        if self._backend == "mac" and self._mac_tap is not None:
+            try:
+                self._mac_tap.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._mac_tap = None
         self._backend = None
 
 

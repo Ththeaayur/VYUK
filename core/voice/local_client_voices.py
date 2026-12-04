@@ -67,9 +67,92 @@ import sys
 import wave
 from . import (local_assets)
 from ..config import (DATA_DIR, config)
-from ..languages import (kokoro_voice_for_text)
+from ..languages import (detect_reply_language, kokoro_voice_for_text,
+                         language_by_code)
 from .local_client_pcm import (_configured_blend, _kokoro_speed, _loudness_enabled, _normalize_pcm, _normalize_samples, _trim_chunk_pcm, _utterance_loudness_pcm, kokoro_lang_for_voice)
 from pathlib import (Path)
+
+
+# Mac Phase 6, Group A — NSSpeech driver names + per-language voices.
+#
+# DRIVER NAME (a real gap Phase 2 shipped): pyttsx3 renamed its
+# macOS driver from "nsspeech" to "nsss" — the 2.90 wheel already
+# ships drivers/nsss.py and NO drivers/nsspeech.py, and VYUK pins
+# pyttsx3>=2.90, so pyttsx3.init("nsspeech") raises
+# ModuleNotFoundError on every install VYUK allows and the rung
+# could never speak (it degraded to text-only, honestly, but
+# always). "nsss" is tried first (the current name), "nsspeech"
+# second (a hypothetical older install).
+NSSPEECH_DRIVER_NAMES = ("nsss", "nsspeech")
+
+# BCP-47 locale identifiers NSSpeech voices carry (pyttsx3's nsss
+# driver reports each voice's VoiceLocaleIdentifier, e.g. "hi-IN",
+# "zh-CN", "pt-BR"), per Kokoro language code — the code
+# detect_reply_language returns for a reply, plus the two
+# Englishes for completeness. Preference order inside each tuple:
+# the exact locale first, then the bare language. No Mac voice
+# inventory is claimed here: which of these a given Mac actually
+# has depends on the voices installed on that Mac (System
+# Settings > Accessibility > Spoken Content > System Voice),
+# and the lookup below reports the absence instead of inventing
+# one.
+NSSPEECH_LOCALES_BY_KOKORO_CODE: dict[str, tuple[str, ...]] = {
+    "en-us": ("en-US", "en"),
+    "en-gb": ("en-GB", "en"),
+    "hi": ("hi-IN", "hi"),
+    "ja": ("ja-JP", "ja"),
+    "cmn": ("zh-CN", "zh-TW", "zh"),
+    "es": ("es-ES", "es-MX", "es"),
+    "fr-fr": ("fr-FR", "fr"),
+    "it": ("it-IT", "it"),
+    "pt-br": ("pt-BR", "pt"),
+}
+
+
+def _norm_locale(code) -> str:
+    return str(code or "").strip().lower().replace("_", "-")
+
+
+def nsspeech_voice_for_language(lang_code, voices):
+    """The NSSpeech voice id for a Kokoro language code, or None.
+
+    Pure selection over pyttsx3 Voice objects (``.id`` + a
+    ``.languages`` list of BCP-47 locales, as the nsss driver
+    builds them from VoiceLocaleIdentifier). Exact-locale
+    matches win in the table's preference order; then any voice
+    whose locale shares the requested language ("es" matches
+    "es-419" as well as "es-ES"); a voice with no usable locale
+    never matches. None means this Mac has no NSSpeech voice
+    for the language — the caller declines the rung instead of
+    speaking it in the wrong voice.
+    """
+    wanted = NSSPEECH_LOCALES_BY_KOKORO_CODE.get(
+        _norm_locale(lang_code))
+    if not wanted:
+        return None
+    by_locale: dict[str, str] = {}
+    bare: dict[str, str] = {}
+    for voice in voices or []:
+        voice_id = getattr(voice, "id", None)
+        if not voice_id:
+            continue
+        langs = getattr(voice, "languages", None)
+        if isinstance(langs, str):
+            langs = [langs]
+        for locale in langs or []:
+            norm = _norm_locale(locale)
+            if not norm:
+                continue
+            by_locale.setdefault(norm, voice_id)
+            bare.setdefault(norm.split("-")[0], voice_id)
+    for locale in wanted:
+        if _norm_locale(locale) in by_locale:
+            return by_locale[_norm_locale(locale)]
+    for locale in wanted:
+        language = _norm_locale(locale).split("-")[0]
+        if language in bare:
+            return bare[language]
+    return None
 
 
 class LocalLiveSessionVoicesMixin:
@@ -386,15 +469,20 @@ class LocalLiveSessionVoicesMixin:
         finally:
             engine.stop()
 
-    # Mac Phase 2 (D-MAC-7/8): the macOS rung of the same chain —
-    # NSSpeech through pyttsx3, the mirror of _speak_sapi. pyttsx3
-    # is already a hard dependency and its darwin driver IS
-    # NSSpeech; the explicit driver name keeps a misconfigured
-    # install from silently speaking through another driver, and
-    # the darwin gate keeps this rung off Windows (where SAPI
-    # owns it) and off Linux (where there is no system voice).
-    # SAPI missing on Mac is expected, never an error — this rung
-    # is what is reported instead.
+    # Mac Phase 2 (D-MAC-7/8) + Phase 6 Group A: the macOS rung of
+    # the same chain — NSSpeech through pyttsx3, the mirror of
+    # _speak_sapi. pyttsx3 is already a hard dependency and its
+    # darwin driver IS NSSpeech; the explicit driver name keeps a
+    # misconfigured install from silently speaking through
+    # another driver, and the darwin gate keeps this rung off
+    # Windows (where SAPI owns it) and off Linux (where there is
+    # no system voice). SAPI missing on Mac is expected, never an
+    # error — this rung is what is reported instead. Phase 6:
+    # the rung speaks the reply's language (a voice is selected
+    # per language — see _nsspeech_speak) and DECLINES when this
+    # Mac has no voice for that language, so the chain falls
+    # through to text-only with the rung named — never a wrong-
+    # voice claim, never a crash.
     async def _speak_nsspeech(self, text: str) -> bool:
         if sys.platform != "darwin":
             return False
@@ -404,20 +492,70 @@ class LocalLiveSessionVoicesMixin:
             return False
         loop = asyncio.get_running_loop()
         try:
-            await loop.run_in_executor(None, self._nsspeech_speak, text)
+            spoke = await loop.run_in_executor(
+                None, self._nsspeech_speak, text)
         except Exception:  # noqa: BLE001 — a failed NSSpeech
             # engine is a missing rung, never a broken reply
             return False
-        return True
+        return bool(spoke)
 
     @staticmethod
-    def _nsspeech_speak(text: str):
+    def _nsspeech_speak(text: str) -> bool:
+        """Speak one text through NSSpeech; True when it spoke.
+
+        The driver is tried as "nsss" then "nsspeech" (pyttsx3
+        renamed its macOS driver; see NSSPEECH_DRIVER_NAMES).
+        The voice follows the reply's detected language
+        (``detect_reply_language`` — the same detector the
+        Kokoro path uses): a matching NSSpeech voice is set
+        before speaking, and when this Mac has NO voice for
+        that language the rung declines (False — the chain
+        falls through to text-only with NSSpeech named) instead
+        of speaking Hindi in an English voice. An undetected
+        language (English, short or ambiguous text) speaks with
+        the engine's default voice, and a voice query that
+        itself fails also falls back to the default voice — a
+        broken query must not mute the rung; only a PROVEN
+        absence declines. Any engine failure raises, and the
+        caller turns it into a missing rung."""
         import pyttsx3
 
-        engine = pyttsx3.init("nsspeech")
+        engine = None
+        last_error = None
+        for driver in NSSPEECH_DRIVER_NAMES:
+            try:
+                engine = pyttsx3.init(driver)
+                break
+            except Exception as e:  # noqa: BLE001 — try the next name
+                last_error = e
+        if engine is None:
+            raise RuntimeError(
+                "NSSpeech engine unavailable "
+                f"({NSSPEECH_DRIVER_NAMES[0]!r} / "
+                f"{NSSPEECH_DRIVER_NAMES[1]!r} both failed: "
+                f"{last_error})")
         try:
+            lang = detect_reply_language(text)
+            if lang is not None:
+                try:
+                    voices = engine.getProperty("voices") or []
+                except Exception:  # noqa: BLE001 — a broken voice
+                    # query must not mute the rung; the engine's
+                    # default voice speaks instead (below)
+                    voices = None
+                if voices is not None:
+                    voice_id = nsspeech_voice_for_language(lang, voices)
+                    if voice_id is None:
+                        display = language_by_code(lang)
+                        name = display.display if display else lang
+                        print(f"[LocalBrain] NSSpeech has no voice "
+                              f"for {name} — running text-only for "
+                              "this reply.")
+                        return False
+                    engine.setProperty("voice", voice_id)
             engine.say(text)
             engine.runAndWait()
+            return True
         finally:
             engine.stop()
 

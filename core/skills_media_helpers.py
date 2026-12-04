@@ -17,6 +17,10 @@ def _is_windows() -> bool:
     return sys.platform.startswith("win")
 
 
+def _is_darwin() -> bool:
+    return sys.platform == "darwin"
+
+
 def _human_size(num_bytes: int) -> str:
     size = float(num_bytes)
     for unit in ("bytes", "KB", "MB", "GB", "TB"):

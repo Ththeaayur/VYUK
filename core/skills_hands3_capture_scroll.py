@@ -770,10 +770,7 @@ def _ocr_words_in_rect(frame, rect, monitors=None):
         from .voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/
 
         if not local_assets.configure_pytesseract(pytesseract):
-            return None, ("Text reading isn't set up on this machine "
-                          "yet — the OCR engine that comes with VYUK "
-                          "isn't in place. It arrives with the "
-                          "installer; nothing for you to download.")
+            return None, local_assets.tesseract_missing_reason()
         from .desktop.control import _ocr_image_words  # Phase 3 D4a: control hub moved to core/desktop/
 
         words, _note = _ocr_image_words(

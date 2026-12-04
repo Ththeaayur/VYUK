@@ -1,10 +1,17 @@
 # Split from core/skills_plus.py (Phase A batch A12): moved verbatim.
+import subprocess
 import threading
 
 # INTENTIONAL: names shared by several impl groups live in the
 # helpers module (plan section 2 P3(c)); imported here so each
 # moved function resolves its bare names in this module.
 from .skills_plus_helpers import _NOT_WINDOWS, _is_windows
+# Mac Phase 6 Group D: the darwin branch routes through the shared
+# Mac seam (core/skills_mac.py) — the built-in ``say`` command for
+# speak_text (no new dependency; pyttsx3's NSSpeech driver is the
+# alternative, unproven in this build). Focus Assist has no macOS
+# equivalent: Focus modes are not scriptable.
+from .skills_mac import _is_macos, _mac_refusal
 
 # ---------------------------------------------------------------------------
 # VOICE — read words aloud on demand (system voice)
@@ -12,6 +19,28 @@ from .skills_plus_helpers import _NOT_WINDOWS, _is_windows
 
 
 _SPEAK_START_WAIT_S = 2.0
+
+
+def _speak_worker_mac(text: str, started=None, error=None) -> None:
+    """The macOS twin of _speak_worker: the built-in ``say``
+    command on its own daemon thread, same started/error
+    handshake — ``started`` is set the moment the ``say``
+    process is running (speech is queued next, so the voice
+    WILL sound barring a mid-speech failure)."""
+    try:
+        proc = subprocess.Popen(
+            ["say", text],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        if started is not None:
+            started.set()
+        proc.wait()
+    except Exception as exc:  # noqa: BLE001 — reported to the caller
+        if error is not None:
+            error["error"] = exc
+        if started is not None:
+            started.set()
 
 
 def _speak_worker(text: str, started=None, error=None) -> None:
@@ -59,15 +88,24 @@ def speak_text(text: str):
     engine still starting after the wait is an unverified outcome
     saying so. The verified message keeps the old wording
     ("Reading aloud now …") so existing callers keep working.
+
+    Mac: the same handshake over the built-in ``say`` command —
+    the system voice, no new dependency. (pyttsx3's NSSpeech
+    driver is the alternative; ``say`` is chosen because it is
+    built into every Mac.)
     """
     spoken = (text or "").strip()
     if not spoken:
         return "There's nothing to read aloud — give me the words."
-    try:
-        import pyttsx3  # noqa: F401 — presence check only; the worker re-imports
-    except ImportError:
-        return ("Reading aloud isn't available in this build of VYUK — "
-                "the read-aloud part didn't make it into the package.")
+    if _is_macos():
+        worker = _speak_worker_mac
+    else:
+        try:
+            import pyttsx3  # noqa: F401 — presence check only; the worker re-imports
+        except ImportError:
+            return ("Reading aloud isn't available in this build of VYUK — "
+                    "the read-aloud part didn't make it into the package.")
+        worker = _speak_worker
     truncated = len(spoken) > 1000
     if truncated:
         spoken = spoken[:1000]
@@ -75,7 +113,7 @@ def speak_text(text: str):
     _started = threading.Event()
     _error: dict = {}
     thread = threading.Thread(
-        target=_speak_worker, args=(spoken, _started, _error),
+        target=worker, args=(spoken, _started, _error),
         daemon=True)
     thread.start()
     _confirmed = _started.wait(_SPEAK_START_WAIT_S)
@@ -111,7 +149,18 @@ def set_focus_assist(on: bool = True):
     helper, and the result is an Outcome — verified only when the
     registry value reads back as written. Refusals stay plain
     strings.
-    """
+
+    Mac: refused — macOS Focus (Do Not Disturb) modes have no
+    public API or command-line switch. The Focus state lives in
+    a private database and ``defaults`` writes do not take
+    effect, so there is nothing here to toggle."""
+    if _is_macos():
+        return _mac_refusal(
+            "Focus Assist (Do Not Disturb)",
+            "macOS Focus modes have no public API or command-line "
+            "switch — the state lives in a private database that "
+            "``defaults`` writes do not change, so there is nothing "
+            "here to toggle. Turn it on in Control Centre instead.")
     if not _is_windows():
         return f"Focus Assist is a Windows feature — {_NOT_WINDOWS}"
     try:

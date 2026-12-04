@@ -11,6 +11,12 @@ from .skills_system6_helpers import (
     _tail,
     _today_str,
 )
+# Mac Phase 6 Group D: the darwin branch routes through the shared
+# Mac seam (core/skills_mac.py) — sysctl kern.boottime for the last
+# boot. macOS records no per-boot durations, so the report is the
+# last boot time + uptime, and says so. battery_drain_detective is
+# psutil and already works on macOS.
+from .skills_mac import _is_macos, boottime
 
 
 # ---------------------------------------------------------------------------
@@ -62,7 +68,30 @@ def _boot_events() -> tuple[list[dict], str]:
 
 
 def startup_time_report() -> str:
-    """How long starting the PC took today vs the 7-day average."""
+    """How long starting the PC took today vs the 7-day average.
+
+    Mac (partial): macOS records no per-boot durations — there is
+    no Diagnostics-Performance log — so the report is the last
+    boot time and the uptime since, and it says the duration
+    comparison is not available here instead of inventing one."""
+    if _is_macos():
+        boot = boottime()
+        if boot is None:
+            return ("Couldn't read the last boot time — sysctl "
+                    "didn't answer.")
+        from datetime import datetime as _dt
+
+        now = _dt.now()
+        uptime_s = max(0.0, (now - boot).total_seconds())
+        lines = [
+            f"Last start-up: {boot.strftime('%d %b %Y at %H:%M')}.",
+            f"Uptime since then: {_duration_words(uptime_s)}.",
+            "(macOS doesn't record how long each boot took, so "
+            "there is no 'today vs the 7-day average' comparison "
+            "to report — the Diagnostics-Performance log that "
+            "Windows keeps has no macOS equivalent.)",
+        ]
+        return "\n".join(lines)
     if not _is_windows():
         return ("Boot timings are recorded in the Windows event "
                 f"log — {_NOT_WINDOWS}")

@@ -66,11 +66,16 @@ def test_tts_chain_names_default_platform(monkeypatch):
 
 # -- NSSpeech rung -----------------------------------------------------
 
-def _fake_pyttsx3(monkeypatch, fail_run=False):
+def _fake_pyttsx3(monkeypatch, fail_run=False, fail_drivers=()):
     """A fake pyttsx3 whose engine records what it was asked to
     say; optionally fails inside runAndWait (a broken NSSpeech
-    engine is a missing rung, never a broken reply)."""
-    calls = {"init_driver": None, "said": [], "stopped": 0}
+    engine is a missing rung, never a broken reply) or refuses
+    named drivers at init (the legacy-name fallback test).
+    The engine also answers getProperty("voices") (no voices —
+    the Phase 2 texts are English, so no voice is ever selected)
+    and records setProperty calls."""
+    calls = {"init_driver": None, "said": [], "stopped": 0,
+             "set_properties": []}
 
     class _Engine:
         def say(self, text):
@@ -83,10 +88,20 @@ def _fake_pyttsx3(monkeypatch, fail_run=False):
         def stop(self):
             calls["stopped"] += 1
 
+        def getProperty(self, name):
+            if name == "voices":
+                return []
+            raise KeyError(name)
+
+        def setProperty(self, name, value):
+            calls["set_properties"].append((name, value))
+
     fake = types.ModuleType("pyttsx3")
 
     def _init(driver=None):
         calls["init_driver"] = driver
+        if driver in fail_drivers:
+            raise ModuleNotFoundError(f"No module named 'pyttsx3.drivers.{driver}'")
         return _Engine()
 
     fake.init = _init
@@ -96,14 +111,29 @@ def _fake_pyttsx3(monkeypatch, fail_run=False):
 
 def test_speak_nsspeech_darwin_speaks(monkeypatch):
     """On darwin the rung speaks through pyttsx3's NSSpeech
-    driver — the driver name is explicit, never the default."""
+    driver — the CURRENT driver name ("nsss"), never the
+    default. Mac Phase 6 Group A: pyttsx3 renamed the driver
+    ("nsspeech" -> "nsss" in 2.90, the oldest version VYUK
+    allows), so the old assertion pinned a name that raises
+    ModuleNotFoundError on every allowed install."""
     monkeypatch.setattr(sys, "platform", "darwin")
     calls = _fake_pyttsx3(monkeypatch)
     mixin = LocalLiveSessionVoicesMixin()
     assert asyncio.run(mixin._speak_nsspeech("hello there")) is True
-    assert calls["init_driver"] == "nsspeech"
+    assert calls["init_driver"] == "nsss"
     assert calls["said"] == ["hello there"]
     assert calls["stopped"] == 1
+
+
+def test_speak_nsspeech_legacy_driver_fallback(monkeypatch):
+    """An install whose "nsss" driver is missing still speaks
+    through the legacy "nsspeech" name instead of failing."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    calls = _fake_pyttsx3(monkeypatch, fail_drivers=("nsss",))
+    mixin = LocalLiveSessionVoicesMixin()
+    assert asyncio.run(mixin._speak_nsspeech("hello there")) is True
+    assert calls["init_driver"] == "nsspeech"
+    assert calls["said"] == ["hello there"]
 
 
 def test_speak_nsspeech_off_darwin_is_false(monkeypatch):

@@ -30,7 +30,7 @@ def click_text(text: str) -> str:
     from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/ (D2b: level .., file now in core/desktop/)
 
     if not local_assets.configure_pytesseract(pytesseract):
-        return "Click-by-text isn't set up on this machine yet — the OCR engine that comes with VYUK isn't in place. It arrives with the installer; nothing for you to download."
+        return local_assets.tesseract_missing_reason("Click-by-text")
     # v5.44 (E2e + E7): word boxes come from the native-resolution
     # OCR pipeline in core/control.py — a dedicated full-res frame
     # (the foreground window's rectangle by default), x2 upscale +

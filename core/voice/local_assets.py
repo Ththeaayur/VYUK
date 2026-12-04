@@ -191,6 +191,7 @@ from .local_assets_vlm import (
 from .local_assets_tesseract import (
     tesseract_path,
     configure_pytesseract,
+    tesseract_missing_reason,
     OCR_TESSERACT_CONFIG,
     _HIN_MISSING_NOTE,
     _tessdata_candidate_dirs,
