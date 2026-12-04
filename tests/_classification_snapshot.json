@@ -1885,8 +1885,8 @@
     "read": true
   },
   "mic_control": {
-    "confirm": false,
-    "free": "window/display session state",
+    "confirm": true,
+    "free": null,
     "read": false
   },
   "miss_capability_map": {

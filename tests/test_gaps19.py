@@ -316,14 +316,24 @@ class TestSkillsDelegation(_OwnerGuard):
             self.assertIn("Could not capture the screen", got)
 
     def test_pixel_colour_reads_through_the_owner(self):
-        from core import skills_screen_capture as ssc
+        from unittest import mock
+
+        from core import capture_guard, skills_screen_capture as ssc
 
         sc._imagegrab_module = lambda: _FakeGrabModule()
-        got = ssc.get_pixel_color(10, 20)
+        # Tier 7 A-H1: the handler runs the capture guard first;
+        # approve it here so this test exercises the grab path, not
+        # the guard refusal (the guard itself is covered by the
+        # capture-guard suites and the Tier 7 probes).
+        with mock.patch.object(capture_guard, "ensure_capture_allowed",
+                               return_value=(True, "")):
+            got = ssc.get_pixel_color(10, 20)
         self.assertIn("#0A141E", got)
 
     def test_media_region_goes_through_the_owner(self):
-        from core import skills_media_capture as mc
+        from unittest import mock
+
+        from core import capture_guard, skills_media_capture as mc
 
         sc._imagegrab_module = lambda: _FakeGrabModule()
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,17 +348,27 @@ class TestSkillsDelegation(_OwnerGuard):
             orig_save = mc._save_screenshot
             mc._save_screenshot = _fake_save
             try:
-                got = mc.screenshot_region(0, 0, 200, 100)
+                # Tier 7 A-H1: approve the capture guard (see above).
+                with mock.patch.object(
+                        capture_guard, "ensure_capture_allowed",
+                        return_value=(True, "")):
+                    got = mc.screenshot_region(0, 0, 200, 100)
             finally:
                 mc._save_screenshot = orig_save
             self.assertIn("Captured the region at (0, 0), 200×100", got)
             self.assertEqual(saved["size"], (200, 100))
 
     def test_media_region_outside_the_virtual_screen_refused(self):
-        from core import skills_media_capture as mc
+        from unittest import mock
+
+        from core import capture_guard, skills_media_capture as mc
 
         sc._imagegrab_module = lambda: _FakeGrabModule()
-        got = mc.screenshot_region(0, 0, 5000, 100)
+        # Tier 7 A-H1: approve the capture guard (see above) — the
+        # refusal under test here is the out-of-screen bounds check.
+        with mock.patch.object(capture_guard, "ensure_capture_allowed",
+                               return_value=(True, "")):
+            got = mc.screenshot_region(0, 0, 5000, 100)
         self.assertIn("doesn't fit on the screen", got)
         self.assertIn("1920×1080", got)
 

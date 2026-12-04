@@ -1509,7 +1509,7 @@
   },
   "mic_control": {
     "basis": "Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Handler core.skills_system_tuning.mic_control.",
-    "class": "free"
+    "class": "confirm"
   },
   "miss_capability_map": {
     "basis": "Build a capability map from proven workflows: one capability per proven workflow (sources + evidence refs); every other input lands in 'unproven', never in 'capabilities'. Handler core.integration_harness_tools_handlers.miss_capability_map_handler.",

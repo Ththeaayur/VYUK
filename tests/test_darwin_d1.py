@@ -784,7 +784,7 @@ class CensusTests(unittest.TestCase):
             len((d.get("parameters") or {}).get("properties") or {})
             for d in decls)
         self.assertEqual(len(decls), 772)
-        self.assertEqual(params, 2126)
+        self.assertEqual(params, 2139)  # Tier 7 Group B (2026-12-04): 2126 -> 2139 — 11 new confirm params (B-01 mic_control, B-17 set_process_priority, B-14 firewall/hibernate/fast-startup/task-scheduler/VPN/restore-point x2/eject, B-11 wifi start).; Tier 7 Group A (2026-12-04): 2126 -> 2128 — audio_fade gains output_path (A-L3), folder_watch_cook gains dry_run (A-M8); Tier 7 merged A+B (2026-12-04): 2139
         self.assertEqual(len([d for d in decls
                               if d["name"] in tc._READ_ONLY_TOOLS]),
                          386)
@@ -793,7 +793,7 @@ class CensusTests(unittest.TestCase):
                          386)
         self.assertEqual(len([d for d in decls
                               if d["name"] in tc._CONFIRM_GATE_TOOLS]),
-                         170)
+                         171)  # Tier 7 Group B (2026-12-04): 170 -> 171 — mic_control joins the confirm gate (B-01).
         # Dict-literal shape (batch-2 lesson): free is DERIVED
         # from the registry (total - read - confirm), not written
         # as a literal — a sweep that moves the census must move
@@ -805,8 +805,8 @@ class CensusTests(unittest.TestCase):
                             if d["name"] in tc._CONFIRM_GATE_TOOLS]),
         }
         totals["free"] = len(decls) - totals["read"] - totals["confirm"]
-        self.assertEqual(totals, {"read": 386, "confirm": 170,
-                                  "free": 216})
+        self.assertEqual(totals, {"read": 386, "confirm": 171,  # Tier 7 Group B (2026-12-04): 170 -> 171 — mic_control joins the confirm gate (B-01).
+                                  "free": 215})
 
     def test_grouped_closed_labels_verified(self):
         import core.catalogue_snapshot as snap  # noqa: E402
