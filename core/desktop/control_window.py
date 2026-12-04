@@ -5,10 +5,20 @@ from .control_gesture import (_GESTURE_TAKEOVER_PX, _GESTURE_POLL_S, _GESTURE_RE
 
 
 def _enum_windows():
-    """Return [(hwnd, title)] for visible titled windows. Windows only."""
+    """Return [(hwnd, title)] for visible titled windows. Windows only.
+
+    Mac Phase 1: the platform backend serves darwin/linux above, so
+    this body only runs on Windows — or when the backend seam itself
+    fails, in which case refuse honestly instead of raising a bare
+    AttributeError for ctypes.windll. Windows behaviour is unchanged.
+    """
     _backend = _routed_backend()  # v5.50 (items 41/42)
     if _backend is not None:
         return _backend.enum_windows()
+    if not _is_windows():
+        raise RuntimeError(
+            "Window listing uses Windows display APIs — "
+            "this system is not Windows.")
     import ctypes
     from ctypes import wintypes
 

@@ -152,15 +152,26 @@ from pathlib import Path
 from typing import Any
 
 PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"
+try:
+    from .config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — no package context (bare script)
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
 # The user store lives in data/ (user territory: the updater
 # never touches it, and the shipped manifest is never written by
-# the loader). Derived from this file exactly like PLUGINS_DIR —
-# core/config.py's DATA_DIR points at the same folder, but this
-# module deliberately does not import config (another owner's
-# file, and its import has process-wide side effects a plugin
-# scan should not need). Suites monkeypatch this constant to
-# fixture data dirs, same as they patch PLUGINS_DIR.
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# the loader). It follows core/config.py's DATA_DIR (Mac Phase 1:
+# frozen builds use the platform app-data dir, never the bundle);
+# the tree-relative path below is only the fallback when config
+# cannot be imported (this file run as a bare script for manifest
+# regeneration). Suites monkeypatch this constant to fixture data
+# dirs, same as they patch PLUGINS_DIR.
+DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent / "data"
+)
 HASH_MANIFEST_NAME = "plugins_hashes.json"
 # v5.47 (programme item 15): the shipped manifest's detached
 # signature sidecar — "<manifest>.sig", base64 of the 64-byte

@@ -156,6 +156,16 @@ def _devmode_type():
 
 
 def _user32():
+    """ctypes user32 (Windows only).
+
+    Mac Phase 1: refuse honestly off-Windows instead of raising a bare
+    AttributeError for ctypes.windll — callers guard with _is_windows()
+    or degrade on Exception. Windows behaviour is unchanged.
+    """
+    if not _is_windows():
+        raise RuntimeError(
+            "Windows user32 APIs are only available on Windows — "
+            "this system is not Windows.")
     import ctypes
 
     return ctypes.windll.user32

@@ -204,7 +204,19 @@ _INTERVAL_FIELDS = ("weeks", "days", "hours", "minutes", "seconds")
 _MISSED_TABLE = "scheduler_missed"
 _JOBS_TABLE = "apscheduler_jobs"
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
+
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 _DEFAULT_STORE_PATH = _DATA_DIR / "scheduled_jobs.sqlite3"
 
 

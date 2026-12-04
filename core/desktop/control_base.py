@@ -3,8 +3,20 @@
 import sys
 from pathlib import Path
 
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 D2b: one level deeper in core/desktop/
+
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 
 
 def _is_windows() -> bool:

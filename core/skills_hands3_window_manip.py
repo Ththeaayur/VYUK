@@ -27,7 +27,12 @@ def _is_windows() -> bool:
 def _user32():
     """ctypes user32 (Windows only), with the cursor module's
     DPI-awareness applied first so rectangles are true pixels.
-    Raises on non-Windows — callers guard with _is_windows()."""
+    Raises RuntimeError (honest Windows-only refusal) on non-Windows —
+    callers guard with _is_windows()."""
+    if not _is_windows():
+        raise RuntimeError(
+            "Windows user32 APIs are only available on Windows — "
+            "this system is not Windows.")
     import ctypes
 
     try:

@@ -32,12 +32,21 @@ _ELEMENT_TIMEOUT_MS = 8_000
 _SETTLE_TIMEOUT_MS = 4_000
 
 
-_ACTIVITY_LOG_PATH = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "activity.log"  # Phase 3 D2a: one level deeper in core/desktop/
-)
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
 
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 D2a: one level deeper in core/desktop/
+_ACTIVITY_LOG_PATH = _DATA_DIR / "activity.log"
 
 
 def _is_windows() -> bool:

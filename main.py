@@ -98,6 +98,17 @@ from voice_assistant.gui.style import load_bundled_fonts
 
 
 def main():
+    # Mac Phase 1: the Mac plan pins Python 3.12 (same as the
+    # Windows build). On macOS a different interpreter refuses
+    # loudly with the version found — never a "works on any
+    # Python" claim, never a mid-launch failure. Darwin-only:
+    # Windows/Linux source runs keep their existing behaviour.
+    if sys.platform == "darwin" and sys.version_info[:2] != (3, 12):
+        v = sys.version_info
+        print(f"[python] VYUK on macOS needs Python 3.12 — this "
+              f"interpreter is Python {v[0]}.{v[1]}.{v[2]}; "
+              f"install Python 3.12 and re-run")
+        return 2
     # Commercial Phase 3 (extension-first): the installer runs
     # `vyuk.exe --register-browser-host` after install to write
     # the native-messaging host manifest + registry keys before

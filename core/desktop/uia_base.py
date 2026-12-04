@@ -84,7 +84,16 @@ def _uia_window(title_substring: str = ""):
 
     Mirrors core/desktop/control_plus._uia_window: a title-matched window when
     `title_substring` is given, otherwise the foreground window.
+
+    Mac Phase 1: refuse honestly off-Windows instead of raising a bare
+    ModuleNotFoundError for pywinauto — every caller already degrades
+    on Exception, so this only improves the wording. Windows behaviour
+    is unchanged (the guard never fires there).
     """
+    if not _is_windows():
+        raise RuntimeError(
+            "UI Automation is only available on Windows — "
+            "this system is not Windows.")
     import re as _re
 
     from pywinauto import Desktop

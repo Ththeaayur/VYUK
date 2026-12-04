@@ -20,6 +20,8 @@ load would not remove the need, only move it to every caller.
 """
 
 import os
+import shutil
+import sys
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -53,7 +55,112 @@ from core.config_spec import (
 
 # Base paths
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
+
+
+def _frozen_app_data_dir() -> Path | None:
+    """Platform app-data dir for FROZEN builds only, else None.
+
+    Mac Phase 1: a frozen app must never write into its own bundle
+    (on macOS the .app is read-only for a normal user and writing
+    into it would invalidate the signature; on Windows the install
+    dir is likewise not user-writable). Non-frozen (source / dev /
+    test) runs return None, so DATA_DIR stays PROJECT_ROOT/data
+    and existing behaviour and tests are unchanged.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    if sys.platform.startswith("win"):
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "VYUK" / "data"
+        return Path.home() / "AppData" / "Local" / "VYUK" / "data"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "VYUK" / "data"
+    return Path.home() / ".local" / "share" / "VYUK" / "data"
+
+
+def _legacy_data_candidates() -> list[Path]:
+    """Tree-relative data/ dirs a frozen build may migrate FROM.
+
+    First the dir next to the frozen executable (the pre-Phase-1
+    frozen layout), then the source-tree location. Order matters:
+    the exe-adjacent dir is the one a shipped user would have.
+    """
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "data")
+    candidates.append(PROJECT_ROOT / "data")
+    return candidates
+
+
+def _migrate_data_dir(target: Path, source: Path) -> bool:
+    """Copy a legacy tree-relative data/ into the frozen target.
+
+    Only when the target is empty/missing and the source holds
+    files. Copies, never moves — the source is left untouched.
+    Returns True when anything was copied. Raises RuntimeError
+    (naming the target and the underlying error) when the target
+    cannot be created or written — a frozen app must fail loudly
+    rather than silently write into its bundle or /tmp.
+    """
+    if not source.is_dir():
+        return False
+    files = [p for p in source.rglob("*") if p.is_file()]
+    if not files:
+        return False
+    if target.is_dir() and any(target.iterdir()):
+        return False  # Target already populated — never overwrite.
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for src in files:
+            dest = target / src.relative_to(source)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    except OSError as exc:
+        raise RuntimeError(
+            f"VYUK cannot migrate its data directory to {target}: {exc}"
+        ) from exc
+    return True
+
+
+def _ensure_writable(target: Path) -> None:
+    """Fail loudly when the frozen data dir cannot be written.
+
+    mkdir(exist_ok=True) succeeds on an existing read-only dir,
+    so probe with a real create+unlink. Never fall back to the
+    bundle or /tmp.
+    """
+    probe = target / ".vyuk_write_probe"
+    try:
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write("ok")
+        probe.unlink()
+    except OSError as exc:
+        raise RuntimeError(
+            f"VYUK cannot write its data directory {target}: {exc}"
+        ) from exc
+
+
+def _resolve_data_dir() -> Path:
+    """DATA_DIR for this run: platform app-data when frozen, else
+    the source tree's data/ (unchanged behaviour for dev/test)."""
+    frozen_target = _frozen_app_data_dir()
+    if frozen_target is None:
+        return PROJECT_ROOT / "data"
+    for source in _legacy_data_candidates():
+        if _migrate_data_dir(frozen_target, source):
+            break
+    try:
+        frozen_target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"VYUK cannot create its data directory {frozen_target}: {exc}"
+        ) from exc
+    _ensure_writable(frozen_target)
+    return frozen_target
+
+
+DATA_DIR = _resolve_data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "assistant.db"
 

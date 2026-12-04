@@ -31,7 +31,7 @@ _counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
 # Fix round (F-P4-02, parent ruling 2026-11-26): per-check
 # outcomes — each check contributes exactly one outcome, its
 # worst verdict (FAIL > WARN > PASS). The hero counts CHECKS
-# (37), not verdict lines (68): _counts above is the verdict
+# (38), not verdict lines (68): _counts above is the verdict
 # tally the CLI SUMMARY prints; _check_outcomes is the
 # per-check tally the CHECK_SUMMARY line prints.
 _CHECK_SEVERITY = {"PASS": 0, "WARN": 1, "FAIL": 2}
@@ -91,6 +91,7 @@ _CHECK_CATEGORIES = {
     "check_microphone": "runtime",
     "check_mic_drops": "runtime",
     "check_platform_backend": "runtime",
+    "check_macos_permissions": "permissions",
     "check_learning": "runtime",
     # recovery — state the app can rebuild or lose.
     "check_state_files": "recovery",
@@ -103,6 +104,22 @@ _CHECK_CATEGORIES = {
 # report() can print the finding's category marker. None
 # outside a run.
 _CURRENT_CHECK_NAME = None
+
+
+# Mac Phase 1 (2026-12-04): the doctor runs on macOS too, and no
+# check may FAIL merely for being on the wrong OS. Checks that
+# branch on the OS take an optional `platform` argument (None =
+# sys.platform, the live run) so tests can exercise the darwin
+# branches hermetically without patching sys.platform globally
+# (which breaks stdlib imports such as urllib/_scproxy). main()
+# and the Doctor page call every check with no arguments, so the
+# live behaviour is unchanged.
+def _effective_platform(platform=None):
+    return platform if platform is not None else sys.platform
+
+
+def _is_darwin(platform=None):
+    return _effective_platform(platform) == "darwin"
 
 
 # UI Phase 4 (D-P4-16, R-P4-A): the ONLY packages a Doctor
@@ -198,8 +215,19 @@ def report(status, label, detail="", fix=""):
             _emit(f"       category: {_cat}")
 
 
-def check_python():
+def check_python(platform=None):
     v = sys.version_info
+    if _is_darwin(platform):
+        # Mac Phase 1: the Mac plan pins Python 3.12, so on macOS
+        # a non-3.12 interpreter is a FAIL with the version found
+        # — never a claim that any Python works.
+        if (v.major, v.minor) == (3, 12):
+            report("PASS", f"Python version — running {v.major}.{v.minor}.{v.micro} (macOS pin: Python 3.12)")
+        else:
+            report("FAIL", f"Python version — running {v.major}.{v.minor}.{v.micro}",
+                   "the macOS build pins Python 3.12 — this interpreter is not 3.12",
+                   "install Python 3.12 and re-run")
+        return
     if v >= (3, 10):
         report("PASS", f"Python version — running {v.major}.{v.minor}.{v.micro}")
     else:
@@ -333,19 +361,37 @@ def _register_package():
         sys.modules["voice_assistant"] = pkg
 
 
-def _classify_import_error(exc):
+# Windows-only imports: a module that fails on macOS only
+# because one of these is absent is not applicable there, never
+# broken (Mac Phase 1).
+_WINDOWS_ONLY_IMPORTS = ("win32", "winreg", "pywinauto", "comtypes")
+
+
+def _classify_import_error(exc, platform=None):
     """'WARN' when the failure is environmental (missing third-party dep —
     already reported by check_deps — or no display/Qt platform), else 'FAIL'
-    (the module's own code is broken)."""
+    (the module's own code is broken). Mac Phase 1: on darwin a
+    failure caused only by a missing Windows-only import (win32*,
+    winreg, pywinauto, comtypes, or a ctypes.windll reference) is
+    WARN — the module is not applicable on macOS, not broken.
+    Windows behaviour is unchanged."""
     if isinstance(exc, ModuleNotFoundError) and (exc.name or "").split(".")[0] in _THIRD_PARTY_TOP:
         return "WARN"
+    if _is_darwin(platform):
+        if isinstance(exc, ModuleNotFoundError):
+            top = (exc.name or "").split(".")[0]
+            if top in _WINDOWS_ONLY_IMPORTS or top.startswith("win32"):
+                return "WARN"
+        text = f"{type(exc).__name__}: {exc}".lower()
+        if "windll" in text:
+            return "WARN"
     text = f"{type(exc).__name__}: {exc}".lower()
     if any(k in text for k in ("platform plugin", "no display", "display", "libgl", "egl", "xcb", "qt.qpa")):
         return "WARN"
     return "FAIL"
 
 
-def check_module_imports():
+def check_module_imports(platform=None):
     _register_package()
     ok = 0
     for mod in _MODULES:
@@ -353,7 +399,7 @@ def check_module_imports():
             importlib.import_module(f"voice_assistant.{mod}")
             ok += 1
         except Exception as e:  # noqa: BLE001 — the doctor must never crash
-            report(_classify_import_error(e), f"Import: {mod}", f"{type(e).__name__}: {e}",
+            report(_classify_import_error(e, platform), f"Import: {mod}", f"{type(e).__name__}: {e}",
                    f"open {mod.replace('.', '/')}.py — if a dependency is named, fix that in the dependency check first")
     if ok:
         report("PASS", "Module imports", f"{ok}/{len(_MODULES)} modules imported cleanly")
@@ -1268,7 +1314,15 @@ def check_write_proof():
                "until this passes")
 
 
-def check_presence():
+def check_presence(platform=None):
+    if _is_darwin(platform):
+        # Mac Phase 1: auto-start lives in the Windows Run key,
+        # which does not exist on macOS — not applicable here,
+        # never a failure. The macOS LaunchAgent wiring lands in
+        # a later phase.
+        report("PASS", "Presence",
+               "auto-start not applicable on macOS — the Windows Run-key check does not apply here, and the macOS LaunchAgent wiring lands in a later phase")
+        return
     try:
         _register_package()
         presence = importlib.import_module("voice_assistant.core.presence")
@@ -1281,7 +1335,7 @@ def check_presence():
     report("PASS", "Presence", f"auto-start {label}")
 
 
-def check_watchers():
+def check_watchers(platform=None):
     """The Watchers engine (core/watchers.py, v2.3): can it import, is
     psutil there for the battery/disk/drive probes, and does this
     machine even have a battery to watch?"""
@@ -1345,7 +1399,10 @@ def check_watchers():
             # least once: on Windows the ctypes/ConsentStore-backed
             # probes (privacy, idle, clipboard, fullscreen). The
             # engine's probe key for idle is "idle_seconds".
-            if sys.platform.startswith("win"):
+            # Mac Phase 1: this block is Windows-only — on macOS
+            # (or Linux) there is no Windows probe set to miss,
+            # so it is skipped, never failed.
+            if _effective_platform(platform).startswith("win"):
                 _expected = ("privacy", "idle_seconds",
                              "clipboard", "fullscreen")
                 # Accept the "idle" alias if a health surface uses it.
@@ -1565,7 +1622,7 @@ def _cdp_port_reachable(port: int = _CDP_PORT) -> bool:
         return False
 
 
-def _find_chrome_binary():
+def _find_chrome_binary(platform=None):
     """A Chrome/Chromium executable path, or None. PATH first, then the
     per-platform install locations. Never launches anything."""
     for name in ("google-chrome", "google-chrome-stable", "chromium",
@@ -1574,14 +1631,15 @@ def _find_chrome_binary():
         if found:
             return found
     candidates = []
-    if sys.platform.startswith("win"):
+    plat = _effective_platform(platform)
+    if plat.startswith("win"):
         for base in (os.environ.get("ProgramFiles", ""),
                      os.environ.get("ProgramFiles(x86)", ""),
                      os.environ.get("LOCALAPPDATA", "")):
             if base:
                 candidates.append(
                     Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
-    elif sys.platform == "darwin":
+    elif plat == "darwin":
         candidates.append(
             Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
     else:
@@ -1595,7 +1653,7 @@ def _find_chrome_binary():
     return None
 
 
-def check_real_chrome():
+def check_real_chrome(platform=None):
     """Your own Chrome over CDP (v5.70+): the bundled-Chromium download
     was deleted in v5.70 — nothing here downloads a browser any more —
     and browser tools attach to the user's real Chrome over its debug
@@ -1611,7 +1669,7 @@ def check_real_chrome():
         report("PASS", "Real Chrome (CDP)",
                "your Chrome answered on its debug port (localhost:9222) — browser tools can attach")
         return
-    found = _find_chrome_binary()
+    found = _find_chrome_binary(platform)
     if found:
         report("WARN", "Real Chrome (CDP)",
                "Chrome found but its debug port is not open",
@@ -1777,7 +1835,7 @@ def _probe_input_peak(sd, index, seconds=1.2):
     return peak, ("; ".join(notes) or None)
 
 
-def check_microphone():
+def check_microphone(platform=None):
     """The microphone (v5.37): the app used to trust a raw saved
     device index and never noticed a stream that opens but
     delivers digital silence — the field report behind this
@@ -1878,9 +1936,10 @@ def check_microphone():
     # prompted 3-second test that never opens her stream. That
     # separates the "three silences" (app-side vs named Windows
     # cause vs hardware/driver) instead of leaving the generic
-    # line above as the last word. Off Windows (or with the
-    # probes unavailable) this block adds nothing.
-    if peak < 0.01:
+    # line above as the last word. Mac Phase 1: this block is
+    # Windows-only (the probes read the Windows mic-privacy
+    # state) — off Windows it is skipped, never failed.
+    if peak < 0.01 and _effective_platform(platform).startswith("win"):
         try:
             mic_doc = importlib.import_module(
                 "voice_assistant.core.voice.mic_doctor")
@@ -2091,7 +2150,7 @@ def check_world():
                "open Settings → Your world, paste your Google Cloud client ID/secret, and press Connect Google")
 
 
-def check_secrets_storage():
+def check_secrets_storage(platform=None):
     """Secrets at rest (v5.47, programme item 14): which
     core/secrets_store backend protects the Google token file and
     the secret .env keys on THIS machine. PASS for a real backend
@@ -2110,13 +2169,26 @@ def check_secrets_storage():
                "open core/secrets_store.py — the Google token and the .env API keys are protected through it")
         return
     if backend == "none-plaintext":
+        # Mac Phase 1: the Windows DPAPI mention does not apply
+        # on macOS — the fix names the machine-key file only
+        # there. Windows wording below is byte-identical to
+        # before.
+        if _is_darwin(platform):
+            fix = ("make the app folder writable (the machine-key "
+                   "file .vyuk_secret_key lives beside .env) — "
+                   "see core/secrets_store.py")
+        else:
+            fix = ("make the app folder writable (the machine-key "
+                   "file .vyuk_secret_key lives beside .env), or "
+                   "run on Windows (DPAPI) — see "
+                   "core/secrets_store.py")
         report("WARN", "Secrets at rest",
                "WARNING: no protection backend is available on this "
                "machine, so secrets are stored in PLAINTEXT — the "
                "Google token (data/google_token.json) and the API "
                "keys in .env can be read by anyone who can read those "
                "files",
-               "make the app folder writable (the machine-key file .vyuk_secret_key lives beside .env), or run on Windows (DPAPI) — see core/secrets_store.py")
+               fix)
     else:
         report("PASS", "Secrets at rest",
                f"secrets backend: {backend} — the Google token and "
@@ -2297,6 +2369,53 @@ def check_platform_backend():
                "an unrecognised backend is serving — check core/platform/__init__.py's registry")
 
 
+def check_macos_permissions(platform=None):
+    """macOS TCC grants (Mac Phase 1, 2026-12-04): the
+    Accessibility / Screen Recording / Microphone grants VYUK
+    needs on first launch, as reported by
+    core/macos_permissions.permission_inventory() — observed,
+    never requested (requesting comes in Phase 3/6). This check
+    NEVER FAILs: a grant that is denied or unknown is WARN (the
+    user has not granted it yet, or it cannot be probed without
+    prompting), and on Windows/Linux the whole check reports
+    not-applicable. One line per grant, so the report lists all
+    three."""
+    plat = _effective_platform(platform)
+    if plat != "darwin":
+        report("PASS", "macOS permissions (TCC)",
+               f"not applicable on {plat} — Accessibility / Screen "
+               f"Recording / Microphone grants exist only on macOS")
+        return
+    _register_package()
+    try:
+        perms = importlib.import_module(
+            "voice_assistant.core.macos_permissions")
+        items = perms.permission_inventory(platform=plat)
+    except Exception as e:  # noqa: BLE001 — an unreportable inventory is a warning, never a failure
+        report("WARN", "macOS permissions (TCC)",
+               f"the permission inventory could not run "
+               f"({type(e).__name__}: {e}) — first-launch grants "
+               f"are unreported, not denied",
+               "open core/macos_permissions.py — "
+               "permission_inventory() must answer without "
+               "prompting for any grant")
+        return
+    for item in items:
+        label = f"TCC grant — {item.get('label', '?')}"
+        detail = item.get("detail", "")
+        state = item.get("state")
+        if state == "granted":
+            report("PASS", label, detail)
+        elif state == "denied":
+            report("WARN", label, detail,
+                   "grant it in System Settings → Privacy & "
+                   "Security, or let VYUK ask on first use")
+        else:
+            report("WARN", label, detail,
+                   "the grant state could not be read without "
+                   "prompting — VYUK asks on first use")
+
+
 def check_failure_clusters():
     """Failure clusters mined from the live audit log (wiring item 6,
     trace mining): read-only diagnostics. Clusters are REPORTED, never
@@ -2349,6 +2468,7 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_secrets_storage, check_data_egress,
            check_integrity,  # v5.47 (programme item 10)
            check_platform_backend,  # v5.50 (programme items 41/42)
+           check_macos_permissions,  # Mac Phase 1: TCC grant inventory
            check_learning, check_assets, check_state_files,
            check_receipt_store,  # doctor receipt-store health
            check_write_proof,  # click-anywhere Batch 0: the write proof
