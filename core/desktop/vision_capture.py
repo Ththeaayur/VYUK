@@ -170,7 +170,19 @@ def foreground_window_rect() -> tuple[int, int, int, int] | None:
 def _record_virtual_bounds():
     """Virtual bounds for the capture record (2026-11-03, norm1000
     freshness): the same probe the dispatch check compares against.
-    Never raises: unmeasurable means None, and the check skips."""
+    Never raises: unmeasurable means None, and the check skips.
+
+    Tier 5 B-M01 — CANONICAL CONVENTION: the record's bounds are
+    EXCLUSIVE (left, top, right, bottom) = (left, top,
+    left+width, top+height), exactly as _virtual_screen_bounds /
+    skills_screen_capture._virtual_screen produce them — the same
+    exclusive shape the freshness check in cursor_geometry
+    compares against the live exclusive probe. The INCLUSIVE
+    (right = left+width-1) shape lives only in
+    cursor_geometry._virtual_bounds / monitors.virtual_bounds
+    and is never stored in this record. point_crop._reference_rect
+    accepts both shapes (exclusive first) so old hand-built
+    inclusive records still cut correctly."""
     try:
         bounds = _virtual_screen_bounds()
     except Exception:  # noqa: BLE001 — unmeasurable, record None
@@ -244,7 +256,21 @@ def _grab_image(bbox=None):
     the same desktop scope with or without a bounding box.
     GAPS-19: the grab itself moved to the owner; this function
     is the vision seam over it (callers + tests keep patching
-    ``vision._grab_image``, never a display)."""
+    ``vision._grab_image``, never a display).
+
+    Tier 5 B-H02: the sensitive-window denylist is checked FIRST
+    (via _capture_block_reason), before grab_virtual — this seam
+    is what screen_diff's baseline save and uia_probe's
+    _screen_image go through, and the owner-level gate in
+    grab_virtual is the second line, not the only one: a blocked
+    capture raises CaptureBlockedError (a RuntimeError, so
+    existing RuntimeError handlers still catch it) instead of
+    returning denylisted pixels."""
+    blocked = _capture_block_reason()
+    if blocked is not None:
+        from ..capture_guard import CaptureBlockedError
+
+        raise CaptureBlockedError(blocked)
     from .screen_capture import frame_to_pil, grab_virtual
 
     got = grab_virtual(bbox=bbox)
@@ -268,7 +294,8 @@ def _grab_image(bbox=None):
 # capture. The Phase-3 denylist needs no new check here:
 # capture_native_image (which every capture funnels through)
 # already refuses a denylisted foreground before any pixels are
-# grabbed, so a blocked capture raises before enumeration and the
+# grabbed, and _grab_image (Tier 5 B-H02) gates the raw seam too,
+# so a blocked capture raises before enumeration and the
 # marks table is cleared, never left stale.
 
 #: Below this many UIA marks, OCR word boxes are merged in.

@@ -153,29 +153,33 @@ def click_element(name: str, title_substring: str = "") -> str:
     # never fall through to a second click.
     from .. import tool_outcome as _outcome  # B13: seam wiring
 
+    # Tier 5 H1: dispatch and receipt are tracked separately. The
+    # old code ran the Invoke fallback whenever click_input()
+    # raised — including when the click had ALREADY landed (a busy
+    # window raises after dispatch), so a Submit / Buy / Delete
+    # control could fire twice. A click_input() failure can never
+    # prove the click did not dispatch, so there is no safe
+    # Invoke fallback after it: report the attempt honestly
+    # instead of sending a second activation.
     clicked_msg = None
+    dispatch_error = None
     try:
         el.click_input()
+    except Exception as e:  # noqa: BLE001 — may have landed already; never re-fire
+        dispatch_error = e
+    else:
         base = (f"Clicked '{facts['name']}' ({facts['control_type']}) "
                 f"in {desc}.{note}")
         clicked_msg = _uia._with_dispatch_trailer(
             base + _uia._probe_click_suffix(
                 snap_before, _uia._safe_snapshot(), before_state,
                 _uia._control_state(el), facts, "uia"))
-    except Exception:  # noqa: BLE001 — fall back to the UIA Invoke pattern
-        pass
     if clicked_msg is None:
-        try:
-            el.iface_invoke.Invoke()
-            base = (f"Invoked '{facts['name']}' ({facts['control_type']}) "
-                    f"in {desc}.{note}")
-            clicked_msg = _uia._with_dispatch_trailer(
-                base + _uia._probe_click_suffix(
-                    snap_before, _uia._safe_snapshot(), before_state,
-                    _uia._control_state(el), facts, "uia"))
-        except Exception as e:  # noqa: BLE001
-            return (f"Found '{facts['name']}' in {desc}, but could "
-                    f"not click it: {e}")
+        return (f"Found '{facts['name']}' ({facts['control_type']}) in "
+                f"{desc}, but the click could not be confirmed "
+                f"({dispatch_error}). The click may already have "
+                "landed, so no second click was sent — check the "
+                "window before asking again.")
     return _outcome.hands_landing_check(
         "click", facts["name"], clicked_msg)
 
@@ -221,7 +225,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="set_volume_level",
-        description="Set the master volume to an EXACT percentage (0-100), unlike adjust_volume which only steps up/down. The level is read back from the device afterwards and the actual percentage reported; a request outside 0-100 is clamped and the clamp is disclosed. Windows only: uses pycaw when it is part of the build, else nircmd if present, else reports that the exact level is unavailable. For step up/down instead use adjust_volume; for one app only, app_volume.",
+        description="Set the master volume to an EXACT percentage (0-100), unlike adjust_volume which only steps up/down. The level is read back from the device afterwards and the actual percentage reported; a request outside 0-100 is clamped and the clamp is disclosed. Windows: uses pycaw when it is part of the build, else nircmd if present, else reports that the exact level is unavailable. macOS: the master volume through CoreAudio (per-app volume does not exist on macOS — use this for the whole system). For step up/down instead use adjust_volume; for one app only, app_volume.",
         parameters={
             "type": "object",
             "properties": {

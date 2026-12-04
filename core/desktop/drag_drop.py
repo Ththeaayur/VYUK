@@ -388,6 +388,34 @@ def drag(source_handle_id, target_handle_id, payload, *,
     source_resolved = source["resolved"]
     target_resolved = target["resolved"]
 
+    # Tier 5 M9: the wall / destructive gates below must not key
+    # on a caller-supplied target_kind (default "") — a caller
+    # that omits it used to bypass both gates entirely. Resolve
+    # the kind from the re-proven target instead: the backend
+    # profile first, then the handle kind the resolve just
+    # proved. A kind that still cannot be determined refuses
+    # below instead of being treated as safe.
+    profile = None
+    if not kind_of:
+        try:
+            _be = backend if backend is not None else default_backend()
+            profile = _be.current_target_profile(target_resolved)
+        except Exception:  # noqa: BLE001 — no profile is no evidence
+            profile = None
+        if isinstance(profile, dict):
+            kind_of = _normalise_kind(profile.get("kind"))
+        if not kind_of:
+            kind_of = _normalise_kind(target.get("kind"))
+    if not kind_of:
+        return _fail(
+            "target-kind-unknown",
+            "the drop target's kind could not be determined from "
+            "the re-proven target, so the drag refuses rather "
+            "than treating an unknown target as safe — re-observe "
+            "the target and drag again with its kind named.",
+            source_handle_id, target_handle_id, payload_kind,
+            target_kind, snapshot_stamp, payload_summary=summary)
+
     # A file source must be one of the dragged files: the consented
     # source and the payload must agree, or nothing drags.
     if source["kind"] == "file" and payload_kind == "files":
@@ -408,7 +436,7 @@ def drag(source_handle_id, target_handle_id, payload, *,
             "dragging into a %s surface is excluded by design and "
             "is never bypassed." % kind_of,
             source_handle_id, target_handle_id, payload_kind,
-            target_kind, snapshot_stamp, instruction="",
+            kind_of, snapshot_stamp, instruction="",
             payload_summary=summary)
 
     # 3. Destructive target: stop for confirmation, zero drags.
@@ -420,11 +448,15 @@ def drag(source_handle_id, target_handle_id, payload, *,
             "re-call with confirm_destructive=True to proceed."
             % kind_of,
             source_handle_id, target_handle_id, payload_kind,
-            target_kind, snapshot_stamp, needs_confirmation=True,
+            kind_of, snapshot_stamp, needs_confirmation=True,
             payload_summary=summary)
 
     # 4. Auto-run / startup destinations: refused by policy.
-    if payload_kind == "files" and target["kind"] == "file":
+    # Tier 5 M10: the old check required target["kind"] == "file",
+    # so the realistic case — dropping files INTO the Startup
+    # FOLDER (a folder target) — never hit the guard. Check the
+    # resolved target path regardless of handle kind.
+    if payload_kind == "files":
         target_path = target_resolved.get("path")
         if target_path and _is_auto_run_path(target_path,
                                              blocked_locations):
@@ -493,10 +525,14 @@ def drag(source_handle_id, target_handle_id, payload, *,
                             target_kind, snapshot_stamp, monitor_id)
 
     # 7. Target kind/profile must not have changed since consent.
-    try:
-        profile = be.current_target_profile(target_resolved)
-    except Exception:  # noqa: BLE001 — no profile is no evidence
-        profile = None
+    # (Tier 5 M9: when the caller passed no kind, `profile` was
+    # already fetched above to resolve it — reuse it, don't
+    # re-probe; when the caller did name a kind, fetch it now.)
+    if profile is None:
+        try:
+            profile = be.current_target_profile(target_resolved)
+        except Exception:  # noqa: BLE001 — no profile is no evidence
+            profile = None
     if isinstance(profile, dict) and target_kind:
         profile_kind = _normalise_kind(profile.get("kind"))
         if profile_kind and profile_kind != kind_of:
@@ -650,7 +686,11 @@ def _run_gesture(be, source_resolved, target_resolved, drop_point,
         if verification else "gesture-without-verification",
         "needs_confirmation": False,
         "invoked": True,
-        "source_untouched": True,
+        # Tier 5 L28: a pointer-gesture drop onto a move target
+        # CAN move the source (Explorer drag-move), so the old
+        # hardcoded True could claim "untouched" for a moved file.
+        # The gesture path has no effect evidence — say so.
+        "source_untouched": "unknown",
         "refusal": None,
     }
 

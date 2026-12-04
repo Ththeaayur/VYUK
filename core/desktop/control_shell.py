@@ -52,6 +52,16 @@ _CONFIRM_REQUIRED_PATTERNS = [
     re.compile(r"\bstop-computer\b", re.IGNORECASE),       # PowerShell shutdown
     re.compile(r"\brestart-computer\b", re.IGNORECASE),    # PowerShell restart
     re.compile(r"\btaskkill\b", re.IGNORECASE),            # process kill (v4.4)
+    # Tier 5 M1: the PowerShell spelling of the same act — Stop-Process
+    # (and its `kill` alias) killed processes with no confirm while
+    # taskkill was gated.
+    re.compile(r"\bstop-process\b", re.IGNORECASE),
+    re.compile(r"\bkill\b", re.IGNORECASE),
+    # Tier 5 M2: privilege escalation / destructive verbs that sailed
+    # through with confirm=false.
+    re.compile(r"\bnet\s+localgroup\b[^\n]*\s/add\b", re.IGNORECASE),  # add a user to a group (e.g. administrators)
+    re.compile(r"\bvssadmin\b[^\n]*\bdelete\s+shadows\b", re.IGNORECASE),  # deletes restore points / backups
+    re.compile(r"\bclear-recyclebin\b", re.IGNORECASE),  # permanent delete (cf. empty_recycle_bin, which requires confirm)
     re.compile(r"\bnet\s+user\b[^\n]*\s/add\b", re.IGNORECASE),  # create a user account (v4.4)
     re.compile(r"\bsc\s+(delete|stop)\b", re.IGNORECASE),  # delete/stop a service (v4.4)
     re.compile(r"\bremove-partition\b", re.IGNORECASE),    # disk partition removal (v4.4)
@@ -72,6 +82,19 @@ _CONFIRM_REQUIRED_RAW_PATTERNS = [
     # expression evaluator — no base64 blob required any more.
     re.compile(r"\b(?:invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget)\b[^\n]*\|[^\n]*\b(?:iex|invoke-expression)\b", re.IGNORECASE),
     re.compile(r"\b(?:iex|invoke-expression)\b[^\n]*\b(?:invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget)\b", re.IGNORECASE),
+    # Tier 5 H2: the other classic download cradles — same fetch-then-
+    # evaluate shape, previously ungated. DownloadString/Data/File
+    # (net.webclient) piped or handed to iex, in either order.
+    re.compile(r"\bdownload(?:string|data|file)\b[^\n]*\|[^\n]*\b(?:iex|invoke-expression)\b", re.IGNORECASE),
+    re.compile(r"\b(?:iex|invoke-expression)\b[^\n]*\bdownload(?:string|data|file)\b", re.IGNORECASE),
+    re.compile(r"\bstart-bitstransfer\b[^\n]*\|[^\n]*\b(?:iex|invoke-expression)\b", re.IGNORECASE),
+    re.compile(r"\b(?:iex|invoke-expression)\b[^\n]*\bstart-bitstransfer\b", re.IGNORECASE),
+    # certutil -urlcache downloads a file (only -decode was refused);
+    # bitsadmin fetches to disk; mshta / rundll32 execute a remote URL.
+    re.compile(r"\bcertutil(?:\.exe)?\b[^\n]*?-urlcache\b", re.IGNORECASE),
+    re.compile(r"\bbitsadmin(?:\.exe)?\b", re.IGNORECASE),
+    re.compile(r"\bmshta(?:\.exe)?\b[^\n]*\bhttps?://", re.IGNORECASE),
+    re.compile(r"\brundll32(?:\.exe)?\b[^\n]*\b(?:javascript:|https?://)", re.IGNORECASE),
     # Script-file execution (H9): a script the human has not read is
     # confirm-required — never refused outright, because legitimate
     # scripts must stay approvable, and the confirm popup shows the
@@ -347,17 +370,23 @@ def _ensure_kill_on_trip_registered() -> None:
     header). A failed attempt leaves the flag clear so the
     next spawn retries."""
     global _kill_listener_registered
+    # Tier 5 L14: claim the flag UNDER the lock before the import,
+    # so two concurrent first spawns cannot both add the listener
+    # (the old code checked under the lock but set it after the
+    # import, outside it). A failed registration clears the claim
+    # so the next spawn retries.
     with _live_procs_lock:
         if _kill_listener_registered:
             return
+        _kill_listener_registered = True
     try:
         from .. import failsafe  # Phase 3 D2b: failsafe stays flat in core/
 
         failsafe.add_trip_listener(kill_all_live_processes)
     except Exception:  # noqa: BLE001 — no failsafe, no wiring
+        with _live_procs_lock:
+            _kill_listener_registered = False
         return
-    with _live_procs_lock:
-        _kill_listener_registered = True
 
 
 def kill_all_live_processes(reason: str = "") -> int:
@@ -382,12 +411,20 @@ def kill_all_live_processes(reason: str = "") -> int:
                        if not job.done]
     except Exception:  # noqa: BLE001 — no job registry readable
         job_ids = []
-    for job_id in job_ids:
-        try:
-            cancel_background_job(job_id)
-            killed += 1
-        except Exception:  # noqa: BLE001 — best-effort per job
-            pass
+    # Tier 5 L14: cancel jobs in parallel — the old sequential loop
+    # waited up to 5 s per job (~40 s with 8 jobs) during a trip.
+    if job_ids:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _cancel_one(job_id):
+            try:
+                cancel_background_job(job_id)
+                return 1
+            except Exception:  # noqa: BLE001 — best-effort per job
+                return 0
+
+        with ThreadPoolExecutor(max_workers=len(job_ids)) as _pool:
+            killed += sum(_pool.map(_cancel_one, job_ids))
     with _live_procs_lock:
         snapshot = list(_live_procs)
     for proc in snapshot:
@@ -508,8 +545,12 @@ def run_command(command: str, confirm: bool = False,
         proc = _spawn_shell(command, cwd=cwd)
     except Exception as e:  # noqa: BLE001
         return f"Could not run command: {e}"
+    # Tier 5 L15: an explicit timeout=None used to mean "deadline
+    # now" (float(None or 0) == 0), killing the command on the
+    # first poll tick instead of the documented 30 s default.
+    timeout_s = 30.0 if timeout is None else float(timeout)
     try:
-        _deadline = time.monotonic() + max(0.0, float(timeout or 0))
+        _deadline = time.monotonic() + max(0.0, timeout_s)
         while True:
             try:
                 out_b, err_b = proc.communicate(timeout=0.1)
@@ -537,7 +578,7 @@ def run_command(command: str, confirm: bool = False,
                     # v5.46 (item 5, A3): communicate() has finished — the
                     # proc leaves the live-process registry on every path.
                     _unregister_live_proc(proc)
-                    return f"Command timed out after {timeout:g} seconds: {command}"
+                    return f"Command timed out after {timeout_s:g} seconds: {command}"
     except Exception as e:  # noqa: BLE001
         _unregister_live_proc(proc)
         return f"Could not run command: {e}"

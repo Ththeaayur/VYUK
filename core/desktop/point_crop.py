@@ -65,7 +65,19 @@ def _reference_rect(record):
         vb = record.get("virtual_bounds")
         if vb is not None and len(vb) == 4:
             min_x, min_y, max_x, max_y = (int(v) for v in vb)
-            if max_x - min_x + 1 == sw and max_y - min_y + 1 == sh:
+            # Tier 5 B-M01: the record's virtual_bounds are
+            # EXCLUSIVE (left, top, left+width, top+height) — the
+            # canonical convention, see
+            # vision_capture._record_virtual_bounds. The old test
+            # here used inclusive arithmetic (max-min+1 == sw),
+            # which can never match exclusive bounds, so the
+            # branch never fired and a negative-origin desktop
+            # fell through to (0, 0, sw, sh) — the wrong origin.
+            # Accept both shapes: exclusive first (the canonical
+            # one), inclusive for old hand-built records.
+            if (max_x - min_x == sw and max_y - min_y == sh) \
+                    or (max_x - min_x + 1 == sw
+                        and max_y - min_y + 1 == sh):
                 return (min_x, min_y, sw, sh)
         if sw > 0 and sh > 0:
             return (0, 0, sw, sh)

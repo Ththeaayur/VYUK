@@ -88,6 +88,8 @@ that wires these functions to voice commands is the named
 follow-up, not something this module pretends exists.
 """
 
+import re
+
 __all__ = [
     "SURFACES",
     "WALL_SURFACES",
@@ -110,6 +112,14 @@ SURFACES = ("tray", "taskbar", "start", "notification", "settings")
 #: honest response is to refuse and hand the step to the user.
 WALL_SURFACES = ("lock-screen", "uac", "password-field", "captcha",
                   "lock screen", "secure desktop", "privilege-escalation")
+
+#: Wall keywords for the fuzzy half of the wall check. Matched
+#: on word boundaries (D-22), never as substrings — "clock"
+#: contains "lock" but is not the lock screen.
+_WALL_WORDS = ("lock", "uac", "captcha", "password", "secure desktop",
+               "privilege", "credential")
+_WALL_WORD_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(word) for word in _WALL_WORDS) + r")\b")
 
 RELIST_INSTRUCTION = (
     "List again and pick a fresh target — never act on a stale entry."
@@ -184,14 +194,12 @@ def route_surface(name):
     the assistant's to bypass); anything else refuses with
     ``unknown-surface``. No wall name ever routes to an action.
     The wall check is deliberately broad (fail-closed): any
-    name mentioning a wall keyword refuses.
+    name containing a wall keyword as a whole word refuses.
     """
     cleaned = _clean(name).lower()
     wall_hit = cleaned in WALL_SURFACES or \
         cleaned.replace(" ", "-") in WALL_SURFACES or \
-        any(word in cleaned for word in
-            ("lock", "uac", "captcha", "password", "secure desktop",
-             "privilege", "credential"))
+        bool(_WALL_WORD_RE.search(cleaned))
     if wall_hit:
         return {"ok": False, "surface": None,
                 "refusal": _refusal(
@@ -506,8 +514,8 @@ def invoke_tray_menu_path(icon, path, *, backend=None, confirmed=False,
                      "path is no longer the live menu, so "
                      "nothing is invoked from it.",
                      "tray", "menu-invoked")
-    roots, _stamp, note = _read_tree(backend, "tray_menu",
-                                     opened["icon_id"])
+    roots, current_stamp, note = _read_tree(backend, "tray_menu",
+                                            opened["icon_id"])
     if roots is None or not roots:
         return _unexposed("tray", "menu-invoked", "tray menu",
                           note or "menu exposed no items")
@@ -555,10 +563,23 @@ def invoke_tray_menu_path(icon, path, *, backend=None, confirmed=False,
                          "tray", "menu-invoked")
         walked.append(segment)
         if not last:
-            children, _new_stamp, note = _read_tree(
+            children, new_stamp, note = _read_tree(
                 backend, "expand_tray", node)
             if children is None:
                 return _unavailable("tray", "menu-invoked", note)
+            # D-05: a rebuilt tree refuses on a stamp change,
+            # exactly as menu_paths does — a same-named item in
+            # a rebuilt menu is never walked or invoked.
+            if (new_stamp is not None and current_stamp is not None
+                    and new_stamp != current_stamp):
+                return _fail("menu-rebuilt",
+                             "the tray menu was rebuilt while "
+                             "walking to '%s' (tree stamp changed) "
+                             "— the walk stops instead of resuming "
+                             "mid-path on a look-alike menu."
+                             % segment,
+                             "tray", "menu-invoked")
+            current_stamp = new_stamp
             if not children and node.get("has_children"):
                 return _fail("menu-rebuilt",
                              "the tray menu changed while walking "
@@ -569,10 +590,18 @@ def invoke_tray_menu_path(icon, path, *, backend=None, confirmed=False,
             continue
         # Leaf.
         if node.get("has_children"):
-            children, _s, note = _read_tree(backend, "expand_tray",
-                                            node)
+            children, leaf_stamp, note = _read_tree(backend, "expand_tray",
+                                                    node)
             if children is None:
                 return _unavailable("tray", "menu-invoked", note)
+            if (leaf_stamp is not None and current_stamp is not None
+                    and leaf_stamp != current_stamp):
+                return _fail("menu-rebuilt",
+                             "the tray menu was rebuilt before "
+                             "opening '%s' (tree stamp changed) — "
+                             "nothing is opened from the stale "
+                             "menu." % segment,
+                             "tray", "menu-invoked")
             return _ok("tray", "menu-invoked",
                        target=" → ".join(walked),
                        handle_id=opened.get("target_handle_id"),

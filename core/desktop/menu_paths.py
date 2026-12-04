@@ -545,6 +545,73 @@ def invoke_path(path, *, snapshot=None, backend=None,
             "opening '%s' failed (%s) — nothing is invoked."
             % (_clean_name(leaf.get("name")), leaf_note),
             segments, window_handle_id, stamp)
+    # D-21: the leaf was matched — and its enabled state read —
+    # before the expand. Re-read the leaf's parent level and
+    # re-match the leaf before invoking: a disable landing
+    # between the match and the invoke must refuse, not invoke
+    # a dead item. (A submenu leaf was already returned as
+    # opened above, so only a real invoke reaches this check.)
+    if len(walked) == 1:
+        fresh_items, fresh_stamp, fresh_note = _read_tree(backend)
+        if fresh_items is None:
+            return _fail(
+                "menu-unavailable", fresh_note, segments,
+                window_handle_id, stamp)
+    else:
+        try:
+            expanded = backend.expand(walked[-2])
+        except Exception as exc:  # noqa: BLE001
+            return _fail(
+                "menu-expand-failed",
+                "re-reading the menu failed (%s) — nothing is "
+                "invoked." % exc,
+                segments, window_handle_id, stamp)
+        if isinstance(expanded, tuple) and len(expanded) == 3:
+            fresh_items, fresh_stamp, fresh_note = expanded
+        elif isinstance(expanded, tuple) and len(expanded) == 2:
+            fresh_items, fresh_stamp = expanded
+            fresh_note = ""
+        else:
+            fresh_items, fresh_stamp, fresh_note = expanded, None, ""
+    if (fresh_stamp is not None and leaf_stamp is not None
+            and fresh_stamp != leaf_stamp):
+        return _fail(
+            "menu-rebuilt",
+            "the menu was rebuilt before invoking '%s' (tree "
+            "stamp changed) — nothing is invoked from the stale "
+            "menu." % _clean_name(leaf.get("name")),
+            segments, window_handle_id, stamp)
+    fresh = [node for node in (fresh_items or [])
+             if isinstance(node, dict)
+             and _clean_name(node.get("name")) ==
+             _clean_name(leaf.get("name"))]
+    if not fresh:
+        return _fail(
+            "item-not-found",
+            "'%s' is no longer in this menu level — the menu "
+            "changed; nothing is invoked from the stale walk."
+            % _clean_name(leaf.get("name")),
+            segments, window_handle_id, stamp)
+    if len(fresh) > 1 and leaf.get("automation_id"):
+        pinned = [node for node in fresh
+                  if node.get("automation_id") ==
+                  leaf.get("automation_id")]
+        if len(pinned) == 1:
+            fresh = pinned
+    if len(fresh) > 1:
+        return _fail(
+            "item-ambiguous",
+            "more than one item is named '%s' — the menu "
+            "changed; name one exactly."
+            % _clean_name(leaf.get("name")),
+            segments, window_handle_id, stamp)
+    if fresh[0].get("enabled") is False:
+        return _fail(
+            "item-disabled",
+            "'%s' is disabled — the action refuses rather than "
+            "invoking a disabled item."
+            % _clean_name(leaf.get("name")),
+            segments, window_handle_id, stamp)
     # Leaf invoke: C-14 first — a send / delete / purchase-class
     # leaf, or a caller-declared effectful leaf, needs confirmed.
     want_effectful = effectful if effectful is not None \

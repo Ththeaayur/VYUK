@@ -40,6 +40,12 @@ from .desktop_pilots import _is_windows  # INTENTIONAL (desktop split B7): _is_w
 _CLIPBOARD_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB total snapshot cap
 _CF_UNICODETEXT = 13
 
+# Tier 5 B-L20: clipboard formats whose data is a GDI handle, not
+# an HGLOBAL — GlobalSize/GlobalLock must never be called on them.
+# CF_BITMAP (2), CF_METAFILEPICT (3), CF_PALETTE (9, HPALETTE),
+# CF_ENHMETAFILE (14).
+_HANDLE_FORMATS = frozenset({2, 3, 9, 14})
+
 _clipboard_backend = None  # test seam: dict-like fake, or None
 
 
@@ -109,6 +115,17 @@ def save_clipboard() -> ClipboardSnapshot | None:
             total = 0
             fmt = user32.EnumClipboardFormats(0)
             while fmt:
+                # Tier 5 B-L20: GDI-handle formats are NOT global
+                # memory — GlobalSize/GlobalLock/string_at on them
+                # is meaningless. Skip them by format id (counted
+                # as skipped) instead of relying on the probe calls
+                # to fail: CF_BITMAP (2), CF_METAFILEPICT (3),
+                # CF_PALETTE (9, an HPALETTE handle) and
+                # CF_ENHMETAFILE (14).
+                if fmt in _HANDLE_FORMATS:
+                    skipped += 1
+                    fmt = user32.EnumClipboardFormats(fmt)
+                    continue
                 handle = user32.GetClipboardData(fmt)
                 if not handle:
                     skipped += 1
@@ -185,21 +202,27 @@ def _restore_snapshot(snapshot: ClipboardSnapshot) -> bool:
         return False
 
 
-def _set_text_excluding_history(text: str) -> bool:
+def _set_text_excluding_history(text: str) -> tuple[bool, bool]:
     """Place `text` on the clipboard with the history-exclusion
-    flag set, so the paste does not enter Win+V history. False
-    when it could not be placed. Never raises."""
+    flag set, so the paste does not enter Win+V history.
+    Returns (placed, excluded): placed is False when the text
+    could not be placed at all; excluded is False when the text
+    landed but the CanIncludeInClipboardHistory=0 flag did not
+    (Tier 5 B-M06 — the old shape returned a single True even
+    when the flag placement failed, so callers claimed
+    "history-excluded" for text that may be in Win+V history).
+    Never raises."""
     if _clipboard_backend is not None:
         try:
             _clipboard_backend["formats"] = {
                 _CF_UNICODETEXT: text.encode("utf-16-le") + b"\x00\x00"}
             _clipboard_backend["history_excluded"] = True
-            return True
+            return True, True
         except Exception:  # noqa: BLE001
-            return False
+            return False, False
     user32 = _win32_clipboard()
     if user32 is None:
-        return False
+        return False, False
     try:
         import ctypes
 
@@ -207,26 +230,30 @@ def _set_text_excluding_history(text: str) -> bool:
         GMEM_MOVEABLE = 0x0002
         blob = text.encode("utf-16-le") + b"\x00\x00"
         if not user32.OpenClipboard(None):
-            return False
+            return False, False
         try:
             user32.EmptyClipboard()
             handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(blob))
             if not handle:
-                return False
+                return False, False
             ptr = kernel32.GlobalLock(handle)
             if not ptr:
                 kernel32.GlobalFree(handle)
-                return False
+                return False, False
             try:
                 ctypes.memmove(ptr, blob, len(blob))
             finally:
                 kernel32.GlobalUnlock(handle)
             if not user32.SetClipboardData(_CF_UNICODETEXT, handle):
                 kernel32.GlobalFree(handle)
-                return False
+                return False, False
             # History exclusion: a DWORD 0 under the registered
             # "CanIncludeInClipboardHistory" format (the flag
-            # core/clipboard_monitor.py reads back).
+            # core/clipboard_monitor.py reads back). Every failure
+            # of the flag placement is tracked (Tier 5 B-M06):
+            # the flag is best-effort, but its failure is no
+            # longer swallowed — the caller reports it honestly.
+            excluded = False
             try:
                 fmt = user32.RegisterClipboardFormatW(
                     "CanIncludeInClipboardHistory")
@@ -240,15 +267,19 @@ def _set_text_excluding_history(text: str) -> bool:
                                 ctypes.memmove(p2, flag, 4)
                             finally:
                                 kernel32.GlobalUnlock(h2)
-                            if not user32.SetClipboardData(fmt, h2):
+                            if user32.SetClipboardData(fmt, h2):
+                                excluded = True
+                            else:
                                 kernel32.GlobalFree(h2)
+                        else:
+                            kernel32.GlobalFree(h2)
             except Exception:  # noqa: BLE001 — exclusion is
                 pass  # best-effort; the paste itself already landed
-            return True
+            return True, excluded
         finally:
             user32.CloseClipboard()
     except Exception:  # noqa: BLE001
-        return False
+        return False, False
 
 
 def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
@@ -277,8 +308,10 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
                        "losing what you had copied.")
     saved_desc = snapshot.describe()
     pasted = False
+    history_excluded = False
     try:
-        if not _set_text_excluding_history(text):
+        placed, history_excluded = _set_text_excluding_history(text)
+        if not placed:
             return False, ("clipboard paste failed: the text could not "
                            "be placed on the clipboard.")
         try:
@@ -301,6 +334,16 @@ def clipboard_paste(text: str, paste_fn) -> tuple[bool, str]:
         return True, ("pasted, but the clipboard could NOT be restored "
                       "to what you had copied before — that content may "
                       "be lost; nothing of it was kept by VYUK.")
+    # Tier 5 B-M06: the "(history-excluded)" claim is made only
+    # when the exclusion flag actually landed; when it did not,
+    # the paste still happened but the text may be in Win+V
+    # history, and the note says so.
+    if not history_excluded:
+        return True, (f"pasted, but the history-exclusion flag could "
+                      f"not be set — the text may be in clipboard "
+                      f"history; the previous clipboard was restored "
+                      f"({saved_desc}); nothing of the old clipboard "
+                      "was kept.")
     return True, (f"pasted via the clipboard (history-excluded) and "
                   f"the previous clipboard was restored ({saved_desc}); "
                   "nothing of the old clipboard was kept.")

@@ -14,6 +14,7 @@ from .cursor_geometry import (
     _routed_backend,
     _screen_size,
     _to_pixels,
+    _virtual_bounds,
 )
 from .cursor_input import (
     _mouse_controller,
@@ -253,6 +254,20 @@ def cursor_control(action: str = "", x=None, y=None, fx=None, fy=None,
                         "pixels here.")
             x, y = point
 
+    # Tier 5 L18: the freshness check above covered only x/y
+    # absolute actions — fraction-targeted actions (move_fraction,
+    # clicks / beacon given fx/fy) never ran it. Fractions are
+    # screen fractions, not screenshot coordinates, but a model
+    # can (and does) supply them from a screenshot, and then a
+    # stale screen clicks the wrong place with no refusal. Run
+    # the same check for fraction-targeted absolute actions.
+    if (fx is not None or fy is not None) and act in (
+            "move_fraction", "click", "double_click", "right_click",
+            "middle_click", "beacon"):
+        refusal = _capture_freshness_refusal()
+        if refusal is not None:
+            return refusal
+
     if act in _pilot_actions:
         # Conversion pass, Wave 4 (PC-C): pilot dispatch. The
         # norm1000 conversion above covers only the legacy
@@ -318,6 +333,13 @@ def cursor_control(action: str = "", x=None, y=None, fx=None, fy=None,
             if size is None:
                 return "Could not determine the screen size for the beacon point."
             x, y = _to_pixels(fx, fy, size[0], size[1])
+            # Tier 5 H3: add the virtual-bounds origin — _to_pixels
+            # has none, so fx=0 beacons at pixel 0 instead of min_x
+            # on a negative-origin desktop.
+            _origin = _virtual_bounds()
+            if _origin is not None:
+                x += _origin[0]
+                y += _origin[1]
         return show_beacon(x=x, y=y)
     # act == "park"
     return park_cursor(corner or "bottom_right")

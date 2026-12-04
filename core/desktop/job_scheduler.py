@@ -204,7 +204,19 @@ _INTERVAL_FIELDS = ("weeks", "days", "hours", "minutes", "seconds")
 _MISSED_TABLE = "scheduler_missed"
 _JOBS_TABLE = "apscheduler_jobs"
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+try:
+    from ..config import DATA_DIR as _CONFIG_DATA_DIR
+except Exception:  # noqa: BLE001 — bare script / alternate package name
+    try:
+        from core.config import DATA_DIR as _CONFIG_DATA_DIR
+    except Exception:  # noqa: BLE001 — bare script / alternate package name
+        _CONFIG_DATA_DIR = None
+
+_DATA_DIR = (
+    _CONFIG_DATA_DIR
+    if _CONFIG_DATA_DIR is not None
+    else Path(__file__).resolve().parent.parent.parent / "data"
+)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
 _DEFAULT_STORE_PATH = _DATA_DIR / "scheduled_jobs.sqlite3"
 
 
@@ -467,7 +479,11 @@ def _build_sqlite_job_store(BaseJobStore):
                         f"INSERT INTO {_JOBS_TABLE} "
                         "(id, next_run_time, job_state) VALUES (?, ?, ?)",
                         (job.id,
-                         datetime_to_utc_timestamp(job.next_run_time),
+                         # D-15: a paused job has next_run_time None
+                         # — store NULL like upstream, never crash
+                         # converting it.
+                         datetime_to_utc_timestamp(job.next_run_time)
+                         if job.next_run_time is not None else None,
                          pickle.dumps(job.__getstate__(), self._protocol)),
                     )
                     conn.commit()
@@ -486,7 +502,10 @@ def _build_sqlite_job_store(BaseJobStore):
                     cur = conn.execute(
                         f"UPDATE {_JOBS_TABLE} SET next_run_time = ?, "
                         "job_state = ? WHERE id = ?",
-                        (datetime_to_utc_timestamp(job.next_run_time),
+                        (# D-15: as in add_job — a paused job's NULL
+                         # next_run_time stores as NULL.
+                         datetime_to_utc_timestamp(job.next_run_time)
+                         if job.next_run_time is not None else None,
                          pickle.dumps(job.__getstate__(), self._protocol),
                          job.id),
                     )

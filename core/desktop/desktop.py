@@ -84,16 +84,24 @@ import time  # INTENTIONAL (desktop split B7): the old module's stdlib import, r
 # function objects, and the test_desktopinput patch of
 # core.desktop.desktop.clipboard_paste lands on the facade attribute
 # that uia_type resolves through the module object.
-# NOTE: the _clipboard_backend / _pyvda_override / _easy_uiauto_override
-# re-exports below are value snapshots (None at import); the LIVE
-# bindings live in desktop_clipboard / desktop_pilots, driven via
-# set_clipboard_backend and the owning modules' readers.
+# NOTE: _clipboard_backend is a value snapshot (None at import);
+# the LIVE binding lives in desktop_clipboard, driven via
+# set_clipboard_backend.
+# Tier 5 L24: _pyvda_override / _easy_uiauto_override used to be
+# re-exported here as value snapshots too (None at import) while
+# the live bindings live in desktop_pilots — patching
+# desktop._pyvda_override in a test silently did nothing, because
+# the seam resolves in the other module. They are NO LONGER
+# imported statically: __getattr__ below (PEP 562) resolves them
+# to the LIVE desktop_pilots values on read, so this facade never
+# holds a stale snapshot. To SET an override, assign it on
+# desktop_pilots directly — assigning it here would only shadow
+# this facade's view, not the seam.
 from .desktop_pilots import (
     LICENCES,
     PILOT_STATUS,
     pilot_status,
     _is_windows,
-    _pyvda_override,
     _pyvda,
     _pyvda_unavailable,
     _parse_desktop_target,
@@ -106,7 +114,6 @@ from .desktop_pilots import (
     _split_move_target,
     _match_window,
     desktop_action,
-    _easy_uiauto_override,
     easy_uiauto_status,
     easy_uiauto_find,
 )
@@ -128,3 +135,14 @@ from .desktop_glide import (
     cursor_waypoint_glide,
     cursor_drag_with_hover_pause,
 )
+
+
+def __getattr__(name):
+    """PEP 562 indirection for the pilot override seams (Tier 5
+    L24): _pyvda_override / _easy_uiauto_override read LIVE from
+    desktop_pilots, never a value snapshot taken at import."""
+    if name in ("_pyvda_override", "_easy_uiauto_override"):
+        from . import desktop_pilots as _pilots
+
+        return getattr(_pilots, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

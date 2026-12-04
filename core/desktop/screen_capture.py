@@ -332,17 +332,141 @@ def _imagegrab_module():
 
 def _select_backend(backend):
     """The backend that serves this call, in order: an
-    explicitly injected backend > the real DXcam backend > the
-    ImageGrab fallback backend. Raises _EngineUnavailable only
-    when none can be built (no DXcam and no Pillow)."""
+    explicitly injected backend > the platform backend on
+    darwin > the real DXcam backend > the ImageGrab fallback
+    backend. Raises _EngineUnavailable only when none can be
+    built (no DXcam and no Pillow).
+
+    Mac Phase 4a: when a macOS backend serves this process (a
+    real Mac, or VYUK_PLATFORM=darwin under test) the platform
+    backend serves captures — its preflight denial check runs
+    FIRST, so a denied Screen Recording grant refuses instead
+    of shipping a wallpaper frame (the ImageGrab fallback
+    cannot tell a denied grab from a real one). Linux keeps
+    the DXcam/ImageGrab path below."""
     if backend is not None:
         return backend
+    try:
+        from ..platform import get_backend as _get_backend
+
+        _serving = _get_backend()
+    except Exception:  # noqa: BLE001 — seam failure: legacy path
+        _serving = None
+    if _serving is not None and getattr(_serving, "name", "") == "darwin":
+        return _PlatformBackend(_serving)
     try:
         return _real_backend()
     except _EngineUnavailable:
         pass
     _imagegrab_module()  # raises _EngineUnavailable when Pillow is missing
     return _ImageGrabBackend()
+
+
+class _PlatformBackend:
+    """Capture through the serving platform backend (Mac Phase
+    4a, darwin only).
+
+    ``outputs()`` comes from the backend's display list (a
+    backend that cannot list displays falls back to one output
+    from the virtual bounds); every frame comes from the
+    backend's ``capture_native_image(full_screen=True)`` —
+    one full-desktop grab, cropped to the requested region —
+    so the denial check, the Retina geometry and the
+    foreground-crop rules all live in exactly one place (the
+    backend). A denied grant raises CaptureFailed with the
+    backend's honest reason (never wallpaper pixels); a
+    missing image raises the same way."""
+
+    backend_name = "platform"
+
+    def __init__(self, backend=None):
+        if backend is not None:
+            self._backend = backend
+        else:
+            from ..platform import get_backend as _get_backend
+
+            self._backend = _get_backend()
+
+    def outputs(self) -> list:
+        displays = None
+        try:
+            displays = self._backend.list_displays()
+        except Exception:  # noqa: BLE001 — fall back to one output
+            displays = None
+        if displays:
+            out = []
+            for i, d in enumerate(displays):
+                try:
+                    out.append({
+                        "index": int(d.get("index", i)),
+                        "x": int(d["left"]), "y": int(d["top"]),
+                        "width": int(d["width"]),
+                        "height": int(d["height"]),
+                        "primary": bool(d.get("primary")),
+                    })
+                except (KeyError, TypeError, ValueError):
+                    continue
+            if out:
+                return out
+        bounds = None
+        try:
+            bounds = self._backend.virtual_screen_bounds()
+        except Exception:  # noqa: BLE001 — no bounds: no outputs
+            bounds = None
+        if bounds is None:
+            raise CaptureFailed(
+                "could not read the monitor list: no displays reported")
+        left, top, right, bottom = (int(v) for v in bounds)
+        return [{"index": 0, "x": left, "y": top,
+                 "width": right - left + 1,
+                 "height": bottom - top + 1, "primary": True}]
+
+    def _virtual_origin(self):
+        try:
+            bounds = self._backend.virtual_screen_bounds()
+        except Exception:  # noqa: BLE001 — origin unknown: (0, 0)
+            return 0, 0
+        if bounds is None:
+            return 0, 0
+        return int(bounds[0]), int(bounds[1])
+
+    def _full_image(self):
+        """The whole virtual desktop as an RGB PIL image, or
+        raise CaptureFailed with the backend's honest reason."""
+        try:
+            image, _meta = self._backend.capture_native_image(
+                full_screen=True)
+        except Exception as exc:  # noqa: BLE001 — denial / failure
+            raise CaptureFailed(
+                str(exc) or "screen capture failed") from exc
+        if image is None:
+            raise CaptureFailed("screen capture returned no image")
+        return image.convert("RGB")
+
+    def _crop_array(self, image, left, top, right, bottom):
+        import numpy as np
+
+        ox, oy = self._virtual_origin()
+        box = (int(left) - ox, int(top) - oy,
+               int(right) - ox, int(bottom) - oy)
+        return np.asarray(image.crop(box))
+
+    def grab_frame(self, output: int, region):
+        outputs = self.outputs()
+        out = next((o for o in outputs
+                    if o["index"] == int(output)), None)
+        if out is None:
+            raise CaptureFailed("No monitor %s" % output)
+        left, top, right, bottom = (int(v) for v in region)
+        image = self._full_image()
+        return self._crop_array(
+            image, int(out["x"]) + left, int(out["y"]) + top,
+            int(out["x"]) + right, int(out["y"]) + bottom)
+
+    def grab_virtual(self, bbox):
+        left, top, right, bottom = (int(v) for v in bbox)
+        image = self._full_image()
+        return self._crop_array(image, left, top, right, bottom)
 
 
 def dxcam_available() -> dict:
@@ -398,6 +522,11 @@ class _DxcamBackend:
     (``core/desktop/pywinctl_wrapper.py`` ``monitors()``) —
     the already-approved monitor source — and the DXcam
     output_idx is that monitor's index on the same host.
+    Tier 5 B-L14: that last identity is ASSUMED, not verified —
+    DXcam exposes no output rectangle to match by, so on a
+    multi-monitor Windows host the mapping still needs a live
+    check (verify on Windows); each output carries its device
+    name so a mismatch can at least be diagnosed after the fact.
     The camera is created per grab (one-shot path) or held
     for a loop; ``output_color="RGB"`` and
     ``processor_backend="numpy"`` so no OpenCV is ever
@@ -425,6 +554,17 @@ class _DxcamBackend:
                 "width": int(m["width"]),
                 "height": int(m["height"]),
                 "primary": bool(m["primary"]),
+                # Tier 5 B-L14: the device name rides along so a
+                # wrong-monitor grab can be diagnosed (which
+                # physical display the index was taken to mean).
+                # The index mapping itself — PyMonCtl list order
+                # == DXcam output_idx order — is still an ASSUMED
+                # identity, not a verified one: DXcam exposes no
+                # output rectangle to match by, so a multi-monitor
+                # Windows host must still verify it live (flagged
+                # "verify on Windows"); if the enumerations ever
+                # disagree, grab() captures the wrong monitor.
+                "device": m.get("name"),
             })
         return out
 
@@ -585,6 +725,20 @@ class _ImageGrabBackend:
             image = grab.grab(bbox=bbox)
         return self._to_array(image)
 
+    def _refresh_size(self, arr):
+        """Tier 5 B-L15: the non-Windows size probe was cached once
+        and never refreshed, so a display resize left stale
+        geometry for the process lifetime. A grab whose pixels
+        disagree with the cached size re-measures it (the grab
+        already happened — the refresh costs nothing)."""
+        try:
+            h, w = int(arr.shape[0]), int(arr.shape[1])
+        except Exception:  # noqa: BLE001 — shape unreadable: keep cache
+            return arr
+        if self._size is None or tuple(self._size) != (w, h):
+            self._size = (w, h)
+        return arr
+
     def grab_virtual(self, bbox):
         """One FRESH frame for a virtual-screen bbox, or the
         whole virtual desktop when bbox is None. The only
@@ -600,7 +754,14 @@ class _ImageGrabBackend:
                 image = grab.grab()
             else:
                 image = grab.grab(bbox=bbox)
-        return self._to_array(image)
+        arr = self._to_array(image)
+        # Tier 5 B-L15: only a FULL grab re-measures the cached
+        # non-Windows size (a region grab's size is not the screen
+        # size); a full grab whose pixels disagree with the cache
+        # means the display resized, so refresh the cache.
+        if bbox is None:
+            return self._refresh_size(arr)
+        return arr
 
     def start_loop(self, output: int, region, target_fps: int) -> None:
         if self._loop_thread is not None \
@@ -717,6 +878,38 @@ def _fail(reason: str, backend=None, **extra) -> dict:
            "backend": backend}
     out.update(extra)
     return out
+
+
+def _capture_block_reason(bbox=None) -> str | None:
+    """Tier 5 B-H01: the sensitive-window denylist + the PF-17
+    user exclusion list, checked by the capture OWNER before any
+    grab. Returns the honest refusal reason, else None.
+
+    The built-in denylist (core/capture_guard.
+    foreground_capture_block) runs first; the user list
+    (core/vision_exclusions.user_exclusion_block, process/title
+    plus the capture region when `bbox` is given) extends it.
+    Never raises and never blocks on an unknown foreground or an
+    unreadable exclusion list — "unknown" is not "sensitive".
+    The guard runs for injected backends too: the backend seam
+    changes which engine serves the frame, never whether the
+    foreground may be captured."""
+    try:
+        from ..capture_guard import foreground_capture_block
+
+        blocked = foreground_capture_block()
+    except Exception:  # noqa: BLE001 — a broken guard never blocks
+        blocked = None
+    if blocked is not None:
+        return blocked
+    try:
+        from ..vision_exclusions import (
+            foreground_probe, user_exclusion_block)
+
+        proc, title = foreground_probe()
+        return user_exclusion_block(proc, title, bbox)
+    except Exception:  # noqa: BLE001 — probe failure is not a block
+        return None
 
 
 def _check_frame(frame, what: str):
@@ -863,6 +1056,16 @@ def grab(monitor: int = 0, region=None, backend=None,
     region, err = _validate_region(outputs, monitor, region)
     if err:
         return _fail(err, backend=name, monitor=monitor)
+    # Tier 5 B-H01: denylist + user exclusions before any pixels
+    # are grabbed (the monitor origin translates the region to
+    # virtual-screen coordinates for the region-exclusion check).
+    out = next(o for o in outputs if o["index"] == monitor)
+    vbox = (int(out["x"]) + region[0], int(out["y"]) + region[1],
+            int(out["x"]) + region[2], int(out["y"]) + region[3])
+    blocked = _capture_block_reason(vbox)
+    if blocked is not None:
+        return _fail(blocked, backend=name, monitor=monitor,
+                     region=region)
     try:
         raw = be.grab_frame(monitor, region)
     except CaptureFailed as e:
@@ -895,10 +1098,10 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
     DXcam serves). A bbox spanning monitors — including the
     whole virtual desktop on a multi-monitor host — is
     grabbed through the ImageGrab backend, the only engine
-    that natively serves a multi-monitor rectangle; the frame
-    dict then says "imagegrab" with monitor None and the
-    virtual bbox as its region. A bbox outside the virtual
-    screen is refused, never clamped. Returns a frame dict
+    that natively serves a multi-monitor rectangle (on darwin
+    the platform backend serves it instead — see
+    _PlatformBackend). A bbox outside the virtual screen is
+    refused, never clamped. Returns a frame dict
     (see the module docstring); a failed grab is ok False
     with the reason, never pixels."""
     now = _clock_or_real(clock)
@@ -919,6 +1122,12 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
         vbox, err = _validate_virtual_bbox(outputs, bbox)
         if err:
             return _fail(err, backend=name)
+    # Tier 5 B-H01: denylist + user exclusions before any pixels
+    # are grabbed (None bbox = the whole virtual desktop, so the
+    # region check runs against the virtual bounds themselves).
+    blocked = _capture_block_reason(vbox)
+    if blocked is not None:
+        return _fail(blocked, backend=name)
     hit = [o for o in outputs
            if _rects_overlap(vbox, (int(o["x"]), int(o["y"]),
                                     int(o["x"]) + int(o["width"]),
@@ -943,7 +1152,27 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
                          backend=name, monitor=monitor, region=region)
         return _frame_dict(arr, now.monotonic(), monitor, region,
                            "fresh-grab", name)
-    # Multi-monitor rectangle: the ImageGrab backend serves it.
+    # Multi-monitor rectangle: the platform backend serves it
+    # on darwin (its own grab_virtual — the ImageGrab fallback
+    # cannot tell a denied grab from a real one); elsewhere the
+    # ImageGrab backend serves it, the only engine that natively
+    # serves a multi-monitor rectangle.
+    if name == "platform":
+        try:
+            raw = be.grab_virtual(vbox)
+        except CaptureFailed as e:
+            return _fail(e.detail, backend="platform", monitor=None,
+                         region=vbox)
+        except Exception as e:  # noqa: BLE001
+            return _fail(
+                f"Could not grab a frame: {type(e).__name__}: {e}",
+                backend="platform", monitor=None, region=vbox)
+        arr, err = _check_frame(raw, "grab_virtual")
+        if err:
+            return _fail(err + " — no new frame was available",
+                         backend="platform", monitor=None, region=vbox)
+        return _frame_dict(arr, now.monotonic(), None, vbox,
+                           "fresh-grab", "platform")
     if name == "imagegrab":
         ig = be
     else:
@@ -1045,6 +1274,17 @@ def start_capture(monitor: int = 0, region=None, target_fps: int = 30,
     if err:
         return {"ok": False, "monitor": monitor, "region": None,
                 "target_fps": None, "reason": err}
+    # Tier 5 B-H01: denylist + user exclusions before the loop
+    # starts capturing (a loop would otherwise keep grabbing a
+    # denylisted foreground until stopped). collect_frames funnels
+    # through here, so it is gated too.
+    out = next(o for o in outputs if o["index"] == monitor)
+    vbox = (int(out["x"]) + region[0], int(out["y"]) + region[1],
+            int(out["x"]) + region[2], int(out["y"]) + region[3])
+    blocked = _capture_block_reason(vbox)
+    if blocked is not None:
+        return {"ok": False, "monitor": monitor, "region": region,
+                "target_fps": None, "reason": blocked}
     try:
         be.start_loop(monitor, region, target_fps)
     except CaptureFailed as e:
@@ -1160,13 +1400,22 @@ def collect_frames(monitor: int = 0, region=None, duration_s: float = 1.0,
         return {"ok": False, "frames": [], "count": 0,
                 "duration_s": 0.0, "reason": started["reason"]}
     frames = []
+    # Tier 5 B-L02: the ImageGrab loop backend serves the same
+    # buffered frame for ~3 polls (a GDI grab takes ~100 ms), so
+    # append a frame only when its timestamp is NEWER than the
+    # last appended frame's — duplicate buffered frames no longer
+    # inflate `count`.
+    last_ts = None
     try:
         begin = now.monotonic()
         while (len(frames) < int(max_frames)
                and now.monotonic() - begin < float(duration_s)):
             got = latest_frame(clock=clock)
             if got["ok"]:
-                frames.append(got)
+                ts = got.get("timestamp")
+                if last_ts is None or (ts is not None and ts > last_ts):
+                    frames.append(got)
+                    last_ts = ts
             now.sleep(1.0 / int(target_fps))
     finally:
         stop_capture()

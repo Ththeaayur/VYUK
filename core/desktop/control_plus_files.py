@@ -210,6 +210,14 @@ def webcam_snapshot(save_path: str = "") -> str:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         dest = Path.home() / "Pictures" / f"nova_webcam_{stamp}.jpg"
     try:
+        # Tier 5 L37(c): never silently overwrite an existing
+        # file — cf. M15 download_file. The frame is kept in
+        # memory; nothing is written.
+        if dest.exists():
+            return (f"Webcam frame was captured ({len(data)} bytes) "
+                    f"but NOT saved: {dest} already exists. Choose "
+                    "a different save path so the existing file is "
+                    "not overwritten.")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         return f"Webcam snapshot saved to {dest} ({len(data)} bytes)."
@@ -252,18 +260,31 @@ def watch_gestures(duration_s: float = 10.0) -> str:
     try:
         import time as _time
 
+        # Tier 5 L7: the old loop had no deadline of its own — a
+        # session that never reports done hung the tool call
+        # forever. Bound it by the watch duration plus a 5 s
+        # margin; the finally below stops the session on timeout.
+        deadline = _time.monotonic() + duration + 5.0
+        timed_out = False
         while True:
             reading = vision_manager.poll_gesture_session()
             if reading.get("done"):
                 break
+            if _time.monotonic() >= deadline:
+                timed_out = True
+                break
             _time.sleep(_vg.POLL_INTERVAL_S)
     finally:
         summary = vision_manager.stop_gesture_session()
+    timeout_note = (" The gesture session did not report done within "
+                    "the watch time, so it was stopped."
+                    if timed_out else "")
     frames = summary.get("frames", 0)
     if frames == 0:
         return ("Gesture watch saw nothing: no camera frame could be "
                 "captured (no camera is connected / accessible, or the "
-                "camera would not open). Nothing was recorded.")
+                "camera would not open). Nothing was recorded."
+                + timeout_note)
     gestures = summary.get("gestures_seen") or []
     gesture_text = (", ".join(gestures) if gestures
                     else "no gesture held long enough to report")
@@ -272,6 +293,7 @@ def watch_gestures(duration_s: float = 10.0) -> str:
         f"{frames} frames): gestures seen: {gesture_text}; face present "
         f"in {summary.get('face_frames', 0)} of {frames} frames; hand "
         f"present in {summary.get('hand_frames', 0)} of {frames} frames."
+        + timeout_note
     )
 
 
@@ -331,12 +353,18 @@ def drag_mouse(x1: int, y1: int, x2: int, y2: int) -> str:
         id_note, fg_before = "", None
     try:
         mouse.position = (fx1, fy1)
-        mouse.press(Button.left)
+        # Tier 5 L38: register the button BEFORE it goes down, so
+        # a failsafe trip in that window can release it.
         # v5.48 (programme item 26): the held button is registered
         # for the whole drag; unregistered only when the release
         # below actually lands (a failed release stays tracked
         # for a failsafe trip to rescue).
         _note_input_pressed("button", Button.left)
+        try:
+            mouse.press(Button.left)
+        except Exception:
+            _note_input_released("button", Button.left)
+            raise
         try:
             steps = 20
             for i in range(1, steps + 1):
@@ -405,7 +433,7 @@ _MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
 
 
 def download_file(url: str, destination: str = "",
-                  cancel_token=None) -> str:
+                  cancel_token=None, overwrite: bool = False) -> str:
     """Download an http(s) file (max 25 MB) to ~/Downloads or the given path.
 
     B20: ``cancel_token`` is checked per 64 KB chunk — a Stop
@@ -413,6 +441,11 @@ def download_file(url: str, destination: str = "",
     (like the over-cap path), and returns the cancelled DICT
     (a string return would wrap as success). The destination
     is never created from a partial download.
+
+    Tier 5 M15: an existing destination is refused unless
+    overwrite=true — the old code promoted the download over
+    any existing file with no confirm, no rescue and no
+    disclosure, unlike file_control.
     """
     if not url or not str(url).strip():
         return "No URL given."
@@ -427,6 +460,12 @@ def download_file(url: str, destination: str = "",
     else:
         name = Path(parsed.path).name or "nova_download"
         dest = Path.home() / "Downloads" / name
+    # Tier 5 M15: refuse to destroy an existing file at the
+    # destination (checked before any bytes are fetched).
+    if dest.exists() and not overwrite:
+        return (f"Refused: {dest} already exists — the download "
+                "would overwrite it. Pick a different destination, "
+                "or re-call with overwrite=true to replace it.")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(url, headers={"User-Agent": "NovaAI/1.0"})

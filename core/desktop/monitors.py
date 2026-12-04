@@ -144,9 +144,25 @@ def canonical_sort(table):
     a presentation label for the current table, never identity —
     identity (``monitor_id``) survives the sort untouched, so a
     reorder never renames a monitor, it only relabels shorthands.
+
+    Tier 5 B-L10: one malformed entry must not discard the whole
+    table — entries that are not dicts, or whose left/top are not
+    numbers, are skipped per-entry (the rest of the table still
+    sorts); read_table then returns the usable monitors instead
+    of an empty table.
     """
+    usable = []
+    for m in (table or []):
+        if not isinstance(m, dict):
+            continue
+        try:
+            int(m.get("left", 0))
+            int(m.get("top", 0))
+        except (TypeError, ValueError):
+            continue
+        usable.append(dict(m))
     ordered = sorted(
-        (dict(m) for m in (table or [])),
+        usable,
         key=lambda m: (
             not bool(m.get("primary")),
             int(m.get("left", 0)),
@@ -704,12 +720,75 @@ def resolve_for_action(reference, nx, ny, backend=None, current=None):
 
 
 def _live_enumerate():
-    """Live Windows monitor table (device, rect, work rect,
-    primary, effective-DPI scale). Raises on non-Windows or API
-    failure — :func:`read_table` turns that into an honest note.
+    """Live monitor table (device, rect, work rect,
+    primary, effective-DPI scale). Raises on API failure —
+    :func:`read_table` turns that into an honest note.
     A monitor whose DPI cannot be read stays in the table with
     scale None (listed, and refusing actions) rather than being
-    silently dropped, which would renumber every shorthand."""
+    silently dropped, which would renumber every shorthand.
+
+    Mac Phase 4a: when a macOS backend serves this process (a
+    real Mac, or VYUK_PLATFORM=darwin under test) the displays
+    come from it — the Windows display APIs below do not exist
+    there. The table entries are shaped exactly like the
+    Windows ones, so the scale gate and the click ladder read
+    them the same way on both platforms."""
+    try:
+        from ..platform import get_backend as _get_backend
+
+        _backend = _get_backend()
+    except Exception:  # noqa: BLE001 — seam failure: Windows path
+        _backend = None
+    if _backend is not None and getattr(_backend, "name", "") == "darwin":
+        try:
+            displays = _backend.list_displays()
+        except Exception as e:  # noqa: BLE001 — unreadable: no table
+            raise RuntimeError(
+                "Could not read the monitor list: %s" % e) from e
+        if not displays:
+            raise RuntimeError(
+                "Could not read the monitor list: no displays reported")
+        monitors = []
+        for d in displays or []:
+            try:
+                left = int(d["left"])
+                top = int(d["top"])
+                width = int(d["width"])
+                height = int(d["height"])
+                index = int(d.get("index", len(monitors)))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if width <= 0 or height <= 0:
+                continue
+            try:
+                scale_x = float(d["scale_x"])
+                scale_y = float(d["scale_y"])
+            except (KeyError, TypeError, ValueError):
+                scale_x = scale_y = None
+            if scale_x is not None and scale_x <= 0:
+                scale_x = None
+            if scale_y is not None and scale_y <= 0:
+                scale_y = None
+            monitors.append({
+                "monitor_id": "display %d" % index,
+                "device": "display %d" % index,
+                "left": left,
+                "top": top,
+                "width": width,
+                "height": height,
+                "work_left": left,
+                "work_top": top,
+                "work_right": left + width - 1,
+                "work_bottom": top + height - 1,
+                "primary": bool(d.get("primary")),
+                "scale_x": scale_x,
+                "scale_y": scale_y,
+                "hmonitor": index,
+            })
+        if not monitors:
+            raise RuntimeError(
+                "Could not read the monitor list: no displays reported")
+        return monitors
     import ctypes
     import sys
     from ctypes import wintypes
@@ -729,9 +808,12 @@ def _live_enumerate():
                     ("szDevice", wintypes.WCHAR * 32)]
 
     monitors = []
+    # Tier 5 B-L09: the 4th callback parameter is LPARAM — a
+    # pointer-sized integer, not a double. c_double works by size
+    # on 64-bit but is wrong on 32-bit; c_void_p is correct on both.
     callback_type = ctypes.WINFUNCTYPE(
         ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong,
-        ctypes.POINTER(RECT), ctypes.c_double)
+        ctypes.POINTER(RECT), ctypes.c_void_p)
 
     def _collect(hmonitor, _hdc, _rect, _data):
         info = MONITORINFOEX()

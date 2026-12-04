@@ -12,6 +12,11 @@ from .cursor_geometry import (
     _virtual_bounds,
 )
 
+# Tier 5 L1: whether the failsafe-consult failure has been logged
+# yet (once per process — a broken consult must not spam the log
+# on every input call).
+_failsafe_consult_warned = False
+
 
 def _read_cursor_position():
     """(x, y) of the mouse cursor in screen pixels via user32
@@ -285,10 +290,92 @@ def _sendinput_keyboard(events) -> int:
         return 0
 
 
+# ---------------------------------------------------------------------------
+# macOS dispatch (Phase 4b) — the SendInput hub's darwin branch.
+#
+# On darwin the hub's move/click go through the serving platform
+# backend's input engine (Quartz glide + takeover abort, Phase
+# 3d) instead of SendInput, which does not exist there. The
+# backend answers in receipt STRINGS, so success is the exact
+# success-receipt prefix ("Moved cursor to (" /
+# "Clicked ... at (" / "Double-clicked at (") — every failure
+# receipt ("Click aborted", "Could not click", the trust-gate
+# undeliverable sentence, "needs a target") matches none of
+# them. The last receipt is kept in _LAST_BACKEND_RECEIPT so the
+# caller can phrase the failure with the backend's own reason
+# (e.g. the Accessibility Settings path) instead of a generic
+# "the cursor could not be moved". Windows behaviour is
+# untouched: the branch only fires when a darwin backend serves.
+# ---------------------------------------------------------------------------
+
+_LAST_BACKEND_RECEIPT = ""
+
+
+def _darwin_backend():
+    """The serving platform backend when it is the macOS one (a
+    real Mac, or VYUK_PLATFORM=darwin under test), else None.
+    Never raises."""
+    try:
+        from ..platform import get_backend as _get_backend
+    except Exception:  # noqa: BLE001 — no backend here
+        return None
+    try:
+        backend = _get_backend()
+    except Exception:  # noqa: BLE001 — seam failure: no backend
+        return None
+    if backend is None or getattr(backend, "name", "") != "darwin":
+        return None
+    return backend
+
+
+def last_backend_receipt():
+    """The receipt of the most recent darwin backend move/click,
+    or "" when none ran. Callers use it for the failure sentence."""
+    return _LAST_BACKEND_RECEIPT
+
+
+def _backend_move(x, y) -> bool:
+    """Move via the darwin backend's input engine. True only on
+    its success receipt. Never raises."""
+    global _LAST_BACKEND_RECEIPT
+    backend = _darwin_backend()
+    if backend is None:
+        return False
+    try:
+        receipt = backend.move_cursor(int(x), int(y))
+    except Exception as exc:  # noqa: BLE001 — backend failure: False
+        _LAST_BACKEND_RECEIPT = (
+            "the cursor could not be moved (%s)" % exc)
+        return False
+    _LAST_BACKEND_RECEIPT = str(receipt or "")
+    return _LAST_BACKEND_RECEIPT.startswith("Moved cursor to (")
+
+
+def _backend_click(button_key: str, count: int) -> bool:
+    """Click via the darwin backend's input engine. True only on
+    its success receipt. Never raises."""
+    global _LAST_BACKEND_RECEIPT
+    backend = _darwin_backend()
+    if backend is None:
+        return False
+    try:
+        receipt = backend.click_cursor(str(button_key), int(count))
+    except Exception as exc:  # noqa: BLE001 — backend failure: False
+        _LAST_BACKEND_RECEIPT = (
+            "the click could not be made (%s)" % exc)
+        return False
+    _LAST_BACKEND_RECEIPT = str(receipt or "")
+    return (_LAST_BACKEND_RECEIPT.startswith("Clicked ")
+            or _LAST_BACKEND_RECEIPT.startswith("Double-clicked "))
+
+
 def _sendinput_move(x, y) -> bool:
     """Move the cursor to pixel (x, y) via SendInput absolute motion
     across the virtual desktop; coordinates are normalised to
-    0..65535 over the virtual bounds."""
+    0..65535 over the virtual bounds. On darwin the move goes
+    through the platform backend's input engine instead."""
+    if not _is_windows() and _darwin_backend() is not None:
+        return _backend_move(x, y)
     bounds = _virtual_bounds()
     if bounds is None:
         return False
@@ -303,13 +390,25 @@ def _sendinput_move(x, y) -> bool:
 
 
 def _sendinput_click(button_key: str, count: int) -> bool:
-    """Click via SendInput at the CURRENT cursor position."""
+    """Click via SendInput at the CURRENT cursor position. On
+    darwin the click goes through the platform backend's input
+    engine instead."""
+    if not _is_windows() and _darwin_backend() is not None:
+        return _backend_click(button_key, count)
     pair = _SENDINPUT_BUTTONS.get(button_key)
     if pair is None:
         return False
     down, up = pair
+    # Tier 5 L20: clamp the count at the hub (1..3) — a caller
+    # passing a huge count used to build one giant event array
+    # and dispatch a click storm. Current callers already clamp;
+    # this is defence-in-depth at the dispatch seam.
+    try:
+        count = max(1, min(3, int(count)))
+    except (TypeError, ValueError):
+        count = 1
     events = []
-    for _ in range(max(1, int(count))):
+    for _ in range(count):
         events.append((down, 0, 0))
         events.append((up, 0, 0))
     return _sendinput_events(events)
@@ -338,6 +437,17 @@ def _sendinput_scroll(dx_steps: int, dy_steps: int) -> bool:
     """Scroll via SendInput wheel events (one step = one wheel
     notch, WHEEL_DELTA). Positive dy scrolls up, positive dx
     scrolls right. False when SendInput refused the event."""
+    # Tier 5 L20: clamp steps to ±20 at the hub, as click_cursor
+    # / scroll callers already do — defence-in-depth against a
+    # caller passing an uncapped scroll.
+    try:
+        dx_steps = max(-20, min(20, int(dx_steps)))
+    except (TypeError, ValueError):
+        dx_steps = 0
+    try:
+        dy_steps = max(-20, min(20, int(dy_steps)))
+    except (TypeError, ValueError):
+        dy_steps = 0
     events = []
     if dy_steps:
         events.append((_MOUSEEVENTF_WHEEL, 0, 0,
@@ -456,7 +566,20 @@ def _failsafe_tripped() -> bool:
         from .. import failsafe  # Phase 3 D4d: cursor hub moved to core/desktop/; failsafe stays flat in core/
 
         return bool(failsafe.tripped())
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        # Tier 5 L1: fail-open is kept (see control_base), but the
+        # failure is logged once per process instead of silently
+        # disabling the safety stop.
+        import logging
+
+        global _failsafe_consult_warned
+        if not _failsafe_consult_warned:
+            _failsafe_consult_warned = True
+            logging.getLogger(__name__).warning(
+                "Failsafe consult failed (%s) — treating the cursor "
+                "as not tripped (fail-open). The safety stop may be "
+                "unavailable; investigate core/failsafe.py.",
+                type(exc).__name__)
         return False
 
 
@@ -527,6 +650,14 @@ def _set_position(mouse, x, y) -> None:
 def _dispatch_click(mouse, Button, button_key: str, count: int) -> None:
     """Dispatch a click: SendInput on Windows, the mouse handle's
     click as the fallback."""
+    # Tier 5 L21: validate the button up front — the old fallback
+    # did mouse.click(getattr(Button, button_key), count), so an
+    # unknown button raised AttributeError out of a function whose
+    # contract is dispatch-or-raise-RuntimeError.
+    if button_key not in _SENDINPUT_BUTTONS:
+        raise RuntimeError(
+            f"Unknown mouse button: '{button_key}'. Use left, right "
+            "or middle.")
     if _failsafe_tripped():
         raise RuntimeError(_FAILSAFE_MSG)
     if _is_windows() and _sendinput_click(button_key, count):

@@ -71,14 +71,22 @@ def _fg_windows(snap):
     return fg, windows
 
 
-def _contains(haystack, target) -> bool:
-    return target.lower() in str(haystack or "").lower()
+def _titles_match(title, target) -> bool:
+    """Exact title match, case-insensitive, accelerator-stripped
+    (the menu-opened shape's rule)."""
+    clean = _clean(title).replace("&", "").strip().casefold()
+    want = _clean(target).replace("&", "").strip().casefold()
+    return bool(clean) and clean == want
 
 
 def _present(target, fg, windows) -> bool:
-    if fg is not None and _contains(fg, target):
+    # Tier 5 M14: exact matching, as menu-opened does — the old
+    # substring test called "Word" present when only "Password
+    # Manager" was open and "Calc" present for "Calculator", so
+    # a wrongly-met consequence was a false verification.
+    if fg is not None and _titles_match(fg, target):
         return True
-    return any(_contains(w, target) for w in windows)
+    return any(_titles_match(w, target) for w in windows)
 
 
 def _observed(fg, windows) -> bool:

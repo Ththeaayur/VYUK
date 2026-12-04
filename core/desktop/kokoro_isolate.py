@@ -293,6 +293,10 @@ class KokoroChild:
         self._stderr_lines: collections.deque = collections.deque(
             maxlen=_MAX_STDERR_LINES)
         self._atexit_registered = False
+        # D-18: one child, one conversation at a time — two
+        # threads calling synthesize on this instance must not
+        # interleave stdin writes or misattribute responses.
+        self._lock = threading.Lock()
 
     # -- lifecycle ------------------------------------------------------
     @property
@@ -451,7 +455,16 @@ class KokoroChild:
         or {"ok": False, "reason": ...}. NEVER raises for a child
         fault, and NEVER falls back to in-process synthesis: a
         failure is an honest failure, and the child is killed so
-        the next call spawns fresh."""
+        the next call spawns fresh.
+
+        Serialised per instance (D-18): spawn, the stdin write,
+        and the response read hold one lock, so concurrent
+        callers on this child can never interleave requests or
+        read each other's audio."""
+        with self._lock:
+            return self._synthesize(request)
+
+    def _synthesize(self, request) -> dict:
         err = self._validate_request(request)
         if err is not None:
             return {"ok": False, "reason": err}

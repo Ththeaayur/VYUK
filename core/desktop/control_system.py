@@ -1,5 +1,7 @@
 """control_system concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
+import ctypes
+import os
 import re
 import shutil
 import subprocess
@@ -63,25 +65,50 @@ def close_application(name: str, confirm: bool = False) -> str:
     except ImportError:
         return "Closing applications isn't available in this build of VYUK — the process part didn't make it into the package."
     needle = str(name).strip().lower()
+    # Tier 5 M3: never terminate VYUK itself. Own pid is always
+    # excluded; a process whose name is VYUK's own executable
+    # name (vyuk.exe / the frozen host) is excluded too — except
+    # when VYUK runs under a generic interpreter host
+    # (python.exe), where only the own pid is excluded, so other
+    # Python processes stay closable.
+    own_pid = os.getpid()
+    try:
+        own_name = psutil.Process(own_pid).name().lower()
+    except Exception:  # noqa: BLE001 — own name unreadable: pid guard still applies
+        own_name = ""
+    own_exe = own_name if own_name.startswith("vyuk") else ""
     terminated = []
     terminated_procs = []  # (proc, label) — for the H16 exit check
     failures = []
     scan_errors = []
     matched = 0
+    skipped_self = 0
     try:
         for proc in psutil.process_iter(["pid", "name"]):
             try:
                 pname = (proc.info.get("name") or "")
-                if needle in pname.lower() or pname.lower().replace(".exe", "") == needle:
-                    matched += 1
-                    label = f"{pname} (pid {proc.info.get('pid')})"
-                    try:
-                        proc.terminate()
-                    except Exception as e:  # noqa: BLE001 — AccessDenied / NoSuchProcess
-                        failures.append(f"{label}: {e}")
-                    else:
-                        terminated.append(label)
-                        terminated_procs.append((proc, label))
+                pid = proc.info.get("pid")
+                # Tier 5 M3: exact name / stem only — the old
+                # substring match made "close note" kill Notepad
+                # AND OneNote, and "close code" kill anything
+                # with "code" in its name.
+                stem = pname.lower()
+                if stem.endswith(".exe"):
+                    stem = stem[:-4]
+                if pname.lower() != needle and stem != needle:
+                    continue
+                if pid == own_pid or (own_exe and pname.lower() == own_exe):
+                    skipped_self += 1
+                    continue
+                matched += 1
+                label = f"{pname} (pid {proc.info.get('pid')})"
+                try:
+                    proc.terminate()
+                except Exception as e:  # noqa: BLE001 — AccessDenied / NoSuchProcess
+                    failures.append(f"{label}: {e}")
+                else:
+                    terminated.append(label)
+                    terminated_procs.append((proc, label))
             except Exception as e:  # noqa: BLE001 — process vanished or is inaccessible
                 scan_errors.append(str(e))
     except Exception as e:  # noqa: BLE001
@@ -101,6 +128,10 @@ def close_application(name: str, confirm: bool = False) -> str:
             return (f"No inspectable running process matched '{name}', but "
                     f"{len(scan_errors)} process(es) could not be inspected while scanning, "
                     "so that result may be incomplete.")
+        if skipped_self:
+            return (f"No running process matched '{name}' — the only "
+                    "match was VYUK itself, which is never closed "
+                    "this way.")
         return f"No running process matched '{name}'."
     result = f"Sent terminate to {len(terminated)} process(es): " + ", ".join(terminated)
     # H16: terminate is a request — verify the exits before the
@@ -116,6 +147,9 @@ def close_application(name: str, confirm: bool = False) -> str:
         else:
             result += (f" Confirmed closed: all {len(terminated_procs)} "
                        "process(es) exited.")
+    if skipped_self:
+        result += (" (VYUK's own process matched too and was left "
+                   "running.)")
     if failures:
         result += (f". {len(failures)} matched process(es) could not be closed: "
                    + "; ".join(failures))
@@ -152,8 +186,16 @@ def media_control(action: str) -> str:
         from .cursor_input import _sendinput_key
 
         vk = _MEDIA_VK[action]
-        _sendinput_key(vk)
-        _sendinput_key(vk, key_up=True)
+        # Tier 5 L37(b): _sendinput_key returns False when the OS
+        # did not accept the event — the old code ignored the
+        # return and reported "sent" on a refused key.
+        if not _sendinput_key(vk):
+            return (f"Media action '{action}' was not sent — the "
+                    "system refused the media key press.")
+        if not _sendinput_key(vk, key_up=True):
+            return (f"Media action '{action}' was only half sent — "
+                    "the key-down was accepted but the key-up was "
+                    "refused by the system.")
         # R1b: the key was sent; no OS read-back exists for whether
         # any app acted on it — mark it honestly unverified.
         from .. import tool_outcome as _outcome  # R1b: seam wiring
@@ -166,14 +208,25 @@ def media_control(action: str) -> str:
         return f"Media control failed: {e}"
 
 
-def set_brightness(level: int) -> str:
+def set_brightness(level: int):
     """Set screen brightness 0-100 via Windows WMI (PowerShell). Guarded elsewhere.
 
     H7: WmiSetBrightness reports failure through its RETURN VALUE,
     not the process exit code, and it is a known silent no-op on
     many external/DDC monitors — so the method's result is emitted
     and parsed, and the level in effect is read back via
-    WmiMonitorBrightness before anything is claimed."""
+    WmiMonitorBrightness before anything is claimed.
+
+    D-14: the WMI attempt returns a tool_outcome Outcome (verified
+    only on a matching read-back, failed when WMI or the read-back
+    contradicts the claim, unverified when nothing could be read
+    back) instead of a success sentence callers have to match by
+    prose. Argument validation and the non-Windows refusal stay
+    plain strings, like speak_text's refusals; the messages are
+    unchanged, and an Outcome formats and compares as its message,
+    so string-based callers keep working."""
+    from .. import tool_outcome as _outcome
+
     try:
         level = int(level)
     except (TypeError, ValueError):
@@ -186,11 +239,17 @@ def set_brightness(level: int) -> str:
     if not _is_windows():
         return "Brightness control requires Windows (WMI monitor methods) — this system is not Windows, so brightness was not changed."
     try:
+        # Tier 5 L37(d): $m may be a COLLECTION of monitor-method
+        # objects on a multi-monitor machine — calling
+        # WmiSetBrightness on the collection applies to the first
+        # monitor only (or fails opaquely). Iterate explicitly so
+        # every monitor is set and every return value is checked.
         ps_cmd = (
-            "$m = (Get-WmiObject -Namespace root/WMI -Class "
+            "$m = @(Get-WmiObject -Namespace root/WMI -Class "
             "WmiMonitorBrightnessMethods); "
-            f"$r = $m.WmiSetBrightness(1,{level}); "
-            '"RESULT=$r"; '
+            "foreach ($mon in $m) { "
+            f"$r = $mon.WmiSetBrightness(1,{level}); "
+            '"RESULT=$r" } '
             "$b = (Get-WmiObject -Namespace root/WMI -Class "
             "WmiMonitorBrightness | Select-Object -First 1); "
             'if ($b) { "CURRENT=$($b.CurrentBrightness)" }'
@@ -201,16 +260,16 @@ def set_brightness(level: int) -> str:
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
-            return f"Could not set brightness via WMI: {_truncate(detail, 300)}"
+            return _outcome.failed(
+                f"Could not set brightness via WMI: {_truncate(detail, 300)}",
+                "WMI call failed")
         out = proc.stdout or ""
-        # The set call may return one value per monitor; any
-        # non-zero value is a failure report from WMI.
+        # One RESULT= line per monitor now (see L37(d) above);
+        # any non-zero value is a failure report from WMI.
         set_result = None
-        mres = re.search(r"RESULT=([0-9][0-9 ]*)", out)
-        if mres:
-            values = [int(v) for v in mres.group(1).split()]
-            if values:
-                set_result = next((v for v in values if v != 0), 0)
+        values = [int(v) for v in re.findall(r"RESULT=([0-9]+)", out)]
+        if values:
+            set_result = next((v for v in values if v != 0), 0)
         current = None
         mcur = re.search(r"CURRENT=([0-9]+)", out)
         if mcur:
@@ -220,21 +279,28 @@ def set_brightness(level: int) -> str:
                    f"failure (returned {set_result}).")
             if current is not None:
                 msg += f" The brightness currently in effect is {current}%."
-            return msg + clamp_note
+            return _outcome.failed(
+                msg + clamp_note,
+                "WmiSetBrightness returned %s" % set_result)
         if current is not None:
             if current == level:
-                return (f"Brightness set to {level}% — read back from the "
-                        f"monitor and confirmed at {current}%.{clamp_note}")
-            return (
+                return _outcome.verified(
+                    f"Brightness set to {level}% — read back from the "
+                    f"monitor and confirmed at {current}%.{clamp_note}",
+                    "brightness reads back at %s%%" % current)
+            return _outcome.failed(
                 f"Brightness was asked to be {level}% and WMI reported "
                 f"success, but the monitor reads back {current}% — it may "
                 "not have applied the change (many external monitors "
-                f"ignore WMI brightness).{clamp_note}"
-            )
-        return (f"Brightness set to {level}% (WMI reported success; the "
-                f"level could not be read back to confirm).{clamp_note}")
+                f"ignore WMI brightness).{clamp_note}",
+                "read-back %s%%, asked %s%%" % (current, level))
+        return _outcome.unverified(
+            f"Brightness set to {level}% (WMI reported success; the "
+            f"level could not be read back to confirm).{clamp_note}",
+            "no brightness read-back available")
     except Exception as e:  # noqa: BLE001
-        return f"Could not set brightness: {e}"
+        return _outcome.failed(
+            f"Could not set brightness: {e}", str(e))
 
 
 def power_control(action: str, confirm: bool = False) -> str:
@@ -323,13 +389,34 @@ def write_clipboard(text: str) -> str:
     return f"Copied {len(text)} character(s) to the clipboard{suffix}."
 
 
-def open_path(path: str) -> str:
-    """Open a file or folder with the OS default application."""
+# Tier 5 M4: extensions os.startfile() / xdg-open would EXECUTE
+# rather than open — code, not a document.
+_EXECUTABLE_SUFFIXES = frozenset({
+    ".exe", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js",
+    ".jse", ".wsf", ".wsh", ".msi", ".com", ".scr", ".lnk", ".hta",
+    ".py", ".pyw",
+})
+
+
+def open_path(path: str, confirm: bool = False) -> str:
+    """Open a file or folder with the OS default application.
+
+    Executable / script paths need confirm=true: os.startfile()
+    RUNS code, it does not just open a document, and the old
+    code ran it with no confirmation at all (unlike run_command's
+    trust layer)."""
     if not path or not str(path).strip():
         return "No path given."
     target = Path(str(path)).expanduser()
     if not target.exists():
         return f"Path not found: {target}"
+    if target.suffix.lower() in _EXECUTABLE_SUFFIXES and not confirm:
+        return (
+            "Blocked by VYUK's trust layer: opening "
+            f"'{target}' would RUN it ({target.suffix} is executable), "
+            "not just open a document. If you really mean to run it, "
+            "ask again with confirm=true."
+        )
     try:
         # R1b: the launch was requested; no read-back exists for
         # whether the app opened it — mark it honestly unverified.
@@ -404,6 +491,14 @@ def take_screenshot(save_path: str = "", delay_seconds: float = 0,
     if save_path:
         try:
             dest = Path(str(save_path)).expanduser()
+            # Tier 5 L37(c): never silently overwrite an existing
+            # file — cf. M15 download_file. The capture is kept in
+            # memory; nothing is written.
+            if dest.exists():
+                return (f"Screenshot was captured ({len(data)} bytes) "
+                        f"but NOT saved: {dest} already exists. "
+                        "Choose a different save path so the "
+                        "existing file is not overwritten.")
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
             return (f"Screenshot saved to {dest} ({len(data)} bytes, {mime})"
@@ -435,6 +530,293 @@ def get_active_window() -> str:
         return f"Active window: {title}"
     except Exception as e:  # noqa: BLE001
         return f"Could not read the active window: {e}"
+
+
+# ------------------------------------------------------------------
+# Process integrity level / UIPI pre-flight (Phase 9a, plan §2c).
+#
+# The honest answer to "why did the game ignore me?": a game
+# running as Administrator silently drops input from a
+# non-elevated VYUK (User Interface Privilege Isolation), and
+# nothing in the tree could even see why — no integrity reader
+# existed anywhere in core/. These are the only functions that
+# read an integrity level. They are pure Win32 (ctypes,
+# GetTokenInformation) behind one injectable ``system`` seam,
+# so the diagnosis logic is testable headless with a fake
+# system and the real Win32 surface is one small class.
+# ------------------------------------------------------------------
+
+#: Mandatory integrity RIDs (Win32 TOKEN_MANDATORY_LABEL).
+_INTEGRITY_RID_NAMES = {
+    0x0000: "untrusted",
+    0x1000: "low",
+    0x2000: "medium",
+    0x3000: "high",
+    0x4000: "system",
+}
+#: High and above count as elevated (an Administrator game).
+_INTEGRITY_ELEVATED_RID = 0x3000
+
+
+def integrity_name(rid: int) -> str:
+    """Name for a mandatory integrity RID ('medium', 'high',
+    ...). An unlisted RID is named with its value, never
+    forced into a known bucket."""
+    try:
+        rid = int(rid)
+    except (TypeError, ValueError):
+        return f"unknown ({rid!r})"
+    return _INTEGRITY_RID_NAMES.get(rid, f"unknown (0x{rid:04x})")
+
+
+class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p),
+                ("Attributes", ctypes.c_uint32)]
+
+
+class _TOKEN_MANDATORY_LABEL(ctypes.Structure):
+    _fields_ = [("Label", _SID_AND_ATTRIBUTES)]
+
+
+class _WindowsIntegritySystem:
+    """The Win32 calls behind the integrity check. One seam so
+    tests can inject a fake system; constructed lazily, Windows
+    only — importing this module never touches ctypes.windll.
+    The integrity RID is the SID's LAST sub-authority."""
+
+    def __init__(self):
+        from ctypes import wintypes
+
+        self._wintypes = wintypes
+        self._advapi32 = ctypes.windll.advapi32
+        self._kernel32 = ctypes.windll.kernel32
+        advapi32 = self._advapi32
+        kernel32 = self._kernel32
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.GetSidSubAuthorityCount.argtypes = [wintypes.LPVOID]
+        advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(
+            wintypes.BYTE)
+        advapi32.GetSidSubAuthority.argtypes = [
+            wintypes.LPVOID, wintypes.DWORD]
+        advapi32.GetSidSubAuthority.restype = ctypes.POINTER(
+            wintypes.DWORD)
+
+    def _error(self, what: str) -> str:
+        code = ctypes.GetLastError()
+        if code == 5:
+            detail = "access denied"
+        elif code:
+            detail = f"Windows error {code}"
+        else:
+            detail = "no error detail reported"
+        return f"{what} ({detail})"
+
+    def current_process(self):
+        # A pseudo-handle: valid for token calls, must NEVER be
+        # passed to CloseHandle.
+        return self._kernel32.GetCurrentProcess()
+
+    def open_process(self, pid: int):
+        handle = self._kernel32.OpenProcess(
+            0x0400, False, int(pid))  # PROCESS_QUERY_INFORMATION
+        if not handle:
+            raise OSError(self._error(
+                f"could not open process {pid}"))
+        return handle
+
+    def open_process_token(self, handle):
+        token = self._wintypes.HANDLE()
+        if not self._advapi32.OpenProcessToken(
+                handle, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            raise OSError(self._error(
+                "could not open the process token"))
+        return token.value
+
+    def token_integrity_rid(self, token) -> int:
+        advapi32 = self._advapi32
+        needed = self._wintypes.DWORD(0)
+        # First call: learn the buffer size (it is expected to
+        # fail with ERROR_INSUFFICIENT_BUFFER).
+        advapi32.GetTokenInformation(
+            token, 25, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            raise OSError(self._error(
+                "could not read the process token: it has no "
+                "integrity level"))
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(
+                token, 25, buf, needed.value,
+                ctypes.byref(needed)):
+            raise OSError(self._error(
+                "could not read the process token's integrity "
+                "level"))
+        label = _TOKEN_MANDATORY_LABEL.from_buffer(buf)
+        sid = label.Label.Sid
+        if not sid:
+            raise OSError(
+                "the process token has no integrity SID.")
+        count_ptr = advapi32.GetSidSubAuthorityCount(sid)
+        if not count_ptr:
+            raise OSError(self._error(
+                "could not read the integrity SID"))
+        count = count_ptr.contents.value
+        if count == 0:
+            raise OSError(
+                "the integrity SID has no sub-authorities.")
+        rid_ptr = advapi32.GetSidSubAuthority(sid, count - 1)
+        if not rid_ptr:
+            raise OSError(self._error(
+                "could not read the integrity level from the SID"))
+        return int(rid_ptr.contents.value)
+
+    def close(self, handle):
+        if handle:
+            self._kernel32.CloseHandle(handle)
+
+
+def get_process_integrity_level(pid=None, *, system=None) -> dict:
+    """A process's mandatory integrity level.
+
+    ``pid`` None means this process. Returns ``{"ok": True,
+    "pid": int, "integrity": "low"|"medium"|"high"|...,
+    "rid": int, "elevated": bool}`` — or ``{"ok": False,
+    "reason": str}`` when the level cannot be read (not
+    Windows, no such process, access denied). Never raises.
+    ``system`` is the injectable Win32 seam (tests pass a fake);
+    production leaves it None.
+    """
+    if system is None:
+        if not _is_windows():
+            return {
+                "ok": False,
+                "reason": (
+                    "process integrity levels are a Windows (UIPI) "
+                    "concept — this system is not Windows, so the "
+                    "level cannot be read."),
+            }
+        try:
+            system = _WindowsIntegritySystem()
+        except Exception as exc:  # noqa: BLE001 — Win32 surface
+            return {"ok": False,
+                    "reason": f"integrity check unavailable: {exc}"}
+    if pid is None:
+        import os
+
+        pid = os.getpid()
+        try:
+            handle = system.current_process()
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        close_handle = False  # a pseudo-handle: never CloseHandle
+    else:
+        if isinstance(pid, bool) or not isinstance(pid, int) \
+                or pid < 0:
+            return {"ok": False,
+                    "reason": f"pid must be a non-negative integer "
+                              f"(got {pid!r})."}
+        try:
+            handle = system.open_process(pid)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        close_handle = True
+    token = None
+    try:
+        try:
+            token = system.open_process_token(handle)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        try:
+            rid = system.token_integrity_rid(token)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+    finally:
+        for owned in (token, handle if close_handle else None):
+            if owned:
+                try:
+                    system.close(owned)
+                except Exception:  # noqa: BLE001 — close is
+                    pass  # best-effort; the read already happened
+    rid = int(rid)
+    return {"ok": True, "pid": pid,
+            "integrity": integrity_name(rid), "rid": rid,
+            "elevated": rid >= _INTEGRITY_ELEVATED_RID}
+
+
+def diagnose_input_blocked(pid, *, system=None, own_pid=None) -> dict:
+    """Will Windows UIPI silently drop VYUK's input to ``pid``?
+
+    Returns ``{"blocked": bool, "checked": bool, "reason": str,
+    "target": {...}|None, "own": {...}|None}``. ``blocked``
+    is True exactly when the target runs at a HIGHER integrity
+    level than VYUK — a lower-integrity process's SendInput
+    never reaches a higher-integrity window, and Windows
+    reports no error for it. When either level cannot be read,
+    ``checked`` is False and ``blocked`` is True: fail closed
+    — the session refuses to start blind rather than spend
+    moves the game will silently ignore. The reason is the
+    pre-flight refusal line, verbatim-ready.
+    """
+    target = get_process_integrity_level(pid, system=system)
+    own = get_process_integrity_level(own_pid, system=system)
+    if not target["ok"]:
+        return {
+            "blocked": True, "checked": False,
+            "reason": (
+                "could not read the game's integrity level "
+                f"({target['reason']}) — starting blind risks "
+                "input the game silently ignores, so the session "
+                "refuses to start."),
+            "target": None,
+            "own": own if own["ok"] else None,
+        }
+    if not own["ok"]:
+        return {
+            "blocked": True, "checked": False,
+            "reason": (
+                "could not read VYUK's own integrity level "
+                f"({own['reason']}) — without it the game cannot "
+                "be proven reachable, so the session refuses to "
+                "start."),
+            "target": target,
+            "own": None,
+        }
+    if target["rid"] > own["rid"]:
+        return {
+            "blocked": True, "checked": True,
+            "reason": (
+                f"the game is running as Administrator "
+                f"({target['integrity']} integrity) and VYUK is not "
+                f"({own['integrity']}) — Windows (UIPI) silently "
+                "drops input from a lower-integrity process, so "
+                "the game would ignore every click and key. "
+                "Restart the game without elevation, or run VYUK "
+                "elevated."),
+            "target": target,
+            "own": own,
+        }
+    return {
+        "blocked": False, "checked": True,
+        "reason": (
+            f"the game runs at {target['integrity']} integrity "
+            f"and VYUK runs at {own['integrity']} — input is not "
+            "blocked by UIPI."),
+        "target": target,
+        "own": own,
+    }
 
 
 OCR_UPSCALE = 2
@@ -566,10 +948,7 @@ def ocr_words_native(full_screen: bool = False):
     from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/ (D2b: level .., file now in core/desktop/)
 
     if not local_assets.configure_pytesseract(pytesseract):
-        return None, ("Text reading isn't set up on this machine yet "
-                      "— the OCR engine that comes with VYUK isn't in "
-                      "place. It arrives with the installer; nothing "
-                      "for you to download."), None
+        return None, local_assets.tesseract_missing_reason(), None
     try:
         attempts = _ocr_captures(full_screen=full_screen)
         image, meta = next(attempts)
@@ -607,7 +986,7 @@ def ocr_screen() -> str:
     from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/ (D2b: level .., file now in core/desktop/)
 
     if not local_assets.configure_pytesseract(pytesseract):
-        return "Text reading isn't set up on this machine yet — the OCR engine that comes with VYUK isn't in place. It arrives with the installer; nothing for you to download."
+        return local_assets.tesseract_missing_reason()
     notes: list[str] = []
     text = ""
     fell_back = False
@@ -681,22 +1060,38 @@ def get_activity_log(lines: int = 20, contains: str = "") -> str:
     log_path = _DATA_DIR / "activity.log"
     if not log_path.exists():
         return "No activity logged yet — data/activity.log does not exist."
+    # Tier 5 L37(a): tail-read with a 1 MiB cap instead of
+    # reading the whole log into memory — an unbounded log
+    # (months of tool activity) is exactly the file that grows.
+    # Counts below describe the tail read, never the whole file;
+    # when the file is larger than the window the reply says so.
+    _LOG_TAIL_BYTES = 1024 * 1024
     try:
-        all_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        size = log_path.stat().st_size
+        with open(log_path, "rb") as fh:
+            if size > _LOG_TAIL_BYTES:
+                fh.seek(size - _LOG_TAIL_BYTES)
+            raw = fh.read()
+        all_lines = raw.decode("utf-8", errors="replace").splitlines()
+        if size > _LOG_TAIL_BYTES and all_lines:
+            all_lines = all_lines[1:]  # first line may be partial
     except Exception as e:  # noqa: BLE001
         return f"Could not read the activity log: {e}"
     if not all_lines:
         return "Activity log is empty."
+    window_note = (" (from the most recent 1 MiB of the log)"
+                   if size > _LOG_TAIL_BYTES else "")
     needle = str(contains or "").strip()
     if needle:
         matches = [ln for ln in all_lines
                    if needle.lower() in ln.lower()]
         if not matches:
             return (f"No activity log lines contain '{needle}' "
-                    f"(the log has {len(all_lines)} line(s)).")
+                    f"(the log has {len(all_lines)} line(s){window_note}).")
         tail = matches[-lines:]
         return (f"Last {len(tail)} of {len(matches)} activity log "
-                f"line(s) containing '{needle}':\n"
+                f"line(s) containing '{needle}'{window_note}:\n"
                 + "\n".join(tail))
     tail = all_lines[-lines:]
-    return f"Last {len(tail)} activity log line(s):\n" + "\n".join(tail)
+    return (f"Last {len(tail)} activity log line(s){window_note}:\n"
+            + "\n".join(tail))

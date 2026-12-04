@@ -5,10 +5,20 @@ from .control_gesture import (_GESTURE_TAKEOVER_PX, _GESTURE_POLL_S, _GESTURE_RE
 
 
 def _enum_windows():
-    """Return [(hwnd, title)] for visible titled windows. Windows only."""
+    """Return [(hwnd, title)] for visible titled windows. Windows only.
+
+    Mac Phase 1: the platform backend serves darwin/linux above, so
+    this body only runs on Windows — or when the backend seam itself
+    fails, in which case refuse honestly instead of raising a bare
+    AttributeError for ctypes.windll. Windows behaviour is unchanged.
+    """
     _backend = _routed_backend()  # v5.50 (items 41/42)
     if _backend is not None:
         return _backend.enum_windows()
+    if not _is_windows():
+        raise RuntimeError(
+            "Window listing uses Windows display APIs — "
+            "this system is not Windows.")
     import ctypes
     from ctypes import wintypes
 
@@ -69,8 +79,64 @@ def virtual_desktop(action: str, title_substring: str = "") -> str:
         return f"Virtual desktop control failed: {e}"
 
 
-def window_control(action: str, title_substring: str = "") -> str:
-    """List/focus/minimize/maximize/close windows by title substring. Windows only.
+def _window_geometry_args(action, left, top, width, height):
+    """Validate move/resize geometry args.
+
+    Returns (geometry dict, None) or (None, refusal string).
+    Move needs left + top (width/height optional, for a
+    move-and-resize in one call); resize needs width + height.
+    A half-given pair is refused — the wrapper must never be
+    asked to move a window to a half-specified place."""
+    def _as_int(name, value):
+        if isinstance(value, bool):
+            return None, (f"Window '{action}' needs whole-number "
+                          f"coordinates — {name} {value!r} is not "
+                          "a number.")
+        if isinstance(value, int):
+            return value, None
+        if isinstance(value, float) and value.is_integer():
+            return int(value), None
+        return None, (f"Window '{action}' needs whole-number "
+                      f"coordinates — {name} {value!r} is not "
+                      "a number.")
+
+    left_v, top_v, width_v, height_v = None, None, None, None
+    if action == "move":
+        if left is None or top is None:
+            return None, (f"Window 'move' needs left and top "
+                          "(and optionally width and height) — "
+                          "give them as numbers.")
+        left_v, err = _as_int("left", left)
+        if err:
+            return None, err
+        top_v, err = _as_int("top", top)
+        if err:
+            return None, err
+    if action in ("move", "resize"):
+        if (width is None) != (height is None):
+            return None, (f"Window '{action}' needs both width and "
+                          "height together — give both, or neither.")
+        if width is not None:
+            width_v, err = _as_int("width", width)
+            if err:
+                return None, err
+            height_v, err = _as_int("height", height)
+            if err:
+                return None, err
+            if width_v <= 0 or height_v <= 0:
+                return None, (f"Window '{action}' needs a positive "
+                              f"width and height (got {width_v}x"
+                              f"{height_v}).")
+    if action == "resize" and (width_v is None or height_v is None):
+        return None, ("Window 'resize' needs width and height — "
+                      "give them as numbers.")
+    return {"left": left_v, "top": top_v,
+            "width": width_v, "height": height_v}, None
+
+
+def window_control(action: str, title_substring: str = "",
+                     left=None, top=None, width=None, height=None) -> str:
+    """List/focus/minimize/maximize/close/move/resize windows by title substring. Windows only.
 
     v5.59 (HA-5): desktop_list / desktop_switch / desktop_move /
     desktop_pin / desktop_unpin ride this same dispatcher (their
@@ -80,6 +146,17 @@ def window_control(action: str, title_substring: str = "") -> str:
     coordinator adds the words to that enum — the handler here
     already accepts them, and direct Python callers (and the
     suite) can use them now.
+
+    Phase 9a: move / resize ride the same dispatcher, routed to
+    the existing pywinctl_wrapper.move / resize (which read the
+    geometry back — no move claims success without it). The
+    registry schema does NOT name them yet: exposing them to
+    the brain is census work owned by Phase 9b, which updates
+    the schema enum + handler forwarding + census pins in one
+    commit; until then they are reachable from Python (the
+    9b session driver calls this function directly). Move
+    needs left + top (width/height optional, to move-and-
+    resize in one call); resize needs width + height.
 
     Acting actions follow the identify-first discipline (H1):
     matches are enumerated before anything is touched, an exact
@@ -94,6 +171,7 @@ def window_control(action: str, title_substring: str = "") -> str:
         return _backend.window_control(action, title_substring=title_substring)
     action = (action or "").strip().lower()
     valid = ("list", "focus", "minimize", "maximize", "close",
+             "move", "resize",
              "desktop_list", "desktop_switch", "desktop_move",
              "desktop_pin", "desktop_unpin")
     if action not in valid:
@@ -132,11 +210,19 @@ def window_control(action: str, title_substring: str = "") -> str:
         needle = (title_substring or "").strip().lower()
         if not needle:
             return f"Window '{action}' needs a title_substring to match a window."
-        user32 = ctypes.windll.user32
+        # user32 is fetched defensively: move/resize go through
+        # the pywinctl wrapper and never touch it, so a missing
+        # user32 must not sink them — but the focus/minimize/
+        # maximize/close branches below still need it (on real
+        # Windows it is always there).
+        try:
+            user32 = ctypes.windll.user32
+        except Exception:  # noqa: BLE001 — non-Windows / headless
+            user32 = None
         titles = {h: t for h, t in windows}
         fg_hwnd = None
         try:
-            fg_hwnd = user32.GetForegroundWindow()
+            fg_hwnd = user32.GetForegroundWindow() if user32 else None
         except Exception:  # noqa: BLE001 — best-effort read-back
             fg_hwnd = None
 
@@ -170,6 +256,33 @@ def window_control(action: str, title_substring: str = "") -> str:
                 )
         else:
             match_note = f" (only match for '{title_substring}')"
+        if action in ("move", "resize"):
+            # Phase 9a: routed to the existing wrapper, which
+            # reads the geometry back — the receipt is the
+            # wrapper's, not a claim. Same identify-first
+            # discipline as every acting verb above.
+            geometry, problem = _window_geometry_args(
+                action, left, top, width, height)
+            if problem:
+                return problem
+            from . import pywinctl_wrapper as _pw
+
+            if action == "move":
+                result = _pw.move(hwnd, geometry["left"],
+                                  geometry["top"],
+                                  geometry["width"],
+                                  geometry["height"])
+            else:
+                result = _pw.resize(hwnd, geometry["width"],
+                                    geometry["height"])
+            if not result.get("ok"):
+                return (f"Could not {action} '{title}': "
+                        f"{result.get('reason') or 'unknown error'}.")
+            g = result["geometry"]
+            placed = (f"({g['left']}, {g['top']}, "
+                      f"{g['width']}x{g['height']})")
+            verb = "Moved" if action == "move" else "Resized"
+            return f"{verb} window: {title}{match_note} — now at {placed}."
         SW_RESTORE, SW_MINIMIZE, SW_MAXIMIZE, WM_CLOSE = 9, 6, 3, 0x0010
         if action == "focus":
             user32.ShowWindow(hwnd, SW_RESTORE)
@@ -200,6 +313,17 @@ def window_control(action: str, title_substring: str = "") -> str:
                     "Focus was refused by Windows: SetForegroundWindow "
                     f"reported failure for '{title}', and the foreground "
                     "window could not be read back to confirm otherwise."
+                )
+            # Tier 5 L16: an unreadable foreground is unverified,
+            # not success — the old code fell through to "Focused
+            # window" when GetForegroundWindow() returned None
+            # and SetForegroundWindow had reported success.
+            if now_fg is None:
+                return (
+                    f"Sent focus request to '{title}', but the "
+                    "foreground window could not be read back to "
+                    "confirm it landed there — focus is unverified, "
+                    "not confirmed."
                 )
             # v5.48 (programme item 22): focus is VERIFIED here —
             # record this foreground as the expectation the next

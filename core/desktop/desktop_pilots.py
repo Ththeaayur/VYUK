@@ -200,6 +200,16 @@ def virtual_desktop_list() -> str:
         return f"Could not list virtual desktops: {e}"
 
 
+def _current_desktop_number(mod):
+    """The current virtual desktop's number, or None when it
+    cannot be read back (the read-back for a switch)."""
+    try:
+        current = mod.VirtualDesktop(current=True)
+        return int(current.number)
+    except Exception:  # noqa: BLE001 — unreadable is not a number
+        return None
+
+
 def virtual_desktop_switch(spec) -> str:
     """Switch to one virtual desktop (by number or name)."""
     mod = _pyvda()
@@ -211,6 +221,23 @@ def virtual_desktop_switch(spec) -> str:
         if err:
             return err
         desk.go()
+        # Tier 5 L26: read the current desktop back — desk.go()
+        # not raising is not proof the switch took (pyvda calls
+        # can no-op silently on COM quirks).
+        try:
+            target_number = int(desk.number)
+        except Exception:  # noqa: BLE001
+            target_number = None
+        current = _current_desktop_number(mod)
+        if current is None:
+            return (f"Sent switch to virtual desktop "
+                    f"{_desk_label(desk)}, but the current desktop "
+                    "could not be read back to confirm it — the "
+                    "switch is unverified, not confirmed.")
+        if target_number is not None and current != target_number:
+            return (f"Sent switch to virtual desktop "
+                    f"{_desk_label(desk)}, but the current desktop "
+                    f"is still {current} — the switch did not take.")
         return f"Switched to virtual desktop {_desk_label(desk)}."
     except Exception as e:  # noqa: BLE001
         return f"Could not switch virtual desktops: {e}"
@@ -226,9 +253,44 @@ def virtual_desktop_move(hwnd, spec) -> str:
         desk, err = _parse_desktop_target(spec, desktops)
         if err:
             return err
-        mod.AppView(hwnd=int(hwnd)).move(desk)
-        return (f"Moved the window to virtual desktop "
-                f"{_desk_label(desk)}.")
+        view = mod.AppView(hwnd=int(hwnd))
+        view.move(desk)
+        # Tier 5 L26: read the window's desktop back where the
+        # API offers one. pyvda's AppView exposes no documented
+        # window-to-desktop read-back, so when none is available
+        # the result says "sent, not confirmed" instead of
+        # claiming a move nobody checked.
+        read_back = None
+        try:
+            getter = getattr(view, "get_desktop", None)
+            if callable(getter):
+                read_back = getter()
+            elif getattr(view, "desktop", None) is not None:
+                read_back = view.desktop
+        except Exception:  # noqa: BLE001 — no read-back available
+            read_back = None
+        if read_back is not None:
+            try:
+                moved_number = int(read_back.number)
+            except Exception:  # noqa: BLE001
+                moved_number = None
+            try:
+                target_number = int(desk.number)
+            except Exception:  # noqa: BLE001
+                target_number = None
+            if (moved_number is not None and target_number is not None
+                    and moved_number != target_number):
+                return (f"Sent the window to virtual desktop "
+                        f"{_desk_label(desk)}, but it is still on "
+                        f"desktop {moved_number} — the move did not "
+                        "take.")
+            return (f"Moved the window to virtual desktop "
+                    f"{_desk_label(desk)}.")
+        return (f"Sent the window to virtual desktop "
+                f"{_desk_label(desk)} — the move could not be read "
+                "back to confirm it landed there (no "
+                "window-to-desktop read-back is available), so it "
+                "is unverified, not confirmed.")
     except Exception as e:  # noqa: BLE001
         return f"Could not move the window to another desktop: {e}"
 
@@ -242,8 +304,25 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
         view = mod.AppView(hwnd=int(hwnd))
         if pin:
             view.pin()
+        else:
+            view.unpin()
+        # Tier 5 L26: read the pinned state back via the
+        # AppView.is_pinned() the module header documents.
+        try:
+            pinned_now = bool(view.is_pinned())
+        except Exception:  # noqa: BLE001 — unreadable is unverified
+            pinned_now = None
+        if pinned_now is None:
+            return (f"Sent {'pin' if pin else 'unpin'} for the "
+                    "window, but the pinned state could not be read "
+                    "back to confirm it — unverified, not confirmed.")
+        if pinned_now != bool(pin):
+            return (f"Sent {'pin' if pin else 'unpin'} for the "
+                    "window, but it is still "
+                    f"{'pinned' if pinned_now else 'unpinned'} — the "
+                    "request did not take.")
+        if pin:
             return "Pinned the window so it shows on all virtual desktops."
-        view.unpin()
         return "Unpinned the window — it now shows only on its own desktop."
     except Exception as e:  # noqa: BLE001
         return f"Could not {'pin' if pin else 'unpin'} the window: {e}"
@@ -264,14 +343,27 @@ def virtual_desktop_pin(hwnd, pin: bool = True) -> str:
 # declaration-growing wave should replace it with a real one.
 
 
-def _split_move_target(title_substring: str):
+def _split_move_target(title_substring: str, desktops=None):
     """(window_title, desktop_spec) splitting a trailing " @X"
-    suffix, or (title, None) when there is none."""
+    suffix, or (title, None) when there is none.
+
+    Tier 5 L27: the suffix is only split off when it names an
+    EXISTING desktop (checked against `desktops` with the same
+    parser the move itself uses). "Notes @Home" used to parse as
+    window "Notes" + desktop "Home" even when " @Home" was part
+    of the window's real title — moving the wrong window to the
+    wrong desktop. With no desktop list available (pyvda absent)
+    the old split is kept, and the move then fails honestly at
+    the pyvda-unavailable step."""
     raw = str(title_substring or "")
     if " @" in raw:
         head, tail = raw.rsplit(" @", 1)
         if head.strip() and tail.strip():
-            return head.strip(), tail.strip()
+            if desktops is None:
+                return head.strip(), tail.strip()
+            desk, _err = _parse_desktop_target(tail.strip(), desktops)
+            if desk is not None:
+                return head.strip(), tail.strip()
     return raw.strip(), None
 
 
@@ -322,7 +414,17 @@ def desktop_action(action: str, title_substring: str = "",
         except Exception:  # noqa: BLE001
             windows = []
     if act == "desktop_move":
-        title, spec = _split_move_target(title_substring)
+        # Tier 5 L27: fetch the live desktop list first, so the
+        # " @X" suffix is only split off when X names a real
+        # desktop (see _split_move_target).
+        _desktops = None
+        _mod = _pyvda()
+        if _mod is not None:
+            try:
+                _desktops = _mod.get_virtual_desktops()
+            except Exception:  # noqa: BLE001 — no list: unsplit check below still applies
+                _desktops = None
+        title, spec = _split_move_target(title_substring, _desktops)
         if spec is None:
             return ("desktop_move needs a desktop: give the window as "
                     "'Window title @2' (desktop number) or "

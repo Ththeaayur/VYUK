@@ -243,6 +243,19 @@ class VisionManager:
                     screen_w, screen_h = int(image.width), int(image.height)
                     origin_x = origin_y = 0
                 if crop_rect is not None:
+                    # Tier 5 B-M07: a foreground-window crop needs
+                    # the virtual origin to translate virtual
+                    # coordinates into image coordinates. When the
+                    # bounds are unmeasurable the origin is unknown
+                    # — assuming 0 crops the wrong place on a
+                    # negative-origin desktop (and PIL pads the
+                    # rest black) — so refuse honestly instead.
+                    if bounds is None:
+                        raise RuntimeError(
+                            "cannot crop the foreground window: the "
+                            "virtual screen bounds could not be "
+                            "determined, so the crop origin is "
+                            "unknown — re-observe and try again.")
                     cl, ct, cr, cb = (int(v) for v in crop_rect)
                     image = image.crop((cl - origin_x, ct - origin_y,
                                         cr - origin_x, cb - origin_y))
@@ -283,14 +296,18 @@ class VisionManager:
                 screen_h = bounds[3] - bounds[1]
                 origin_x, origin_y = bounds[0], bounds[1]
             else:
-                # Bounds unknown: measure the true screen from a
-                # full grab and crop it in PIL — the crop rectangle
-                # is in the same (primary-origin) coordinates the
-                # plain grab uses.
-                full = _grab_image()
-                screen_w, screen_h = int(full.width), int(full.height)
-                origin_x = origin_y = 0
-                image = full.crop((cl, ct, cr, cb))
+                # Tier 5 B-M07: bounds unknown means the virtual
+                # origin is unknown — measuring the screen from a
+                # full grab and cropping in PIL with virtual
+                # coordinates assumes origin (0, 0), which is wrong
+                # on a negative-origin desktop and can return a
+                # partly-black frame whose meta still claims the
+                # true crop rect. Refuse honestly instead.
+                raise RuntimeError(
+                    "cannot crop the foreground window: the virtual "
+                    "screen bounds could not be determined, so the "
+                    "crop origin is unknown — re-observe and try "
+                    "again.")
             expected = (cr - cl, cb - ct)
             if tuple(image.size) != expected and tuple(image.size) == (
                     screen_w, screen_h):
@@ -394,6 +411,14 @@ class VisionManager:
                 _uia.clear_last_marks()
             except Exception:  # noqa: BLE001 — best effort
                 pass
+        # Tier 5 B-L01: a crop_rect is desktop coordinates, so it
+        # only means anything against the whole-desktop frame.
+        # With the default full_screen=False the frame is the
+        # FOREGROUND WINDOW, and cropping it as if it were desktop
+        # coordinates silently crops the wrong frame. Force the
+        # whole-desktop frame whenever a crop rect is given.
+        if crop_rect is not None:
+            full_screen = True
         screenshot, meta = self.capture_native_image(
             full_screen=full_screen)
         if crop_rect is not None:
@@ -561,8 +586,24 @@ class VisionManager:
         existing "no frame" shape. (The webcam_snapshot HANDLER
         checks the guard itself before calling here, so its
         refusal names the reason; this check is the backstop for
-        every other caller of this entry.)"""
+        every other caller of this entry.)
+
+        Tier 5 B-M02: like VisionGesturesSession.start, this public
+        entry now also runs the per-session camera ask
+        (ensure_capture_allowed("camera"), fail-closed — a broken
+        guard or a refusal means no frame) and brackets the grab
+        with note_capture_started/ended("camera"), so the on-screen
+        capture indicator is live while the camera runs. The
+        denylist check above still runs first."""
         if _capture_block_reason() is not None:
+            return None
+        try:
+            from .. import capture_guard as _cg
+
+            _allowed, _why = _cg.ensure_capture_allowed("camera")
+        except Exception:  # noqa: BLE001 — a broken guard refuses
+            return None
+        if not _allowed:
             return None
         if not HAS_OPENCV:
             return None
@@ -571,6 +612,12 @@ class VisionManager:
         if not cap.isOpened():
             return None
 
+        try:
+            from .. import capture_guard as _cg
+
+            _cg.note_capture_started("camera")
+        except Exception:  # noqa: BLE001 — the indicator is best-effort
+            pass
         try:
             ret, frame = cap.read()
             if not ret or frame is None:
@@ -586,6 +633,12 @@ class VisionManager:
             return buf.getvalue(), "image/jpeg"
         finally:
             cap.release()
+            try:
+                from .. import capture_guard as _cg
+
+                _cg.note_capture_ended("camera")
+            except Exception:  # noqa: BLE001 — the indicator is best-effort
+                pass
 
     # -- MediaPipe gesture/presence input (B-R1-8) ---------------------
     # Thin driver-callable hub entry to core/desktop/vision_gestures.py.

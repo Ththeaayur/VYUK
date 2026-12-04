@@ -65,14 +65,45 @@ def _note_input_released(kind, obj) -> None:
 
 
 def _uia_window(title_substring: str = ""):
-    """Return (window, description) via pywinauto UIA, or raise ImportError/RuntimeError."""
+    """Return (window, description) via pywinauto UIA, or raise ImportError/RuntimeError.
+
+    Mac Phase 1: refuse honestly off-Windows instead of raising a bare
+    ModuleNotFoundError for pywinauto — every caller already degrades
+    on Exception, so this only improves the wording. Windows behaviour
+    is unchanged (the guard never fires there).
+    """
+    if not _is_windows():
+        raise RuntimeError(
+            "UI Automation is only available on Windows — "
+            "this system is not Windows.")
     import re as _re
 
     from pywinauto import Desktop
 
     desktop = Desktop(backend="uia")
     if title_substring:
-        win = desktop.window(title_re=f".*{_re.escape(title_substring)}.*")
+        # Tier 5 L6: enumerate matches and refuse on ambiguity —
+        # the old desktop.window(title_re=…) silently picked the
+        # first title match, which could be the wrong window.
+        # (window_control's identify-first rule, same discipline.)
+        matches = desktop.windows(
+            title_re=f".*{_re.escape(title_substring)}.*")
+        if not matches:
+            raise RuntimeError(
+                f"no window matching '{title_substring}'")
+        if len(matches) > 1:
+            titles = []
+            for _m in matches:
+                try:
+                    titles.append(_m.window_text())
+                except Exception:  # noqa: BLE001 — title unreadable
+                    titles.append("(title unreadable)")
+            raise RuntimeError(
+                f"several windows match '{title_substring}': "
+                + "; ".join(titles)
+                + " — ask again with the exact full title of the "
+                "right window")
+        win = matches[0]
         win.wait("exists", timeout=5)
         return win, f"window matching '{title_substring}'"
     import ctypes

@@ -126,6 +126,33 @@ def type_text(text: str) -> str:
                     "were typed before the stop; the rest was "
                     "not typed."
                 )
+            # Tier 5 L2: re-check the focus expectation before
+            # EACH batch, not just once up front — focus moving
+            # to a different non-shell window mid-type used to
+            # send the remaining batches to the wrong window.
+            expectation_now = _expectation_refusal()
+            if expectation_now:
+                return (
+                    "Typing stopped part-way because the focused "
+                    "window changed: "
+                    f"{typed_count} of {len(text)} character(s) "
+                    "were typed before the stop; the rest was "
+                    f"not typed. {expectation_now}"
+                )
+            # Tier 5 L3: check elevation before EACH batch — the
+            # old code only checked after the whole text was
+            # typed, so earlier batches were sent (and dropped
+            # by Windows) yet counted as sent.
+            if _foreground_elevated() is True:
+                return (
+                    "Typing stopped part-way because the focused "
+                    "window became elevated: "
+                    f"{typed_count} of {len(text)} character(s) "
+                    "were typed before the stop; the rest was "
+                    "not typed — Windows drops synthetic input "
+                    "sent to an elevated process from a "
+                    "non-elevated app."
+                )
             if typed_count:
                 now_tick = _last_input_tick()
                 if _tick_is_newer(now_tick, input_baseline):
@@ -291,12 +318,32 @@ def press_hotkey(keys: str) -> str:
         return _backend.press_hotkey(keys)
     if not keys or not str(keys).strip():
         return "No keys given. Example: 'ctrl+c', 'alt+tab' or 'enter'."
-    parts = [p.strip().lower() for p in str(keys).split("+") if p.strip()]
+    # Tier 5 L4(b): the literal "+" key — "ctrl++" means Ctrl
+    # plus the "+" key, and "plus" is accepted as its spelling.
+    # (A plain split("+") turned "+" into empties and refused
+    # with "No keys given".)
+    raw_keys = str(keys).strip()
+    if raw_keys == "+" or raw_keys.lower() == "plus":
+        parts = ["+"]
+    else:
+        parts = [p.strip().lower()
+                 for p in raw_keys.replace("++", "+plus+").split("+")
+                 if p.strip()]
+        parts = ["+" if p == "plus" else p for p in parts]
     if not parts:
         return "No keys given. Example: 'ctrl+c', 'alt+tab' or 'enter'."
     blocked = _input_blocked()
     if blocked:
         return blocked
+    # Tier 5 L4(a): the password gate type_text has — a hotkey
+    # (e.g. Enter) must not land in a password field. No shell
+    # gate here, by design: hotkeys are the deliberate way to act
+    # in a terminal (Ctrl+C to interrupt, Ctrl+L to clear), so a
+    # blanket shell refusal would remove a legitimate control
+    # path; the expectation gate below still applies.
+    password_block = _password_block()
+    if password_block:
+        return password_block
     # v5.48 (programme item 22): focus discipline, same gate as
     # type_text — a recorded expectation must still match the
     # foreground before the first key goes down.
@@ -349,8 +396,12 @@ def press_hotkey(keys: str) -> str:
         if part in _VK_MAP:
             vk = _VK_MAP[part]
             presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
-        elif len(part) == 1 and part.isalnum():
+        elif len(part) == 1 and part.isascii() and part.isalnum():
             # Letters/digits: ord(upper) IS the VK code.
+            # Tier 5 L4(c): ASCII only — a non-ASCII alnum char
+            # (e.g. 'é') used to take ord(part.upper()) as a VK
+            # code, which is not a real VK. Non-ASCII singles
+            # fall through to the layout scan rung below.
             vk = ord(part.upper())
             presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
         elif len(part) == 1:
@@ -468,8 +519,14 @@ def press_hotkey(keys: str) -> str:
         "no OS read-back exists for a sent key event")
 
 
-def mouse_control(action: str, x: int = None, y: int = None, amount: int = 3) -> str:
-    """Move/click/scroll the mouse. action: move/click/double_click/right_click/scroll."""
+def mouse_control(action: str, x: int = None, y: int = None, amount: int = 3,
+                  confirm: bool = False) -> str:
+    """Move/click/scroll the mouse. action: move/click/double_click/right_click/scroll.
+
+    Tier 5 M13: a click with no coordinates needs confirm=true
+    (it would otherwise click wherever the pointer happens to
+    be); the focus expectation is consulted before dispatching,
+    as type_text / press_hotkey already do."""
     _backend = _routed_backend()  # v5.50 (items 41/42)
     if _backend is not None:
         return _backend.mouse_control(action, x=x, y=y, amount=amount)
@@ -480,6 +537,9 @@ def mouse_control(action: str, x: int = None, y: int = None, amount: int = 3) ->
     blocked = _input_blocked()
     if blocked:
         return blocked
+    expectation_block = _expectation_refusal()
+    if expectation_block:
+        return expectation_block
     # v4.4: exactly one coordinate is a caller error, never a silent
     # click wherever the pointer happens to be (audit_core MINOR:
     # mouse_control("click", x=500) clicked at the current position
@@ -568,6 +628,18 @@ def mouse_control(action: str, x: int = None, y: int = None, amount: int = 3) ->
                 return id_note + _focus_change_note(fg_before)
 
         if action in ("click", "double_click", "right_click"):
+            # Tier 5 M13: no coordinates + no explicit confirm =
+            # refuse. The old code silently clicked wherever the
+            # pointer happened to be — the case the v4.4 comment
+            # above warns about.
+            if x is None and y is None and not confirm:
+                return (
+                    f"Mouse '{action}' needs both x and y "
+                    "coordinates — without them it would click "
+                    "wherever the pointer happens to be. Pass x "
+                    "and y, or re-call with confirm=true to click "
+                    "at the current pointer position."
+                )
             # H23a: dispatch, then honesty about delivery — an
             # elevated foreground window drops synthetic input
             # from a non-elevated process, so the receipt must not

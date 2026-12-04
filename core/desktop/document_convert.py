@@ -672,12 +672,16 @@ def _convert_xlsx(fh) -> str:
                 rows.append(cells)
         block = ["## " + ws.title]
         if rows:
-            header = rows[0]
+            # D-12: the header is the first row, but a later row
+            # can be wider — pad header, separator and every row
+            # to the widest row, or the table is malformed.
+            width = max(len(row) for row in rows)
+            header = rows[0] + [""] * (width - len(rows[0]))
             block.append("| " + " | ".join(header) + " |")
             block.append("| " + " | ".join(
-                ["---"] * len(header)) + " |")
+                ["---"] * width) + " |")
             for row in rows[1:]:
-                row = row + [""] * (len(header) - len(row))
+                row = row + [""] * (width - len(row))
                 block.append("| " + " | ".join(row) + " |")
         parts.append("\n".join(block))
     return "\n\n".join(parts)
@@ -956,13 +960,15 @@ def convert(path) -> dict:
             "report": report, "source": source, "reason": ""}
 
 
-def convert_to_file(path, out_path) -> dict:
+def convert_to_file(path, out_path, overwrite=False) -> dict:
     """Convert one Office document and write the Markdown to a
     file the DRIVER names (``out_path`` is required — the wrapper
     never invents a sibling file next to the user's original).
     Returns {"ok", "out", "format", "report", "reason"}. Refuses
-    to overwrite the source file, and refuses when the
-    conversion itself fails (no empty file is ever written)."""
+    to overwrite the source file, and refuses to overwrite any
+    existing output file unless ``overwrite=True`` is passed
+    explicitly; refuses when the conversion itself fails (no
+    empty file is ever written)."""
     try:
         resolved = str(Path(str(path or "")).expanduser().resolve())
     except Exception as exc:  # noqa: BLE001
@@ -990,6 +996,16 @@ def convert_to_file(path, out_path) -> dict:
                 "report": None,
                 "reason": "the output path is the source file — "
                           "refusing to overwrite it"}
+    if not overwrite and Path(out_resolved).exists():
+        # D-03: any other existing file at the output path is a
+        # user document until the driver says otherwise — refuse
+        # rather than destroying it with the conversion.
+        return {"ok": False, "out": None, "format": None,
+                "report": None,
+                "reason": "the output path '%s' already exists — "
+                          "refusing to overwrite it (pass "
+                          "overwrite=True to replace it)"
+                          % out_resolved}
     converted = convert(resolved)
     if not converted["ok"]:
         return {"ok": False, "out": None,

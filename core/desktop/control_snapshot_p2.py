@@ -136,7 +136,11 @@ def snapshot_controls(*, _window_fn=None, _facts_fn=None,
                 is_password = _uia._is_password_control(el)
         except Exception:  # noqa: BLE001 — unreadable password state: skip, never assume safe
             is_password = None
-        if is_password is True:
+        # Tier 5 L8: skip unless the password state is provably
+        # False. The old `is True` check included a control whose
+        # password state could not be read (None) in the snapshot
+        # — a password field could enter the revalidation surface.
+        if is_password is not False:
             continue
         automation_id = ""
         try:
@@ -144,8 +148,24 @@ def snapshot_controls(*, _window_fn=None, _facts_fn=None,
         except Exception:  # noqa: BLE001 — no automation id is fine, composite id follows
             automation_id = ""
         record = _record_from_facts(facts, automation_id)
-        if record is None or record["control_id"] in seen:
+        if record is None:
             continue
+        # Tier 5 L9: two distinct controls sharing one automation
+        # id (repeated list rows) used to collide in `seen` and
+        # the second was dropped without note. Qualify the repeat
+        # with its rectangle, so presence-only revalidation can
+        # still tell them apart; the qualified id names the
+        # collision instead of hiding it.
+        if record["control_id"] in seen:
+            rect = str(facts.get("rect") or "").strip()
+            qualified = (f"{record['control_id']}|{rect}"
+                         if rect else f"{record['control_id']}#2")
+            n = 2
+            while qualified in seen:
+                n += 1
+                qualified = f"{record['control_id']}|{rect}#{n}" if rect \
+                    else f"{record['control_id']}#{n}"
+            record["control_id"] = qualified
         seen.add(record["control_id"])
         records.append(record)
     return records

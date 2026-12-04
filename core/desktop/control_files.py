@@ -18,6 +18,80 @@ _TRASH_STAMP_NAME = ".last_purge"
 _TRASH_LOCK = threading.Lock()
 
 
+_VYUK_DATA_MIGRATED = False
+
+
+def _vyuk_data_dir() -> Path:
+    """VYUK's per-user data dir (Tier 5 C-L42).
+
+    Resolution order (same as _trash_root): the VYUK_DATA_DIR
+    env override — else, on Windows, %LOCALAPPDATA%/VYUK/data
+    — else $XDG_DATA_HOME/VYUK/data or ~/.local/share/VYUK/data
+    — with the install-tree data/ dir as the final fallback when
+    none of the home-based roots can be created. The activity
+    log, the toggle flag and the automation profile live here,
+    so a reinstall/upgrade (which replaces the install tree)
+    can no longer wipe them. A one-time best-effort migration
+    copies the three known files out of the install-tree data/
+    dir when they are missing here.
+    """
+    global _VYUK_DATA_MIGRATED
+    # A plain env override (no spec field — this is a path
+    # override, not a user setting): VYUK_DATA_DIR.
+    override = os.environ.get("VYUK_DATA_DIR", "").strip()
+    if override:
+        root = Path(override).expanduser()
+    elif _is_windows():
+        local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_appdata:
+            root = Path(local_appdata) / "VYUK" / "data"
+        else:
+            root = Path.home() / "AppData" / "Local" / "VYUK" / "data"
+    else:
+        xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+        if xdg:
+            root = Path(xdg).expanduser() / "VYUK" / "data"
+        else:
+            root = Path.home() / ".local" / "share" / "VYUK" / "data"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return _DATA_DIR
+    if not _VYUK_DATA_MIGRATED:
+        _VYUK_DATA_MIGRATED = True
+        _migrate_install_tree_data(root)
+    return root
+
+
+def _migrate_install_tree_data(root: Path) -> None:
+    """One-time best-effort migration into the per-user data dir.
+
+    Only the three L42 items move — activity.log, the toggle
+    flag, and the automation profile dir. Nothing else is
+    copied (notably not ms-playwright, which is a multi-GB
+    cache that belongs to the engine, not to user data). A file
+    that already exists at the destination is never overwritten.
+    """
+    legacy = _DATA_DIR
+    if legacy == root or not legacy.is_dir():
+        return
+    for name in ("activity.log", "browser_toggle_left_on.json"):
+        src = legacy / name
+        dst = root / name
+        try:
+            if src.is_file() and not dst.exists():
+                shutil.copy2(src, dst)
+        except OSError:
+            pass
+    src_profile = legacy / "browser_profile"
+    dst_profile = root / "browser_profile"
+    try:
+        if src_profile.is_dir() and not dst_profile.exists():
+            shutil.copytree(src_profile, dst_profile)
+    except OSError:
+        pass
+
+
 def _trash_root() -> Path:
     """The ONE central trash root (v5.48, programme item 27).
 
@@ -691,7 +765,22 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                         failed.append((d.name, str(e)[:120]))
             elif src_is_dir and not failed:
                 # Every file moved out — drop the emptied source tree.
-                shutil.rmtree(src, ignore_errors=True)
+                # Tier 5 L12: the old ignore_errors=True could leave
+                # source remnants (locked file, permissions) while
+                # the function returned a verified Outcome claiming
+                # the move completed. Check the source is actually
+                # gone; leftovers fail the move honestly.
+                try:
+                    shutil.rmtree(src)
+                except OSError as e:  # noqa: BLE001 — locked / permissions
+                    failed.append((src.name,
+                                   "source tree could not be removed: %s"
+                                   % e))
+                else:
+                    if src.exists():
+                        failed.append((src.name,
+                                       "source tree partly remains after "
+                                       "the move"))
 
             if not src_is_dir and len(plan) == 1 and done and not failed:
                 msg = f"{verb} {done[0][0]} -> {done[0][1]}"
@@ -765,8 +854,18 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
             # v4.4 guarantee: the target provably does not exist,
             # so shutil.move can never nest this item inside an
             # earlier trashed one.
-            moved_to, _trash_entry = _move_to_central_trash(
-                src, kind="delete")
+            # Tier 5 L13: a trash-move failure used to raise out of
+            # the delete branch into the outer except, which
+            # returns a plain string — not a failed Outcome, the
+            # one shape the R1a/F-F203 discipline requires.
+            try:
+                moved_to, _trash_entry = _move_to_central_trash(
+                    src, kind="delete")
+            except Exception as e:  # noqa: BLE001
+                return _outcome.failed(
+                    f"Delete of {src} failed: the move to the trash "
+                    f"folder failed ({e}).",
+                    "trash move failed")
             # R1a: verify the delete — the source must be gone and
             # the trashed copy must exist. A trash move that raised
             # already returned as a failure above; this catches the

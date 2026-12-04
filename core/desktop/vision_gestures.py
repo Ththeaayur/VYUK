@@ -227,6 +227,13 @@ def letterbox_resize(img_rgb, size):
     Returns (tensor NCHW float32 [0,1], pad_x, pad_y, resized_w,
     resized_h) — the padding is needed to map detections back."""
     W, H = img_rgb.size
+    # Tier 5 B-L05: a zero-size image divides by zero below
+    # (min(size / W, size / H)). Return the empty letterbox
+    # instead — the detectors then see no content, never a crash.
+    if W <= 0 or H <= 0:
+        canvas = Image.new("RGB", (size, size), (0, 0, 0))
+        arr = np.asarray(canvas, dtype=np.float32) / 255.0
+        return np.transpose(arr, (2, 0, 1))[None], 0, 0, 0, 0
     scale = min(size / W, size / H)
     rw, rh = int(round(W * scale)), int(round(H * scale))
     small = img_rgb.resize((rw, rh), Image.BILINEAR)
@@ -566,6 +573,11 @@ class VisionGestures:
     def detect_faces(self, img_rgb):
         """[{score, xmin, ymin, width, height, keypoints}] in
         image-normalised coordinates, or [] (no face — honestly)."""
+        # Tier 5 B-L05: a zero-size image has no detections — return
+        # [] here (letterbox_resize also guards, returning an empty
+        # canvas, so a direct caller never sees ZeroDivisionError).
+        if img_rgb.size[0] <= 0 or img_rgb.size[1] <= 0:
+            return []
         t, px, py, rw, rh = letterbox_resize(img_rgb, FACE_INPUT_SIZE)
         reg, sc = self._sessions["face"].run(None, {"input": t})
         dets = decode_detections(reg[0], sc[0][:, 0], FACE_ANCHORS, 16, 6,
@@ -578,6 +590,9 @@ class VisionGestures:
         landmarks [(x, y, z) image-normalised], world_landmarks}] —
         or [] (no hand — honestly)."""
         W, H = img_rgb.size
+        # Tier 5 B-L05: a zero-size image has no detections.
+        if W <= 0 or H <= 0:
+            return []
         t, px, py, rw, rh = letterbox_resize(img_rgb, PALM_INPUT_SIZE)
         reg, sc = self._sessions["palm"].run(None, {"input_1": t})
         dets = decode_detections(reg[0], sc[0][:, 0], PALM_ANCHORS, 18, 7,
@@ -677,12 +692,31 @@ class VisionGesturesSession:
         self._face_frames = 0
         self._hand_frames = 0
         self._stopped = False
+        # Tier 5 B-M09: the S-6 accessibility capture grant for
+        # this session (None until start() wires it).
+        self._s6_grant = None
 
     # -- lifecycle --
     def start(self):
         """Open the camera for this session only. Raises
         VisionGesturesUnavailable on a guard refusal (never a silent
         fallback) and on a missing engine."""
+        # Tier 5 B-L04: a session is restartable — reset ALL
+        # session state, or a restarted session's poll() returns
+        # done immediately from the previous run's _stopped flag
+        # and counters.
+        self._frames = None
+        self._started_at = None
+        self._seen = 0
+        self._gesture_run = (None, 0)
+        self._stable_gesture = None
+        self._stable_confidence = 0.0
+        self._wrist_x = []
+        self._gestures_seen = []
+        self._face_frames = 0
+        self._hand_frames = 0
+        self._stopped = False
+        self._s6_grant = None
         if self._engine is None:
             try:
                 self._engine = VisionGestures()
@@ -708,6 +742,39 @@ class VisionGesturesSession:
             _cg.note_capture_started("camera")
         except Exception:  # noqa: BLE001 — the indicator is best-effort
             pass
+        # Tier 5 B-M09: wire the S-6 accessibility capture guard
+        # (core/accessibility_capture_guard.py) ALONGSIDE the
+        # capture_guard checks above, which still govern (durable
+        # denial, denylist, policy ask, indicator bracket). The
+        # S-6 grant is per-session: ensure_capture_allowed's success
+        # above IS the per-session opt-in; the indicator-on
+        # requirement is satisfied by the note_capture_started
+        # engagement of the product's capture indicator just above;
+        # frames are never retained (S-6 default: no retention, and
+        # this session keeps no retention records). A failure here
+        # unwinds the indicator bracket and refuses — fail-closed,
+        # never a session without a grant.
+        try:
+            import uuid as _uuid
+
+            from .. import accessibility_capture_guard as _s6
+
+            _grant = _s6.grant_session(
+                "gesture-%s" % _uuid.uuid4().hex, "camera_gesture")
+            _grant.opt_in()
+            _grant.set_indicator(True)
+            _s6.start_capture(_grant, "gesture_watch")
+            self._s6_grant = _grant
+        except Exception as e:  # noqa: BLE001 — fail closed
+            try:
+                from .. import capture_guard as _cg
+
+                _cg.note_capture_ended("camera")
+            except Exception:  # noqa: BLE001 — unwind is best-effort
+                pass
+            raise VisionGesturesUnavailable(
+                "Camera refused: the S-6 capture guard could not "
+                f"start the session ({e}).")
         self._frames = (self._frame_source
                         if self._frame_source is not None
                         else default_frame_source())
@@ -721,6 +788,15 @@ class VisionGesturesSession:
         if self._stopped:
             return self.summary()
         self._stopped = True
+        # Tier 5 B-M09: close the S-6 grant with the session.
+        if self._s6_grant is not None:
+            try:
+                from .. import accessibility_capture_guard as _s6
+
+                _s6.stop_capture(self._s6_grant)
+            except Exception:  # noqa: BLE001 — stop never raises
+                pass
+            self._s6_grant = None
         try:
             from .. import capture_guard as _cg
             _cg.note_capture_ended("camera")
@@ -750,6 +826,15 @@ class VisionGesturesSession:
                     "handedness": None, "frames": self._seen,
                     "elapsed_s": self.elapsed(),
                     "done": True}
+        # Tier 5 B-M09: S-6 indicator-off forces a stop — if the
+        # grant stopped capturing (indicator dropped via
+        # set_indicator(False)), the session ends instead of
+        # capturing blind. Nothing in the tree drives that
+        # transition today (the indicator is engaged by
+        # note_capture_started and released by stop()); the check
+        # is armed for the producer that does.
+        if self._s6_grant is not None and not self._s6_grant.capturing:
+            return self._finish()
         elapsed = self.elapsed()
         if elapsed >= self.max_duration_s:
             return self._finish()

@@ -77,7 +77,8 @@ def _parse_expectation(text: str):
     return None
 
 
-def verify_expectation(expect_text, before, after, result_text=""):
+def verify_expectation(expect_text, before, after, result_text="",
+                       result_is_ocr=False):
     """Judge one declared expectation against before/after snapshots.
 
     Signature matches the planner's injected callback:
@@ -85,7 +86,15 @@ def verify_expectation(expect_text, before, after, result_text=""):
     be a tools.execute() dict or a bare result string; its text
     doubles as the OCR fallback (a look's result carries the
     frame's OCR text, so text the snapshots lack can still be
-    grounded there).
+    grounded there) — but ONLY when the caller certifies it with
+    ``result_is_ocr=True`` (Tier 5 B-M05). By default the result
+    text is the action's own narration ("Clicked 'Save' …"), and
+    folding it into the "after" evidence let an action verify its
+    own expectation with zero screen evidence. With the default,
+    a "met" verdict requires the target in the AFTER SNAPSHOT
+    alone; uncertified result text can only leave the verdict
+    "unverifiable" (no snapshot evidence at all), never ground
+    "met" and never turn an observed absence into "not-met".
 
     Returns (verdict, reason), verdict in {"met", "not-met",
     "unverifiable"}:
@@ -94,7 +103,8 @@ def verify_expectation(expect_text, before, after, result_text=""):
       after foreground, or an entry in the after "windows" list
       the before list lacks); a text expectation whose target is
       present in the after snapshot's foreground/focus/texts (or
-      the result text), and — for "appears"-style expectations —
+      — only when the caller certifies result_is_ocr — the result
+      text), and — for "appears"-style expectations —
       was NOT already there before, or is newly present in the
       after-tree alongside a material tree-hash delta (the
       generic fallback: a hash delta alone never grounds a
@@ -140,11 +150,20 @@ def verify_expectation(expect_text, before, after, result_text=""):
     kind, target, style = parsed
     b = _expect_corpus(before)
     a = _expect_corpus(after)
-    after_all = a["all"] + ("\n" + result_text if result_text else "")
+    # Tier 5 B-M05: the action's own result text is evidence ONLY
+    # when the caller certifies it is OCR/look text. Otherwise the
+    # "after" evidence is the snapshot alone, and "observed" is
+    # snapshot observation alone — the narration must not ground a
+    # "met" nor manufacture a "not-met" from an unobserved screen.
+    if result_is_ocr:
+        after_all = a["all"] + ("\n" + result_text if result_text else "")
+        observed = bool(a["fg"] or a["focus"] or a["windows"] or a["texts"]
+                        or a["tree_hash"] is not None or result_text.strip())
+    else:
+        after_all = a["all"]
+        observed = bool(a["fg"] or a["focus"] or a["windows"] or a["texts"]
+                        or a["tree_hash"] is not None)
     in_after = _corpus_contains(after_all, target)
-    in_before = _corpus_contains(b["all"], target)
-    observed = bool(a["fg"] or a["focus"] or a["windows"] or a["texts"]
-                    or a["tree_hash"] is not None or result_text.strip())
     hash_delta = (b["tree_hash"] is not None
                   and a["tree_hash"] is not None
                   and b["tree_hash"] != a["tree_hash"])
@@ -177,12 +196,16 @@ def verify_expectation(expect_text, before, after, result_text=""):
                     f"the action (foreground: {a['fg']!r}).")
         return ("unverifiable",
                 f"no window titled '{target}' could be checked — "
-                "neither snapshot observed a foreground window and "
-                "the result text does not mention it.")
+                "neither snapshot observed a foreground window"
+                + (" and the result text does not mention it."
+                   if result_is_ocr else
+                   " (the action's result text is not screen "
+                   "evidence)."))
     # kind == "text"
     if style == "present":
         if in_after:
-            via = ("the result text (OCR fallback)" if not _corpus_contains(a["all"], target)
+            via = ("the result text (OCR fallback)" if result_is_ocr
+                   and not _corpus_contains(a["all"], target)
                    else "the after snapshot")
             reason = f"text '{target}' is present in {via}."
             _emit_verified(reason)
@@ -190,7 +213,8 @@ def verify_expectation(expect_text, before, after, result_text=""):
         if observed:
             return ("not-met",
                     f"text '{target}' is not present in the after "
-                    "snapshot or the result text.")
+                    "snapshot"
+                    + (" or the result text." if result_is_ocr else "."))
         return ("unverifiable",
                 f"text '{target}' could not be checked — no after "
                 "evidence was observed.")

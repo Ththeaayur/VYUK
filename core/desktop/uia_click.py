@@ -178,6 +178,28 @@ def _uia_click_control_impl(name: str, window_title: str = "", control_type: str
     matches, _scanned, truncated, failure = _find_matches(win, name, control_type)
     if failure is not None:
         return f"Could not search {desc} for '{name}': {failure}"
+    # Tier 5 B-M04: the scan-truncation flag is NOT discarded here.
+    # A truncated scan means the window holds controls that were
+    # never examined — the control found (or not found) may not be
+    # the one meant, and clicking a possibly-wrong control silently
+    # acts on the wrong thing. Refuse with an actionable path, exactly
+    # as uia_type_text does on the identical condition (D-02).
+    if truncated:
+        if matches:
+            return (
+                f"I stopped scanning {desc} early — the window holds "
+                f"more controls than I examined — so I can't be sure "
+                f"the control I found is the one you mean by '{name}'. "
+                f"I didn't click. Name the control more specifically, "
+                f"or narrow the window with window_title, and try again."
+            )
+        return (
+            f"I stopped scanning {desc} early — the window holds "
+            f"more controls than I examined — so a control named "
+            f"'{name}' may exist deeper in the window that I never "
+            f"saw. I didn't click. Name the control more specifically, "
+            f"or narrow the window with window_title, and try again."
+        )
     if not matches:
         return f"No control with a name containing '{name}' was found in {desc}."
     chosen, note_or_refusal = _pick_click_target(
@@ -191,6 +213,37 @@ def _uia_click_control_impl(name: str, window_title: str = "", control_type: str
     # report what the click CAUSED, not just what was dispatched.
     before_state = _control_state(el)
     snap_before = _safe_snapshot()
+    # Tier 5 B-M03: re-validate the element between scan and click.
+    # The UI may have changed since the scan (dialog closed, list
+    # rebuilt, window swapped) — re-read the element's name, control
+    # type and rect and refuse when they no longer match the pick,
+    # when the element is dead, or when it stopped being usable.
+    # uia_type_text does the equivalent positively before typing
+    # (_focus_assertion); the click path had no equivalent.
+    fresh = _element_facts(el)
+    if fresh is None:
+        return (
+            f"Found '{facts['name']}' in {desc}, but it went away "
+            "before the click landed — nothing was clicked."
+        )
+    picked = (facts.get("name"), facts.get("control_type"),
+              facts.get("rect"))
+    now_facts = (fresh.get("name"), fresh.get("control_type"),
+                 fresh.get("rect"))
+    if now_facts != picked:
+        return (
+            f"Found '{facts['name']}' in {desc}, but it changed "
+            f"before the click landed (now {now_facts[0]!r} "
+            f"({now_facts[1]}) at {now_facts[2]}) — nothing was "
+            "clicked. Re-observe and pick a fresh target."
+        )
+    usable, why = _control_usable(el, fresh)
+    if not usable:
+        return (
+            f"Found '{facts['name']}' in {desc}, but it stopped "
+            f"being clickable before the click landed ({why}) — "
+            "nothing was clicked."
+        )
     try:
         el.click_input()
         base = (
