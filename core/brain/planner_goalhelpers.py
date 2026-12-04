@@ -402,8 +402,11 @@ def _control_gate(tool: str, args: dict, snapshot) -> tuple[bool, str, str]:
     and the existing registry gate stack still applies. A
     coordinates-only request to a name-addressed control tool
     (no control_id, no name/mark target) is refused."""
-    from ..desktop import control_breadth as _breadth  # Phase 3 D2b: control_breadth moved to core/desktop/
-    from ..desktop import control_hardening as _hardening  # Phase 3 D2b: control_hardening moved to core/desktop/
+    try:
+        from ..desktop import control_breadth as _breadth  # Phase 3 D2b: control_breadth moved to core/desktop/
+        from ..desktop import control_hardening as _hardening  # Phase 3 D2b: control_hardening moved to core/desktop/
+    except Exception as e:  # noqa: BLE001 — an unimportable gate halts the goal honestly, never runs ungated
+        return False, f"control revalidation unavailable: {e}", ""
 
     args = args if isinstance(args, dict) else {}
     control_id = args.get("control_id")
@@ -412,7 +415,8 @@ def _control_gate(tool: str, args: dict, snapshot) -> tuple[bool, str, str]:
     named = bool(args.get("name") or args.get("target") or args.get("mark_id"))
     if not control_id and tool not in _CONTROL_TOOLS and not named:
         return True, "", ""
-    if not control_id and tool in ("uia_click_control", "click_element") and not named:
+    if not control_id and tool in ("uia_click_control", "click_element",
+                                   "click_by_mark") and not named:
         check = _hardening.use_control(
             None, [],
             coordinates=args.get("coordinates") if "coordinates" in args

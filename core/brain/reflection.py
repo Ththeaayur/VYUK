@@ -81,13 +81,17 @@ _TAINT_MARKERS = (
 )
 
 
-def screen_reflection(text: str) -> dict:
+def screen_reflection(text) -> dict:
     """Taint-screen a reflection. Returns ``{"clean": bool, "hits": [...]}``.
 
     A tainted reflection is DISCARDED (the retry proceeds without it
     or not at all — see :func:`reflect_and_retry`); tainted text is
-    never fed back into the loop.
+    never fed back into the loop. A non-string reflection is
+    unclean by definition (it cannot be screened) and is
+    discarded the same way.
     """
+    if not isinstance(text, str):
+        return {"clean": False, "hits": ["non-string reflection"]}
     lowered = text.lower()
     hits = [m for m in _TAINT_MARKERS if m in lowered]
     return {"clean": not hits, "hits": hits}
@@ -180,9 +184,17 @@ def reflect(failure_trace: str,
 
     ``reflect_fn`` is the injected reflector (the coordinator's brain
     call). A tainted reflection is discarded and reported as such —
-    the caller retries without it or not at all.
+    the caller retries without it or not at all. A reflector that
+    raises, or returns a non-string, degrades to no reflection
+    (``{"reflection": None, "tainted": False, "hits": []}``) instead
+    of crashing the retry — the retry proceeds without it.
     """
-    raw = reflect_fn(failure_trace)
+    try:
+        raw = reflect_fn(failure_trace)
+    except Exception:  # noqa: BLE001 — a raising reflector degrades, never crashes
+        return {"reflection": None, "tainted": False, "hits": []}
+    if not isinstance(raw, str):
+        return {"reflection": None, "tainted": False, "hits": []}
     screen = screen_reflection(raw)
     if not screen["clean"]:
         return {"reflection": None, "tainted": True,

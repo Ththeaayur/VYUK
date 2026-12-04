@@ -148,8 +148,15 @@ class TurnStateMachine:
                 self.state = STATE_USER_SPEAKING
                 self._pause_deadline = None
                 return "yield_to_user"
+            was_speaking = self.state == STATE_ASSISTANT_SPEAKING
             self.state = STATE_USER_SPEAKING
             self._pause_deadline = None
+            if was_speaking:
+                # A genuine turn while she speaks: stop her audio
+                # and serve the user's turn (the docstring's
+                # contract — the old "none" here left her talking
+                # over the user's turn).
+                return "yield_to_user"
         return "none"
 
     def on_user_speech_end(self) -> str:

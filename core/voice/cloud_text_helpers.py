@@ -159,6 +159,14 @@ def groq_vision_payload(image_bytes: bytes, mime_type: str,
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
     for msg in history or []:
+        # Tool plumbing never rides along: a bare role:"tool"
+        # message without its tool_call_id is an orphan the API
+        # rejects (400), and an assistant message carrying
+        # tool_calls but no text content has nothing to show.
+        # The vision turn answers the frame; tool work
+        # continues on the text model.
+        if msg.get("role") == "tool" or msg.get("tool_calls"):
+            continue
         if isinstance(msg.get("content"), str):
             messages.append({"role": msg.get("role", "user"),
                              "content": msg["content"]})

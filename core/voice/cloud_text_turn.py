@@ -424,8 +424,15 @@ class GroqSessionTurnMixin:
             "for this turn; source: memory store; scope: this "
             "turn only]\n" + fresh)
 
-    async def _brain_turn(self, user_text: str):
+    async def _brain_turn(self, user_text: str) -> bool:
         """One Groq chat turn: completions + native tool rounds.
+
+        Returns True when the turn delivered (speech + transcript),
+        False when it failed (cost-cap preflight, HTTP error,
+        network error, or any other turn failure — nothing was
+        spoken and nothing was transcribed). Callers that only
+        need the turn to run ignore the return; send_image_frame
+        uses it to tell a delivered OCR fallback from a failed one.
 
         Callers own the transcript/log echo of the user's line; this
         method owns history, the assistant transcript, and speech —
@@ -599,10 +606,10 @@ class GroqSessionTurnMixin:
                     # success verdict on the session.
                     if getattr(self, "_last_tool_success", False):
                         tools_succeeded = True
+                        accomplished.append(
+                            f"{(call.get('function') or {}).get('name', '')}: "
+                            f"{tool_msg.get('content', '')}")
                     prev_signature = signature
-                    accomplished.append(
-                        f"{(call.get('function') or {}).get('name', '')}: "
-                        f"{tool_msg.get('content', '')}")
                     messages.append(tool_msg)
                     self._history.append(tool_msg)
                 tools_used = True
@@ -624,21 +631,21 @@ class GroqSessionTurnMixin:
             del self._history[turn_start:]
             self._notify_status(e.status_line)
             self._notify_status("LISTENING")
-            return
+            return False
         except (urllib.error.URLError, OSError) as e:
             _log_line(f"Turn failed (network): {str(e)[:300]}")
             self._mark_groq_turn_failed()
             del self._history[turn_start:]
             self._notify_status(NETWORK_ERROR_STATUS)
             self._notify_status("LISTENING")
-            return
+            return False
         except Exception as e:  # noqa: BLE001 — a dead turn must not kill the session
             _log_line(f"Turn failed: {str(e)[:300]}")
             self._mark_groq_turn_failed()
             del self._history[turn_start:]
             self._notify_status(f"ERROR: {str(e)[:300]}")
             self._notify_status("LISTENING")
-            return
+            return False
 
         # Brain guard (v5.3's teatime lesson; widened v5.43 B11):
         # a guarded state question answered with NO tool call is
@@ -667,6 +674,7 @@ class GroqSessionTurnMixin:
         memory_store.log_message("assistant", final_text)
         await self._speak(final_text)
         await self._maybe_auto_summarize()
+        return True
 
     async def _maybe_auto_summarize(self):
         """Turn-count summary trigger (v5.45, B5): every N turns

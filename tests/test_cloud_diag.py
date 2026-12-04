@@ -306,7 +306,11 @@ class FallbackAnnouncedTests(unittest.TestCase):
         self.assertIn("self._add_system(friendly)", src)
         brain = (ROOT / "core" / "brain"
                  / "brain_session_core.py").read_text(encoding="utf-8")
-        self.assertIn('on_status_change(f"FALLBACK: {reason}")', brain)
+        # Tier 1 B6: the FALLBACK emit goes through the guarded
+        # _emit_status helper now (a raising GUI listener must
+        # never break the fallback), so pin that spelling — the
+        # status text itself is unchanged.
+        self.assertIn('_emit_status(f"FALLBACK: {reason}")', brain)
 
 
 class DoctorWiringTests(unittest.TestCase):

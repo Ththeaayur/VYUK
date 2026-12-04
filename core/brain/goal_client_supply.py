@@ -103,6 +103,21 @@ def shared_playbook(path=None):
 
         _PLAYBOOK = _store.PlaybookStore(path)
         _PLAYBOOK.load(path)
+        return _PLAYBOOK
+    if path is not None:
+        # A different explicit path after first creation used to be
+        # silently ignored (the caller got the first store with no
+        # warning). Switch to the requested store instead — an
+        # explicit path is a deliberate choice, never a hint.
+        from pathlib import Path as _Path
+
+        from ..memory import playbook_store as _store  # Phase 3 B1b: moved to core/brain/
+
+        if _Path(path) != _Path(str(_PLAYBOOK._path)):
+            print(f"[Playbook] shared_playbook switching store to "
+                  f"{path} (was {_PLAYBOOK._path})")
+            _PLAYBOOK = _store.PlaybookStore(path)
+            _PLAYBOOK.load(path)
     return _PLAYBOOK
 
 

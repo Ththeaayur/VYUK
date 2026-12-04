@@ -159,6 +159,13 @@ def accepts_confirmation(utterance: str, action_kind: str) -> bool:
         return False
     if not text:
         return False
+    # Strip multi-word bare phrases ("go ahead", "do it") BEFORE the
+    # word-level check: split into single words, "do"/"it"/"go"/"ahead"
+    # would otherwise count as restatement content words and a bare
+    # "yes, do it" would wrongly confirm an irreversible action.
+    for _phrase in _BARE_AFFIRMATIONS:
+        if " " in _phrase:
+            text = re.sub(r"\b" + re.escape(_phrase) + r"\b", " ", text)
     words = re.findall(r"[a-z]+", text)
     if not words:
         return False
@@ -171,10 +178,9 @@ def accepts_confirmation(utterance: str, action_kind: str) -> bool:
     # Irreversible: need affirmation + restatement.
     restatement_words = [w for w in words
                          if w not in _BARE_AFFIRMATIONS and w != "yes"]
-    # "go ahead" / "do it" are in the bare set as phrases; the
-    # word-level check above already strips them. Require at
-    # least one genuine content word (a verb, object, or "it"
-    # naming the thing being confirmed).
+    # The multi-word bare phrases were stripped above, so any
+    # remaining word is genuine restatement content (a verb,
+    # object, or "it" naming the thing being confirmed).
     return bool(restatement_words)
 
 

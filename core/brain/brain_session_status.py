@@ -331,7 +331,10 @@ class BrainSessionStatusMixin:
         self._stop_requested = True
         _bump_epoch("brain stop")  # v5.48 (programme item 20)
         if self._inner is not None:
-            self._inner.stop()
+            try:
+                self._inner.stop()
+            except Exception:  # noqa: BLE001 — a raising inner stop never blocks the companion release below
+                pass
         # Companion sessions (2026-11-05): release the holder's own
         # sessions. Best-effort and guarded — a companion release
         # failure must never break the primary stop. The holder never

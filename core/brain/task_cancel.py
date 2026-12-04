@@ -128,11 +128,11 @@ def ensure_trip_listener() -> None:
     never blocks the trip (failsafe guards each listener).
     """
     global _TRIP_LISTENER_INSTALLED
+    with _LOCK:
+        if _TRIP_LISTENER_INSTALLED:
+            return
+        _TRIP_LISTENER_INSTALLED = True
     try:
-        with _LOCK:
-            if _TRIP_LISTENER_INSTALLED:
-                return
-            _TRIP_LISTENER_INSTALLED = True
         from .. import failsafe as _failsafe  # lazy: leaf module
 
         def _on_trip(_reason: str) -> None:
@@ -140,7 +140,12 @@ def ensure_trip_listener() -> None:
 
         _failsafe.add_trip_listener(_on_trip)
     except Exception:  # noqa: BLE001 — a missing listener never breaks a task
-        pass
+        # Registration failed: clear the flag so a later call
+        # retries instead of assuming a listener exists for the
+        # rest of the process (a failed install must never be
+        # permanent — failsafe trips would never cancel tokens).
+        with _LOCK:
+            _TRIP_LISTENER_INSTALLED = False
 
 
 @contextlib.contextmanager

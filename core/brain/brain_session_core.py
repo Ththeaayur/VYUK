@@ -312,6 +312,19 @@ class BrainSessionCoreMixin:
             return _local_summarise
         return None
 
+    def _emit_status(self, status: str) -> None:
+        """Deliver a status to the GUI callback. A raising listener
+        must never propagate into an inner session's notify path
+        or a fallback decision — the status is best-effort, and
+        every other callback-adjacent call in these mixins is
+        already guarded the same way."""
+        if self.on_status_change is None:
+            return
+        try:
+            self.on_status_change(status)
+        except Exception:  # noqa: BLE001 — a broken listener never breaks the brain
+            pass
+
     def _forward_status(self, status: str):
         """Trampoline for inner-session statuses (v5.17).
 
@@ -342,8 +355,7 @@ class BrainSessionCoreMixin:
             self._quota_exhausted_day = _pacific_today()
             _write_quota_blocked_day(
                 self._quota_exhausted_day, self._quota_state_path)
-        if self.on_status_change is not None:
-            self.on_status_change(status)
+        self._emit_status(status)
 
     def _bind(self, inner):
         """Applies the proxy's callbacks to an inner session: the
@@ -641,8 +653,7 @@ class BrainSessionCoreMixin:
         # GUI truth line and provider_status() read this, so the
         # requested-vs-effective gap survives past the notice.
         self._fallback_reason = reason
-        if self.on_status_change is not None:
-            self.on_status_change(f"FALLBACK: {reason}")
+        self._emit_status(f"FALLBACK: {reason}")
         local_inner = prepared if prepared is not None \
             else self._build_local_inner()
         self._engine = Engine.LOCAL
@@ -652,7 +663,13 @@ class BrainSessionCoreMixin:
         # last status is readable afterwards (the cloud's is saved
         # in `reason` above).
         self._last_status = None
-        await local_inner.start(audio_manager)
+        try:
+            await local_inner.start(audio_manager)
+        except Exception as exc:  # noqa: BLE001 — a raising local fallback emits the both-failed error, never propagates
+            self._emit_status(
+                f"ERROR: The cloud brain didn't connect ({reason}); "
+                f"the on-device fallback didn't either ({exc}).")
+            return
         # v5.26: when BOTH brains fail, say so — both of them. The
         # local session has already emitted its own ERROR (that is
         # what the GUI is showing), but on its own it reads as if
@@ -669,12 +686,11 @@ class BrainSessionCoreMixin:
         local_last = self._last_status or ""
         if local_last.startswith("ERROR:"):
             local_reason = local_last[len("ERROR:"):].strip()[:200]
-            if self.on_status_change is not None:
-                self.on_status_change(
-                    f"ERROR: The cloud brain didn't connect ({reason}); "
-                    f"the on-device fallback didn't either "
-                    f"({local_reason})."
-                )
+            self._emit_status(
+                f"ERROR: The cloud brain didn't connect ({reason}); "
+                f"the on-device fallback didn't either "
+                f"({local_reason})."
+            )
 
     async def start(self, audio_manager):
         """Picks the engine FRESH from config.brain_engine and runs it."""
@@ -796,9 +812,8 @@ class BrainSessionCoreMixin:
             # status, before the local session starts, so the
             # GUI posts the plain-words notice and the Settings
             # truth line reads fallback-active), then run local.
-            if self.on_status_change is not None:
-                self.on_status_change(
-                    f"FALLBACK: {QUOTA_FALLBACK_MESSAGE}")
+            self._emit_status(
+                f"FALLBACK: {QUOTA_FALLBACK_MESSAGE}")
             await inner.start(audio_manager)
         elif self._engine in (Engine.GEMINI, Engine.GROQ):
             # v5.44 (B2): the cloud start runs with the warm

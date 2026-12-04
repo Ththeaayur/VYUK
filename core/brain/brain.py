@@ -148,6 +148,13 @@ class BrainSession(BrainSessionCoreMixin, BrainSessionStatusMixin):
             if standby_task is not None:
                 self._discard_standby(standby_task)
             raise
+        except Exception:  # noqa: BLE001 — a raising cloud start() falls back below, never propagates
+            # The cloud never connected (or its start raised):
+            # the fallback decision below runs on the same
+            # _fallback_warranted() predicate as a failed
+            # connect, and a standby created during the wait is
+            # used or discarded there — never leaked.
+            pass
         standby = None
         if standby_task is not None:
             if self._fallback_warranted():

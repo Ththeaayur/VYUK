@@ -297,6 +297,12 @@ class GroqSessionLifecycleMixin:
 
     def stop(self):
         self._running = False
+        # The session is stopping now: clear is_connected here
+        # instead of waiting for the mic loop's finally — in the
+        # window after stop() (indefinitely if the mic loop
+        # stalls), send_text would otherwise still accept and
+        # run turns on a stopping session.
+        self.is_connected = False
         _bump_epoch("groq stop")  # v5.48 (programme item 20)
         if self._speech_helper is not None:
             self._speech_helper._running = False

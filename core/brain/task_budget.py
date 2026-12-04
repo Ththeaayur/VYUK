@@ -345,10 +345,14 @@ def spend_snapshot(spend: dict, *, elapsed_s: float = 0.0,
             "rate_source": entry.get("rate_source"),
             "seconds": entry.get("seconds"),
         })
-    cloud = cloud[:_MAX_CLOUD_CALL_ROWS]
+    # Aggregate cost from the FULL call list first: truncating
+    # before the loop would hide unknown-cost legs past the
+    # display cap and report a partial sum as a known total.
+    # Only the returned display list is truncated.
+    cloud_all = cloud
     known_cost = 0.0
     unknown_legs = []
-    for entry in cloud:
+    for entry in cloud_all:
         if entry.get("cost_usd") is None:
             unknown_legs.append(entry.get("leg") or "?")
         else:
@@ -356,13 +360,14 @@ def spend_snapshot(spend: dict, *, elapsed_s: float = 0.0,
                 known_cost += float(entry["cost_usd"])
             except (TypeError, ValueError):
                 unknown_legs.append(entry.get("leg") or "?")
+    cloud = cloud_all[:_MAX_CLOUD_CALL_ROWS]
     cost_known = not unknown_legs
-    if not cloud:
+    if not cloud_all:
         cost_note = "no cloud calls — nothing spent"
     elif cost_known:
         cost_note = ("cost from provider rates as recorded per "
                      "call (rate_source per call)")
-        if any(e.get("rate_source") == "default" for e in cloud):
+        if any(e.get("rate_source") == "default" for e in cloud_all):
             cost_note += ("; a default rate is a placeholder, "
                           "not a vendor quote")
     else:
@@ -370,15 +375,15 @@ def spend_snapshot(spend: dict, *, elapsed_s: float = 0.0,
             "cost unknown: " + ", ".join(sorted(set(unknown_legs)))
             + " returned no usage (no token counts, no rate "
               "applied) — never a fabricated zero")
-    if all(e.get("seconds") is not None for e in cloud):
+    if all(e.get("seconds") is not None for e in cloud_all):
         try:
-            cloud_seconds = sum(float(e["seconds"]) for e in cloud)
+            cloud_seconds = sum(float(e["seconds"]) for e in cloud_all)
             local_seconds = max(0.0, float(elapsed_s) - cloud_seconds)
         except (TypeError, ValueError):
             local_seconds = None
     else:
         local_seconds = None
-    if cloud and local_seconds is None:
+    if cloud_all and local_seconds is None:
         cost_note += ("; local time not separable — a cloud call "
                       "reported no duration")
     return {

@@ -281,6 +281,7 @@ class GroqSessionGoalMixin:
                 from .. import agent_coordination as _agent  # Phase 3 V1b: moved to core/voice/
                 from ..resilience import resilience_gate as _resilience  # Phase 3 R1: moved to core/resilience/ (relative: the absolute voice_assistant form does not resolve under the PYTHONPATH=. test layout and the except below would silently drop the stop-check) (V1b: one level deeper in core/voice/)
 
+                _job_started = False
                 def _stop_check():
                     # The coordinator's stop_check takes a halt
                     # reason string ("" = healthy); the gate's
@@ -306,10 +307,18 @@ class GroqSessionGoalMixin:
                     "goal_context": _supply.current_goal_context(),
                     "search": search,
                 }
+                _job_started = True
                 _job = await _coordinator.run_job(
                     goal_text, _plan_list, funnel_kwargs=_funnel_kwargs)
                 return _job.report
             except Exception as exc:  # noqa: BLE001 — honest report
+                if _job_started:
+                    # run_job raised AFTER sub-goals may have run
+                    # (e.g. a callback raising mid-job): the
+                    # "no sub-goal was run" claim would be false.
+                    return (f"Multi-agent job failed: {exc} "
+                            f"(the job may have partially run — "
+                            f"sub-goals run before the failure stand)")
                 return (f"Multi-agent job refused: {exc} "
                         f"(no sub-goal was run on this refusal)")
 
@@ -489,9 +498,12 @@ class GroqSessionGoalMixin:
         when the vision model took the turn, "degraded" when
         the turn fell back to the OCR describe (the model
         answered from text — callers must NOT report the image
-        as shown), "no-session" when not connected. Before F8
-        every outcome returned None and the frame sink claimed
-        vision for the degraded case too."""
+        as shown), "failed" when the OCR fallback turn itself
+        delivered nothing (no speech, no transcript — the
+        caller must NOT believe OCR answered), "no-session"
+        when not connected. Before F8 every outcome returned
+        None and the frame sink claimed vision for the degraded
+        case too."""
         if not self.is_connected:
             _log_line(
                 "Frame delivery skipped: not connected — "
@@ -507,7 +519,11 @@ class GroqSessionGoalMixin:
             loop = asyncio.get_running_loop()
             prompt = await loop.run_in_executor(
                 None, LocalLiveSession._describe_frame, image_bytes)
-            await self._brain_turn(f"[{VISION_FALLBACK_NOTE}] {prompt}")
+            if not await self._brain_turn(f"[{VISION_FALLBACK_NOTE}] {prompt}"):
+                _log_line(
+                    "Frame OCR fallback turn failed too — nothing "
+                    "was answered (no speech, no transcript).")
+                return "failed"
             _log_line(
                 "Frame vision turn failed; the turn degraded "
                 "to the OCR describe path (the model answered "

@@ -1149,10 +1149,23 @@ class TurnCoordinatorExecutionMixin:
         abandoned in favour of the rewind.
         """
         index = task._index
-        target = int(getattr(step, "goto", -1))
-        target_step = task.steps[target]
-        target_label = str(getattr(target_step, "label", "")
-                           or target_step.tool)
+        try:
+            target = int(getattr(step, "goto", -1))
+        except (TypeError, ValueError):
+            target = -1
+        # Bounds first: an out-of-range goto (only reachable
+        # from a directly-constructed Task — every in-tree
+        # construction path validates) must refuse honestly,
+        # never raise IndexError out of run_task, which has no
+        # guard around the loop: the task would be left
+        # "running" with no receipt and no terminal ledger write.
+        if target < 0 or target >= len(task.steps):
+            target_step = None
+            target_label = f"step {target + 1} (out of range)"
+        else:
+            target_step = task.steps[target]
+            target_label = str(getattr(target_step, "label", "")
+                               or target_step.tool)
         failure_reason = str(outcome.message or outcome.status or "failed")
         if outcome.kind:
             failure_reason = f"{failure_reason} ({outcome.kind})"
@@ -1180,6 +1193,11 @@ class TurnCoordinatorExecutionMixin:
             outcome.message = (f"{failure_reason}; jump to step "
                                f"{target + 1} refused: {reason}")
             return False
+
+        if target_step is None:
+            return _refuse(
+                f"jump target step {target + 1} is out of range "
+                f"(plan has {len(task.steps)} step(s))")
 
         # 1. D4/C-14: the target must never be a destructive
         # step. Lazy import (plan_approval is stdlib-only at

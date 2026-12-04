@@ -696,13 +696,19 @@ def poll_meeting_suggestions(events, now=None, registry=None):
                 start_time=start.strftime('%H:%M'),
                 destination=("its link" if link
                              else "it in your calendar"))
-            return raise_suggestion(
+            raised = raise_suggestion(
                 KIND_MEETING_IMMINENT, CLASS_MEETING_OPEN, text,
                 meeting_action(event), target,
                 source_event={"kind": "calendar_event",
                               "event_id": str(event.get("id") or ""),
                               "start": start.isoformat()},
                 registry=registry)
+            # Only return when the raise actually landed: a None
+            # (dedupe window, per-kind cap, throttle) must NOT
+            # end the poll — later imminent meetings in the same
+            # poll still need examining.
+            if raised is not None:
+                return raised
         return None
     except Exception as e:  # noqa: BLE001 — a producer must not crash a tick
         print(f"[Suggestions] meeting producer failed: {e}")

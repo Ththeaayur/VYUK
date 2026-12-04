@@ -290,15 +290,15 @@ class _SympyEngine:
             raise _EngineError(str(exc)[:120]) from exc
         if d == 0:
             return True
-        tried = 0
+        completed = False
         for fn in (sp.simplify, sp.expand, sp.trigsimp, sp.together):
             try:
-                tried += 1
                 if fn(d) == 0:
                     return True
+                completed = True
             except Exception:  # noqa: BLE001 — try the next form.
                 continue
-        if tried == 0:
+        if not completed:
             raise _EngineError("equivalence check failed")
         return False
 
@@ -388,7 +388,12 @@ def spoken_to_typed(text, table=None):
 # The working check
 # ---------------------------------------------------------------------------
 
-_MATHS_CHARS = re.compile(r"[0-9+\-*/^=()\[\]{}∫√π]")
+#: Operator/relation characters only — no bare digits. The prose
+#: skip below must see actual maths, or a label like "step 1" /
+#: "see page 42" (digits, no operator) would fail to parse and
+#: sink the whole working as "not readable" instead of being
+#: skipped as prose.
+_MATHS_OP_CHARS = re.compile(r"[+\-*/^=()\[\]{}∫√π]")
 _SETUP_RE = re.compile(r"(?i)^(let|suppose|set|assume|put)\b")
 _SINGLE_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -418,7 +423,7 @@ def _line_value(line, engine):
                 "self_detail": "",
                 "skip_reason": "inequality or arrow — not an "
                                "equivalence line"}
-    if " " in s and not _MATHS_CHARS.search(s) \
+    if " " in s and not _MATHS_OP_CHARS.search(s) \
             and not _SINGLE_TOKEN_RE.match(s):
         return {"kind": "skipped", "value": None, "self_ok": True,
                 "self_detail": "",

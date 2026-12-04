@@ -124,6 +124,14 @@ class StepDef:
                     f"coordinator step {tool!r} has invalid "
                     f"on_fail {on_fail_raw!r} — 'goto' must be "
                     f"a step number >= 1")
+            # A conflicting top-level "goto" is rejected, never
+            # guessed — the two spellings must agree.
+            top_goto = mapping.get("goto")
+            if top_goto is not None and top_goto != target:
+                raise ValueError(
+                    f"coordinator step {tool!r} has conflicting "
+                    f"jump targets (top-level 'goto' {top_goto!r} "
+                    f"vs on_fail 'goto' {target!r})")
             on_fail = "goto"
             goto = target - 1
         else:
@@ -133,6 +141,23 @@ class StepDef:
                     f"coordinator step {tool!r} has unsupported on_fail "
                     f"{on_fail!r} (only 'halt', 'skip' or "
                     f"{{'goto': <step number>}})")
+            # Top-level "goto" is the same jump in the other
+            # spelling (the brain's plan parser collects and
+            # range-checks it): read it here, or a validated
+            # plan would silently lose its recovery jump.
+            # on_fail {"goto": n} above always wins; a
+            # conflicting top-level value is rejected, never
+            # guessed.
+            top_goto = mapping.get("goto")
+            if top_goto is not None:
+                if isinstance(top_goto, bool) \
+                        or not isinstance(top_goto, int) or top_goto < 1:
+                    raise ValueError(
+                        f"coordinator step {tool!r} has invalid "
+                        f"'goto' {top_goto!r} — 'goto' must be "
+                        f"a step number >= 1")
+                on_fail = "goto"
+                goto = top_goto - 1
         when = mapping.get("when")
         if when is not None:
             if not isinstance(when, dict) or not str(when.get("tool", "")).strip():

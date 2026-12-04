@@ -943,6 +943,76 @@ def _digit_span(raw, table):
     return canon, True
 
 
+def _side_number(tokens, table):
+    """One side of a mixed fraction as a Fraction/int, or None.
+
+    A single digit token ("7"), or a whole number-word phrase
+    ("thirty two" — consumed in full, nothing left over). An
+    optional leading negative word is honoured on either side."""
+    if not tokens:
+        return None
+    toks = list(tokens)
+    sign = 1
+    if toks[0] in table["negative"]:
+        sign = -1
+        toks = toks[1:]
+    if not toks:
+        return None
+    if len(toks) == 1 and re.fullmatch(r"[+-]?\d+", toks[0]):
+        return sign * int(toks[0])
+    parsed = _parse_number_words(toks, table)
+    if parsed is None:
+        return None
+    value, consumed = parsed
+    if consumed != len(toks):
+        return None
+    return sign * value
+
+
+def _mixed_fraction(raw, table):
+    """A whole-answer fraction with a digit side ("7 over three",
+    "seven over 3", "7 over 3"): its canonical form, or None.
+
+    The natural ASR shape neither the digit span (which rejects
+    the span for the maths words beside it) nor the word span
+    (which drops digit tokens) claims — without this the answer
+    normalises to None and grades "not proven". Only the exact
+    whole answer is claimed (plus an optional trailing unit);
+    anything else is left to the normal paths, never guessed.
+    Pure word fractions keep their existing path: at least one
+    side must carry a digit token."""
+    words = _words(raw.lower())
+    if not words:
+        return None
+    for phrase in table["fraction_words"]:
+        fw = phrase.split()
+        n = len(fw)
+        for i in range(len(words) - n + 1):
+            if words[i:i + n] != fw:
+                continue
+            left, right = words[:i], words[i + n:]
+            if not left or not right:
+                continue
+            unit = None
+            if right and right[-1] in table["units"]:
+                unit = right[-1]
+                right = right[:-1]
+                if not right:
+                    continue
+            if not (any(any(c.isdigit() for c in w) for w in left)
+                    or any(any(c.isdigit() for c in w) for w in right)):
+                continue
+            num = _side_number(left, table)
+            den = _side_number(right, table)
+            if num is None or den is None or den == 0:
+                continue
+            canon = _frac_to_str(Fraction(num, den))
+            if unit:
+                canon += " " + unit
+            return canon
+    return None
+
+
 def normalise_spoken(answer, table=None):
     """A spoken (or typed) answer -> its canonical written form,
     or None when it cannot be understood. "seven over three",
@@ -956,6 +1026,11 @@ def normalise_spoken(answer, table=None):
     if not isinstance(answer, str) or not answer.strip():
         return None
     raw = " ".join(answer.split())
+    # Mixed digit/word fraction first: "7 over three" is a whole
+    # answer neither the digit span nor the word span claims.
+    mixed = _mixed_fraction(raw, table)
+    if mixed is not None:
+        return mixed
     digit_canon, digit_ok = _digit_span(raw.lower(), table)
     words = [w for w in _words(raw) if not any(c.isdigit() for c in w)]
     spans = _take_spans(_word_spans(words, table))

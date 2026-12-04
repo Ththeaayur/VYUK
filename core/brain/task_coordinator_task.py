@@ -10,7 +10,7 @@ from .task_budget import (
     new_spend,
     spend_snapshot_for_task,
 )
-from .task_coordinator_steps import TaskReceipt
+from .task_coordinator_steps import StepOutcome, TaskReceipt
 
 
 class Task:
