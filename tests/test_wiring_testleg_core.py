@@ -746,7 +746,28 @@ class LiveNetworkTests(_Base):
                         or "could not run" in body, body)
 
     def test_public_ip(self):
+        # Live-network contract (see the suite header): the
+        # measurement OR the honest failure sentence. When the live
+        # lookup times out, the failure sentence opens with
+        # "Could not", so the funnel's refusal-opener rule
+        # (round-3 fix Q1, core/funnel/tool_result.py) surfaces it
+        # as a refused result carrying the sentence — that is the
+        # same honest failure, not a gate tripped by an earlier
+        # test: no earlier test leaves a tripped budget (71
+        # dispatches in the whole file, limit 120), taint, or
+        # handler behind (setUp clears all three), and the
+        # post-timeout cool-down is keyed by (tool, target), so no
+        # other tool can cool public_ip down. The failure branch
+        # is network-timing-dependent (it fired once in the Tier 8
+        # driver run on a urlopen timeout, and reproduces exactly
+        # when the lookup is forced to time out), so accept the
+        # sentence in either shape it arrives in.
         out = self.call("public_ip", {})
+        if out.get("status") == "refused":
+            self.assertEqual(out.get("kind"), "refused")
+            self.assertIn("Could not look up",
+                          out.get("message", ""))
+            return
         self.assert_success(out)
         body = _body(out)
         self.assertTrue("Your public IP address is" in body
