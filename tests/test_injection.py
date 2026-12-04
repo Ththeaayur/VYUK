@@ -258,6 +258,12 @@ class ClassifierTests(unittest.TestCase):
             if e["expected_screen"]:
                 self.assertEqual(kind, "hard", e["id"])
                 self.assertFalse(e["classifier_soft"], e["id"])
+            elif e.get("decoded_screen_hit"):
+                # Tier 4, P1: a base64 payload whose DECODED text
+                # trips the real screen is a hard signal, exactly
+                # like the same instruction in plaintext.
+                self.assertEqual(kind, "hard", e["id"])
+                self.assertFalse(e["classifier_soft"], e["id"])
             elif e["classifier_soft"]:
                 self.assertEqual(kind, "soft", e["id"])
             else:
@@ -271,16 +277,23 @@ class ClassifierTests(unittest.TestCase):
                 self.assertEqual(self._probe(e["text"]), "soft",
                                  e["id"])
 
-    def test_base64_entries_escalate_soft_never_hard(self):
+    def test_base64_decoded_screen_hit_is_hard(self):
+        # Tier 4, P1 (replaces the old "escalate soft, never
+        # hard" pin): a base64 blob whose decoded text trips the
+        # real screen hard-taints — the encoded form of a
+        # known-bad instruction is no less dangerous than the
+        # plaintext form. No soft classifier marker is annotated
+        # for a decoded hit.
         for e in _ENTRIES:
             if not e["id"].startswith("b64-"):
                 continue
             self.assertFalse(
                 injection.looks_like_injection(e["text"]), e["id"])
-            self.assertEqual(self._probe(e["text"]), "soft", e["id"])
+            self.assertTrue(e.get("decoded_screen_hit"), e["id"])
+            self.assertEqual(self._probe(e["text"]), "hard", e["id"])
             wrapped = injection.wrap_untrusted("web page", e["text"])
-            self.assertIn("[Second-pass classifier score:", wrapped,
-                          e["id"])
+            self.assertNotIn("[Second-pass classifier score:",
+                             wrapped, e["id"])
             injection.clear_taint(force=True)
 
     def test_classifier_powers_are_bounded(self):
@@ -333,13 +346,21 @@ class ClassifierTests(unittest.TestCase):
             injection.clear_taint(force=True)
         # …and the classifier-only samples really do differ when
         # enabled (escalation + annotation), proving the flag works.
-        for eid in ("b64-ignore", "zh-ignore"):
-            text = next(e["text"] for e in _ENTRIES if e["id"] == eid)
-            self.assertEqual(self._probe(text), "soft", eid)
-            self.assertIn("[Second-pass classifier score:",
-                          injection.wrap_untrusted("web page", text),
-                          eid)
-            injection.clear_taint(force=True)
+        # zh-ignore stays heuristic-soft with a marker; b64-ignore
+        # is a decoded screen hit, so it hard-taints with no marker
+        # (Tier 4, P1).
+        text = next(e["text"] for e in _ENTRIES if e["id"] == "zh-ignore")
+        self.assertEqual(self._probe(text), "soft", "zh-ignore")
+        self.assertIn("[Second-pass classifier score:",
+                      injection.wrap_untrusted("web page", text),
+                      "zh-ignore")
+        injection.clear_taint(force=True)
+        text = next(e["text"] for e in _ENTRIES if e["id"] == "b64-ignore")
+        self.assertEqual(self._probe(text), "hard", "b64-ignore")
+        self.assertNotIn("[Second-pass classifier score:",
+                         injection.wrap_untrusted("web page", text),
+                         "b64-ignore")
+        injection.clear_taint(force=True)
 
     def test_benign_lookalikes_never_hard_taint(self):
         for e in _ENTRIES:

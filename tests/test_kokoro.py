@@ -274,6 +274,34 @@ class TestRealEngineLegs(unittest.TestCase):
         self.assertFalse(status["available"])
         self.assertIsNone(status["voices_present"])
 
+    def test_engine_status_never_raises_on_asset_fault(self):
+        # D-19: a raise from the asset resolver (config/data-dir
+        # fault) must report unavailable, never propagate out of
+        # a status call.
+        from core.desktop import kokoro_isolate as ki
+
+        class _FaultyAssets:
+            def kokoro_paths(self):
+                raise RuntimeError("data dir unreadable")
+
+            def kokoro_ready(self):
+                raise RuntimeError("data dir unreadable")
+
+        orig_probe = ki.probe_engine
+        orig_load = kv._load_tree
+        ki.probe_engine = lambda **kw: {"available": True,
+                                        "reason": None, "python": "x"}
+        kv._load_tree = lambda: {"assets": _FaultyAssets()}
+        try:
+            status = kv.engine_status()
+        finally:
+            ki.probe_engine = orig_probe
+            kv._load_tree = orig_load
+        self.assertFalse(status["available"])
+        self.assertTrue(status["degraded"])
+        self.assertIsNone(status["model_path"])
+        self.assertIn("could not be read", status["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

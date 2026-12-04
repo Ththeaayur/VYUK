@@ -6,7 +6,7 @@ Lucide bundle (landed 2026-11-02, 15 SVGs, ISC) is removed;
 this suite proves the landed Phosphor bundle
 (gui/assets/icons/phosphor/):
 
-- the shipped manifest is well-formed (19 Phosphor Duotone
+- the shipped manifest is well-formed (35 Phosphor Duotone
   entries, zero validation problems, every path an existing
   file, every SVG valid XML with a 256x256 viewBox, root
   fill currentColor, exactly 2 paths with opacities 0.2 + 1
@@ -44,21 +44,36 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 BUNDLE_DIR = ROOT / "gui" / "assets" / "icons" / "phosphor"
-BUNDLED = ["bell", "check", "clock", "database", "globe", "grid",
-           "mic", "minus", "monitor", "play", "pulse", "search",
-           "send", "sliders", "spark", "square", "volume",
-           "volume-off", "x"]
+# Tier 8 fixes Group C: the manifest grew 19 -> 35 (the bundle
+# record already lists 35 semantic names; the 16 added names are
+# the new entries, measured live from manifest.json).
+BUNDLED = ["address-book", "bell", "calendar", "check", "clock",
+           "cloud", "cloud-fog", "cloud-lightning", "cloud-rain",
+           "cloud-snow", "cloud-sun", "currency-dollar", "database",
+           "envelope", "globe", "grid", "heartbeat", "house", "mic",
+           "minus", "monitor", "note", "phone-call", "play", "pulse",
+           "search", "send", "shapes", "sliders", "spark", "square",
+           "sun", "volume", "volume-off", "x"]
 # Semantic name -> exact Phosphor stem. Every mapping is the
 # SAME glyph under a different stem name (see the bundle
 # record) — never a lookalike substitution.
-STEM = {"bell": "bell", "check": "check", "clock": "clock",
-        "database": "database", "globe": "globe",
-        "grid": "grid-four", "mic": "microphone",
-        "minus": "minus", "monitor": "monitor", "play": "play",
+STEM = {"address-book": "address-book", "bell": "bell",
+        "calendar": "calendar", "check": "check",
+        "clock": "clock", "cloud": "cloud",
+        "cloud-fog": "cloud-fog", "cloud-lightning": "cloud-lightning",
+        "cloud-rain": "cloud-rain", "cloud-snow": "cloud-snow",
+        "cloud-sun": "cloud-sun",
+        "currency-dollar": "currency-circle-dollar",
+        "database": "database", "envelope": "envelope",
+        "globe": "globe", "grid": "grid-four",
+        "heartbeat": "heartbeat", "house": "house",
+        "mic": "microphone",
+        "minus": "minus", "monitor": "monitor", "note": "note",
+        "phone-call": "phone-call", "play": "play",
         "pulse": "pulse", "search": "magnifying-glass",
-        "send": "paper-plane-tilt",
+        "send": "paper-plane-tilt", "shapes": "shapes",
         "sliders": "sliders-horizontal", "spark": "sparkle",
-        "square": "square", "volume": "speaker-high",
+        "square": "square", "sun": "sun", "volume": "speaker-high",
         "volume-off": "speaker-x", "x": "x"}
 UNBUNDLED = ["senses"]
 

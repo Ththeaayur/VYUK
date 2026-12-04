@@ -261,7 +261,14 @@ class SessionRecoveryTests(unittest.TestCase):
 
     def test_list_interrupted_never_breaks(self):
         # No session, no ledger, no file: an empty list, not an error.
-        self.assertEqual(tc.list_interrupted_tasks(session=object()), [])
+        # Tier 8 fixes Group C: the "no file" premise is false for
+        # the seeded baseline data/ (t1/t2 running tasks ship in
+        # data/task_ledger.json), so point the call at an empty dir.
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = tl.TaskLedger(
+                path=Path(tmp) / "task_ledger.json")
+            self.assertEqual(
+                tc.list_interrupted_tasks(ledger=ledger), [])
 
 
 class RegatingTests(unittest.TestCase):
@@ -270,9 +277,19 @@ class RegatingTests(unittest.TestCase):
     def setUp(self):
         from core import confirm_gate
         from core.funnel import tools_handlers as tools_handlers_mod  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
+        from core.funnel import tools_gate as tools_gate_mod
         from core.funnel.tools_registry import ToolRegistry  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
         self._confirm_gate = confirm_gate
         self._tools_handlers_mod = tools_handlers_mod
+        # P1 (Tier 8, Group A proof): the probe tools execute through
+        # the funnel, and the provenance lock gates unclassified probes
+        # in a test process (provenance "unknown", lock on) — the first
+        # run never reaches probe_read and the test fails at its first
+        # assertion. Run the scenario in a user-started session so the
+        # probes dispatch; the restart leg still re-asks (no approval
+        # is carried over) exactly as the test asserts.
+        self._orig_prov = tools_gate_mod.session_provenance()
+        tools_gate_mod.set_session_provenance("user")
         confirm_gate.clear_handler()
         with tools_handlers_mod._budget_lock:
             self._saved_budget = list(tools_handlers_mod._budget_timestamps)
@@ -291,6 +308,8 @@ class RegatingTests(unittest.TestCase):
         self.path = Path(self._tmp.name) / "task_ledger.json"
 
     def tearDown(self):
+        from core.funnel import tools_gate as tools_gate_mod
+        tools_gate_mod.set_session_provenance(self._orig_prov)
         self._confirm_gate.clear_handler()
         with self._tools_handlers_mod._budget_lock:
             self._tools_handlers_mod._budget_timestamps[:] = self._saved_budget

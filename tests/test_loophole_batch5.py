@@ -689,15 +689,15 @@ class ClassificationAuditTests(_Base):
     def test_evidence_table_covers_every_tool(self):
         evidence = classification_audit.load_evidence(
             str(ROOT / "tests"))
-        self.assertEqual(len(evidence), 772)  # INTENTIONAL; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+        self.assertEqual(len(evidence), 775)  # INTENTIONAL; Stage 0 features batch 2 (Group E, 2026-11-22): 758 -> 762 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         self.assertEqual(
             sorted(evidence),
             sorted(tools._tools))
         counts = {}
         for entry in evidence.values():
             counts[entry["class"]] = counts.get(entry["class"], 0) + 1
-        self.assertEqual(counts, {"read": 386, "confirm": 170,  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
-                                  "free": 216})  # INTENTIONAL — Stage 0 features batch 2 (Group E, 2026-11-22): confirm 167 -> 169 (cancel_calendar_event, reschedule_calendar_event), free 208 -> 209 (snooze_email, free app-state); Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+        self.assertEqual(counts, {"read": 388, "confirm": 172,  # Tier 7 Group B (2026-12-04): confirm 170 -> 171, free 216 -> 215 — mic_control reclassified free -> confirm (B-01);  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170
+                                  "free": 215})  # INTENTIONAL — Stage 0 features batch 2 (Group E, 2026-11-22): confirm 167 -> 169 (cancel_calendar_event, reschedule_calendar_event), free 208 -> 209 (snooze_email, free app-state); Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
 
     def test_mutation_send_email_into_read_is_caught(self):
         mutated = set(tc._READ_ONLY_TOOLS)

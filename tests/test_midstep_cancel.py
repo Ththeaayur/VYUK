@@ -64,6 +64,7 @@ _PKGROOT = ROOT / ".pkgroot"
 if _PKGROOT.is_dir() and str(_PKGROOT) not in sys.path:
     sys.path.insert(0, str(_PKGROOT))
 
+from core import confirm_gate  # noqa: E402
 from core import failsafe  # noqa: E402
 from core.brain import planner_routines as pr  # noqa: E402
 from core.brain import planner_rungoal as rg  # noqa: E402
@@ -225,6 +226,14 @@ class TokenShapeTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class DispatchMappingTests(unittest.TestCase):
+    def setUp(self):
+        # Tier 8 (P2): the probe tools below are unclassified, so
+        # the funnel refuses them at _exec_confirm without an
+        # approving handler and the cancel-mapping code under test
+        # never runs.
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
+
     def test_dispatch_maps_tool_cancelled_to_cancelled(self):
         from core.funnel.tools_registry import ToolRegistry
         import uuid

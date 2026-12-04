@@ -48,12 +48,21 @@ STD_LIB_EXCLUDE = {"os", "math", "sys", "json", "time"}
 # bz6_sqlcipher_v572 in a test and an evidence cell in
 # core/business_funnel_wiring.py mention them.)
 OPTIONAL_THIRD_PARTY = {
-    "diskcache", "whenever", "aiohappyeyeballs",  # resilience_swaps
+    "diskcache",  # resilience_swaps
     "superqt",  # gui/superqt_widgets probe
     "pywinctl", "pymonctl",  # B-D1 (2026-11-09): window control —
     # core/desktop/pywinctl_wrapper.py lazy-imports both; optional
     # (every call site degrades to engine_unavailable when missing)
 }
+
+# Third-party packages deliberately NOT in the spec's hiddenimports
+# (Tier 0, 2026-12-03): "whenever" and "aiohappyeyeballs" are
+# dynamic-optional loads with stdlib fallbacks that the workflow
+# never installs, so listing them only produced "Hidden import not
+# found" freeze noise. They stay in the derived set (via
+# _load_optional literals in resilience_swaps); the equality test
+# subtracts this set so the exclusion is explicit, not silent drift.
+SPEC_EXCLUDED_OPTIONAL = {"whenever", "aiohappyeyeballs"}
 
 
 def _package_for(path: Path, tree_root: Path) -> str:
@@ -217,7 +226,7 @@ def snapshot_groups(tree_root) -> dict:
 
 class PackagingDriftTests(unittest.TestCase):
     def test_hiddenimports_match_derived_exactly(self):
-        derived = derive_dynamic_imports(TREE_ROOT)
+        derived = derive_dynamic_imports(TREE_ROOT) - SPEC_EXCLUDED_OPTIONAL
         have = spec_hiddenimports(SPEC)
         self.assertEqual(derived, have,
                          f"missing from spec: "

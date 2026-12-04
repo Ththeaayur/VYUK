@@ -16,12 +16,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 import numpy as np
 
+from core.desktop import kokoro_child as kc
 from core.desktop import kokoro_isolate as ki
 from core.desktop import kokoro_voice as kv
 
@@ -261,6 +263,31 @@ class TestBoundary(unittest.TestCase):
         self.assertTrue(out2["ok"], out2)
         self.assertEqual(len(out2["samples"]), 12000)
 
+    def test_concurrent_synthesize_is_serialised(self):
+        # D-18: a second synthesize on the same child waits for
+        # the first — the lock is held across spawn + write +
+        # read, so two threads can never interleave stdin writes
+        # or read each other's audio.
+        child = self._child()
+        child._lock.acquire()
+        try:
+            done = []
+            thread = threading.Thread(
+                target=lambda: done.append(child.synthesize(_request())))
+            thread.start()
+            time.sleep(0.5)
+            self.assertEqual(done, [],
+                             "synthesize must wait for the lock")
+            self.assertIsNone(child._proc,
+                              "no spawn happens while locked")
+        finally:
+            child._lock.release()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(done), 1)
+        self.assertTrue(done[0]["ok"], done[0])
+        self.assertEqual(len(done[0]["samples"]), 12000)
+
     def test_child_crash_is_honest_failure(self):
         child = self._child("crash")
         out = child.synthesize(_request())
@@ -358,6 +385,38 @@ class TestBoundary(unittest.TestCase):
         for bad in (0, -1, float("nan"), "fast", True):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 ki.KokoroChild(timeout_s=bad)
+
+
+class TestChildValidation(unittest.TestCase):
+    def test_overlong_text_refused_by_child(self):
+        # D-17: the child enforces the same 10,000-char cap as
+        # the parent — a caller bypassing the parent cannot make
+        # it render arbitrarily long text.
+        self.assertEqual(kc.MAX_TEXT_CHARS, kv.MAX_TEXT_CHARS)
+        err = kc._validate(_request(text="x" * (kc.MAX_TEXT_CHARS + 1)))
+        self.assertIsNotNone(err)
+        self.assertIn(str(kc.MAX_TEXT_CHARS), err)
+        self.assertIsNone(kc._validate(
+            _request(text="x" * kc.MAX_TEXT_CHARS)))
+
+    def test_real_child_script_refuses_overlong_text(self):
+        # End to end: the real child script answers the
+        # over-long request with one failure line (validation
+        # runs before any model/asset check).
+        proc = subprocess.Popen(
+            [sys.executable, str(CHILD)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            text=True)
+        try:
+            proc.stdin.write(json.dumps(
+                _request(text="x" * (kc.MAX_TEXT_CHARS + 1))) + "\n")
+            proc.stdin.flush()
+            reply = json.loads(proc.stdout.readline())
+            self.assertFalse(reply["ok"])
+            self.assertIn(str(kc.MAX_TEXT_CHARS), reply["reason"])
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=10)
 
 
 class TestProbe(unittest.TestCase):
