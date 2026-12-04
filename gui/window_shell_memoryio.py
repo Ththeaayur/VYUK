@@ -51,6 +51,18 @@ def _memory_store():
 class ShellMemoryIOMixin:
 
 
+    def _note_mem_export(self, text: str):
+        # A-19: the export label only exists after the Memory
+        # page is built — a call before that must not raise.
+        label = getattr(self, "mem_export_label", None)
+        if label is None:
+            return
+        try:
+            label.setText(text)
+            label.setVisible(True)
+        except Exception:  # noqa: BLE001 — a note never breaks export
+            pass
+
     def _export_memory(self):
         import json as _json
         from datetime import datetime as _dt
@@ -58,8 +70,7 @@ class ShellMemoryIOMixin:
         try:
             facts = _memory_store().get_all_facts()
         except Exception as e:  # noqa: BLE001
-            self.mem_export_label.setText(f"Couldn't read memory: {e}")
-            self.mem_export_label.setVisible(True)
+            self._note_mem_export(f"Couldn't read memory: {e}")
             return
         path, _sel = QFileDialog.getSaveFileName(
             self, "Export memory", "visor-memory.json",
@@ -80,13 +91,11 @@ class ShellMemoryIOMixin:
                 _json.dumps(payload, indent=1, ensure_ascii=False),
                 encoding="utf-8")
         except Exception as e:  # noqa: BLE001
-            self.mem_export_label.setText(f"Couldn't write the file: {e}")
-            self.mem_export_label.setVisible(True)
+            self._note_mem_export(f"Couldn't write the file: {e}")
             return
-        self.mem_export_label.setText(
+        self._note_mem_export(
             f"Saved {len(facts)} remembered facts to "
             f"{Path(path).name}.")
-        self.mem_export_label.setVisible(True)
 
     # ------------------------------------------------ S12 methods
     def _remove_selected_reminder(self):
@@ -121,17 +130,14 @@ class ShellMemoryIOMixin:
             payload = _json.loads(
                 Path(path).read_text(encoding="utf-8"))
         except Exception as e:  # noqa: BLE001
-            self.mem_export_label.setText(
-                f"Couldn't read that file: {e}")
-            self.mem_export_label.setVisible(True)
+            self._note_mem_export(f"Couldn't read that file: {e}")
             return
         rows = payload.get("facts") if isinstance(payload, dict) \
             else payload
         if not isinstance(rows, list):
-            self.mem_export_label.setText(
+            self._note_mem_export(
                 "That file doesn't hold a memory export — "
                 "no facts list in it.")
-            self.mem_export_label.setVisible(True)
             return
         saved = skipped = 0
         for row in rows:
@@ -156,8 +162,7 @@ class ShellMemoryIOMixin:
         note = f"Imported {saved} memor{'y' if saved == 1 else 'ies'}"
         if skipped:
             note += f" · skipped {skipped} (no name or detail)"
-        self.mem_export_label.setText(note + ".")
-        self.mem_export_label.setVisible(True)
+        self._note_mem_export(note + ".")
 
 
     def _forget_selected_memory(self):

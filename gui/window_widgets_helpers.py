@@ -515,7 +515,11 @@ def _humanise(name: str) -> str:
 # GAPS-15: the roster is voice data — it lives in core/languages.py
 # now; this module re-exports it from the facade so the GUI files
 # that import it from here keep working unchanged.
+# Canonical spelling is core.* first (Tier 2 identity split,
+# test_07): a voice_assistant-first import loaded a second copy
+# of core/languages under the voice_assistant.* identity, so the
+# re-exported roster was not identical to core's.
 try:
-    from voice_assistant.core.gui_facade import _KOKORO_VOICE_ROSTER
-except ImportError:  # tree without the package shim
     from core.gui_facade import _KOKORO_VOICE_ROSTER
+except ImportError:  # frozen app has no top-level core/
+    from voice_assistant.core.gui_facade import _KOKORO_VOICE_ROSTER

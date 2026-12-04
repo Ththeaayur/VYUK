@@ -105,7 +105,26 @@ class ShellOnboardingMixin:
                 lambda: self._show_page(4))
         except Exception:  # noqa: BLE001 — the button just closes
             pass
-        dlg.exec()
+        # A-11: only a finished first run counts as onboarded.
+        # dlg.exec() returns Accepted on Finish — but ALSO on
+        # the mic row's "Open Settings → Permissions" press (B6:
+        # the dialog accepts so the page shows instead of hiding
+        # behind the modal). That press is not a finish: at a
+        # real Finish every first-run stage is marked done
+        # (onboarding_flow marks them all just before accept),
+        # so require both. Skip / window-X close rejects, and
+        # leaves onboarded unset so the wizard re-runs.
+        result = dlg.exec()
+        finished = False
+        if result == QDialog.DialogCode.Accepted:
+            try:
+                from .firstrun_g import FIRST_RUN_STAGES as _stages
+
+                _progress = getattr(dlg, "_progress", None)
+                finished = _progress is not None and all(
+                    _progress.state(name) == "done" for name in _stages)
+            except Exception:  # noqa: BLE001 — an unreadable
+                finished = False  # progress reads as unfinished
         # Round-3 OAuth build: a sign-in made in the wizard shows
         # on the Settings row the moment the user comes back.
         try:
@@ -119,7 +138,7 @@ class ShellOnboardingMixin:
             # the choice again at the next launch. Noted on
             # failure, never swallowed.
             qsettings_set_noted("setup/choice_prompt_seen_v525", True, settings=self.settings)
-        else:
+        elif finished:
             qsettings_set("onboarded", True, settings=self.settings)
             # v5.65 (Wave 10 — PF-6): a fresh install baselines the
             # changelog here, so the startup "What's new" dialog

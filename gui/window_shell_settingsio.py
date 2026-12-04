@@ -50,8 +50,16 @@ class ShellSettingsIOMixin:
 
 
     def _settings_file_note(self, text: str):
-        self.settings_file_label.setText(text)
-        self.settings_file_label.setVisible(True)
+        # A-19: the label only exists after the Settings page is
+        # built — a call before that must not raise.
+        label = getattr(self, "settings_file_label", None)
+        if label is None:
+            return
+        try:
+            label.setText(text)
+            label.setVisible(True)
+        except Exception:  # noqa: BLE001 — a note never breaks export
+            pass
 
 
     def _export_settings(self):

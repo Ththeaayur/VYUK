@@ -272,6 +272,14 @@ class TestVoiceNeverResolves(unittest.TestCase):
                     continue
                 if "confirm_gate.resolve_pending" in line:
                     continue
+                if "_resolve_pending(" in line:
+                    # The Home HUD delegating wrapper
+                    # (window_home_hud._resolve_pending) and its
+                    # callers: the wrapper routes through the
+                    # presenter (resolve_pending_answer +
+                    # TaskLedger), never the coordinator directly —
+                    # the name is a wrapper, not a bypass.
+                    continue
                 offenders.append(f"{path.name}: {line.strip()}")
         self.assertEqual(offenders, [])
 
