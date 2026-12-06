@@ -6,6 +6,19 @@ silently break the app if you violate them. Something misbehaving instead?
 Go to [TROUBLESHOOTING.md](TROUBLESHOOTING.md). Want a machine to check
 the basics for you? Run `python doctor.py` in this folder.
 
+> **Correction pass, 2026-12-05 (Phase 19 item 1, D2).** This map
+> predates Phases 1–10 and the Wave 2 work, and parts of it are stale.
+> What was verified against the tree on branch
+> `wave2-track-b-phase13-19` is corrected below with a dated note;
+> sections that could not be verified headlessly on Linux are flagged
+> **UNVERIFIED on Windows** rather than silently kept. The next phase
+> that touches a flagged section owns correcting it. Measured counts
+> on that branch: `core/` 996 Python files, `gui/` 192, `tests/` 579;
+> registry **779 tools** (see `TOOLS_LOOPHOLES_AUDIT.md`).
+> The "run it" block below is also stale: the free product no longer
+> takes a pasted Gemini key — it signs in with Google (VYUK OAuth);
+> keys live only on the Advanced/BYOK path (Phase 11).
+
 ## What VYUK is
 
 VYUK is a desktop voice assistant for Windows: a PySide6 app that holds a
@@ -22,9 +35,14 @@ name:
 
 ```bash
 pip install -r requirements.txt
-copy .env.example .env        # then put your GEMINI_API_KEY in it
 python main.py
 ```
+
+> **STALE (2026-12-05):** the free product no longer takes a pasted
+> Gemini key — it signs in with Google (VYUK OAuth, Phase 0/1).
+> Keys live only on the Advanced/BYUK path (Phase 11). The `.env`
+> line above is kept for the BYOK path only; a new user follows
+> first-run onboarding, not this block.
 
 Python 3.10+. The API key can also be pasted into the app (first-run
 onboarding or Settings); it is saved to `.env` by `core/config.py`.
@@ -48,7 +66,7 @@ Every file in the package, what it owns, and what it must never do.
 
 ### `core/` — engine (pure Python: no Qt imports anywhere in this folder)
 
-Packaged by domain (Refactor Phase 3; counts are modules plus `__init__.py`): `core/world/` (12 modules), `core/resilience/` (10), `core/health/` (6), `core/desktop/` (57), `core/memory/` (15), `core/brain/` (17), `core/voice/` (20), `core/funnel/` (37); `gui/` stays flat; `skills_*` stay flat; `core/platform/` stays. Refactor Phase 4 deleted 6 dead modules (`core/fake_eval.py`, `core/brain_eval_rig.py`, `core/c14_rulings.py`, `core/briefing.py`, `core/funnel/tools_gates.py`, `core/world/globe_bench.py`) plus the `core/tools.py` re-export shim (S1c); the funnel package is now the registry's only home.
+Packaged by domain (Refactor Phase 3; counts are modules plus `__init__.py` — **corrected 2026-12-05, measured by `find <dir> -name '*.py' | wc -l` on branch `wave2-track-b-phase13-19`**: `core/world/` no longer exists — 0 modules, deleted since the map was written; `core/resilience/` (11), `core/health/` (18), `core/desktop/` (104), `core/memory/` (23), `core/brain/` (62), `core/voice/` (78), `core/funnel/` (55), `core/platform/` (14); `gui/` stays flat; `skills_*` stay flat; `core/platform/` stays. The old counts in this line (12/10/6/57/15/17/20/37) are kept here only so a reader can see they were corrected, not current.) Refactor Phase 4 deleted 6 dead modules (`core/fake_eval.py`, `core/brain_eval_rig.py`, `core/c14_rulings.py`, `core/briefing.py`, `core/funnel/tools_gates.py`, `core/world/globe_bench.py`) plus the `core/tools.py` re-export shim (S1c); the funnel package is now the registry's only home.
 
 | File | Owns | Must never | If it's wrong |
 |---|---|---|---|
@@ -216,6 +234,14 @@ Packaged by domain (Refactor Phase 3; counts are modules plus `__init__.py`): `c
 | any new `plugins/*.py` | One tool each: a `PLUGIN` dict (`name`, `description`, `parameters`) + `run(**args) -> str`. Discovered at startup by `core/plugin_loader.py`, registered by `ToolRegistry.load_plugins()`. | Raise out of `run()` for expected failures — return a readable string (the registry catches exceptions anyway, but a string reads better when spoken). | Plugin skipped at load (watch `[Plugins]` console lines) or its calls return "Execution failed". |
 
 ## Data flow
+
+> **UNVERIFIED on Windows (2026-12-05 correction pass).** The four
+> flows below were written before Phases 1–10 (live_chain, the
+> honesty-at-source fixes, recovery/resume, fast vision, the
+> Phase 10 tool census of 779). Their shapes are plausible and
+> were not re-proven here — the next phase that touches a flow
+> owns correcting it, and the field check (real Windows, voice
+> alone) is the verify step for all of them.
 
 ### (a) The voice loop — mic → Gemini Live → speaker
 
@@ -550,6 +576,18 @@ exactly why files that were already in `~/Downloads` are never
 announced.
 
 ## Your world — Google Calendar + Gmail (`core/google_services.py`, v2.4)
+
+> **STALE — corrected 2026-12-05 (Phase 19 item 1).** The paragraph
+> below describes the v2.4 shape. What is true now: Gmail reading is
+> NOT part of the free product (the `gmail.readonly` scope is a
+> RESTRICTED scope — paid CASA — so it was dropped for the $0 Google
+> verification; Phase 14 reverses the exclusion by owner order).
+> `core/google_services.py:19` says it plainly: "calendar, plus
+> `gmail.send` (send only: no read, no delete)". The mail-reading
+> functions still exist in `core/google_services_gmail.py`
+> (`unread_email`, `search_email`) but are not in the free product's
+> scope set. Do not re-enable them without the Phase 14 decision and
+> the CASA question answered.
 
 The Your World pack is how VYUK knows the user's *day*, not just their
 machine: what's on the calendar, what's waiting in the inbox. Four

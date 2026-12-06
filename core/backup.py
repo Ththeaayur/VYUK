@@ -96,6 +96,7 @@ import io
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import zipfile
 from datetime import datetime, timezone
@@ -110,6 +111,51 @@ MANIFEST_NAME = "manifest.json"
 MEMORIES_PREFIX = "memories/"
 SCHEDULE_FILENAME = "backup_schedule_v565.json"
 DEFAULT_INTERVAL_SECONDS = 7 * 24 * 3600  # weekly
+
+# Phase 16 (16f, D-16F-1): the coverage list. The bundle engine was
+# right and the manifest was stale — it predates playbooks, routines,
+# the timeline, and watches, so a user who restored got their facts
+# back and lost everything VYUK had learned how to do. These are
+# single files under data/ (entry name == relative path), collected
+# by create_backup and applied by restore_bundle with a
+# .pre-restore-<timestamp> copy of anything they replace. The disk
+# index is derived data (rebuildable from the indexed folders), so
+# a torn or missing copy is reported, never fatal. The ledger and
+# the receipts are deliberately NOT here — they are never collected.
+# User documents and photos are NOT here either (R-16-5): this
+# bundle backs up VYUK's data, not the user's files; Windows File
+# History covers those, and the loss check says so.
+COVERAGE_FILES: tuple[tuple[str, str], ...] = (
+    ("playbooks.json", "playbooks.json"),
+    ("routines.json", "routines.json"),
+    ("timeline.jsonl", "timeline.jsonl"),
+    ("watches.json", "watches.json"),
+    ("senses_timeline.jsonl", "senses_timeline.jsonl"),
+    ("disk_index.sqlite3", "disk_index.sqlite3"),
+    ("disk_index_roots.json", "disk_index_roots.json"),
+    (SCHEDULE_FILENAME, SCHEDULE_FILENAME),
+)
+# The stores the loss check reports on, in voice order: the
+# covered stores first, then the deliberately-uncovered ones the
+# check must name as uncovered instead of claiming "nothing lost".
+_LOSS_CHECK_STORES: tuple[tuple[str, str], ...] = (
+    (ASSISTANT_DB_NAME, "assistant database"),
+    ("memories/", "memories"),
+    (MILESTONES_NAME, "milestones"),
+    ("playbooks.json", "proven workflows"),
+    ("routines.json", "taught routines"),
+    ("timeline.jsonl", "timeline"),
+    ("watches.json", "watches"),
+    ("disk_index.sqlite3", "file index"),
+    ("senses_timeline.jsonl", "senses log"),
+)
+# Retention reconciliation (Phase 16 §6c D7): automatic pruning
+# under the disclosed 8-bundle / 512 MB policy is retention, not
+# overwriting a backup unconfirmed — the refusal covers the
+# newest (or only) bundle and restoring over live data. The
+# status sentence states it once, so the user sees it, not buried.
+RETENTION_NOTE = (
+    "I keep the last 8 bundles (512 MB); the newest is never pruned.")
 APP_VERSION = "5.64.1"  # recorded in manifests; not a version bump
 
 # Loophole batch 3 (#10, L-23): the backup is ENCRYPTED.
@@ -404,7 +450,8 @@ def _collect_assistant_db(data_dir: str
 
 
 def create_backup(data_dir: str, settings: dict, out_path: str,
-                  passphrase: str | None = None) -> dict:
+                  passphrase: str | None = None,
+                  backup_kind: str = "scheduled") -> dict:
     """Write one scheduled backup bundle; return a creation report.
 
     ``data_dir`` is read, never written (memories/milestones are
@@ -426,6 +473,11 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
     assistant.db snapshot). The ledger and the receipts are
     never collected — they are not in the entries map and never
     enter a bundle.
+
+    Phase 18 §5e (D-EXP-2): ``backup_kind`` names the manifest
+    honestly — "scheduled" for the routine tick, "manual" for a
+    user-asked export (voice or Settings). The default stays
+    "scheduled" so the existing scheduled caller is unchanged.
     """
     if not passphrase:
         raise ValueError(_NO_PASSPHRASE_MSG)
@@ -444,10 +496,25 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
     entries[MILESTONES_NAME] = milestones_blob
     if assistant_blob is not None:
         entries[ASSISTANT_DB_NAME] = assistant_blob
+    # Phase 16 (16f, D-16F-1): the coverage list — the stores the
+    # bundle used to lose. Each file present is hashed exactly
+    # like the old entries, so verify/restore need no change
+    # beyond the list; an absent file is named in the report,
+    # never invented.
+    coverage_files: list[str] = []
+    coverage_missing: list[str] = []
+    for entry_name, rel_path in COVERAGE_FILES:
+        path = os.path.join(str(data_dir), rel_path)
+        try:
+            with open(path, "rb") as fh:
+                entries[entry_name] = fh.read()
+            coverage_files.append(entry_name)
+        except OSError:
+            coverage_missing.append(entry_name)
     manifest = {
         "format": BUNDLE_FORMAT_ENCRYPTED,
         "created_at": _utcnow(),
-        "backup_kind": "scheduled",
+        "backup_kind": backup_kind,
         "app_version": APP_VERSION,
         "hashes": {name: _sha256(blob)
                    for name, blob in entries.items()},
@@ -481,6 +548,8 @@ def create_backup(data_dir: str, settings: dict, out_path: str,
         "assistant_db": (len(assistant_blob)
                          if assistant_blob is not None else None),
         "assistant_db_error": assistant_error,
+        "coverage_files": coverage_files,
+        "coverage_missing": coverage_missing,
         "size_bytes": os.path.getsize(out_path),
     }
 
@@ -522,10 +591,22 @@ def verify_bundle(bundle_path: str, passphrase: str | None = None
             result["failed"] = [f"manifest-unreadable: {exc}"]
             return result
         result["manifest"] = manifest
-        if manifest.get("format") != BUNDLE_FORMAT_ENCRYPTED:
+        # Phase 18 §5e: both bundle formats verify here. The
+        # scheduled/manual bundle ("vyuk-backup-v2") and the
+        # portability bundle ("vyuk-portability-1", the GUI's
+        # export) are the same encrypted envelope with the same
+        # hash discipline — the format string names the manifest
+        # shape, and the restore tolerates a missing section
+        # (an assistant.db-less portability bundle restores
+        # with assistant.db reported missing, never invented).
+        # A format outside this allowlist is still refused: a
+        # legacy plain ZIP or a foreign file never verifies.
+        if manifest.get("format") not in (
+                BUNDLE_FORMAT_ENCRYPTED, BUNDLE_FORMAT):
             result["failed"].append(
                 f"format-mismatch: {manifest.get('format')!r} "
-                f"!= {BUNDLE_FORMAT_ENCRYPTED!r}")
+                f"!= {BUNDLE_FORMAT_ENCRYPTED!r} or "
+                f"{BUNDLE_FORMAT!r}")
         hashes = manifest.get("hashes") or {}
         if not isinstance(hashes, dict):
             result["failed"] = ["manifest-hashes-not-a-mapping"]
@@ -579,7 +660,9 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
                     "memory_files": 0, "milestone_lines": 0,
                     "milestones_skipped_malformed": 0,
                     "milestones_backup": None,
-                    "assistant_db_backup": None}
+                    "assistant_db_backup": None,
+                    "coverage_restored": [],
+                    "coverage_backups": {}}
     check = verify_bundle(bundle_path, passphrase=passphrase)
     manifest = check["manifest"]
     if manifest is None:
@@ -687,9 +770,467 @@ def restore_bundle(bundle_path: str, target_data_dir: str,
                 report["applied"].append(ASSISTANT_DB_NAME)
         elif ASSISTANT_DB_NAME not in report["missing"]:
             report["missing"].append(ASSISTANT_DB_NAME)
+        # Phase 16 (16f, D-16F-1): the coverage files. The plan's
+        # claim that verify/restore "need no change beyond the
+        # list" was wrong for restore — restore_bundle applies
+        # named sections, it does not iterate the manifest — so
+        # this generic loop is the fix, not a second engine: each
+        # covered file present in the bundle replaces the live
+        # one, keeping the replaced file as a .pre-restore copy
+        # exactly like milestones/assistant.db; a file an old
+        # bundle never held is reported missing, never invented.
+        for entry_name, rel_path in COVERAGE_FILES:
+            if entry_name not in names:
+                if entry_name not in report["missing"]:
+                    report["missing"].append(entry_name)
+                continue
+            try:
+                blob = zf.read(entry_name)
+                os.makedirs(target_data_dir, exist_ok=True)
+                dest = os.path.join(target_data_dir, rel_path)
+                if os.path.isfile(dest):
+                    stamp = _utcnow().replace(":", "").replace("-", "")
+                    backup = dest + ".pre-restore-" + stamp
+                    with open(dest, "rb") as src, open(backup, "wb") as dst:
+                        dst.write(src.read())
+                    report["coverage_backups"][entry_name] = backup
+                with open(dest, "wb") as fh:
+                    fh.write(blob)
+            except OSError as exc:
+                report["failed"].append(f"{entry_name}: {exc}")
+            else:
+                report["coverage_restored"].append(entry_name)
+        if report["coverage_restored"]:
+            report["applied"].append("coverage/")
     report["milestones_skipped_malformed"] = manifest.get(
         "milestones_skipped_malformed", 0)
     return report
+
+
+# ----------------------------------------------------------------------
+# Phase 18 §5e — "your data is a folder": the manual export/import
+# seams the voice tool and the Settings buttons share. The bundle
+# is the encrypted backup above (never a plaintext file, never a
+# secret — see D-EXP-2); the passphrase is the stored backup
+# passphrase, never a tool argument and never spoken aloud.
+# ----------------------------------------------------------------------
+
+SNAPSHOT_PREFIX = "data.pre-restore-"
+SNAPSHOT_KEEP = 3
+
+_NO_PASSPHRASE_EXPORT_MSG = (
+    "Export refused: no backup passphrase is set — set one in "
+    "Settings (Advanced → Backup passphrase) first.")
+
+_NO_PASSPHRASE_IMPORT_MSG = (
+    "Import refused: no backup passphrase is set — set one in "
+    "Settings (Advanced → Backup passphrase) first.")
+
+
+def snapshot_data_dir(data_dir: str, *, keep: int = SNAPSHOT_KEEP,
+                     ) -> str | None:
+    """Copy data/ to a dated sibling before a restore (D-EXP-3).
+
+    Returns the snapshot path, or None when there is nothing live
+    to protect (no data/ yet, or only the backups/ archive inside
+    it — a fresh PC). The copy excludes ``backups/`` (the bundles
+    are themselves backups; the snapshot protects the LIVE state,
+    not the archive). Older snapshots prune to ``keep`` (newest
+    first). A snapshot that cannot be written raises — the caller
+    refuses the restore rather than replacing live data with no
+    way back.
+    """
+    import shutil
+
+    data_dir = os.path.abspath(str(data_dir))
+    if not os.path.isdir(data_dir):
+        return None
+    live = [e for e in os.listdir(data_dir) if e != "backups"]
+    if not live:
+        return None
+    parent = os.path.dirname(data_dir)
+    stamp = _utcnow().replace(":", "").replace("-", "")
+    dest = os.path.join(parent, SNAPSHOT_PREFIX + stamp)
+    # Two restores inside one second must not collide on the same
+    # folder name (copytree refuses an existing destination) — a
+    # numeric suffix keeps the second snapshot instead of refusing
+    # the restore for a clock tick.
+    _n = 2
+    while os.path.exists(dest):
+        dest = os.path.join(parent, "%s%s-%d" % (SNAPSHOT_PREFIX,
+                                                 stamp, _n))
+        _n += 1
+    shutil.copytree(data_dir, dest,
+                    ignore=shutil.ignore_patterns("backups"))
+    try:
+        snaps = sorted(
+            e for e in os.listdir(parent)
+            if e.startswith(SNAPSHOT_PREFIX)
+            and os.path.isdir(os.path.join(parent, e)))
+        for old in snaps[:-keep] if keep > 0 else snaps:
+            shutil.rmtree(os.path.join(parent, old),
+                          ignore_errors=True)
+    except Exception:  # noqa: BLE001 — prune is best-effort
+        pass
+    return dest
+
+
+def _newest_bundle(data_dir: str) -> str | None:
+    """The newest *.vyukbak in data/backups/, or None. A scheduled
+    backup is a valid bundle too (same format, same contents plus
+    assistant.db) — the default import restores the latest backup,
+    whatever made it. The reply always names the file used."""
+    import glob
+
+    backups_dir = os.path.join(str(data_dir), "backups")
+    cands = glob.glob(os.path.join(backups_dir, "*.vyukbak"))
+    if not cands:
+        return None
+    return max(cands, key=lambda p: os.path.getmtime(p))
+
+
+def export_my_data(destination=None, *, data_dir=None,
+                   qsettings_get=None) -> dict:
+    """Write one manual export bundle; return the create report
+    plus a ``sentence`` (the plain-words reply).
+
+    The settings are the portability allowlist
+    (collect_portability_settings: voice/brain/language/theme
+    prefs only — no api_key, no groq_api_key, no token, ever).
+    ``qsettings_get`` is the GUI's QSettings reader when the
+    window is present (the four display prefs); without it the
+    export matches the scheduled backup (config-backed only)
+    and the sentence says so by naming what the bundle holds.
+    The passphrase is the stored one — never an argument, never
+    spoken. A missing passphrase refuses with a plain sentence.
+    """
+    from .config import DATA_DIR as _DD
+    from .config import config as _cfg
+    from .w10_wiring import BACKUP_DIRNAME, collect_portability_settings
+
+    data_dir = str(data_dir or _DD)
+    passphrase = get_backup_passphrase(data_dir)
+    if not passphrase:
+        raise ValueError(_NO_PASSPHRASE_EXPORT_MSG)
+    settings = collect_portability_settings(
+        _cfg, qsettings_get=qsettings_get)
+    if destination:
+        out_path = str(destination)
+    else:
+        stamp = _utcnow().replace(":", "").replace("-", "")
+        out_path = os.path.join(
+            data_dir, BACKUP_DIRNAME, f"vyuk-export-{stamp}.vyukbak")
+    report = create_backup(data_dir, settings, out_path,
+                           passphrase=passphrase, backup_kind="manual")
+    # Phase 18 §5e: the export is only claimed after the written
+    # bundle re-reads clean (decrypt + hash check) — a bundle
+    # that fails its own verification is deleted and the export
+    # refused, never left as if it were good (A5-sysreadback).
+    check = verify_bundle(out_path, passphrase=passphrase)
+    if not check["ok"]:
+        try:
+            os.unlink(out_path)
+        except OSError:
+            pass
+        failed = check.get("failed") or ["verification failed"]
+        raise ValueError(
+            "Export failed: the bundle did not verify after "
+            "writing (%s) — nothing was kept." % failed[0])
+    report["sentence"] = (
+        "Exported your data to %s — %d settings, %d memory files, "
+        "%d milestone lines. It does not include your Google "
+        "sign-in or your keys — you sign in again on a new PC."
+        % (os.path.basename(out_path), report["settings_keys"],
+           report["memory_files"], report["milestone_lines"]))
+    return report
+
+
+def import_my_data(bundle_path=None, *, data_dir=None,
+                   qsettings_set=None) -> dict:
+    """Restore a bundle after verifying it; return the restore
+    report plus a ``sentence`` (the plain-words reply).
+
+    Order is the D-EXP-3 rule: passphrase, then resolve the
+    bundle (named, or the newest in data/backups/), then
+    verify_bundle — a corrupt or wrong-passphrase bundle
+    refuses and touches NOTHING — then snapshot_data_dir (the
+    pre-restore folder, kept as a dated backup), then
+    restore_bundle, then the settings application (config-backed
+    keys via save_env_setting; QSettings-backed display prefs
+    only when ``qsettings_set`` is supplied — without it they
+    land in ``settings_skipped`` and the sentence names them,
+    so a voice import never silently drops a setting).
+    ``restore_bundle`` already keeps the replaced milestones /
+    assistant.db files as .pre-restore copies; the folder
+    snapshot additionally covers memory files it overwrites.
+    A failed snapshot refuses the restore (no way back = no
+    restore); a failed apply is reported in the report, never
+    hidden, with the snapshot named as the way back.
+    """
+    from .config import DATA_DIR as _DD
+    from .config import save_env_setting as _save_env
+    from .w10_wiring import apply_portability_settings
+
+    data_dir = str(data_dir or _DD)
+    passphrase = get_backup_passphrase(data_dir)
+    if not passphrase:
+        raise ValueError(_NO_PASSPHRASE_IMPORT_MSG)
+    if bundle_path:
+        bundle = str(bundle_path)
+        if not os.path.isfile(bundle):
+            raise ValueError(
+                "Import refused: no bundle at %s — name the bundle "
+                "file, or export first." % bundle)
+    else:
+        bundle = _newest_bundle(data_dir)
+        if bundle is None:
+            raise ValueError(
+                "Import refused: no export found in your backups "
+                "folder — export first, or name the bundle file.")
+    check = verify_bundle(bundle, passphrase=passphrase)
+    if not check["ok"]:
+        failed = check.get("failed") or ["verification failed"]
+        raise ValueError(
+            "Import refused: that bundle failed verification "
+            "(%s) — nothing was changed." % failed[0])
+    try:
+        snapshot = snapshot_data_dir(data_dir)
+    except Exception as exc:  # noqa: BLE001 — no way back: refuse
+        raise ValueError(
+            "Import refused: your current data could not be kept "
+            "as a dated backup (%s) — nothing was changed."
+            % exc) from exc
+    report = restore_bundle(bundle, data_dir, passphrase=passphrase)
+    report["bundle"] = bundle
+    report["snapshot"] = snapshot
+    applied = apply_portability_settings(
+        report.get("settings") or {},
+        config_save_fn=_save_env, qsettings_set=qsettings_set)
+    report["settings_applied"] = applied["applied"]
+    report["settings_skipped"] = applied["skipped"]
+    sentence = (
+        "Imported your data from %s — %d files restored, %d "
+        "settings applied."
+        % (os.path.basename(bundle), len(report.get("applied", [])),
+           len(applied["applied"])))
+    if report.get("failed"):
+        sentence += (
+            " %d parts failed (%s) — your previous data is kept at "
+            "%s."
+            % (len(report["failed"]),
+               "; ".join(str(f) for f in report["failed"][:2]),
+               os.path.basename(snapshot) if snapshot else "nowhere"))
+    elif snapshot:
+        sentence += (
+            " Your previous data is kept at %s."
+            % os.path.basename(snapshot))
+    if applied["skipped"]:
+        sentence += (
+            " The bundle's display choices (%s) weren't applied by "
+            "voice — import the same bundle in Settings to apply "
+            "them." % ", ".join(sorted(applied["skipped"])))
+    sentence += (
+        " Your Google sign-in and your keys were never in the "
+        "bundle.")
+    report["sentence"] = sentence
+    return report
+
+
+def _production_qsettings_get():
+    """The GUI's QSettings reader for the voice export, or None.
+
+    Only when a QApplication exists (the window is running) —
+    without one (headless tests, a bare funnel call) there is no
+    store to read, and the export matches the scheduled backup
+    instead of inventing a settings location. Never raises."""
+    try:
+        from PySide6.QtWidgets import QApplication
+        if QApplication.instance() is None:
+            return None
+        from .config_spec import qsettings_get as _get
+        from .config_spec import qsettings_store as _store
+        store = _store()
+        return lambda k, d=None: _get(k, settings=store)
+    except Exception:  # noqa: BLE001 — no store: scheduled parity
+        return None
+
+
+def _production_qsettings_set():
+    """The GUI's QSettings writer for the voice import, or None.
+
+    Same rule as _production_qsettings_get: only with a live
+    QApplication; without one the display prefs land in
+    ``settings_skipped`` and the sentence names them. Never
+    raises, and never writes a settings location it did not
+    read from the running app."""
+    try:
+        from PySide6.QtWidgets import QApplication
+        if QApplication.instance() is None:
+            return None
+        from .config_spec import qsettings_set as _set
+        from .config_spec import qsettings_store as _store
+        store = _store()
+        return lambda k, v: _set(k, v, settings=store)
+    except Exception:  # noqa: BLE001 — no store: skipped, named
+        return None
+
+
+def _tool_my_data(action=None, destination=None, bundle_path=None):
+    """Funnel handler for my_data (Phase 18 §5e): "Export my
+    data" / "Import my data" by voice. The passphrase is the
+    stored backup passphrase — never a tool argument, never
+    spoken aloud. A refusal is returned as its plain sentence
+    (the tool result is what the user hears), never raised."""
+    act = (action or "").strip().lower()
+    if act == "export":
+        try:
+            report = export_my_data(
+                destination,
+                qsettings_get=_production_qsettings_get())
+        except ValueError as exc:
+            return str(exc)
+        return report["sentence"]
+    if act == "import":
+        try:
+            report = import_my_data(
+                bundle_path,
+                qsettings_set=_production_qsettings_set())
+        except ValueError as exc:
+            return str(exc)
+        return report["sentence"]
+    return ("Tell me whether to export or import your data — "
+            "'export' writes a bundle, 'import' restores one.")
+
+
+# The funnel-capability guard is applied at registration time
+# (register() wraps bare handlers — see tools_registry_core);
+# the module-level handler stays a plain function so the seams
+# above remain directly testable.
+
+
+def register_all(registry) -> None:
+    """Register the my_data pack (Phase 18 §5e, D-EXP-1..4):
+    my_data — "Export my data" / "Import my data" by voice, the
+    no-account promise made runnable. One encrypted bundle
+    (VYUKBK1, passphrase-required) holds settings, memories,
+    milestones and the assistant DB — never a token, never a
+    key, never the machine key (they live outside data/ and are
+    never collected). Import verifies before it replaces, keeps
+    the pre-restore folder as a dated backup, and applies the
+    settings. Both actions are T2 (confirm-gated): export writes
+    a file, import overwrites local state. The module owns its
+    catalogue via register_all (same pattern as the other packs).
+
+    Phase 16 (16f) adds the three backup-voice tools beside it:
+    backup_run_status + backup_loss_check (reads — "did my backup
+    run?", "did I lose anything?") and restore_deleted_file
+    (T2 — Recycle Bin restore by name). The confirm-gated voice
+    restore the plan asks for is my_data's import, not a second
+    tool: it already picks the newest verified bundle, verifies
+    first, snapshots the live data, and keeps .pre-restore
+    copies — duplicating it would be a second voice path to the
+    same restore.
+    """
+    registry.register(
+        name="my_data",
+        description=(
+            "Export your data to one encrypted bundle, or import "
+            "a bundle back — your memories, routines and settings "
+            "with no account and no recovery flow, because your "
+            "data is a folder. Export writes a bundle under your "
+            "backups folder (or the destination you name); import "
+            "restores a bundle (or the newest one) after verifying "
+            "it, and keeps your previous data as a dated backup. "
+            "Both need the backup passphrase you set in Settings "
+            "(Advanced → Backup passphrase) — without one they "
+            "refuse, and the passphrase is never spoken or typed "
+            "as an argument. Nothing in the bundle is your Google "
+            "sign-in or your keys. Use when the user asks to export "
+            "or import their data, move to a new PC, or keep a copy "
+            "of everything."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "description": (
+                        "One of: 'export' (write an encrypted "
+                        "bundle of your data) or 'import' (restore "
+                        "a bundle, replacing current data after "
+                        "verification)")},
+                "destination": {
+                    "type": "string",
+                    "description": (
+                        "With export, where to write the bundle "
+                        "(if left out, the backups folder under "
+                        "your data folder)")},
+                "bundle_path": {
+                    "type": "string",
+                    "description": (
+                        "With import, which bundle to restore (if "
+                        "left out, the newest bundle in your "
+                        "backups folder)")},
+            },
+            "required": ["action"],
+        },
+        handler=_tool_my_data,
+    )
+    registry.register(
+        name="backup_run_status",
+        description=(
+            "Ask whether your backup ran — the last backup run, "
+            "next due time, bundle size, and any failure. A "
+            "failed run is named, never hidden. Use when the user "
+            "asks 'did my backup run?' or wants the backup status. "
+            "Reads only; it never writes a bundle."),
+        parameters={
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+        handler=_tool_backup_run_status,
+    )
+    registry.register(
+        name="backup_loss_check",
+        description=(
+            "Ask 'did I lose anything?' — verifies the newest "
+            "backup bundle and checks every store it covers is "
+            "present in your live data, naming exactly what is "
+            "missing and what the recovery is. It never claims "
+            "nothing is lost for a store the backup does not "
+            "cover: your documents and photos are not in this "
+            "backup (Windows File History covers those). Reads "
+            "only; it never restores anything."),
+        parameters={
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+        handler=_tool_backup_loss_check,
+    )
+    registry.register(
+        name="restore_deleted_file",
+        description=(
+            "Get a deleted file back from the Windows Recycle Bin "
+            "by name. Asks first (restoring moves the file back "
+            "to its original path). If the file is not in the Bin "
+            "— permanently deleted or the Bin was emptied — it "
+            "says so plainly instead of running a fake recovery. "
+            "Windows only. Use when the user asks to get a deleted "
+            "file back."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": (
+                        "The deleted file's name, as it was in "
+                        "the Recycle Bin")},
+            },
+            "required": ["name"],
+        },
+        handler=_tool_restore_deleted_file,
+    )
 
 
 # --- Scheduler record -------------------------------------------------
@@ -808,6 +1349,298 @@ def get_status(data_dir: str) -> dict:
         "last_failure": record["last_failure"],
         "total_runs": record["total_runs"],
     }
+
+
+# ----------------------------------------------------------------------
+# Phase 16 (16f) — voice status, loss check, Recycle Bin restore.
+# ----------------------------------------------------------------------
+
+def backup_status_sentence(data_dir: str | None = None) -> str:
+    """The spoken answer to "did my backup run?" — one
+    get_status() read, no bundle touched. Quiet on success is the
+    design (a weekly backup that announces itself is noise); a
+    failed run is NOT quiet: the failure is named here and stays
+    in get_status() until a run succeeds. Never raises."""
+    from .config import DATA_DIR as _DD
+
+    data_dir = str(data_dir or _DD)
+    try:
+        status = get_status(data_dir)
+    except Exception as exc:  # noqa: BLE001 — status never breaks voice
+        return "I couldn't read the backup status (%s)." % exc
+    if not status.get("last_run"):
+        return (
+            "No backup has run yet — set a backup passphrase in "
+            "Settings (Advanced → Backup passphrase) so the weekly "
+            "backup can run. " + RETENTION_NOTE)
+    parts = ["Your last backup ran %s" % status["last_run"]]
+    if status.get("next_due"):
+        parts.append("next due %s" % status["next_due"])
+    bundle = status.get("last_bundle")
+    if bundle:
+        try:
+            size = os.path.getsize(bundle)
+        except OSError:
+            size = None
+        if size is not None:
+            parts.append("bundle %s (%s)"
+                         % (os.path.basename(bundle),
+                            _human_backup_size(size)))
+        else:
+            parts.append("bundle %s (no longer on disk)"
+                         % os.path.basename(bundle))
+    failure = status.get("last_failure") or {}
+    if status.get("last_status") == "failed" and failure:
+        parts.append("but the last run failed — %s"
+                     % failure.get("error", "unknown reason"))
+    return (". ".join(parts) + ". " + RETENTION_NOTE)
+
+
+def _human_backup_size(size: int) -> str:
+    if size < 1024:
+        return "%d bytes" % size
+    if size < 1024 * 1024:
+        return "%.1f KB" % (size / 1024.0)
+    return "%.1f MB" % (size / (1024.0 * 1024.0))
+
+
+def loss_check(data_dir: str | None = None) -> dict:
+    """The "did I lose anything?" report (Phase 16 §6c D5): newest
+    bundle verified + live stores present/absent + last backup
+    status. Never claims "nothing lost" for a store it does not
+    cover — uncovered stores are named as uncovered (R-16-5: the
+    bundle holds VYUK's data, not the user's documents). Never
+    raises; a check that cannot run says why."""
+    from .config import DATA_DIR as _DD
+
+    data_dir = str(data_dir or _DD)
+    report: dict = {"present": [], "missing": [], "bundle": None,
+                    "bundle_verified": None, "bundle_failure": None,
+                    "last_run": None, "sentence": ""}
+    try:
+        status = get_status(data_dir)
+    except Exception as exc:  # noqa: BLE001 — report, don't raise
+        status = {}
+        report["bundle_failure"] = "status unreadable: %s" % exc
+    report["last_run"] = status.get("last_run")
+    for entry_name, label in _LOSS_CHECK_STORES:
+        if entry_name.endswith("/"):
+            path = os.path.join(data_dir, entry_name)
+            present = os.path.isdir(path) and bool(os.listdir(path))
+        else:
+            present = os.path.isfile(os.path.join(data_dir, entry_name))
+        (report["present"] if present else report["missing"]).append(label)
+    newest = _newest_bundle(data_dir)
+    report["bundle"] = newest
+    if newest is None:
+        report["bundle_failure"] = "no bundle in the backups folder"
+    else:
+        passphrase = get_backup_passphrase(data_dir)
+        if not passphrase:
+            report["bundle_failure"] = (
+                "no backup passphrase is set, so the newest bundle "
+                "could not be verified")
+        else:
+            check = verify_bundle(newest, passphrase=passphrase)
+            report["bundle_verified"] = bool(check.get("ok"))
+            if not check.get("ok"):
+                failed = check.get("failed") or ["verification failed"]
+                report["bundle_failure"] = str(failed[0])
+    bits: list[str] = []
+    if report["bundle_verified"]:
+        bits.append("your last backup (%s) is verified"
+                    % os.path.basename(newest))
+    elif report["bundle_failure"]:
+        bits.append("your last backup could not be verified (%s)"
+                    % report["bundle_failure"])
+    if report["missing"]:
+        bits.append("missing from your live data: %s"
+                    % ", ".join(report["missing"]))
+        bits.append("restore the newest bundle to bring back what "
+                    "it covers; a folder the backup never covered "
+                    "has to be re-indexed or re-taught")
+    else:
+        bits.append("everything the backup covers is present")
+    bits.append("your documents and photos are not in this backup "
+                "— Windows File History covers those, not VYUK")
+    report["sentence"] = (
+        ("Yes — " if report["missing"] or not report["bundle_verified"]
+         else "Nothing is lost — ")
+        + "; ".join(bits) + ".")
+    return report
+
+
+def loss_check_sentence(data_dir: str | None = None) -> str:
+    """The spoken loss-check answer (loss_check, one line)."""
+    return loss_check(data_dir)["sentence"]
+
+
+# --- Recycle Bin restore (16f, D6) ----------------------------------
+# The only honest recovery: the Bin. A file not in the Bin is gone
+# if it was permanently deleted or the Bin was emptied — no fake
+# undelete, no disk-carving tool, no "recovery software" download.
+# The restore refuses to run while a Bin-empty is in progress, so
+# the two can never race (the flag is set by
+# core/desktop/control_plus_files.empty_recycle_bin around the
+# SHEmptyRecycleBinW call; the funnel dispatches one tool at a
+# time, so the flag covers the GUI-triggered empty too).
+
+_recycle_bin_busy = False
+
+
+def recycle_bin_busy() -> bool:
+    """True while a Recycle Bin empty is in progress."""
+    return _recycle_bin_busy
+
+
+def recycle_bin_empty_started() -> None:
+    global _recycle_bin_busy
+    _recycle_bin_busy = True
+
+
+def recycle_bin_empty_finished() -> None:
+    global _recycle_bin_busy
+    _recycle_bin_busy = False
+
+
+def _default_recycle_shell():
+    """The Windows Shell COM object, or None with the reason."""
+    try:
+        import win32com.client  # noqa: PLC0415 — Windows-only, lazy
+    except Exception as exc:  # noqa: BLE001 — no COM: honest refusal
+        return None, ("I couldn't reach the Windows Shell to look "
+                      "in the Recycle Bin (%s)" % exc)
+    try:
+        return win32com.client.Dispatch("Shell.Application"), None
+    except Exception as exc:  # noqa: BLE001 — COM failed: honest refusal
+        return None, ("I couldn't reach the Windows Shell to look "
+                      "in the Recycle Bin (%s)" % exc)
+
+
+def _recycle_bin_items(shell):
+    """(items, error): the Recycle Bin's items from a Shell object
+    (real COM or an injected test double with .Namespace(0xA))."""
+    try:
+        namespace = shell.Namespace(0xA)
+    except Exception as exc:  # noqa: BLE001 — namespace unreadable
+        return None, ("I couldn't open the Recycle Bin (%s)" % exc)
+    try:
+        return list(namespace.Items()), None
+    except Exception as exc:  # noqa: BLE001 — items unreadable
+        return None, ("I couldn't list the Recycle Bin (%s)" % exc)
+
+
+def _restore_verb(item) -> str | None:
+    """The restore verb name for one Bin item, or None. The verb
+    is locale-dependent, so "restore" is tried first and any verb
+    containing "restor" second; the default verb (no argument)
+    is the last resort, handled by the caller."""
+    try:
+        verbs = list(item.Verbs())
+    except Exception:  # noqa: BLE001 — no verb list: default verb
+        return None
+    names = []
+    for verb in verbs:
+        try:
+            names.append(str(verb.Name or ""))
+        except Exception:  # noqa: BLE001 — skip an unreadable verb
+            continue
+    for name in names:
+        if name.strip().lower() == "restore":
+            return name
+    for name in names:
+        if "restor" in name.strip().lower():
+            return name
+    return None
+
+
+def restore_deleted_file(name: str, *, _shell=None) -> str:
+    """Restore one file from the Recycle Bin by name (Phase 16
+    §6c D6). Ambiguity asks; a file not in the Bin refuses
+    honestly; the restore is verified at the original path
+    before it is claimed. Never raises — every outcome is a
+    plain sentence. ``_shell`` injects a test double; without
+    it the real Windows Shell COM object is used, so this is a
+    Windows-only path by construction."""
+    wanted = (name or "").strip()
+    if not wanted:
+        return ("Tell me the file's name — 'get that deleted file "
+                "back' needs a name to look for in the Recycle Bin.")
+    if recycle_bin_busy():
+        return ("The Recycle Bin is being emptied right now — I "
+                "won't try to restore while that runs, or the file "
+                "could vanish under me. Ask again in a moment.")
+    if _shell is None and sys.platform != "win32":
+        return ("The Recycle Bin is a Windows feature — this "
+                "system is not Windows, so I can't restore deleted "
+                "files here.")
+    shell, error = (_shell, None) if _shell is not None else (
+        _default_recycle_shell())
+    if error is not None:
+        return error
+    items, error = _recycle_bin_items(shell)
+    if error is not None:
+        return error
+    exact = [it for it in items
+             if str(getattr(it, "Name", "") or "").strip().lower()
+             == wanted.lower()]
+    matches = exact or [
+        it for it in items
+        if wanted.lower() in str(getattr(it, "Name", "") or "").lower()]
+    if not matches:
+        return ("I couldn't find '%s' in the Recycle Bin — if it "
+                "was permanently deleted or the Bin was emptied, I "
+                "can't get it back." % wanted)
+    if len(matches) > 1:
+        listed = "; ".join(
+            "%s (was in %s)" % (
+                getattr(it, "Name", "?"),
+                os.path.dirname(str(getattr(it, "Path", "") or "")) or "?")
+            for it in matches[:5])
+        return ("There are %d files in the Recycle Bin matching "
+                "'%s': %s. Tell me which one — the full name, or "
+                "where it was." % (len(matches), wanted, listed))
+    item = matches[0]
+    original = str(getattr(item, "Path", "") or "")
+    try:
+        verb = _restore_verb(item)
+        if verb is not None:
+            item.InvokeVerb(verb)
+        else:
+            item.InvokeVerb()
+    except Exception as exc:  # noqa: BLE001 — restore failed: say so
+        return ("I found '%s' in the Recycle Bin but couldn't "
+                "restore it (%s)." % (wanted, exc))
+    if original and os.path.isfile(original):
+        return ("Restored '%s' to %s."
+                % (getattr(item, "Name", wanted), original))
+    if original:
+        return ("I asked the Recycle Bin to restore '%s', but it "
+                "is not at %s yet — check the Recycle Bin; the "
+                "restore may still be running." % (wanted, original))
+    return ("I asked the Recycle Bin to restore '%s' — I couldn't "
+            "verify where it landed, so check the Recycle Bin."
+            % wanted)
+
+
+# --- Funnel handlers (16f) -------------------------------------------
+
+def _tool_backup_run_status() -> str:
+    """Funnel handler for backup_run_status (Phase 16, 16f): "Did my
+    backup run?" — one status read, never a bundle write."""
+    return backup_status_sentence()
+
+
+def _tool_backup_loss_check() -> str:
+    """Funnel handler for backup_loss_check (Phase 16, 16f): "Did
+    I lose anything?" — verify + presence check, spoken."""
+    return loss_check_sentence()
+
+
+def _tool_restore_deleted_file(name: str = "") -> str:
+    """Funnel handler for restore_deleted_file (Phase 16, 16f):
+    "Get that deleted file back" — Recycle Bin restore by name."""
+    return restore_deleted_file(name)
 
 
 # --- Retention ----------------------------------------------------------

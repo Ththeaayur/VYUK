@@ -8,8 +8,12 @@ _normalise_when -> _json_args — the closure travels with the family so
 this module's out-edges to the planner facade are ZERO).
 
 _DATA_DIR derivation is identical by construction: this file sits in
-core/brain/ exactly like planner.py, so parent.parent.parent / "data"
-resolves to the same directory (B24 updater pattern).
+core/brain/ exactly like planner.py, so the tree-relative derivation
+resolved to the same directory (B24 updater pattern). Phase 10 item
+10b (#19): the derivation is now the shared core.config.DATA_DIR
+seam instead — one source of truth, so the frozen-path fix (Tier
+3/6: LOCALAPPDATA) flows here instead of stranding this writer in
+the install tree.
 """
 
 import datetime
@@ -21,7 +25,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 B2-remainder: one level deeper in core/brain/
+from ..config import DATA_DIR as _DATA_DIR  # Phase 10 item 10b (#19): the shared seam, not a tree-relative derivation
 _PLANS_PATH = _DATA_DIR / "plans.json"
 _ROUTINES_PATH = _DATA_DIR / "routines.json"
 

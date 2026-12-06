@@ -33,7 +33,7 @@ catches that.
 
 from __future__ import annotations
 
-from ..provider_identity import Engine
+from ..provider_identity import Engine, TEXT_PROVIDERS
 
 __all__ = ["can_serve", "can_serve_configured"]
 
@@ -42,7 +42,9 @@ def can_serve(engine, *, local_backend: str | None = None,
               local_model_ready: bool | None = None,
               ollama_host: str | None = None,
               gemini_key_present: bool | None = None,
-              groq_key_present: bool | None = None) -> dict:
+              gemini_oauth_signed_in: bool | None = None,
+              groq_key_present: bool | None = None,
+              provider_keys: dict | None = None) -> dict:
     """Can ``engine`` serve right now, without connecting?
 
     Returns {"ok", "reason", "engine", "serves", "checked"}.
@@ -88,24 +90,52 @@ def can_serve(engine, *, local_backend: str | None = None,
                 "engine": engine, "serves": "lite",
                 "checked": ["brain model present"]}
     if engine is Engine.GEMINI:
-        if gemini_key_present:
+        # Wave 2 Track A (Phase 11, A-03): the GEMINI branch used to
+        # check ONLY config.api_key and never the OAuth sign-in — an
+        # OAuth-only sign-in failed pre-flight and the session fell
+        # back to local even though Gemini could serve. A sign-in is
+        # a credential exactly like a key: either one serves.
+        if gemini_key_present or gemini_oauth_signed_in:
+            how = ("API key is present" if gemini_key_present
+                   else "signed in with Google")
             return {"ok": True,
-                    "reason": "gemini engine: API key is present",
+                    "reason": f"gemini engine: {how}",
                     "engine": engine, "serves": "model",
-                    "checked": ["gemini key present"]}
+                    "checked": ["gemini key present"
+                                if gemini_key_present
+                                else "gemini OAuth sign-in"]}
         return {"ok": False,
-                "reason": "gemini engine: no API key is configured",
+                "reason": ("gemini engine: no API key is configured "
+                           "and not signed in with Google"),
                 "engine": engine, "serves": None,
-                "checked": ["gemini key present"]}
-    if groq_key_present:
-        return {"ok": True,
-                "reason": "groq engine: API key is present",
-                "engine": engine, "serves": "model",
-                "checked": ["groq key present"]}
+                "checked": ["gemini key present",
+                            "gemini OAuth sign-in"]}
+    if engine in TEXT_PROVIDERS:
+        # Wave 2 Track A (Phase 11): one branch for every text
+        # provider — the old fallthrough checked every unknown
+        # engine against the GROQ key, which would have called an
+        # OpenAI start servable on a Groq key. Presence comes from
+        # the provider_keys map (the single resolver's answer);
+        # groq_key_present is kept as the legacy spelling for groq.
+        present = None
+        if provider_keys is not None:
+            present = provider_keys.get(engine.value)
+        if present is None and engine is Engine.GROQ:
+            present = groq_key_present
+        name = engine.value
+        if present:
+            return {"ok": True,
+                    "reason": f"{name} engine: API key is present",
+                    "engine": engine, "serves": "model",
+                    "checked": [f"{name} key present"]}
+        return {"ok": False,
+                "reason": f"{name} engine: no API key is configured",
+                "engine": engine, "serves": None,
+                "checked": [f"{name} key present"]}
     return {"ok": False,
-            "reason": "groq engine: no API key is configured",
-            "engine": engine, "serves": None,
-            "checked": ["groq key present"]}
+            "reason": f"unknown engine {engine!r} — nothing can serve it",
+            "engine": None, "serves": None,
+            "checked": ["engine identity"]}
 
 
 def can_serve_configured(engine) -> dict:
@@ -126,6 +156,30 @@ def can_serve_configured(engine) -> dict:
         ready = bool(_assets.brain_ready())
     except Exception:  # noqa: BLE001 — assets unreadable: no model
         ready = False
+    # Wave 2 Track A (Phase 11, A-03 + §4c): key presence comes from
+    # the SINGLE resolver (core/config.py resolve_provider_key) —
+    # the same function the session uses, so pre-flight and session
+    # can never disagree. The Gemini branch additionally accepts the
+    # OAuth sign-in (is_signed_in is a local token-file check; it
+    # never connects).
+    try:
+        from ..config import resolve_provider_key as _resolve_key
+
+        provider_keys = {}
+        for _provider in TEXT_PROVIDERS:
+            try:
+                _key, _source = _resolve_key(_provider.value)
+                provider_keys[_provider.value] = bool(_key.strip())
+            except Exception:  # noqa: BLE001 — unreadable: absent
+                provider_keys[_provider.value] = False
+    except Exception:  # noqa: BLE001 — resolver unreadable: absent
+        provider_keys = {}
+    try:
+        from .. import gemini_oauth as _oauth
+
+        oauth_signed_in = bool(_oauth.is_signed_in())
+    except Exception:  # noqa: BLE001 — sign-in unreadable: not signed in
+        oauth_signed_in = False
     return can_serve(
         engine,
         local_backend=getattr(_config, "local_backend", "builtin"),
@@ -133,6 +187,8 @@ def can_serve_configured(engine) -> dict:
         ollama_host=getattr(_config, "ollama_host", ""),
         gemini_key_present=bool(
             str(getattr(_config, "api_key", "") or "").strip()),
+        gemini_oauth_signed_in=oauth_signed_in,
         groq_key_present=bool(
             str(getattr(_config, "groq_api_key", "") or "").strip()),
+        provider_keys=provider_keys,
     )

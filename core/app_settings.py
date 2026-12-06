@@ -129,6 +129,12 @@ _ALIASES = {
     "meeting quiet": "calendar_quiet",
     "quiet in meetings": "calendar_quiet",
     "quiet during meetings": "calendar_quiet",
+    # Wave 2 Track A (Phase 11, 11-6): the cloud brain, by the
+    # names a voice says — "switch my brain to Claude" parses
+    # setting "brain", value "Claude".
+    "cloud brain": "cloud_provider", "brain": "cloud_provider",
+    "brain provider": "cloud_provider",
+    "cloud provider": "cloud_provider",
 }
 
 #: The settable allowlist, in display order:
@@ -161,6 +167,15 @@ SETTINGS: dict[str, tuple[str, str]] = {
     "calendar_quiet": ("Calendar quiet (meetings)",
                        "she goes quiet while a timed meeting runs "
                        "— it applies from the next gate check"),
+    # Wave 2 Track A (Phase 11, 11-6): the cloud brain itself.
+    # Class B (propose -> confirm -> announce + undo -> receipt)
+    # like the other preferences — but the write is two fields:
+    # cloud_provider names the brain, brain_engine is only the
+    # local/cloud gate (see set_setting). A keyless provider is
+    # refused, never switched (see _cloud_provider_key_refusal).
+    "cloud_provider": ("Cloud brain (provider)",
+                       "it applies on your next connect — the "
+                       "on-PC brain is still there if it fails"),
 }
 
 _TOGGLES = ("earcons", "suggestions", "tts_loudness",
@@ -281,9 +296,107 @@ def _qs_set(key: str, value) -> None:
             pass
 
 
+def _cloud_provider_options() -> list[tuple[str, str]]:
+    """(provider id, display name) for every brain voice can
+    switch to, in the order the choices are spoken: Gemini
+    first (the default), then the BYOK table in table order,
+    then Local. Gemini is NOT a row in TEXT_PROVIDER_TABLE
+    (it keeps its own live-audio path), so it is named here;
+    the display names are the table's, so the voice choices
+    can never drift from the provider table."""
+    from .provider_identity import TEXT_PROVIDER_TABLE
+
+    options = [("gemini", "Gemini")]
+    options.extend((pid, row["display"])
+                   for pid, row in TEXT_PROVIDER_TABLE.items())
+    options.append(("local", "Local"))
+    return options
+
+
+def _match_cloud_provider(value: str) -> tuple[str, str] | None:
+    """Resolve a spoken/written brain name to (id, display).
+    Accepts ids and display names, case-insensitive, with the
+    same unique-prefix/substring rule _match_name uses
+    ("Claude" matches "Anthropic Claude"; "Grok" matches
+    "xAI Grok"). Ambiguity and no-match both -> None (the
+    caller lists the choices; nothing is guessed)."""
+    text = (value or "").strip().lower()
+    if not text:
+        return None
+    options = _cloud_provider_options()
+    by_name = {}
+    for pid, display in options:
+        by_name[pid] = (pid, display)
+        by_name[display.lower()] = (pid, display)
+    if text in by_name:
+        return by_name[text]
+    wanted = _match_name(value, [name for name in by_name])
+    if wanted is None:
+        return None
+    return by_name[wanted.lower()]
+
+
+def _cloud_provider_key_refusal(provider_id: str) -> str | None:
+    """None when the provider can serve; else the honest
+    refusal — it names Settings → Advanced and NEVER asks for
+    a key by voice. The sentence contains \"isn't\" so
+    confirm_proposal's failure detection treats it as a
+    failed apply, never a success. Gemini names the Google
+    sign-in (the credential for it is the OAuth sign-in, not
+    a key); the others name the key."""
+    from .config import provider_can_serve
+
+    if provider_can_serve(provider_id):
+        return None
+    if provider_id == "gemini":
+        return ("Gemini isn't available — sign in with Google in "
+                "Settings, or add a Gemini key in Settings → "
+                "Advanced. The cloud brain isn't switched — "
+                "nothing has changed.")
+    display = dict(_cloud_provider_options()).get(
+        provider_id, provider_id)
+    return (f"You don't have a {display} key saved — add one in "
+            "Settings → Advanced first. The cloud brain isn't "
+            "switched — nothing has changed.")
+
+
+def _cheapest_provider_refusal() -> str:
+    """The price-picking refusal (Phase 11 §6b): VYUK does not
+    pick a brain by price — price depends on the task, and
+    choosing by price is Phase 18 smart routing. It names the
+    brains that CAN serve (keys saved / signed in) and asks
+    which one, so the user still gets an answer, not a wall."""
+    from .config import provider_can_serve
+
+    servable = [display for pid, display in _cloud_provider_options()
+                if provider_can_serve(pid)]
+    cloud = [name for name in servable if name != "Local"]
+    if not cloud:
+        return ("I don't pick a brain by price — price depends "
+                "on the task, and choosing by price is Phase 18 "
+                "smart routing. None of the cloud brains have a "
+                "key saved right now; add one in Settings → "
+                "Advanced first, then tell me which brain.")
+    return ("I don't pick a brain by price — price depends on "
+            "the task, and choosing by price is Phase 18 smart "
+            "routing. The brains with keys saved are: "
+            + ", ".join(cloud) + ". Which one?")
+
+
 def _current(key: str) -> str:
     """The current value of one setting, spoken-friendly."""
     from .config import config
+
+    if key == "cloud_provider":
+        # The effective brain, as a display name — the same
+        # string set_setting writes back through _confirm_set,
+        # so the read-back verifies. selected_provider() is
+        # the dispatch truth (brain_engine local -> Local).
+        provider = config.selected_provider()
+        if provider == "local":
+            return "Local"
+        options = dict(_cloud_provider_options())
+        return options.get(provider, "Gemini")
 
     if key == "theme":
         return migrate_theme_name(str(_qs_get("theme")))
@@ -459,6 +572,39 @@ def set_setting(setting: str, value: str) -> str:
                             f"On-device voice set to {wanted} — {note}.")
     if key == "language":
         return _set_language(value, label, note)
+    if key == "cloud_provider":
+        # Wave 2 Track A (Phase 11, 11-6): the write is two
+        # fields, because brain_engine is only the local/cloud
+        # gate — cloud_provider names the brain. A cloud pick
+        # flips a local engine to "gemini" (the cloud-path
+        # marker); a Local pick flips the engine to local and
+        # leaves cloud_provider untouched, so the last cloud
+        # pick survives for the return trip. The key check is
+        # here as well as in the voice validator, so a direct
+        # chat set refuses a keyless provider too.
+        matched = _match_cloud_provider(value)
+        if matched is None:
+            return (f"'{value}' isn't a brain I know. Choices: "
+                    f"{_choices_for('cloud_provider')}. The cloud "
+                    f"brain is {_current('cloud_provider')} — "
+                    "unchanged.")
+        pid, display = matched
+        refusal = _cloud_provider_key_refusal(pid)
+        if refusal is not None:
+            return refusal
+        if pid == "local":
+            config.brain_engine = "local"
+            _save_env("BRAIN_ENGINE", "local")
+        else:
+            config.cloud_provider = pid
+            _save_env("CLOUD_PROVIDER", pid)
+            if str(getattr(config, "brain_engine", "local")
+                   ).strip().lower() == "local":
+                config.brain_engine = "gemini"
+                _save_env("BRAIN_ENGINE", "gemini")
+        return _confirm_set(
+            "cloud_provider", display,
+            f"Cloud brain set to {display} — {note}.")
     if key in _TOGGLES:
         wanted = _parse_bool(value)
         if wanted is None:
@@ -507,6 +653,9 @@ def _choices_for(key: str) -> str:
         from .languages import LANGUAGES
 
         return ", ".join(e.label for e in LANGUAGES)
+    if key == "cloud_provider":
+        return ", ".join(display for _pid, display
+                         in _cloud_provider_options())
     return "on or off"
 
 

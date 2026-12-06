@@ -140,7 +140,44 @@
     return boxes;
   }
 
-  function collectElements(doc) {
+  // Stable element refs (Phase 3, extension-first): each element
+  // in one observation gets a short ref ('el-<depth>-<index>'),
+  // valid for that observation pass only, plus the CSS path that
+  // re-resolves it (act.js tries the ref map, then the path, then
+  // name/role/text). The map lives on window.__vyukRefs in this
+  // extension's isolated world, so a later act injection from the
+  // same extension reads it back; the path is the fallback when
+  // the worker restarted between observe and act (state lives in
+  // VYUK, never in the worker — the ref itself is re-resolved,
+  // never trusted blindly).
+  function cssPath(el) {
+    var parts = [];
+    var node = el;
+    while (node && node.nodeType === 1 && parts.length < 6) {
+      var tag = node.tagName.toLowerCase();
+      var parent = node.parentElement;
+      if (parent) {
+        var siblings = parent.children;
+        var sameTag = 0;
+        var index = 0;
+        for (var i = 0; i < siblings.length; i++) {
+          if (siblings[i].tagName === node.tagName) {
+            sameTag++;
+            if (siblings[i] === node) {
+              index = sameTag;
+            }
+          }
+        }
+        parts.unshift(tag + ':nth-of-type(' + index + ')');
+      } else {
+        parts.unshift(tag);
+      }
+      node = parent;
+    }
+    return parts.join(' > ');
+  }
+
+  function collectElements(doc, depth) {
     var out = [];
     var candidates = doc.querySelectorAll(
       'a, button, input, textarea, select, [role="button"], [role="link"], ' +
@@ -153,7 +190,21 @@
         el.getAttribute('aria-label') ||
         el.getAttribute('title') ||
         (el.innerText || '').trim().slice(0, 200));
+      var ref = 'el-' + depth + '-' + i;
+      var selector = cssPath(el);
+      try {
+        window.__vyukRefs = window.__vyukRefs || {};
+        window.__vyukRefs[ref] = {
+          selector: selector,
+          name: labelled.text,
+          role: el.getAttribute('role') || el.tagName.toLowerCase(),
+        };
+      } catch (err) {
+        // The map is a convenience: the path below still resolves.
+      }
       out.push({
+        ref: ref,
+        selector: selector,
         tag: el.tagName.toLowerCase(),
         role: el.getAttribute('role') || el.tagName.toLowerCase(),
         name: labelled.text,
@@ -216,7 +267,7 @@
       url: (function () {
         try { return win.location.href; } catch (err) { return ''; }
       })(),
-      elements: collectElements(doc),
+      elements: collectElements(doc, depth),
       frames: frames,
     };
   }

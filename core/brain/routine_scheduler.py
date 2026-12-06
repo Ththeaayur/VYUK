@@ -31,11 +31,10 @@ import json
 import os
 import tempfile
 import threading
-from pathlib import Path
 
 from . import planner  # Phase 3 B2-remainder: planner now in core/brain/; B1b interim closed
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 B1b: one level deeper in core/brain/
+from ..config import DATA_DIR as _DATA_DIR  # Phase 10 item 10b (#19): the shared seam, not a tree-relative derivation
 _STATE_PATH = _DATA_DIR / "routine_state.json"
 _STATE_LOCK = threading.RLock()
 

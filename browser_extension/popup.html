@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VYUK Browser Bridge</title>
+<style>
+  body { width: 260px; margin: 0; padding: 14px; font: 13px/1.45 system-ui, sans-serif; color: #222; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  p { margin: 0 0 10px; }
+  button { width: 100%; padding: 9px; border: 0; border-radius: 6px; background: #0b5fff; color: #fff; font-size: 14px; cursor: pointer; }
+  button:disabled { background: #888; cursor: default; }
+  #status { color: #555; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<h1>VYUK Browser Bridge</h1>
+<p>Connects this browser to VYUK on your PC, so VYUK can see the page you are on and click what you ask her to. Nothing leaves your PC.</p>
+<button id="connect" type="button">Connect to VYUK</button>
+<p id="status"></p>
+<script src="popup.js"></script>
+</body>
+</html>

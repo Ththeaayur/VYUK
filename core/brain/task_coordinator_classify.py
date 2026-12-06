@@ -168,3 +168,32 @@ def classify_turn(text: str, *, plan_names=(), routine_names=()) -> TurnClassifi
         return TurnClassification("single_action",
                                   note="single imperative, heuristic verb")
     return TurnClassification("conversation", note="no action structure")
+
+
+# Phase 18 §4b (D-ROUTE-2): the routing difficulty tag — the
+# planner's own classification, not a second classifier. The
+# tag is three-way ("simple" / "multi-step" / "long-context")
+# and is the ONLY difficulty signal the router reads.
+# LONG_CONTEXT_CHARS is the assumption: a turn at/above it
+# (~1,000 tokens at the chars/4 heuristic) is a pasted
+# document or a long question, i.e. the context itself is the
+# hard part. Structure wins over length (a long multi-step
+# turn routes strong either way — the tag only names the
+# reason, and the router's line is the same for both).
+LONG_CONTEXT_CHARS = 4000
+
+
+def routing_difficulty(classification, text: str = "") -> str:
+    """The routing tag for one turn: "simple" | "multi-step" |
+    "long-context". ``classification`` is a TurnClassification
+    (or its kind string). Multi-step kinds (multi_step,
+    saved_plan, routine) are "multi-step"; a turn at/above
+    LONG_CONTEXT_CHARS is "long-context"; everything else is
+    "simple". Pure function; no I/O, no model."""
+    kind = getattr(classification, "kind", classification)
+    if str(kind or "").strip() in ("multi_step", "saved_plan",
+                                   "routine"):
+        return "multi-step"
+    if len(str(text or "")) >= LONG_CONTEXT_CHARS:
+        return "long-context"
+    return "simple"
