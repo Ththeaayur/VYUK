@@ -8,10 +8,11 @@ contrast).
 Wiring rules (plan §0 + Phase 7):
 
 - The switch is a checkable on-screen button in the Home
-  header cluster (``gui/window_home_hud.py``). Voice can never
-  arm the mode — there is no voice path into ``enter_mode``
-  anywhere in this module; the switch's clicked handler is the
-  only entry, and it passes ``source="gui-switch"``.
+  header cluster (``gui/window_home_hud.py``). The switch's
+  clicked handler passes ``source="gui-switch"``; the only
+  other entry is the confirm-gated ``enter_hands_free`` funnel
+  tool, which passes ``source="voice-confirmed"`` after the
+  owner says an explicit yes (Wave 4e, W-04, D-04).
 - While the mode is on, the badge pill is visible and says the
   mode is on, and the busy Home columns hide behind the
   simplified panel. Exiting — switch, panel Exit button, or

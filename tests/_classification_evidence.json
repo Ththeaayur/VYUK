@@ -4,7 +4,7 @@
     "class": "confirm"
   },
   "access_text_clarity": {
-    "basis": "NOTE ABOUT TEXT ONLY, NEVER ABOUT THE READER: return a plain-language note about caller-supplied text \u2014 sentence count, word count, long-sentence count, and fixed-list jargon words found. Handler core.accessibility_tools.access_text_clarity_handler.",
+    "basis": "NOTE ABOUT TEXT ONLY, NEVER ABOUT THE READER: return a plain-language note about caller-supplied text — sentence count, word count, long-sentence count, and fixed-list jargon words found. Handler core.accessibility_tools.access_text_clarity_handler.",
     "class": "read"
   },
   "access_voice_first_routine": {
@@ -12,7 +12,7 @@
     "class": "read"
   },
   "access_window_describe": {
-    "basis": "SNAPSHOT ONLY, NOTHING READ LIVE: describe a caller-supplied accessibility-tree snapshot \u2014 control names and roles as supplied, in the order supplied \u2014 as an eyes-free layout description. Handler core.accessibility_tools.access_window_describe_handler.",
+    "basis": "SNAPSHOT ONLY, NOTHING READ LIVE: describe a caller-supplied accessibility-tree snapshot — control names and roles as supplied, in the order supplied — as an eyes-free layout description. Handler core.accessibility_tools.access_window_describe_handler.",
     "class": "read"
   },
   "accessconf_describe": {
@@ -24,19 +24,27 @@
     "class": "confirm"
   },
   "acronym_finder": {
-    "basis": "Find the acronyms in a text (2\u20136 capital letters) and work out which ones the text itself defines. Handler core.skills_words_measure.acronym_finder.",
+    "basis": "Find the acronyms in a text (2–6 capital letters) and work out which ones the text itself defines. Handler core.skills_words_measure.acronym_finder.",
     "class": "read"
   },
   "adapter_action": {
     "basis": "Resolve a spoken phrase through the registered app adapter for the foreground app (Chrome, Explorer, VS Code, or generic controls when no adapter matches). Handler core.funnel.tools_handlers_pack_s7consumers.S7ConsumersPacksMixin._tool_adapter_action.",
     "class": "confirm"
   },
+  "add_bookmark": {
+    "basis": "Add a browser bookmark \u2014 appends to the Chromium bookmark bar (Firefox refused honestly); a duplicate URL is reported, never duplicated. Handler core.desktop.browser_history.add_browser_bookmark.",
+    "class": "confirm"
+  },
   "add_border": {
-    "basis": "Add a solid border (frame) around ONE image, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo_finish.add_border.",
+    "basis": "Add a solid border (frame) around ONE image, saving the result as a NEW file — the original is never touched. Handler core.skills_photo_finish.add_border.",
+    "class": "confirm"
+  },
+  "add_second_person": {
+    "basis": "Add a second person to this VYUK (owner-led enrolment): name, the owner's PIN, and the new person's PIN spoken twice, which folders they may search, whether they may send messages, make calls or spend money (all default no), and whether they use their own Google account or local-only. Handler core.profiles._tool_add_second_person.",
     "class": "confirm"
   },
   "adjust_image": {
-    "basis": "Adjust ONE image's brightness, contrast, colour and sharpness, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo_edit.adjust_image.",
+    "basis": "Adjust ONE image's brightness, contrast, colour and sharpness, saving the result as a NEW file — the original is never touched. Handler core.skills_photo_edit.adjust_image.",
     "class": "confirm"
   },
   "adjust_volume": {
@@ -44,15 +52,15 @@
     "class": "free"
   },
   "agent_call": {
-    "basis": "A2A client \u2014 VYUK calls another agent, never serves as one (the client half of a2aproject/A2A, rebuilt from scratch \u2014 no code adopted). Handler core.agent_call.agent_call.",
+    "basis": "A2A client — VYUK calls another agent, never serves as one (the client half of a2aproject/A2A, rebuilt from scratch — no code adopted). Handler core.agent_call.agent_call.",
     "class": "confirm"
   },
   "air_quality_advice": {
-    "basis": "Give activity advice for a US air-quality index (AQI) number you supply \u2014 this doesn't fetch a live reading, it reads your number against the standard US bands (0\u201350 good up to 301\u2013500 hazardous) and says what each band calls for. Handler core.skills_outdoors_sky.air_quality_advice.",
+    "basis": "Give activity advice for a US air-quality index (AQI) number you supply — this doesn't fetch a live reading, it reads your number against the standard US bands (0–50 good up to 301–500 hazardous) and says what each band calls for. Handler core.skills_outdoors_sky.air_quality_advice.",
     "class": "read"
   },
   "ambient_scene": {
-    "basis": "Play a generated ambient soundscape \u2014 rain, wind, caf\u00e9 murmur, or the mixes storm, cosy_cafe, windy_cafe and full_mix \u2014 synthesised from shaped noise and looped quietly. Handler core.skills_fun_chance_calm.ambient_scene.",
+    "basis": "Play a generated ambient soundscape — rain, wind, café murmur, or the mixes storm, cosy_cafe, windy_cafe and full_mix — synthesised from shaped noise and looped quietly. Handler core.skills_fun_chance_calm.ambient_scene.",
     "class": "free"
   },
   "anagram_finder": {
@@ -72,11 +80,11 @@
     "class": "read"
   },
   "app_crash_digest": {
-    "basis": "Summarise recent application crashes and errors from the Windows Application event log over the last 7 days (1\u201330): grouped by app or source, worst first \u2014 'Zoom.exe crashed 3 times, most recently \u2026'. Handler core.skills_system6_safety.app_crash_digest.",
+    "basis": "Summarise recent application crashes and errors from the Windows Application event log over the last 7 days (1–30): grouped by app or source, worst first — 'Zoom.exe crashed 3 times, most recently …'. Handler core.skills_system6_safety.app_crash_digest.",
     "class": "read"
   },
   "app_settings": {
-    "basis": "Get or change VYUK's OWN settings from chat \u2014 her theme and color, orb style, live_voice (the cloud brain's Google voice), local_voice (her on-device Kokoro voice), language (reply language), and the toggles earcons, suggestions, tts_loudness, voice_auto_switch. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_app_settings.",
+    "basis": "Get or change VYUK's OWN settings from chat — her theme and color, orb style, live_voice (the cloud brain's Google voice), local_voice (her on-device Kokoro voice), language (reply language), and the toggles earcons, suggestions, tts_loudness, voice_auto_switch. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_app_settings.",
     "class": "free"
   },
   "app_volume": {
@@ -88,15 +96,19 @@
     "class": "read"
   },
   "ask_about_file": {
-    "basis": "Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) \u2014 matched passages quoted with their file and location. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_ask_about_file.",
+    "basis": "Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) — matched passages quoted with their file and location. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_ask_about_file.",
+    "class": "read"
+  },
+  "ask_my_notes": {
+    "basis": "Ask a question answered from my notes only, quoting the matching passage with its source. Read-only: the study registry read, never a write. Handler core.wave4e_voice_tools.ask_my_notes.",
     "class": "read"
   },
   "ask_screen": {
-    "basis": "Ask what's on my screen: answer a question about the screen right now from what's actually visible \u2014 the active window, its text, and its controls. Handler core.funnel.tools_handlers_capture_launch.ToolHandlersCaptureLaunchMixin._tool_ask_screen.",
+    "basis": "Ask what's on my screen: answer a question about the screen right now from what's actually visible — the active window, its text, and its controls. Handler core.funnel.tools_handlers_capture_launch.ToolHandlersCaptureLaunchMixin._tool_ask_screen.",
     "class": "read"
   },
   "ask_timeline": {
-    "basis": "Ask what you were working on \u2014 'what was I working on last Tuesday?' \u2014 or find a document by when you edited it. Answers only from what was recorded (timeline rows, senses log, disk index by mtime, ledger); an empty day answers empty. Handler core.senses_log._tool_ask_timeline.",
+    "basis": "Ask what you were working on — 'what was I working on last Tuesday?' — or find a document by when you edited it. Answers only from what was recorded (timeline rows, senses log, disk index by mtime, ledger); an empty day answers empty. Handler core.senses_log._tool_ask_timeline.",
     "class": "read"
   },
   "asset_inventory": {
@@ -104,7 +116,7 @@
     "class": "free"
   },
   "audio_fade": {
-    "basis": "Apply linear fade-in and fade-out ramps to a WAV audio file, saving the result as a NEW file ('<name>_faded.wav' beside the input by default; never overwritten \u2014 a ' (2)'-style suffix is used and reported). Handler core.skills_files4_audio_size.audio_fade.",
+    "basis": "Apply linear fade-in and fade-out ramps to a WAV audio file, saving the result as a NEW file ('<name>_faded.wav' beside the input by default; never overwritten — a ' (2)'-style suffix is used and reported). Handler core.skills_files4_audio_size.audio_fade.",
     "class": "confirm"
   },
   "audio_localise": {
@@ -124,7 +136,7 @@
     "class": "read"
   },
   "audio_trim": {
-    "basis": "Trim a WAV audio file to a time range, saving the cut as a NEW file ('<name>_trimmed.wav' beside the input by default; never overwritten \u2014 a ' (2)'-style suffix is used and reported). Handler core.skills_files4_audio_size.audio_trim.",
+    "basis": "Trim a WAV audio file to a time range, saving the cut as a NEW file ('<name>_trimmed.wav' beside the input by default; never overwritten — a ' (2)'-style suffix is used and reported). Handler core.skills_files4_audio_size.audio_trim.",
     "class": "confirm"
   },
   "backup_files": {
@@ -132,11 +144,11 @@
     "class": "confirm"
   },
   "backup_loss_check": {
-    "basis": "Ask 'did I lose anything?' \u2014 verifies the newest backup bundle and checks every store it covers is present in your live data, naming exactly what is missing. Handler core.backup._tool_backup_loss_check.",
+    "basis": "Ask 'did I lose anything?' — verifies the newest backup bundle and checks every store it covers is present in your live data, naming exactly what is missing. Handler core.backup._tool_backup_loss_check.",
     "class": "read"
   },
   "backup_run_status": {
-    "basis": "Ask whether your backup ran \u2014 one get_status() read: last run, next due, bundle size, failure. Handler core.backup._tool_backup_run_status.",
+    "basis": "Ask whether your backup ran — one get_status() read: last run, next due, bundle size, failure. Handler core.backup._tool_backup_run_status.",
     "class": "read"
   },
   "backup_status": {
@@ -148,7 +160,7 @@
     "class": "read"
   },
   "base_convert": {
-    "basis": "Rewrite a whole number from one base into another \u2014 bases 2 to 36, given as numbers or as the words binary, octal, decimal or hex. Handler core.skills_dev_convert.base_convert.",
+    "basis": "Rewrite a whole number from one base into another — bases 2 to 36, given as numbers or as the words binary, octal, decimal or hex. Handler core.skills_dev_convert.base_convert.",
     "class": "read"
   },
   "batch_rename": {
@@ -156,7 +168,7 @@
     "class": "confirm"
   },
   "batch_watermark": {
-    "basis": "Stamp the same text watermark onto EVERY image in a folder at once \u2014 the same draw as the single-image watermark_image \u2014 writing the stamped copies into a separate output folder ('watermarked' inside the source folder by default) under the originals' names. Handler core.skills_files4_image.batch_watermark.",
+    "basis": "Stamp the same text watermark onto EVERY image in a folder at once — the same draw as the single-image watermark_image — writing the stamped copies into a separate output folder ('watermarked' inside the source folder by default) under the originals' names. Handler core.skills_files4_image.batch_watermark.",
     "class": "confirm"
   },
   "battery_drain_detective": {
@@ -164,7 +176,7 @@
     "class": "read"
   },
   "battery_health": {
-    "basis": "Report the laptop battery's health: design capacity vs the capacity it can still hold, the wear percentage, and how many charge cycles it has done \u2014 from Windows' own battery report. Handler core.skills_system_services_power.battery_health.",
+    "basis": "Report the laptop battery's health: design capacity vs the capacity it can still hold, the wear percentage, and how many charge cycles it has done — from Windows' own battery report. Handler core.skills_system_services_power.battery_health.",
     "class": "read"
   },
   "battery_info": {
@@ -188,15 +200,19 @@
     "class": "read"
   },
   "bluetooth_devices": {
-    "basis": "List the Bluetooth devices Windows knows about (paired devices, headphones, mice\u2026) with their status. Handler core.skills_network_wifi_net.bluetooth_devices.",
+    "basis": "List the Bluetooth devices Windows knows about (paired devices, headphones, mice…) with their status. Handler core.skills_network_wifi_net.bluetooth_devices.",
     "class": "read"
   },
   "bmi_calculator": {
-    "basis": "Work out a body mass index (BMI) from weight and height \u2014 kilograms and centimetres, or pounds and inches (metric wins if both are given). Handler core.skills_smart_convert.bmi_calculator.",
+    "basis": "Work out a body mass index (BMI) from weight and height — kilograms and centimetres, or pounds and inches (metric wins if both are given). Handler core.skills_smart_convert.bmi_calculator.",
     "class": "read"
   },
+  "booking_trail": {
+    "basis": "The booking confirmation trail: start a trail for a booking request, record every price read (option), record every money confirm (amount, payee, your exact yes), record the pay-page total and charged amount, and show the trail — the amounts must agree at every step, and any disagreement halts instead of proceeding. Handler core.proof_chain_tools.booking_trail_handler.",
+    "class": "confirm"
+  },
   "bookings": {
-    "basis": "Take bookings for your own bookable resources \u2014 a lesson, a studio, a court, a rental: define the resource with its capacity, timezone, weekly schedule, buffers and booking window, then ask what's free, hold a slot, or book it, with the rules frozen at booking time. Handler core.bookings.bookings.",
+    "basis": "Take bookings for your own bookable resources — a lesson, a studio, a court, a rental: define the resource with its capacity, timezone, weekly schedule, buffers and booking window, then ask what's free, hold a slot, or book it, with the rules frozen at booking time. Handler core.bookings.bookings.",
     "class": "free"
   },
   "borrow_log": {
@@ -212,7 +228,7 @@
     "class": "read"
   },
   "browser_click": {
-    "basis": "Click something on the current page BY MEANING, not pixels: by='text' (an element containing that visible text), by='role_button' (a button with that name), by='label' (the control with that label), by='selector' (raw CSS), or by='ref' (an e-number from browser_read action 'elements' \u2014 the exact element that was listed; prefer this whenever a listing exists). Handler core.browser_dispatch.browser_click.",
+    "basis": "Click something on the current page BY MEANING, not pixels: by='text' (an element containing that visible text), by='role_button' (a button with that name), by='label' (the control with that label), by='selector' (raw CSS), or by='ref' (an e-number from browser_read action 'elements' — the exact element that was listed; prefer this whenever a listing exists). Handler core.browser_dispatch.browser_click.",
     "class": "free"
   },
   "browser_console": {
@@ -220,7 +236,7 @@
     "class": "read"
   },
   "browser_control": {
-    "basis": "Drive a REAL browser (never to play music \u2014 that is play_music's job) \u2014 the user's real Chrome, the ONLY browser VYUK drives (v5.70): there is no own-browser window and no dedicated-profile Chrome any more. Handler core.browser_dispatch.browser_control.",
+    "basis": "Drive a REAL browser (never to play music — that is play_music's job) — the user's real Chrome, the ONLY browser VYUK drives (v5.70): there is no own-browser window and no dedicated-profile Chrome any more. Handler core.browser_dispatch.browser_control.",
     "class": "free"
   },
   "browser_history": {
@@ -240,7 +256,7 @@
     "class": "free"
   },
   "browser_read": {
-    "basis": "Read the current web page structurally \u2014 this is how VYUK sees a page. Handler core.browser_dispatch.browser_read.",
+    "basis": "Read the current web page structurally — this is how VYUK sees a page. Handler core.browser_dispatch.browser_read.",
     "class": "free"
   },
   "browser_select": {
@@ -252,27 +268,39 @@
     "class": "free"
   },
   "budget_envelope": {
-    "basis": "Keep budget envelopes \u2014 a named monthly budget for a category like Groceries or Eating out. Handler core.skills_money_budget.budget_envelope.",
+    "basis": "Keep budget envelopes — a named monthly budget for a category like Groceries or Eating out. Handler core.skills_money_budget.budget_envelope.",
     "class": "free"
   },
   "business": {
     "basis": "Business admin checks: telemetry-OFF proof, trust-pack render (DPA-gated claims conditional), signed fleet-entitlement verification. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_business.",
     "class": "read"
   },
+  "calibrate_microphone": {
+    "basis": "Calibrate the microphone by voice \u2014 a 20 s sound sweep plus 5 s of silence, scored per device and saved as a room profile; near-silence refuses and saves nothing. Handler core.wave4f_voice_tools.calibrate_microphone.",
+    "class": "confirm"
+  },
   "cancel_calendar_event": {
     "basis": "Cancel one event on the user's Google Calendar, by its title (and the day, if it could be more than one) or by its event id. Handler core.google_services_calendar.cancel_event.",
     "class": "confirm"
+  },
+  "caption_photos": {
+    "basis": "Caption the owner's photos with the Phase 17 vision seam \u2014 captions are stored in VYUK's own photo_captions table, unchanged files are skipped by content hash, a failed caption stays pending, never guessed. Handler core.wave4f_voice_tools.caption_photos.",
+    "class": "free"
   },
   "capture_route": {
     "basis": "Report VYUK's screen-capture route: the ladder rungs, the selected fallback rung, and that the bakeoff winner is undecided. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_capture_route.",
     "class": "read"
   },
   "capture_window": {
-    "basis": "Take a verified screenshot of a single window, found by its title (or part of it), and save it as an image file \u2014 to VYUK's screenshots folder by default, or to the given path (never overwriting). Handler core.skills_screen_capture.capture_window.",
+    "basis": "Take a verified screenshot of a single window, found by its title (or part of it), and save it as an image file — to VYUK's screenshots folder by default, or to the given path (never overwriting). Handler core.skills_screen_capture.capture_window.",
     "class": "free"
   },
   "case_convert": {
     "basis": "Convert text to another case: upper, lower, title, sentence, camel, pascal, snake or kebab. Handler core.skills_text.case_convert.",
+    "class": "read"
+  },
+  "check_for_updates": {
+    "basis": "Read whether a newer VYUK is available — the update-feed check (core.health.updater.check) fetches the feed and verifies its detached Ed25519 signature against the pinned release key before parsing; an untrusted feed is refused, never reported. Handler core.update_voice_tools.check_for_updates.",
     "class": "read"
   },
   "check_money_alerts": {
@@ -284,11 +312,15 @@
     "class": "read"
   },
   "check_url_blocked": {
-    "basis": "Check whether a web address would be blocked by a filter list you supply: give me the address and your list file, and I'll tell you which rule matches \u2014 or that an exception rule allows it, or that nothing matches. Handler core.desktop.browser_adblock.check_url_blocked.",
+    "basis": "Check whether a web address would be blocked by a filter list you supply: give me the address and your list file, and I'll tell you which rule matches — or that an exception rule allows it, or that nothing matches. Handler core.desktop.browser_adblock.check_url_blocked.",
+    "class": "read"
+  },
+  "check_watched_folders": {
+    "basis": "Read the folders VYUK is watching and report any files that arrived since the last check \u2014 a pure read of the armed-folders store plus the watcher drain; nothing is armed or disarmed by the read. Handler core.wave4f_voice_tools.check_watched_folders.",
     "class": "read"
   },
   "chord_notes": {
-    "basis": "Spell out the notes of a chord from a root note and a type \u2014 major, minor, 7, maj7, min7, dim, aug, sus2, sus4 or add9 \u2014 and say how it's built (root, third, fifth and so on). Handler core.skills_music.chord_notes.",
+    "basis": "Spell out the notes of a chord from a root note and a type — major, minor, 7, maj7, min7, dim, aug, sus2, sus4 or add9 — and say how it's built (root, third, fifth and so on). Handler core.skills_music.chord_notes.",
     "class": "read"
   },
   "citation_format": {
@@ -304,11 +336,11 @@
     "class": "free"
   },
   "click_and_drag_path": {
-    "basis": "Press the left mouse button and drag through a list of waypoints ('x,y;x,y;\u2026', up to 12), easing between them \u2014 for sliders, drawing apps and map pans that one straight drag can't follow. Handler core.skills_hands3_capture_scroll.click_and_drag_path.",
+    "basis": "Press the left mouse button and drag through a list of waypoints ('x,y;x,y;…', up to 12), easing between them — for sliders, drawing apps and map pans that one straight drag can't follow. Handler core.skills_hands3_capture_scroll.click_and_drag_path.",
     "class": "free"
   },
   "click_anywhere": {
-    "basis": "Click, type, press, navigate, read, or observe anywhere \u2014 in a browser (extension, then CDP, then sight+click) or in a desktop app (UIA + sight+click as the primary route). Handler core.click_anywhere_tool.click_anywhere.",
+    "basis": "Click, type, press, navigate, read, or observe anywhere — in a browser (extension, then CDP, then sight+click) or in a desktop app (UIA + sight+click as the primary route). Handler core.click_anywhere_tool.click_anywhere.",
     "class": "free"
   },
   "click_by_mark": {
@@ -336,7 +368,7 @@
     "class": "read"
   },
   "coin_decision": {
-    "basis": "Help deciding between options (separate them with ';'): state the pros in the pros text and she weighs what you actually said \u2014 positives and negatives counted per option \u2014 then recommends with her reasoning shown, admitting the reasoning is only as good as the pros given. Handler core.skills_fun_chance_calm.coin_decision.",
+    "basis": "Help deciding between options (separate them with ';'): state the pros in the pros text and she weighs what you actually said — positives and negatives counted per option — then recommends with her reasoning shown, admitting the reasoning is only as good as the pros given. Handler core.skills_fun_chance_calm.coin_decision.",
     "class": "read"
   },
   "color_convert": {
@@ -344,15 +376,15 @@
     "class": "read"
   },
   "color_from_image": {
-    "basis": "Read a picture's dominant colours: the top 5 by default (up to 10) as exact hex values with their nearest everyday colour name (from a built-in table \u2014 'sky blue', 'coral', 'olive'\u2026) and each colour's share of the picture as a percentage. Handler core.skills_creative_play.color_from_image.",
+    "basis": "Read a picture's dominant colours: the top 5 by default (up to 10) as exact hex values with their nearest everyday colour name (from a built-in table — 'sky blue', 'coral', 'olive'…) and each colour's share of the picture as a percentage. Handler core.skills_creative_play.color_from_image.",
     "class": "read"
   },
   "comms_check_recipient": {
-    "basis": "CHECK ONLY, NOTHING GUESSED: check a caller-supplied contact record \u2014 name and channel as supplied \u2014 and return 'supplied' or 'missing', naming what is missing. Handler core.comms_tools.comms_check_recipient_handler.",
+    "basis": "CHECK ONLY, NOTHING GUESSED: check a caller-supplied contact record — name and channel as supplied — and return 'supplied' or 'missing', naming what is missing. Handler core.comms_tools.comms_check_recipient_handler.",
     "class": "read"
   },
   "comms_draft_message": {
-    "basis": "DRAFT ONLY, NEVER SENT: return a message draft from caller-supplied recipient, body, and channel label \u2014 the recipient as given, the body as given, the channel as a label only. Handler core.comms_tools.comms_draft_message_handler.",
+    "basis": "DRAFT ONLY, NEVER SENT: return a message draft from caller-supplied recipient, body, and channel label — the recipient as given, the body as given, the channel as a label only. Handler core.comms_tools.comms_draft_message_handler.",
     "class": "read"
   },
   "comms_record_draft": {
@@ -360,7 +392,7 @@
     "class": "confirm"
   },
   "comms_send_readiness": {
-    "basis": "HONEST READINESS ONLY, NOTHING SENT: validate a message draft's own shape and state plainly that it is NOT sent and NOT ready to send on its own \u2014 the two missing steps are a human confirmation of this exact draft and a real send pipeline, neither of which this build provides. Handler core.comms_tools.comms_send_readiness_handler.",
+    "basis": "HONEST READINESS ONLY, NOTHING SENT: validate a message draft's own shape and state plainly that it is NOT sent and NOT ready to send on its own — the two missing steps are a human confirmation of this exact draft and a real send pipeline, neither of which this build provides. Handler core.comms_tools.comms_send_readiness_handler.",
     "class": "read"
   },
   "companion_pairing": {
@@ -375,16 +407,20 @@
     "basis": "Compare two text files and return their differences as a unified diff (3 lines of context, capped at 120 lines with the total disclosed). Handler core.skills_smart.compare_files.",
     "class": "read"
   },
+  "compare_providers": {
+    "basis": "Read the provider privacy comparison — the provider_privacy_rows from core.privacy_copy, the privacy rows, not marketing copy. Handler core.phase18_voice_tools.compare_providers.",
+    "class": "read"
+  },
   "compass_bearing": {
     "basis": "The starting compass direction from one point on Earth to another, given as latitudes and longitudes: the bearing in degrees and its 16-point compass word (like NNW), plus the straight-line distance. Handler core.skills_travel.compass_bearing.",
     "class": "read"
   },
   "compliment_engine": {
-    "basis": "Give a sincere, specific compliment based on something real: a plan you finished, a focus round you completed today, or your recent journal entries \u2014 the actual achievement is named. Handler core.skills_fun_daily.compliment_engine.",
+    "basis": "Give a sincere, specific compliment based on something real: a plan you finished, a focus round you completed today, or your recent journal entries — the actual achievement is named. Handler core.skills_fun_daily.compliment_engine.",
     "class": "read"
   },
   "compose_song": {
-    "basis": "Compose an original SONG \u2014 three synthesised layers (chord pads, a bass line, and a melody) following a classic chord progression for the mood: calm (I\u2013vi\u2013IV\u2013V, C major), bright (I\u2013V\u2013vi\u2013IV, C major), melancholy (i\u2013VI\u2013III\u2013VII, A minor), playful (I\u2013IV\u2013V\u2013IV, C major). Handler core.skills_creative2_art_music.compose_song.",
+    "basis": "Compose an original SONG — three synthesised layers (chord pads, a bass line, and a melody) following a classic chord progression for the mood: calm (I–vi–IV–V, C major), bright (I–V–vi–IV, C major), melancholy (i–VI–III–VII, A minor), playful (I–IV–V–IV, C major). Handler core.skills_creative2_art_music.compose_song.",
     "class": "confirm"
   },
   "compound_growth": {
@@ -399,12 +435,16 @@
     "basis": "Make an image file smaller by re-encoding it as a JPEG at the given quality (default 70), saving a '<name>_compressed.jpg' beside the original. Handler core.skills_media.compress_image.",
     "class": "confirm"
   },
+  "connect_google": {
+    "basis": "Connect Google — sign in once for both the Gemini brain sign-in and the Calendar/Mail sign-in, opening Google's consent page in the system browser. Says 'already connected', naming the account, instead of silently replacing it — to switch accounts, disconnect first, then connect. Handler core.phase18_voice_tools.connect_google.",
+    "class": "confirm"
+  },
   "connect_wifi": {
     "basis": "Join a Wi-Fi network, including a brand-new one: creates a Windows profile from the network name and password you give (leave the password empty for an open network). Handler core.skills_network_wifi_net.connect_wifi.",
     "class": "confirm"
   },
   "contact_card": {
-    "basis": "Keep labelled contact details per person \u2014 the plumber's phone, a tutor's email, a landlord's address \u2014 exactly as labelled when saved. Handler core.skills_admin_schedules.contact_card.",
+    "basis": "Keep labelled contact details per person — the plumber's phone, a tutor's email, a landlord's address — exactly as labelled when saved. Handler core.skills_admin_schedules.contact_card.",
     "class": "free"
   },
   "context_menu_action": {
@@ -420,7 +460,7 @@
     "class": "confirm"
   },
   "continuous_first_open": {
-    "basis": "FIRST-OPEN PROMPT ONLY, NOTHING CHOSEN, NOTHING WATCHED: return the plain-language first-open prompt descriptor asking one choice \u2014 allow continuous display or not \u2014 stating in plain words what it watches, that everything stays on the user's own machine, that it is OFF until they say yes, that a small sign on screen shows while it is on, and how to switch it off and delete what it kept. Handler core.firstopen_tools.continuous_first_open_handler.",
+    "basis": "FIRST-OPEN PROMPT ONLY, NOTHING CHOSEN, NOTHING WATCHED: return the plain-language first-open prompt descriptor asking one choice — allow continuous display or not — stating in plain words what it watches, that everything stays on the user's own machine, that it is OFF until they say yes, that a small sign on screen shows while it is on, and how to switch it off and delete what it kept. Handler core.firstopen_tools.continuous_first_open_handler.",
     "class": "read"
   },
   "continuous_record_choice": {
@@ -428,7 +468,7 @@
     "class": "confirm"
   },
   "convert_image": {
-    "basis": "Convert ONE image to a different format \u2014 png, jpg, webp or bmp \u2014 saving it as a NEW file with the new extension (the original is never overwritten; a taken name gets a ' (2)'-style suffix and is reported). Handler core.skills_media_convert.convert_image.",
+    "basis": "Convert ONE image to a different format — png, jpg, webp or bmp — saving it as a NEW file with the new extension (the original is never overwritten; a taken name gets a ' (2)'-style suffix and is reported). Handler core.skills_media_convert.convert_image.",
     "class": "confirm"
   },
   "cooking_time_per_weight": {
@@ -440,7 +480,7 @@
     "class": "free"
   },
   "countdown": {
-    "basis": "Set a simple countdown: after the given number of minutes (fractions allowed, up to 1440 = 24 hours) VYUK announces 'Countdown finished' through her reminder list, with the label included when one is given ('Countdown finished \u2014 pasta.'). Handler core.skills_productivity2_timers.countdown.",
+    "basis": "Set a simple countdown: after the given number of minutes (fractions allowed, up to 1440 = 24 hours) VYUK announces 'Countdown finished' through her reminder list, with the label included when one is given ('Countdown finished — pasta.'). Handler core.skills_productivity2_timers.countdown.",
     "class": "free"
   },
   "create_art": {
@@ -475,6 +515,14 @@
     "basis": "Check a creative asset's rights in the rights ledger before any export or sale (ledger lives in its own file, never the memory store). Handler core.creative_dev_social_t2.creative_rights_check_handler.",
     "class": "read"
   },
+  "creative_rights_list": {
+    "basis": "List the licensed assets recorded in the rights ledger, oldest first, with at most 5 spoken and the total always named (the full list is in the result). Handler core.creative_dev_social_t2.creative_rights_list_handler.",
+    "class": "read"
+  },
+  "creative_rights_update": {
+    "basis": "Correct one field of a creative asset already recorded in the rights ledger. Handler core.creative_dev_social_t2.creative_rights_update_handler.",
+    "class": "confirm"
+  },
   "creative_subtitle_edit": {
     "basis": "Edit subtitles natively (stdlib only, no pysubs2): parse SRT or VTT text, shift and/or scale cue times, sync the first cue to a target start, strip tags and/or cap line length, and format back to SRT or VTT. Handler core.creative_dev_social_t2.creative_subtitle_edit_handler.",
     "class": "read"
@@ -488,11 +536,11 @@
     "class": "read"
   },
   "cron_explain": {
-    "basis": "Explain a 5-field cron expression in plain words \u2014 '0 9 * * 1-5' becomes 'At 09:00 on weekdays (Monday to Friday), every week'. Handler core.skills_dev_explain.cron_explain.",
+    "basis": "Explain a 5-field cron expression in plain words — '0 9 * * 1-5' becomes 'At 09:00 on weekdays (Monday to Friday), every week'. Handler core.skills_dev_explain.cron_explain.",
     "class": "read"
   },
   "crop_image": {
-    "basis": "Crop ONE image to a pixel box, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo_edit.crop_image.",
+    "basis": "Crop ONE image to a pixel box, saving the result as a NEW file — the original is never touched. Handler core.skills_photo_edit.crop_image.",
     "class": "confirm"
   },
   "csv_column_stats": {
@@ -512,12 +560,16 @@
     "class": "read"
   },
   "cursor_control": {
-    "basis": "Pro-grade mouse cursor control with SMOOTH, human-like gliding movement (never a teleport) in true screen pixels \u2014 coordinates are DPI-aware, so they stay accurate on 125%/150% scaled Windows displays. Handler core.desktop.cursor_control.cursor_control.",
+    "basis": "Pro-grade mouse cursor control with SMOOTH, human-like gliding movement (never a teleport) in true screen pixels — coordinates are DPI-aware, so they stay accurate on 125%/150% scaled Windows displays. Handler core.desktop.cursor_control.cursor_control.",
     "class": "free"
   },
   "custom_wake_model_status": {
     "basis": "Say whether a custom wake-word model is active, whether wake is on, and whether the microphone consent behind it is granted. Handler core.voice.wake_training.custom_wake_model_status.",
     "class": "read"
+  },
+  "daily_nudge": {
+    "basis": "Enrol in, check, or leave the daily nudge \u2014 enrolment writes the DailyCountStore opt-in and the 7 am nudge job; opt-out removes both. Handler core.wave4f_voice_tools.daily_nudge.",
+    "class": "confirm"
   },
   "date_calculator": {
     "basis": "Do date arithmetic. Handler core.skills_productivity2_convert_query.date_calculator.",
@@ -548,7 +600,7 @@
     "class": "read"
   },
   "define_workflow": {
-    "basis": "Define a workflow: a named graph of funnel-tool calls with dependencies, trigger rules, retries and timeouts \u2014 the 'when X, do Y' engine. Handler core.dagflow.define_workflow_handler.",
+    "basis": "Define a workflow: a named graph of funnel-tool calls with dependencies, trigger rules, retries and timeouts — the 'when X, do Y' engine. Handler core.dagflow.define_workflow_handler.",
     "class": "free"
   },
   "delete_plan": {
@@ -567,8 +619,16 @@
     "basis": "Delete one saved window layout by name. Handler core.skills_desktop_layouts.delete_window_layout.",
     "class": "confirm"
   },
+  "delete_youtube_video": {
+    "basis": "Delete a video from YouTube: give the video (its title or id). Deleting is separately confirmed — the delete asks again, naming the video's title, and a refusal deletes nothing. Handler core.phase20_tools.delete_youtube_video_handler.",
+    "class": "confirm"
+  },
   "describe_camera_view": {
-    "basis": "Take ONE webcam photo and summarise it on-device: the light level, the frame's size and its dominant colours \u2014 a basic summary, honestly labelled as such. Handler core.skills_senses_checks.describe_camera_view.",
+    "basis": "Take ONE webcam photo and summarise it on-device: the light level, the frame's size and its dominant colours — a basic summary, honestly labelled as such. Handler core.skills_senses_checks.describe_camera_view.",
+    "class": "read"
+  },
+  "describe_remote_screen": {
+    "basis": "Describe what's on the other PC's saved screen: the voice path to the phase21-remote-screen.jpg the screen action saves. Handler core.phase21_tools.describe_remote_screen_handler.",
     "class": "read"
   },
   "desktop_control": {
@@ -584,11 +644,11 @@
     "class": "read"
   },
   "dice_roller_plus": {
-    "basis": "Roll dice in tabletop notation with extras: '3d6+2', 'd20', '2d8-1' \u2014 every die is listed and the modifier applied. Handler core.skills_fun_chance_calm.dice_roller_plus.",
+    "basis": "Roll dice in tabletop notation with extras: '3d6+2', 'd20', '2d8-1' — every die is listed and the modifier applied. Handler core.skills_fun_chance_calm.dice_roller_plus.",
     "class": "read"
   },
   "discord_presence": {
-    "basis": "Show, clear or report what Discord shows about you (Rich Presence) \u2014 the game or activity name, a details line and a state line, with how long it has been up. Handler core.discord_presence._tool_discord_presence.",
+    "basis": "Show, clear or report what Discord shows about you (Rich Presence) — the game or activity name, a details line and a state line, with how long it has been up. Handler core.discord_presence._tool_discord_presence.",
     "class": "free"
   },
   "discount_stack": {
@@ -596,7 +656,7 @@
     "class": "read"
   },
   "disk_health": {
-    "basis": "Show the PC's physical disks \u2014 model, type (SSD/HDD), size, and the health status Windows reports for each. Handler core.skills_system_env_disk.disk_health.",
+    "basis": "Show the PC's physical disks — model, type (SSD/HDD), size, and the health status Windows reports for each. Handler core.skills_system_env_disk.disk_health.",
     "class": "read"
   },
   "disk_index_status": {
@@ -612,7 +672,7 @@
     "class": "read"
   },
   "display_control": {
-    "basis": "Display actions: 'info' (screen resolution, any OS with a display), 'set_wallpaper' with an image path (Windows; the saved setting is read back to confirm), 'dark_on' / 'dark_off' to switch the Windows theme \u2014 both the app and system theme values are written and read back before the change is claimed (Windows). Handler core.desktop.control_plus_desktop.display_control.",
+    "basis": "Display actions: 'info' (screen resolution, any OS with a display), 'set_wallpaper' with an image path (Windows; the saved setting is read back to confirm), 'dark_on' / 'dark_off' to switch the Windows theme — both the app and system theme values are written and read back before the change is claimed (Windows). Handler core.desktop.control_plus_desktop.display_control.",
     "class": "free"
   },
   "display_details": {
@@ -632,7 +692,7 @@
     "class": "read"
   },
   "document_vault": {
-    "basis": "Keep an index of important documents \u2014 passport, driving licence, insurance papers, certificates \u2014 by name, issuer and expiry date, so renewals never sneak up. Handler core.skills_admin_vault_logs.document_vault.",
+    "basis": "Keep an index of important documents — passport, driving licence, insurance papers, certificates — by name, issuer and expiry date, so renewals never sneak up. Handler core.skills_admin_vault_logs.document_vault.",
     "class": "free"
   },
   "domain_lookup": {
@@ -640,7 +700,7 @@
     "class": "read"
   },
   "dough_hydration": {
-    "basis": "Work out a dough's hydration \u2014 the baker's percentage of total wet weight to total dry weight \u2014 from flour and water, with optional extra dry (seeds, wholemeal) and extra wet (milk, eggs, oil) weights. Handler core.skills_kitchen_plan.dough_hydration.",
+    "basis": "Work out a dough's hydration — the baker's percentage of total wet weight to total dry weight — from flour and water, with optional extra dry (seeds, wholemeal) and extra wet (milk, eggs, oil) weights. Handler core.skills_kitchen_plan.dough_hydration.",
     "class": "read"
   },
   "download_email_attachment": {
@@ -648,11 +708,15 @@
     "class": "confirm"
   },
   "download_eta": {
-    "basis": "Look in the Downloads folder for a download still in progress (a .part, .crdownload or similar partial file), watch it for a couple of seconds, and report its size and how fast it's growing in plain words \u2014 with a finish estimate only when the total size is actually knowable. Handler core.skills_web6_local.download_eta.",
+    "basis": "Look in the Downloads folder for a download still in progress (a .part, .crdownload or similar partial file), watch it for a couple of seconds, and report its size and how fast it's growing in plain words — with a finish estimate only when the total size is actually knowable. Handler core.skills_web6_local.download_eta.",
     "class": "read"
   },
   "download_file": {
     "basis": "Download a file from an http(s) URL to ~/Downloads (or the given destination path/folder). Handler core.desktop.control_plus_files.download_file.",
+    "class": "confirm"
+  },
+  "download_update": {
+    "basis": "Download a staged VYUK update \u2014 only after the signature-verified feed check reports one available; the download is staged, never silently installed. Handler core.wave4f_voice_tools.download_update.",
     "class": "confirm"
   },
   "drag_drop_action": {
@@ -664,7 +728,7 @@
     "class": "free"
   },
   "drag_mouse": {
-    "basis": "Drag the mouse with the left button held from (x1, y1) to (x2, y2) in smooth steps \u2014 for sliders, moving windows, drag-and-drop. Handler core.desktop.control_plus_files.drag_mouse.",
+    "basis": "Drag the mouse with the left button held from (x1, y1) to (x2, y2) in smooth steps — for sliders, moving windows, drag-and-drop. Handler core.desktop.control_plus_files.drag_mouse.",
     "class": "free"
   },
   "drive_info": {
@@ -672,16 +736,20 @@
     "class": "read"
   },
   "duotone_image": {
-    "basis": "Remap ONE picture to a two-colour duotone, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo2_effects.duotone_image.",
+    "basis": "Remap ONE picture to a two-colour duotone, saving the result as a NEW file — the original is never touched. Handler core.skills_photo2_effects.duotone_image.",
     "class": "confirm"
   },
   "duplicate_photo_finder": {
-    "basis": "Find photos that LOOK the same in a folder (subfolders included): a perceptual 8x8 average hash per image groups pictures within 5 of 64 hash bits \u2014 re-saves, resizes and near-identical shots land together. Handler core.skills_files5_audio_dup_age.duplicate_photo_finder.",
+    "basis": "Find photos that LOOK the same in a folder (subfolders included): a perceptual 8x8 average hash per image groups pictures within 5 of 64 hash bits — re-saves, resizes and near-identical shots land together. Handler core.skills_files5_audio_dup_age.duplicate_photo_finder.",
     "class": "read"
   },
   "ebook_library": {
-    "basis": "Keep the owner's own ebooks and comics (EPUB/CBZ) in a library, track reading progress, and serve them to their readers over the local network \u2014 no cloud, no hosted server. Handler core.ebook_library.ebook_library.",
+    "basis": "Keep the owner's own ebooks and comics (EPUB/CBZ) in a library, track reading progress, and serve them to their readers over the local network — no cloud, no hosted server. Handler core.ebook_library.ebook_library.",
     "class": "free"
+  },
+  "edit_youtube_video": {
+    "basis": "Change a video's title, description, or tags on YouTube: give the video (its title or id) and what to change. Handler core.phase20_tools.edit_youtube_video_handler.",
+    "class": "confirm"
   },
   "egg_timer_math": {
     "basis": "How long to boil an egg for the yolk you want: small, medium or large; runny, soft, medium or hard; and whether it starts from the fridge (the default) or at room temperature. Handler core.skills_kitchen_plan.egg_timer_math.",
@@ -707,16 +775,28 @@
     "basis": "Make a trained custom wake-word model the active one, so the wake listener uses it when wake is enabled. Handler core.voice.wake_training.enable_custom_wake_model.",
     "class": "free"
   },
+  "enable_youtube_studio": {
+    "basis": "Enable YouTube Studio management: the opt-in second consent for the youtube.force-ssl scope (edit titles and descriptions, list uploads, delete videos). Handler core.phase20_tools.enable_youtube_studio_handler.",
+    "class": "confirm"
+  },
+  "enable_youtube_upload": {
+    "basis": "Enable YouTube API upload: the opt-in second consent for the youtube.upload scope. Handler core.phase20_tools.enable_youtube_upload_handler.",
+    "class": "confirm"
+  },
   "ent_shelf_list": {
     "basis": "ENTERTAINMENT SHELF CATALOGUE ONLY, NO ASSET BUNDLED, NOTHING PLAYED: catalogue caller-supplied entertainment items (title, kind, source, licence), licence-gated. Handler core.phase5_tools.ent_shelf_list_handler.",
     "class": "read"
   },
+  "enter_hands_free": {
+    "basis": "Go hands-free — switch on hands-free mode by voice, confirm-gated (D-04: explicit spoken yes + audible announcement, never silent). The arm is claimed only when a fresh read-back shows the mode active. Handler core.wave4e_voice_tools.enter_hands_free.",
+    "class": "confirm"
+  },
   "env_backup": {
-    "basis": "Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup \u2014 a ' (2)' suffix is added and reported). Handler core.skills_system_bench.env_backup.",
+    "basis": "Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Handler core.skills_system_bench.env_backup.",
     "class": "confirm"
   },
   "env_var": {
-    "basis": "Work with the current user's environment variables: 'list' shows them all, 'get' reads one, 'set' changes one (user scope only \u2014 never system variables). Handler core.skills_system_env_disk.env_var.",
+    "basis": "Work with the current user's environment variables: 'list' shows them all, 'get' reads one, 'set' changes one (user scope only — never system variables). Handler core.skills_system_env_disk.env_var.",
     "class": "confirm"
   },
   "epoch_convert": {
@@ -748,7 +828,7 @@
     "class": "free"
   },
   "event_tickets": {
-    "basis": "Ticket types, sale records and QR check-in for an event plan: add ticket types (name, recorded price, capacity), record a sale (buyer, quantity, how they paid \u2014 noted as a record, never a payment), get a QR code per ticket, and check attendees in by ticket code. Handler core.event_ticketing.event_tickets.",
+    "basis": "Ticket types, sale records and QR check-in for an event plan: add ticket types (name, recorded price, capacity), record a sale (buyer, quantity, how they paid — noted as a record, never a payment), get a QR code per ticket, and check attendees in by ticket code. Handler core.event_ticketing.event_tickets.",
     "class": "free"
   },
   "event_vendor": {
@@ -808,7 +888,7 @@
     "class": "read"
   },
   "eyes_status": {
-    "basis": "Eyes status: is eyes mode on, what is it reporting, what did it last say \u2014 a pure read of the loop's live status. Handler core.phase21_tools.eyes_status_handler.",
+    "basis": "Eyes status: is eyes mode on, what is it reporting, what did it last say — a pure read of the loop's live status. Handler core.phase21_tools.eyes_status_handler.",
     "class": "read"
   },
   "fast_startup_control": {
@@ -816,7 +896,7 @@
     "class": "confirm"
   },
   "feel_orb_map": {
-    "basis": "ORB MAPPING ONLY, NO ASSET, NO MEASUREMENT: map a caller-supplied measured audio level (0.0\u20131.0) to Aura orb parameters (scale, glow, pulse rate, blue accent). Handler core.feel_tools.feel_orb_map_handler.",
+    "basis": "ORB MAPPING ONLY, NO ASSET, NO MEASUREMENT: map a caller-supplied measured audio level (0.0–1.0) to Aura orb parameters (scale, glow, pulse rate, blue accent). Handler core.feel_tools.feel_orb_map_handler.",
     "class": "read"
   },
   "feel_report": {
@@ -824,7 +904,7 @@
     "class": "confirm"
   },
   "feel_validate": {
-    "basis": "FEEL VALIDATION ONLY, NO RENDER, NO LISTENING TEST: validate a feel input (measured orb level, HUD descriptor, procedural sound spec, sound pack ledger record, particle tier, HUD language, font status) against the \u00a77 feel rules \u2014 one blue accent, amber for waiting/confirm, red only for stop/failure, measured value or explicit unknown, no face, no vetoed feel. Handler core.feel_tools.feel_validate_handler.",
+    "basis": "FEEL VALIDATION ONLY, NO RENDER, NO LISTENING TEST: validate a feel input (measured orb level, HUD descriptor, procedural sound spec, sound pack ledger record, particle tier, HUD language, font status) against the §7 feel rules — one blue accent, amber for waiting/confirm, red only for stop/failure, measured value or explicit unknown, no face, no vetoed feel. Handler core.feel_tools.feel_validate_handler.",
     "class": "read"
   },
   "filament": {
@@ -844,7 +924,7 @@
     "class": "confirm"
   },
   "file_hash": {
-    "basis": "Compute a file's fingerprint hash (md5, sha1 or sha256 \u2014 default sha256). Handler core.skills_media.file_hash.",
+    "basis": "Compute a file's fingerprint hash (md5, sha1 or sha256 — default sha256). Handler core.skills_media.file_hash.",
     "class": "read"
   },
   "filler_word_count": {
@@ -852,7 +932,7 @@
     "class": "read"
   },
   "filter_image": {
-    "basis": "Apply a photo filter to ONE image, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo_edit.filter_image.",
+    "basis": "Apply a photo filter to ONE image, saving the result as a NEW file — the original is never touched. Handler core.skills_photo_edit.filter_image.",
     "class": "confirm"
   },
   "filter_list_status": {
@@ -884,7 +964,7 @@
     "class": "free"
   },
   "find_duplicates": {
-    "basis": "Find duplicate files inside a folder \u2014 files with identical content \u2014 and report each group with the disk space the extra copies waste. Handler core.skills_system_env_disk.find_duplicates.",
+    "basis": "Find duplicate files inside a folder — files with identical content — and report each group with the disk space the extra copies waste. Handler core.skills_system_env_disk.find_duplicates.",
     "class": "read"
   },
   "find_files": {
@@ -897,6 +977,10 @@
   },
   "find_my_phone": {
     "basis": "Where's my phone? Answers from what VYUK can actually see: the companion's last LAN sighting and Phone Link paired + Bluetooth range. Never a room, never GPS. Handler core.phone_link._tool_find_my_phone.",
+    "class": "read"
+  },
+  "find_photo_by_caption": {
+    "basis": "Search the photos VYUK has captioned for a caption matching the words \u2014 a pure read of the local photo_captions table; an empty caption store answers that no photos have captions yet, never a guessed match. Handler core.wave4f_voice_tools.find_photo_by_caption.",
     "class": "read"
   },
   "find_process_on_port": {
@@ -915,8 +999,12 @@
     "basis": "RECORD ONLY, NOTHING EXITED, RUN, FIXED, INSTALLED, OR SENT: re-validate a caller-supplied first-run descriptor (exit, first_command, nosetup, playground, or fix) by re-running the builder that made it, and write only the first-run record to a caller-chosen .json file in an already-existing folder. Handler core.firstrun_tools.firstrun_record_handler.",
     "class": "confirm"
   },
+  "fix_failing_test": {
+    "basis": "Fix the failing test in this repo — reproduce-first, minimal diff, neighbour suite compared. Handler core.proof_chain_tools.fix_failing_test_handler.",
+    "class": "confirm"
+  },
   "fix_pc": {
-    "basis": "Fix the PC itself: diagnose a symptom \u2014 Wi-Fi, disk-full, an app that keeps crashing, or stuck updates \u2014 then fix what is safe and say plainly what needs a human. Handler core.pc_fixer._tool_fix_pc.",
+    "basis": "Fix the PC itself: diagnose a symptom — Wi-Fi, disk-full, an app that keeps crashing, or stuck updates — then fix what is safe and say plainly what needs a human. Handler core.pc_fixer._tool_fix_pc.",
     "class": "confirm"
   },
   "flashcard_add": {
@@ -944,7 +1032,7 @@
     "class": "free"
   },
   "focus_status": {
-    "basis": "Focus status: is a focus session running, how long is left, what was closed or minimised \u2014 a pure read of the focus settings and session. Handler core.phase21_tools.focus_status_handler.",
+    "basis": "Focus status: is a focus session running, how long is left, what was closed or minimised — a pure read of the focus settings and session. Handler core.phase21_tools.focus_status_handler.",
     "class": "read"
   },
   "focus_timer_report": {
@@ -952,11 +1040,11 @@
     "class": "read"
   },
   "focus_window_by_text": {
-    "basis": "Bring forward the window whose on-screen contents contain a phrase \u2014 it looks inside windows by reading each one's screen with OCR, not just at titles, without bringing any window forward while searching. Handler core.skills_hands3_window_focus.focus_window_by_text.",
+    "basis": "Bring forward the window whose on-screen contents contain a phrase — it looks inside windows by reading each one's screen with OCR, not just at titles, without bringing any window forward while searching. Handler core.skills_hands3_window_focus.focus_window_by_text.",
     "class": "free"
   },
   "folder_diff": {
-    "basis": "Compare two folders RECURSIVELY and report the differences: files only in the first, files only in the second, and files present in both whose contents differ (decided by size, then by SHA-256 for same-size files \u2014 a size match alone never counts as identical). Handler core.skills_files3_inspect.folder_diff.",
+    "basis": "Compare two folders RECURSIVELY and report the differences: files only in the first, files only in the second, and files present in both whose contents differ (decided by size, then by SHA-256 for same-size files — a size match alone never counts as identical). Handler core.skills_files3_inspect.folder_diff.",
     "class": "read"
   },
   "folder_outline": {
@@ -968,7 +1056,7 @@
     "class": "read"
   },
   "folder_size_map": {
-    "basis": "Map WHERE a folder's bytes live: the total size broken down per top-level entry (recursive sizes \u2014 a folder's number includes everything inside it), biggest first, top 15 shown with each entry's percentage share of the whole, plus the total number of files counted. Handler core.skills_files4_audio_size.folder_size_map.",
+    "basis": "Map WHERE a folder's bytes live: the total size broken down per top-level entry (recursive sizes — a folder's number includes everything inside it), biggest first, top 15 shown with each entry's percentage share of the whole, plus the total number of files counted. Handler core.skills_files4_audio_size.folder_size_map.",
     "class": "read"
   },
   "folder_watch_cook": {
@@ -979,12 +1067,28 @@
     "basis": "Forget a document or a whole folder of documents: removes its passages from VYUK's document memory. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_forget_documents.",
     "class": "confirm"
   },
+  "forget_fact": {
+    "basis": "Forget a remembered fact by voice \u2014 deletes the matching memory fact (confirm-gated) and says so; a later question no longer answers from it. Handler core.wave4f_voice_tools.forget_fact.",
+    "class": "confirm"
+  },
+  "forget_handed_file": {
+    "basis": "Forget the file I handed you — clear the handed-file context, verified by re-reading it empty. Handler core.wave4e_voice_tools.forget_handed_file.",
+    "class": "free"
+  },
   "forget_lesson": {
-    "basis": "Forget one lesson by its name \u2014 delete the lesson and its struck pairs, so the same task can be re-taught on new evidence. Handler core.lesson_tools.forget_lesson_handler.",
+    "basis": "Forget one lesson by its name — delete the lesson and its struck pairs, so the same task can be re-taught on new evidence. Handler core.lesson_tools.forget_lesson_handler.",
+    "class": "confirm"
+  },
+  "forget_photos": {
+    "basis": "Forget the indexed photos \u2014 drops the photo index and its captions, confirm-gated; a later caption search finds nothing until the photos are indexed again. Handler core.wave4f_voice_tools.forget_photos.",
+    "class": "confirm"
+  },
+  "forget_preference": {
+    "basis": "Forget the preference covering a task, by voice — say the task it covers, e.g. 'forget how I like my morning notes'. Handler core.phase17_tools.forget_preference_handler.",
     "class": "confirm"
   },
   "forget_timeline_day": {
-    "basis": "Forget one day of the timeline \u2014 'forget last Tuesday'. Deletes that day's timeline rows; the ledger and disk index are untouched. Handler core.senses_log._tool_forget_timeline_day.",
+    "basis": "Forget one day of the timeline — 'forget last Tuesday'. Deletes that day's timeline rows; the ledger and disk index are untouched. Handler core.senses_log._tool_forget_timeline_day.",
     "class": "confirm"
   },
   "forget_wifi": {
@@ -992,7 +1096,7 @@
     "class": "confirm"
   },
   "forgiving_select": {
-    "basis": "Make a forgiving selection from noisy input (voice grid, head pose, or a point): rank candidates by distance, require an explicit confirm event (voice_select, switch_press, head_nod, typed_confirm \u2014 dwell alone never confirms), and return a tools.execute descriptor for the confirmed target. Handler core.triage3_identity_redact_select.forgiving_select_handler.",
+    "basis": "Make a forgiving selection from noisy input (voice grid, head pose, or a point): rank candidates by distance, require an explicit confirm event (voice_select, switch_press, head_nod, typed_confirm — dwell alone never confirms), and return a tools.execute descriptor for the confirmed target. Handler core.triage3_identity_redact_select.forgiving_select_handler.",
     "class": "read"
   },
   "fortune_cookie": {
@@ -1004,11 +1108,11 @@
     "class": "confirm"
   },
   "fuel_cost_split": {
-    "basis": "Work out the fuel for a trip: litres needed from the distance and the car's kilometres-per-litre figure, the total cost at a given price per litre, and \u2014 when more than one person is splitting it \u2014 each person's share. Handler core.skills_travel.fuel_cost_split.",
+    "basis": "Work out the fuel for a trip: litres needed from the distance and the car's kilometres-per-litre figure, the total cost at a given price per litre, and — when more than one person is splitting it — each person's share. Handler core.skills_travel.fuel_cost_split.",
     "class": "read"
   },
   "fund_returns": {
-    "basis": "Work out a fund or investment's return from the numbers you give \u2014 never from a lookup. Handler core.mutual_fund.fund_returns.",
+    "basis": "Work out a fund or investment's return from the numbers you give — never from a lookup. Handler core.mutual_fund.fund_returns.",
     "class": "read"
   },
   "game_macro_describe": {
@@ -1024,35 +1128,35 @@
     "class": "confirm"
   },
   "game_server": {
-    "basis": "Run, watch and talk to the owner's own game servers (Minecraft / Steam / generic) on this machine \u2014 no cloud, no hosting panel. Handler core.game_server.game_server.",
+    "basis": "Run, watch and talk to the owner's own game servers (Minecraft / Steam / generic) on this machine — no cloud, no hosting panel. Handler core.game_server.game_server.",
     "class": "confirm"
   },
   "game_session_describe": {
-    "basis": "DESCRIPTOR ONLY, NO GAME READ OR TOUCHED: return a game-session descriptor from a caller-supplied game title, a mode of exactly 'single-player' or 'co-op', and session notes \u2014 never a live game read. Handler core.gaming_tools.game_session_describe_handler.",
+    "basis": "DESCRIPTOR ONLY, NO GAME READ OR TOUCHED: return a game-session descriptor from a caller-supplied game title, a mode of exactly 'single-player' or 'co-op', and session notes — never a live game read. Handler core.gaming_tools.game_session_describe_handler.",
     "class": "read"
   },
   "garden_watering": {
-    "basis": "Say whether a plant is due a water, from a small table of typical watering intervals (tomato, basil, mint, chilli, succulent, fern, lavender \u2014 anything else uses a generic interval and the answer says so). Handler core.skills_outdoors_home.garden_watering.",
+    "basis": "Say whether a plant is due a water, from a small table of typical watering intervals (tomato, basil, mint, chilli, succulent, fern, lavender — anything else uses a generic interval and the answer says so). Handler core.skills_outdoors_home.garden_watering.",
     "class": "read"
   },
   "generate_beat": {
-    "basis": "Synthesise a drum loop from scratch and save it as a WAV \u2014 kicks are pitch-dropping sine bursts, snares and hats are shaped noise bursts. Handler core.skills_creative2_art_music.generate_beat.",
+    "basis": "Synthesise a drum loop from scratch and save it as a WAV — kicks are pitch-dropping sine bursts, snares and hats are shaped noise bursts. Handler core.skills_creative2_art_music.generate_beat.",
     "class": "confirm"
   },
   "generate_melody": {
-    "basis": "Compose a short ORIGINAL melody and save it as a WAV file \u2014 synthesised note by note with code (sine + octave harmonic, decaying envelope), never sampled or copied. Handler core.skills_creative_sound_words.generate_melody.",
+    "basis": "Compose a short ORIGINAL melody and save it as a WAV file — synthesised note by note with code (sine + octave harmonic, decaying envelope), never sampled or copied. Handler core.skills_creative_sound_words.generate_melody.",
     "class": "confirm"
   },
   "generate_palette": {
-    "basis": "Build a five-colour palette from colour-harmony maths (HSV): complementary, analogous, triadic or monochrome \u2014 or 'random' to let VYUK pick the harmony. Handler core.skills_creative_visual.generate_palette.",
+    "basis": "Build a five-colour palette from colour-harmony maths (HSV): complementary, analogous, triadic or monochrome — or 'random' to let VYUK pick the harmony. Handler core.skills_creative_visual.generate_palette.",
     "class": "read"
   },
   "generate_password": {
-    "basis": "Generate a strong random password (8\u201364 characters, one guaranteed character from each enabled class) and copy it straight to the clipboard. Handler core.skills_smart.generate_password.",
+    "basis": "Generate a strong random password (8–64 characters, one guaranteed character from each enabled class) and copy it straight to the clipboard. Handler core.skills_smart.generate_password.",
     "class": "free"
   },
   "generate_uuid": {
-    "basis": "Generate one or more UUIDs: version 4 (random, the default) or version 1 (time-based \u2014 the result notes that v1 embeds the time and this machine's MAC address). Handler core.skills_smart_encode.generate_uuid.",
+    "basis": "Generate one or more UUIDs: version 4 (random, the default) or version 1 (time-based — the result notes that v1 embeds the time and this machine's MAC address). Handler core.skills_smart_encode.generate_uuid.",
     "class": "read"
   },
   "get_active_window": {
@@ -1072,19 +1176,27 @@
     "class": "read"
   },
   "get_email_triage": {
-    "basis": "What in the user's unread Gmail inbox needs a reply: fetch the unread mail and classify each message by rule \u2014 needs-reply (it asks a question or makes a request to the user), FYI, or snoozed. Handler core.google_services_gmail.get_email_triage.",
+    "basis": "What in the user's unread Gmail inbox needs a reply: fetch the unread mail and classify each message by rule — needs-reply (it asks a question or makes a request to the user), FYI, or snoozed. Handler core.google_services_gmail.get_email_triage.",
     "class": "read"
   },
   "get_morning_briefing": {
-    "basis": "Give the morning briefing: today's date and time, every event on the user's Google Calendar today with its time, the free blocks between them, and any overlaps \u2014 read from the calendar by this tool itself and rendered deterministically. Handler core.morning_briefing.get_morning_briefing.",
+    "basis": "Give the morning briefing: today's date and time, every event on the user's Google Calendar today with its time, the free blocks between them, and any overlaps — read from the calendar by this tool itself and rendered deterministically. Handler core.morning_briefing.get_morning_briefing.",
+    "class": "read"
+  },
+  "get_news_headlines": {
+    "basis": "What's the news? The latest headlines from Google News RSS — the same headlines the Home screen shows, read aloud, capped at 5 with the total named. Read-only: one Google News RSS fetch, never a write. Handler core.wave4e_voice_tools.get_news_headlines.",
     "class": "read"
   },
   "get_pixel_color": {
-    "basis": "Read the colour of a single pixel on the screen at (x, y) and report it as a hex value and RGB numbers \u2014 a probe for checking what's actually shown at a point (a button's colour, whether a pixel is lit). Handler core.skills_screen_capture.get_pixel_color.",
+    "basis": "Read the colour of a single pixel on the screen at (x, y) and report it as a hex value and RGB numbers — a probe for checking what's actually shown at a point (a button's colour, whether a pixel is lit). Handler core.skills_screen_capture.get_pixel_color.",
     "class": "free"
   },
   "get_plan": {
     "basis": "Show one plan in full: every step with its status (pending/done/skipped). Handler core.brain.planner_plans.get_plan.",
+    "class": "read"
+  },
+  "get_spend_meter": {
+    "basis": "Read how much the owner has spent on BYOK providers this month and how much cap remains — the spend meter (byok_spend_meter) over the local spend ledger, never a zero when the ledger is unreadable. Handler core.phase18_voice_tools.get_spend_meter.",
     "class": "read"
   },
   "get_stock_quote": {
@@ -1112,23 +1224,31 @@
     "class": "read"
   },
   "get_window_controls": {
-    "basis": "List the named UI controls (buttons, text fields, menu items) of the foreground window \u2014 or of a window whose title contains the given text \u2014 using Windows UI Automation. Handler core.desktop.control_plus.get_window_controls.",
+    "basis": "List the named UI controls (buttons, text fields, menu items) of the foreground window — or of a window whose title contains the given text — using Windows UI Automation. Handler core.desktop.control_plus.get_window_controls.",
     "class": "read"
   },
   "gift_log": {
-    "basis": "Keep gift ideas per person so a good idea is never lost \u2014 and never given twice. Handler core.skills_admin_lend_assets.gift_log.",
+    "basis": "Keep gift ideas per person so a good idea is never lost — and never given twice. Handler core.skills_admin_lend_assets.gift_log.",
+    "class": "free"
+  },
+  "give_feedback": {
+    "basis": "Report a problem or share an idea by voice — the report is built (words redacted first) and filed as pending; nothing is sent until previewed and approved. Filing is claimed only when a re-read of the pending file shows the report in it. Handler core.wave4e_voice_tools.give_feedback.",
     "class": "free"
   },
   "glitch_image": {
-    "basis": "Give ONE picture an RGB-split glitch-art look, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo2_effects.glitch_image.",
+    "basis": "Give ONE picture an RGB-split glitch-art look, saving the result as a NEW file — the original is never touched. Handler core.skills_photo2_effects.glitch_image.",
     "class": "confirm"
   },
   "goal_tracker": {
     "basis": "Track your own goals with a target and progress. Handler core.skills_notes.goal_tracker.",
     "class": "free"
   },
+  "google_connection_status": {
+    "basis": "Read whether Google is still connected — the live probe (google_services_token.is_connected_live, forced fresh) asks Google with one Gmail profile GET; a revoked token answers No. Handler core.phase18_voice_tools.google_connection_status.",
+    "class": "read"
+  },
   "gpu_info": {
-    "basis": "Graphics card details: name, video memory and driver version, from whichever source answers first \u2014 nvidia-smi for NVIDIA cards, the Windows video-controller record (Win32_VideoController) on Windows, or lspci on Linux. Handler core.skills_system_bench.gpu_info.",
+    "basis": "Graphics card details: name, video memory and driver version, from whichever source answers first — nvidia-smi for NVIDIA cards, the Windows video-controller record (Win32_VideoController) on Windows, or lspci on Linux. Handler core.skills_system_bench.gpu_info.",
     "class": "read"
   },
   "grad_describe": {
@@ -1140,8 +1260,12 @@
     "class": "confirm"
   },
   "gradient_css": {
-    "basis": "Build a CSS linear-gradient between two colours (or three, with the middle one as a 50% stop) at a chosen angle (degrees, CSS convention: 0 = upward, 90 = rightward, 135 = down-right, default 135) \u2014 returns the ready-to-paste 'background: linear-gradient(...);' line AND saves a 512\u00d7512 PNG preview to ~/Pictures/Nova (never overwriting; a ' (2)' suffix is added and reported) unless save_preview is off. Handler core.skills_creative_play.gradient_css.",
+    "basis": "Build a CSS linear-gradient between two colours (or three, with the middle one as a 50% stop) at a chosen angle (degrees, CSS convention: 0 = upward, 90 = rightward, 135 = down-right, default 135) — returns the ready-to-paste 'background: linear-gradient(...);' line AND saves a 512×512 PNG preview to ~/Pictures/Nova (never overwriting; a ' (2)' suffix is added and reported) unless save_preview is off. Handler core.skills_creative_play.gradient_css.",
     "class": "free"
+  },
+  "grant_site": {
+    "basis": "Grant a site the browser permission click-anywhere asked for \u2014 the extension route asks the browser, the grant is stored only on the browser's own confirmation; an unconfirmed grant stores nothing. Handler core.wave4f_voice_tools.grant_site.",
+    "class": "confirm"
   },
   "gratitude_log": {
     "basis": "Keep a gratitude log. Handler core.skills_habits_mind.gratitude_log.",
@@ -1168,7 +1292,7 @@
     "class": "read"
   },
   "hangman": {
-    "basis": "Play hangman against VYUK action 'start' begins a game with a word from VYUK's built-in bank of common English words (4\u20139 letters), 'guess' tries ONE letter, 'status' shows the gallows and word figure, 'quit' abandons the game and reveals the word. Handler core.skills_games_word.hangman.",
+    "basis": "Play hangman against VYUK action 'start' begins a game with a word from VYUK's built-in bank of common English words (4–9 letters), 'guess' tries ONE letter, 'status' shows the gallows and word figure, 'quit' abandons the game and reveals the word. Handler core.skills_games_word.hangman.",
     "class": "free"
   },
   "hardware_info": {
@@ -1188,7 +1312,7 @@
     "class": "confirm"
   },
   "hardware_safety": {
-    "basis": "SAFETY DISCLAIMER ONLY, NO CLAIM MADE: return the hardware-safety descriptor stating, in plain words, what a plan here does NOT claim \u2014 no safety sizing, no engineering sign-off, no claim a design is safe or will hold, no load rating. Handler core.hardware_tools.hardware_safety_handler.",
+    "basis": "SAFETY DISCLAIMER ONLY, NO CLAIM MADE: return the hardware-safety descriptor stating, in plain words, what a plan here does NOT claim — no safety sizing, no engineering sign-off, no claim a design is safe or will hold, no load rating. Handler core.hardware_tools.hardware_safety_handler.",
     "class": "read"
   },
   "hash_text": {
@@ -1208,7 +1332,7 @@
     "class": "free"
   },
   "home_control": {
-    "basis": "Turn a smart device on, off, or toggle it by voice through the Home Assistant hub \u2014 HM-1 gate (Assist-exposed + per-room allowlist) first, verified by reading the state back. Handler core.homeassistant._tool_home_control.",
+    "basis": "Turn a smart device on, off, or toggle it by voice through the Home Assistant hub — HM-1 gate (Assist-exposed + per-room allowlist) first, verified by reading the state back. Handler core.homeassistant._tool_home_control.",
     "class": "confirm"
   },
   "home_inventory": {
@@ -1216,7 +1340,7 @@
     "class": "free"
   },
   "home_list": {
-    "basis": "List the smart devices the Home Assistant hub can see, by room \u2014 allowlisted vs visible-but-not-allowlisted. Handler core.homeassistant._tool_home_list.",
+    "basis": "List the smart devices the Home Assistant hub can see, by room — allowlisted vs visible-but-not-allowlisted. Handler core.homeassistant._tool_home_list.",
     "class": "read"
   },
   "home_state": {
@@ -1235,8 +1359,12 @@
     "basis": "Convert the same pay between per-hour, per-month and per-year: give an amount and say which basis it's on, plus the hours worked per week and weeks per year (defaults 40 and 52). Handler core.skills_money_growth.hourly_rate_convert.",
     "class": "read"
   },
+  "how_do_i_know": {
+    "basis": "Read how the owner knows a person from the local people graph \u2014 the shortest typed, provenance-carrying path between two people, or the person's neighbours \u2014 a pure read of data/people_graph.json; no edge is ever inferred. Handler core.wave4f_voice_tools.how_do_i_know.",
+    "class": "read"
+  },
   "http_headers": {
-    "basis": "Read a web page's response headers \u2014 its paperwork: the HTTP status, server software, content type and length, cache policy, and a checklist of the four standard security headers (Strict-Transport-Security, Content-Security-Policy, X-Frame-Options, X-Content-Type-Options) noting which are present and which are missing. Handler core.skills_web_research.http_headers.",
+    "basis": "Read a web page's response headers — its paperwork: the HTTP status, server software, content type and length, cache policy, and a checklist of the four standard security headers (Strict-Transport-Security, Content-Security-Policy, X-Frame-Options, X-Content-Type-Options) noting which are present and which are missing. Handler core.skills_web_research.http_headers.",
     "class": "read"
   },
   "image_compare": {
@@ -1248,7 +1376,7 @@
     "class": "confirm"
   },
   "image_info": {
-    "basis": "Report an image file's facts: format, pixel size AS DISPLAYED (EXIF orientation honoured), colour mode, size on disk, and EXIF highlights when present \u2014 camera model, date taken, exposure settings (shutter, aperture, ISO, focal length) when recorded, and whether GPS data is present (coordinates are never reported). Handler core.skills_files2_pdf_files.image_info.",
+    "basis": "Report an image file's facts: format, pixel size AS DISPLAYED (EXIF orientation honoured), colour mode, size on disk, and EXIF highlights when present — camera model, date taken, exposure settings (shutter, aperture, ISO, focal length) when recorded, and whether GPS data is present (coordinates are never reported). Handler core.skills_files2_pdf_files.image_info.",
     "class": "read"
   },
   "improvement_propose": {
@@ -1260,7 +1388,7 @@
     "class": "confirm"
   },
   "inbox_zero_assist": {
-    "basis": "Give the unread inbox a rough first sort into three spoken buckets \u2014 needs a reply, for your information, likely noise \u2014 by sender and subject patterns, with counts and a couple of examples per bucket. Handler core.skills_productivity3_life_admin.inbox_zero_assist.",
+    "basis": "Give the unread inbox a rough first sort into three spoken buckets — needs a reply, for your information, likely noise — by sender and subject patterns, with counts and a couple of examples per bucket. Handler core.skills_productivity3_life_admin.inbox_zero_assist.",
     "class": "read"
   },
   "index_files": {
@@ -1268,7 +1396,7 @@
     "class": "free"
   },
   "index_photos": {
-    "basis": "Build or refresh the local photo index over the photo folders you choose \u2014 EXIF date/GPS + filename, stored in VYUK's own data folder and searched by ask_about_file ('find the photo from dad's birthday'). Handler core.disk_index.index_photos.",
+    "basis": "Build or refresh the local photo index over the photo folders you choose — EXIF date/GPS + filename, stored in VYUK's own data folder and searched by ask_about_file ('find the photo from dad's birthday'). Handler core.disk_index.index_photos.",
     "class": "free"
   },
   "init_backup_repo": {
@@ -1280,11 +1408,11 @@
     "class": "free"
   },
   "installer_validate": {
-    "basis": "INSTALLER VALIDATION ONLY, NOT A COMPILE, NOT A SIGN, NOT A FEED: validate an installer artifact's structure against the checklist \u2014 required files present, version in semver form and consistent with the manifest version, no signed claim, no live-feed claim. Handler core.release_checklist_tools.installer_validate_handler.",
+    "basis": "INSTALLER VALIDATION ONLY, NOT A COMPILE, NOT A SIGN, NOT A FEED: validate an installer artifact's structure against the checklist — required files present, version in semver form and consistent with the manifest version, no signed claim, no live-feed claim. Handler core.release_checklist_tools.installer_validate_handler.",
     "class": "read"
   },
   "interval_name": {
-    "basis": "Name the interval between two notes \u2014 how far the second sits above the first, within an octave: unison, minor 2nd, major 3rd, perfect 5th, tritone and so on, with the semitone count. Handler core.skills_music.interval_name.",
+    "basis": "Name the interval between two notes — how far the second sits above the first, within an octave: unison, minor 2nd, major 3rd, perfect 5th, tritone and so on, with the semitone count. Handler core.skills_music.interval_name.",
     "class": "read"
   },
   "invoice": {
@@ -1296,7 +1424,7 @@
     "class": "read"
   },
   "iot_local_device": {
-    "basis": "DESCRIBE ONLY, NOTHING REACHED OR CONTROLLED: return a local-device descriptor from a caller-supplied device name, local address label, and administered-network label \u2014 the address as a label only, never probed or resolved. Handler core.iotl_tools.iot_local_device_handler.",
+    "basis": "DESCRIBE ONLY, NOTHING REACHED OR CONTROLLED: return a local-device descriptor from a caller-supplied device name, local address label, and administered-network label — the address as a label only, never probed or resolved. Handler core.iotl_tools.iot_local_device_handler.",
     "class": "read"
   },
   "iot_network_check": {
@@ -1308,11 +1436,11 @@
     "class": "confirm"
   },
   "ip_camera": {
-    "basis": "Use the owner's own IP cameras (RTSP/ONVIF/MJPEG) on the local network \u2014 no cloud, no vendor app. Handler core.ip_camera.ip_camera.",
+    "basis": "Use the owner's own IP cameras (RTSP/ONVIF/MJPEG) on the local network — no cloud, no vendor app. Handler core.ip_camera.ip_camera.",
     "class": "free"
   },
   "ip_geolocate": {
-    "basis": "Look up where an IP address is located, roughly: country, region, city, internet provider and timezone, via the free ip-api.com service (an external lookup \u2014 the address asked about is sent to that service). Handler core.skills_web_research.ip_geolocate.",
+    "basis": "Look up where an IP address is located, roughly: country, region, city, internet provider and timezone, via the free ip-api.com service (an external lookup — the address asked about is sent to that service). Handler core.skills_web_research.ip_geolocate.",
     "class": "read"
   },
   "ip_renew": {
@@ -1322,6 +1450,10 @@
   "ip_subnet_calc": {
     "basis": "Work out the numbers of an IP network in CIDR form like 192.168.1.0/24: the network address, netmask, broadcast address, first and last usable hosts, how many usable hosts there are, and whether the range is private or public. Handler core.skills_dev_convert.ip_subnet_calc.",
     "class": "read"
+  },
+  "join_early_updates": {
+    "basis": "Put me on early updates — opt into (or out of) the early cohort; confirm-gated, and claimed only after re-reading the cohorts file and seeing 'early' in (or out of) it. Handler core.wave4e_voice_tools.join_early_updates.",
+    "class": "confirm"
   },
   "journal_action": {
     "basis": "Read the action journal and run user-confirmed reconciliation. Handler core.funnel.tools_handlers_pack_s7consumers2.S7Consumers2PacksMixin._tool_journal_action.",
@@ -1348,11 +1480,11 @@
     "class": "read"
   },
   "kaleidoscope_image": {
-    "basis": "Turn ONE picture into a kaleidoscope mandala, saving it as a NEW square PNG \u2014 the original is never touched. Handler core.skills_photo2_effects.kaleidoscope_image.",
+    "basis": "Turn ONE picture into a kaleidoscope mandala, saving it as a NEW square PNG — the original is never touched. Handler core.skills_photo2_effects.kaleidoscope_image.",
     "class": "confirm"
   },
   "keep_awake": {
-    "basis": "Keep this PC awake \u2014 no sleeping and no screen blanking \u2014 while VYUK is running. Handler core.skills_desktop_prefs.keep_awake.",
+    "basis": "Keep this PC awake — no sleeping and no screen blanking — while VYUK is running. Handler core.skills_desktop_prefs.keep_awake.",
     "class": "free"
   },
   "knowledge_embedding_status": {
@@ -1384,7 +1516,7 @@
     "class": "read"
   },
   "legacy_status": {
-    "basis": "Legacy status: which of the six legacy questions are decided and which are still undecided \u2014 metadata only, the answers stay encrypted and are never shown. Handler core.phase21_tools.legacy_status_handler.",
+    "basis": "Legacy status: which of the six legacy questions are decided and which are still undecided — metadata only, the answers stay encrypted and are never shown. Handler core.phase21_tools.legacy_status_handler.",
     "class": "read"
   },
   "lifeadmin": {
@@ -1392,7 +1524,7 @@
     "class": "read"
   },
   "link_health_check": {
-    "basis": "Check a batch of links (up to 15, separated by commas or semicolons) and report each in plain words: alive with its status, redirecting (and where it finally lands), or dead with the reason \u2014 closing with alive / redirecting / dead totals. Handler core.skills_web6_watch.link_health_check.",
+    "basis": "Check a batch of links (up to 15, separated by commas or semicolons) and report each in plain words: alive with its status, redirecting (and where it finally lands), or dead with the reason — closing with alive / redirecting / dead totals. Handler core.skills_web6_watch.link_health_check.",
     "class": "read"
   },
   "link_unshorten": {
@@ -1412,7 +1544,11 @@
     "class": "read"
   },
   "list_connections": {
-    "basis": "List this PC's live network connections with the process that owns each: established connections ('chrome.exe \u2192 142.250.x.x:443'), listening sockets, or all of them. Handler core.skills_network_diag.list_connections.",
+    "basis": "List this PC's live network connections with the process that owns each: established connections ('chrome.exe → 142.250.x.x:443'), listening sockets, or all of them. Handler core.skills_network_diag.list_connections.",
+    "class": "read"
+  },
+  "list_contacts": {
+    "basis": "List every stored contact, grouped by person — the spoken list is capped at 20 people, then 'and N more', and the result carries the full grouped list. Read-only: one contact-card store read, nothing else. Handler core.skills_admin_schedules.list_contacts_voice.",
     "class": "read"
   },
   "list_custom_wake_models": {
@@ -1420,7 +1556,7 @@
     "class": "read"
   },
   "list_documents": {
-    "basis": "What do you remember from my files: list the documents VYUK indexed from the folders you chose (index_files) \u2014 one row per file with its title, path and passage count. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_list_documents.",
+    "basis": "What do you remember from my files: list the documents VYUK indexed from the folders you chose (index_files) — one row per file with its title, path and passage count. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_list_documents.",
     "class": "read"
   },
   "list_drivers": {
@@ -1436,15 +1572,15 @@
     "class": "read"
   },
   "list_interrupted": {
-    "basis": "List the tasks and goals that were interrupted \u2014 crashed, paused, or stopped mid-way \u2014 with what each completed, what remains, and why it stopped. Handler core.resume_tools.list_interrupted_handler.",
+    "basis": "List the tasks and goals that were interrupted — crashed, paused, or stopped mid-way — with what each completed, what remains, and why it stopped. Handler core.resume_tools.list_interrupted_handler.",
     "class": "read"
   },
   "list_lessons": {
-    "basis": "List the lessons VYUK has learned from completed tasks \u2014 each lesson's name, whether it is proven, and how many steps it holds. Handler core.lesson_tools.list_lessons_handler.",
+    "basis": "List the lessons VYUK has learned from completed tasks — each lesson's name, whether it is proven, and how many steps it holds. Handler core.lesson_tools.list_lessons_handler.",
     "class": "read"
   },
   "list_local_devices": {
-    "basis": "List the devices on the local network this PC has recently talked to \u2014 IP and MAC address per device, from the PC's ARP cache. Handler core.skills_network_web_diag.list_local_devices.",
+    "basis": "List the devices on the local network this PC has recently talked to — IP and MAC address per device, from the PC's ARP cache. Handler core.skills_network_web_diag.list_local_devices.",
     "class": "read"
   },
   "list_network_shares": {
@@ -1463,6 +1599,10 @@
     "basis": "List the most recent scored interventions (what VYUK would have done, with scores and reasons). Handler core.proactivity.list_proactivity_scores_handler.",
     "class": "read"
   },
+  "list_profile_audit": {
+    "basis": "The profile audit log: switches, refusals, shares, removals, newest first. The owner reads every profile's events, or one profile's when named; a second person reads only their own events. Read-only. Handler core.profiles._tool_list_profile_audit.",
+    "class": "read"
+  },
   "list_restore_points": {
     "basis": "List the system restore points that already exist on this PC (date and description, newest first, at most 15 shown). Handler core.skills_system3_hardware.list_restore_points.",
     "class": "read"
@@ -1475,16 +1615,20 @@
     "basis": "List Windows services (name, description, and whether each is RUNNING or STOPPED). Handler core.skills_system_services_power.list_services.",
     "class": "read"
   },
+  "list_shared_with_second_person": {
+    "basis": "What folders are shared with the second person right now. Read-only. Handler core.profiles._tool_list_shared_with_second_person.",
+    "class": "read"
+  },
   "list_snippets": {
     "basis": "List the saved text snippets: their names, character counts and save dates. Handler core.skills_productivity.list_snippets.",
     "class": "read"
   },
   "list_startup_programs": {
-    "basis": "List everything that runs automatically when the user signs in to Windows \u2014 registry Run entries (this user and all users) and Startup folder items \u2014 including any that VYUK previously disabled, marked as disabled. Handler core.skills_system_apps_startup.list_startup_programs.",
+    "basis": "List everything that runs automatically when the user signs in to Windows — registry Run entries (this user and all users) and Startup folder items — including any that VYUK previously disabled, marked as disabled. Handler core.skills_system_apps_startup.list_startup_programs.",
     "class": "read"
   },
   "list_timers": {
-    "basis": "List timers: the waiting timers, alarms and reminders with their fire times \u2014 a pure read of the scheduler and alarm stores. Handler core.phase21_tools.list_timers_handler.",
+    "basis": "List timers: the waiting timers, alarms and reminders with their fire times — a pure read of the scheduler and alarm stores. Handler core.phase21_tools.list_timers_handler.",
     "class": "read"
   },
   "list_users": {
@@ -1497,6 +1641,10 @@
   },
   "list_workflows": {
     "basis": "List the defined workflows (built-ins first, then yours), with their task counts. Handler core.dagflow.list_workflows_handler.",
+    "class": "read"
+  },
+  "list_youtube_uploads": {
+    "basis": "List the channel's recent uploads: video titles with their publish dates. Handler core.phase20_tools.list_youtube_uploads_handler.",
     "class": "read"
   },
   "listen_for_sound": {
@@ -1516,7 +1664,7 @@
     "class": "free"
   },
   "lodging": {
-    "basis": "Run the owner's own small lodging \u2014 a cabin, a campsite, a lodge, a yurt \u2014 as the supplier: properties, units, seasonal rates, nightly availability with a quote, stays, guests, housekeeping and the day view. Handler core.lodging.lodging.",
+    "basis": "Run the owner's own small lodging — a cabin, a campsite, a lodge, a yurt — as the supplier: properties, units, seasonal rates, nightly availability with a quote, stays, guests, housekeeping and the day view. Handler core.lodging.lodging.",
     "class": "free"
   },
   "log_glass": {
@@ -1536,39 +1684,47 @@
     "class": "read"
   },
   "make_collage": {
-    "basis": "Combine 2\u20139 images into ONE grid collage, saved as a NEW file \u2014 the originals are never touched. Handler core.skills_photo_finish.make_collage.",
+    "basis": "Combine 2–9 images into ONE grid collage, saved as a NEW file — the originals are never touched. Handler core.skills_photo_finish.make_collage.",
     "class": "confirm"
   },
+  "make_flashcards_from_notes": {
+    "basis": "Make flashcards from my notes and save them to the deck, so flashcard_review can drill them. Handler core.wave4e_voice_tools.make_flashcards_from_notes.",
+    "class": "free"
+  },
   "make_sprite_sheet": {
-    "basis": "Tile every image directly inside a folder into ONE sprite-sheet PNG: a uniform grid whose cell is the widest/tallest image, each sprite centred in its cell with transparent padding \u2014 no image is scaled or cropped (for cropped, filled cells use make_collage instead). Handler core.skills_files4_image.make_sprite_sheet.",
+    "basis": "Tile every image directly inside a folder into ONE sprite-sheet PNG: a uniform grid whose cell is the widest/tallest image, each sprite centred in its cell with transparent padding — no image is scaled or cropped (for cropped, filled cells use make_collage instead). Handler core.skills_files4_image.make_sprite_sheet.",
     "class": "confirm"
   },
   "make_wallpaper": {
-    "basis": "Make desktop wallpaper end-to-end in one ask: generate seeded art (styles: circles, lines, mosaic, gradient), centre-crop it to 1920\u00d71080, save it to ~/Pictures/Nova/nova_wallpaper_<style>_<seed>.png and \u2014 unless set_it is false \u2014 set it as the Windows wallpaper (the setter confirms by reading the desktop setting back). Handler core.skills_studio.make_wallpaper.",
+    "basis": "Make desktop wallpaper end-to-end in one ask: generate seeded art (styles: circles, lines, mosaic, gradient), centre-crop it to 1920×1080, save it to ~/Pictures/Nova/nova_wallpaper_<style>_<seed>.png and — unless set_it is false — set it as the Windows wallpaper (the setter confirms by reading the desktop setting back). Handler core.skills_studio.make_wallpaper.",
     "class": "free"
   },
   "mastery_ledger": {
-    "basis": "Attempt ledger: per-tell hit rate and reaction distribution from the last reflex run \u2014 a pure read of the in-memory ledger, it writes nothing. Handler core.phase22_tools.mastery_ledger_handler.",
+    "basis": "Attempt ledger: per-tell hit rate and reaction distribution from the last reflex run — a pure read of the in-memory ledger, it writes nothing. Handler core.phase22_tools.mastery_ledger_handler.",
     "class": "read"
   },
   "mastery_practice": {
-    "basis": "Practice mode: start a watch-only session on an opponent and write its moveset table as unproven \u2014 the session watches the screen (capture-guarded) and writes the table to the playbook store. Handler core.phase22_tools.mastery_practice_handler.",
+    "basis": "Practice mode: start a watch-only session on an opponent and write its moveset table as unproven — the session watches the screen (capture-guarded) and writes the table to the playbook store. Handler core.phase22_tools.mastery_practice_handler.",
     "class": "confirm"
   },
   "mastery_report": {
-    "basis": "Distribution report: p50/p95/p99/worst/count-over per stage and reaction plus the fit table, computed from the timing ring and the ledger \u2014 a pure read, it writes nothing. Handler core.phase22_tools.mastery_report_handler.",
+    "basis": "Distribution report: p50/p95/p99/worst/count-over per stage and reaction plus the fit table, computed from the timing ring and the ledger — a pure read, it writes nothing. Handler core.phase22_tools.mastery_report_handler.",
     "class": "read"
   },
   "mastery_review": {
-    "basis": "Review cycle: read the attempt ledger and rewrite the reflex rule set between rounds (timing shifts, response swaps, retirements) \u2014 a write to the moveset table. Handler core.phase22_tools.mastery_review_handler.",
+    "basis": "Review cycle: read the attempt ledger and rewrite the reflex rule set between rounds (timing shifts, response swaps, retirements) — a write to the moveset table. Handler core.phase22_tools.mastery_review_handler.",
+    "class": "confirm"
+  },
+  "mastery_round": {
+    "basis": "Fight one mastery round against a proof opponent — Sekiro's Genichiro or Isshin. Handler core.phase22_tools.mastery_round_handler.",
     "class": "confirm"
   },
   "mastery_table": {
-    "basis": "Moveset tables: show/list are reads, but forget deletes a whole table or one tell from the playbook store \u2014 a deletion, so the tool asks first. Handler core.phase22_tools.mastery_table_handler.",
+    "basis": "Moveset tables: show/list are reads, but forget deletes a whole table or one tell from the playbook store — a deletion, so the tool asks first. Handler core.phase22_tools.mastery_table_handler.",
     "class": "confirm"
   },
   "mcp_registry": {
-    "basis": "Local single-user MCP server registry over VYUK's own MCP client (the registry half of IBM's ContextForge, rebuilt from scratch \u2014 no code adopted). Handler core.mcp_registry.mcp_registry.",
+    "basis": "Local single-user MCP server registry over VYUK's own MCP client (the registry half of IBM's ContextForge, rebuilt from scratch — no code adopted). Handler core.mcp_registry.mcp_registry.",
     "class": "confirm"
   },
   "meal_rotation": {
@@ -1576,7 +1732,7 @@
     "class": "read"
   },
   "media_chat": {
-    "basis": "Chat with your media: register a transcript \u2014 from an audio_localise project or an operator-supplied SRT, VTT or plain-text file \u2014 then ask questions about it or request a summary, answered by the product's own Gemini key from the transcript alone. Handler core.media_chat.media_chat.",
+    "basis": "Chat with your media: register a transcript — from an audio_localise project or an operator-supplied SRT, VTT or plain-text file — then ask questions about it or request a summary, answered by the product's own Gemini key from the transcript alone. Handler core.media_chat.media_chat.",
     "class": "confirm"
   },
   "media_control": {
@@ -1592,7 +1748,7 @@
     "class": "read"
   },
   "meeting_question": {
-    "basis": "Meeting question: answer a question from the live meeting transcript \u2014 a read over the running meeting session. Handler core.phase21_tools.meeting_question_handler.",
+    "basis": "Meeting question: answer a question from the live meeting transcript — a read over the running meeting session. Handler core.phase21_tools.meeting_question_handler.",
     "class": "read"
   },
   "meeting_status": {
@@ -1600,7 +1756,7 @@
     "class": "read"
   },
   "menu_action": {
-    "basis": "List a window's menus, or invoke one menu path in the foreground app (for example, File \u2192 Save As). Handler core.funnel.tools_handlers_pack_s7consumers.S7ConsumersPacksMixin._tool_menu_action.",
+    "basis": "List a window's menus, or invoke one menu path in the foreground app (for example, File → Save As). Handler core.funnel.tools_handlers_pack_s7consumers.S7ConsumersPacksMixin._tool_menu_action.",
     "class": "confirm"
   },
   "merge_pdfs": {
@@ -1608,7 +1764,7 @@
     "class": "confirm"
   },
   "metronome": {
-    "basis": "Synthesise a metronome click track as a WAV file: tempo 30\u2013240 BPM (default 90), 1\u2013256 beats (default 16), with an accented higher click every N beats (default every 4; 0 = no accents). Handler core.skills_creative_play.metronome.",
+    "basis": "Synthesise a metronome click track as a WAV file: tempo 30–240 BPM (default 90), 1–256 beats (default 16), with an accented higher click every N beats (default every 4; 0 = no accents). Handler core.skills_creative_play.metronome.",
     "class": "free"
   },
   "metronome_bpm": {
@@ -1616,11 +1772,11 @@
     "class": "read"
   },
   "mic_check": {
-    "basis": "Test the microphone: records about three seconds and reports the level in words \u2014 clear, quiet, clipping or silent \u2014 with the peak and average levels and the microphone's name. Handler core.skills_senses_checks.mic_check.",
+    "basis": "Test the microphone: records about three seconds and reports the level in words — clear, quiet, clipping or silent — with the peak and average levels and the microphone's name. Handler core.skills_senses_checks.mic_check.",
     "class": "read"
   },
   "mic_control": {
-    "basis": "Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Changing the microphone (mute, unmute, toggle, set_level) needs confirm=true \u2014 unmuting makes the mic live (Phase 10b F7, 2026-12-04). Handler core.skills_system_tuning.mic_control.",
+    "basis": "Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Changing the microphone (mute, unmute, toggle, set_level) needs confirm=true — unmuting makes the mic live (Phase 10b F7, 2026-12-04). Handler core.skills_system_tuning.mic_control.",
     "class": "confirm"
   },
   "miss_capability_map": {
@@ -1633,6 +1789,10 @@
   },
   "miss_to_playbook_steps": {
     "basis": "Convert a compounded workflow to plain step texts + proof references for a CALLER to add through J9. Handler core.integration_harness_tools_handlers.miss_to_playbook_steps_handler.",
+    "class": "read"
+  },
+  "missed_approvals": {
+    "basis": "Did I miss any approvals? The approvals, questions and decisions that expired unanswered — nothing was silently denied. Read-only: one Missed-store read, never a write. Handler core.wave4e_voice_tools.missed_approvals.",
     "class": "read"
   },
   "mission_build_brief": {
@@ -1668,7 +1828,7 @@
     "class": "free"
   },
   "monitor_action": {
-    "basis": "Resolve monitors and convert coordinates \u2014 a pure read, never a display change. Handler core.funnel.tools_handlers_pack_s7consumers2.S7Consumers2PacksMixin._tool_monitor_action.",
+    "basis": "Resolve monitors and convert coordinates — a pure read, never a display change. Handler core.funnel.tools_handlers_pack_s7consumers2.S7Consumers2PacksMixin._tool_monitor_action.",
     "class": "read"
   },
   "monitor_control": {
@@ -1684,7 +1844,7 @@
     "class": "read"
   },
   "moon_phase": {
-    "basis": "The moon's phase for a date (yyyy-mm-dd, default today): its name \u2014 New Moon, Waxing Crescent, First Quarter, Full Moon and so on \u2014 roughly how much of it is lit as a percentage, and about how many days until the next full moon. Handler core.skills_travel.moon_phase.",
+    "basis": "The moon's phase for a date (yyyy-mm-dd, default today): its name — New Moon, Waxing Crescent, First Quarter, Full Moon and so on — roughly how much of it is lit as a percentage, and about how many days until the next full moon. Handler core.skills_travel.moon_phase.",
     "class": "read"
   },
   "morse_translate": {
@@ -1700,7 +1860,7 @@
     "class": "free"
   },
   "move_window_to_monitor": {
-    "basis": "Move the window you're using to another screen: 'next' (the default) cycles to the following monitor, or give a monitor number (1, 2\u2026) or part of its name. Handler core.skills_hands3_window_manip.move_window_to_monitor.",
+    "basis": "Move the window you're using to another screen: 'next' (the default) cycles to the following monitor, or give a monitor number (1, 2…) or part of its name. Handler core.skills_hands3_window_manip.move_window_to_monitor.",
     "class": "free"
   },
   "multiverse_compile": {
@@ -1712,7 +1872,7 @@
     "class": "confirm"
   },
   "multiverse_plan": {
-    "basis": "PROPOSALS ONLY, NOT APPLIED: plan a caller-supplied multiverse for one goal \u2014 at least two branches, each a Build 4 proposal (exact diff, named regression guard, evidence ledger) with a readable routine. Handler core.multiverse_tools.multiverse_plan_handler.",
+    "basis": "PROPOSALS ONLY, NOT APPLIED: plan a caller-supplied multiverse for one goal — at least two branches, each a Build 4 proposal (exact diff, named regression guard, evidence ledger) with a readable routine. Handler core.multiverse_tools.multiverse_plan_handler.",
     "class": "read"
   },
   "music_trivia": {
@@ -1724,27 +1884,31 @@
     "class": "read"
   },
   "my_data": {
-    "basis": "Export your data to one encrypted bundle, or import a bundle back \u2014 your memories, routines and settings with no account and no recovery flow, because your data is a folder. Handler core.backup._tool_my_data.",
+    "basis": "Export your data to one encrypted bundle, or import a bundle back — your memories, routines and settings with no account and no recovery flow, because your data is a folder. Handler core.backup._tool_my_data.",
     "class": "confirm"
   },
+  "my_itinerary": {
+    "basis": "Read the owner's itinerary for the next days \u2014 parsed from Gmail itinerary/booking mail (or from pasted email text), PNR never spoken or rendered \u2014 a read of the owner's own mail, gated like search_email. Handler core.wave4f_voice_tools.my_itinerary.",
+    "class": "read"
+  },
   "name_generator": {
-    "basis": "Deal fresh names from VYUK's own combinatorial banks (each kind holds 500+ possible combinations): 'character' (first + last names from many cultures), 'band' (adjective + noun, sometimes with 'The'), 'startup' (syllable-join names like Novaly or Quanhub), 'pet' (names, often with an epithet \u2014 'Miso the Brave'), 'fantasy_place' (Emberfell-style joined names) and 'superhero' ('Captain Comet'-style title + noun). Handler core.skills_creative2_words_names.name_generator.",
+    "basis": "Deal fresh names from VYUK's own combinatorial banks (each kind holds 500+ possible combinations): 'character' (first + last names from many cultures), 'band' (adjective + noun, sometimes with 'The'), 'startup' (syllable-join names like Novaly or Quanhub), 'pet' (names, often with an epithet — 'Miso the Brave'), 'fantasy_place' (Emberfell-style joined names) and 'superhero' ('Captain Comet'-style title + noun). Handler core.skills_creative2_words_names.name_generator.",
     "class": "read"
   },
   "nato_spell": {
-    "basis": "Spell a word out in the NATO phonetic alphabet \u2014 Alfa, Bravo, Charlie and so on \u2014 so it can be read over a crackly phone line without confusion. Handler core.skills_smart_convert.nato_spell.",
+    "basis": "Spell a word out in the NATO phonetic alphabet — Alfa, Bravo, Charlie and so on — so it can be read over a crackly phone line without confusion. Handler core.skills_smart_convert.nato_spell.",
     "class": "read"
   },
   "net_network_descriptor": {
-    "basis": "DESCRIPTOR ONLY, NEVER PROBED OR SCANNED: return an own-network descriptor from a caller-supplied network label and a scope of exactly 'own' or 'administered' \u2014 a name the caller gave the network, never probed, never scanned, never measured, never resolved. Handler core.net_tools.net_network_descriptor_handler.",
+    "basis": "DESCRIPTOR ONLY, NEVER PROBED OR SCANNED: return an own-network descriptor from a caller-supplied network label and a scope of exactly 'own' or 'administered' — a name the caller gave the network, never probed, never scanned, never measured, never resolved. Handler core.net_tools.net_network_descriptor_handler.",
     "class": "read"
   },
   "net_network_status": {
-    "basis": "STATUS ONLY, NEVER POLLED LIVE: return a network-status descriptor from caller-supplied status words and a timestamp \u2014 the status as supplied, never polled live, never measured. Handler core.net_tools.net_network_status_handler.",
+    "basis": "STATUS ONLY, NEVER POLLED LIVE: return a network-status descriptor from caller-supplied status words and a timestamp — the status as supplied, never polled live, never measured. Handler core.net_tools.net_network_status_handler.",
     "class": "read"
   },
   "net_readonly_check": {
-    "basis": "READ-ONLY CHECK ONLY, NEVER RESOLVED OR CONNECTED: return 'own-network as supplied', 'missing', or 'outside own network \u2014 refused' for a caller-supplied target label and scope. Handler core.net_tools.net_readonly_check_handler.",
+    "basis": "READ-ONLY CHECK ONLY, NEVER RESOLVED OR CONNECTED: return 'own-network as supplied', 'missing', or 'outside own network — refused' for a caller-supplied target label and scope. Handler core.net_tools.net_readonly_check_handler.",
     "class": "read"
   },
   "net_record_network": {
@@ -1760,11 +1924,11 @@
     "class": "confirm"
   },
   "network_quality": {
-    "basis": "Measure how responsive the internet connection feels right now: five timed test connections to public DNS servers (1.1.1.1 / 8.8.8.8) give a median latency and jitter, graded excellent / good / fair / slow \u2014 or honestly unreachable when every test fails. Handler core.skills_nose.network_quality.",
+    "basis": "Measure how responsive the internet connection feels right now: five timed test connections to public DNS servers (1.1.1.1 / 8.8.8.8) give a median latency and jitter, graded excellent / good / fair / slow — or honestly unreachable when every test fails. Handler core.skills_nose.network_quality.",
     "class": "read"
   },
   "note_frequency": {
-    "basis": "Give the frequency of a musical note: a letter A\u2013G with an optional sharp or flat and an octave, like A4, C#5 or Bb3. Handler core.skills_music.note_frequency.",
+    "basis": "Give the frequency of a musical note: a letter A–G with an optional sharp or flat and an octave, like A4, C#5 or Bb3. Handler core.skills_music.note_frequency.",
     "class": "read"
   },
   "notes": {
@@ -1772,11 +1936,11 @@
     "class": "free"
   },
   "notify_my_phone": {
-    "basis": "Send a short banner to the phone: sets the banner the companion page shows on its next poll \u2014 same LAN + PIN + token auth, no cloud push; the companion only runs when the owner started it. Handler core.companion._tool_notify_my_phone.",
+    "basis": "Send a short banner to the phone: sets the banner the companion page shows on its next poll — same LAN + PIN + token auth, no cloud push; the companion only runs when the owner started it. Handler core.companion._tool_notify_my_phone.",
     "class": "free"
   },
   "notify_user": {
-    "basis": "Show a Windows toast notification with a title and a message \u2014 for getting the user's attention when they're not looking at VYUK The result only claims the notification showed when Windows accepted it. Handler core.skills_desktop_prefs.notify_user.",
+    "basis": "Show a Windows toast notification with a title and a message — for getting the user's attention when they're not looking at VYUK The result only claims the notification showed when Windows accepted it. Handler core.skills_desktop_prefs.notify_user.",
     "class": "confirm"
   },
   "number_guess": {
@@ -1804,7 +1968,11 @@
     "class": "confirm"
   },
   "ollama_status": {
-    "basis": "Check the local Ollama server: is it running, which version, which models are installed and how big they are, and is the local brain's configured model among them? Read-only \u2014 nothing is downloaded or deleted. Handler core.ollama_models.ollama_status.",
+    "basis": "Check the local Ollama server: is it running, which version, which models are installed and how big they are, and is the local brain's configured model among them? Read-only — nothing is downloaded or deleted. Handler core.ollama_models.ollama_status.",
+    "class": "read"
+  },
+  "on_this_day": {
+    "basis": "Read what happened on this day in past years from the local milestone log \u2014 a pure read; a day with no entries says so, never an invented event. Handler core.wave4f_voice_tools.on_this_day.",
     "class": "read"
   },
   "open_path": {
@@ -1816,7 +1984,7 @@
     "class": "free"
   },
   "open_url": {
-    "basis": "Visit a website: open a web page or URL in the user's default browser \u2014 or in a named browser (chrome, edge, firefox) when the user asks for one. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_open_url.",
+    "basis": "Visit a website: open a web page or URL in the user's default browser — or in a named browser (chrome, edge, firefox) when the user asks for one. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_open_url.",
     "class": "free"
   },
   "optimise": {
@@ -1824,7 +1992,7 @@
     "class": "free"
   },
   "organise_photos": {
-    "basis": "Sort a camera dump into dated, location-aware folders (elodie's scheme, own code \u2014 elodie itself is NOT adopted: its wheel pins 2017-2018 versions that conflict with this tree). Handler core.photo_organise.organise_photos.",
+    "basis": "Sort a camera dump into dated, location-aware folders (elodie's scheme, own code — elodie itself is NOT adopted: its wheel pins 2017-2018 versions that conflict with this tree). Handler core.photo_organise.organise_photos.",
     "class": "confirm"
   },
   "oven_temp_convert": {
@@ -1852,11 +2020,11 @@
     "class": "read"
   },
   "palette_image": {
-    "basis": "The picture version of generate_palette: build a five-colour harmony (complementary, analogous, triadic, monochrome, or random) from a base colour as #RRGGBB (or a random hue when empty) and save it as a 1200\u00d7240 PNG swatch \u2014 five bands, each labelled with its hex in contrasting text (PIL's built-in font; no fancy typeface). Handler core.skills_studio.palette_image.",
+    "basis": "The picture version of generate_palette: build a five-colour harmony (complementary, analogous, triadic, monochrome, or random) from a base colour as #RRGGBB (or a random hue when empty) and save it as a 1200×240 PNG swatch — five bands, each labelled with its hex in contrasting text (PIL's built-in font; no fancy typeface). Handler core.skills_studio.palette_image.",
     "class": "confirm"
   },
   "pantry_check": {
-    "basis": "Check a recipe against the cupboard: give what you have and what the recipe needs, both as comma lists, and get back just what's missing \u2014 a small difference in plurals ('egg' vs 'eggs') is forgiven. Handler core.skills_kitchen_plan.pantry_check.",
+    "basis": "Check a recipe against the cupboard: give what you have and what the recipe needs, both as comma lists, and get back just what's missing — a small difference in plurals ('egg' vs 'eggs') is forgiven. Handler core.skills_kitchen_plan.pantry_check.",
     "class": "read"
   },
   "passive_voice_check": {
@@ -1884,11 +2052,11 @@
     "class": "confirm"
   },
   "pdf_info": {
-    "basis": "Report a PDF's facts: PDF version (from the file header), file size, page count, the first page's size in millimetres (and points), and the document metadata \u2014 title, author, subject, keywords, creator, producer, and creation/modification dates \u2014 when present, plus whether the file is encrypted. Handler core.skills_files3_inspect.pdf_info.",
+    "basis": "Report a PDF's facts: PDF version (from the file header), file size, page count, the first page's size in millimetres (and points), and the document metadata — title, author, subject, keywords, creator, producer, and creation/modification dates — when present, plus whether the file is encrypted. Handler core.skills_files3_inspect.pdf_info.",
     "class": "read"
   },
   "pdf_merge_bookmarks": {
-    "basis": "Merge two or more PDFs into one \u2014 paths given as ONE semicolon-separated list, in the order they should appear \u2014 adding a PDF bookmark named after each source file at the page where it starts (plain merge_pdfs adds none). Handler core.skills_files5_pdf.pdf_merge_bookmarks.",
+    "basis": "Merge two or more PDFs into one — paths given as ONE semicolon-separated list, in the order they should appear — adding a PDF bookmark named after each source file at the page where it starts (plain merge_pdfs adds none). Handler core.skills_files5_pdf.pdf_merge_bookmarks.",
     "class": "confirm"
   },
   "pdf_split_by_text": {
@@ -1904,7 +2072,7 @@
     "class": "free"
   },
   "pet_feeding_log": {
-    "basis": "Keep a log of pet feedings \u2014 just the record, no feeding advice. Handler core.skills_outdoors_home.pet_feeding_log.",
+    "basis": "Keep a log of pet feedings — just the record, no feeding advice. Handler core.skills_outdoors_home.pet_feeding_log.",
     "class": "free"
   },
   "phase5_interface_describe": {
@@ -1912,12 +2080,16 @@
     "class": "read"
   },
   "phase5_report": {
-    "basis": "PHASE 5 CLUSTER REPORT ONLY, NOTHING EXECUTED: re-run one Phase 5 cluster operation (interface, ent, plat, or fin \u2014 port has its own round-trip tool) and write only that cluster's report to a caller-chosen .json file in an already-existing folder. Handler core.phase5_tools.phase5_report_handler.",
+    "basis": "PHASE 5 CLUSTER REPORT ONLY, NOTHING EXECUTED: re-run one Phase 5 cluster operation (interface, ent, plat, or fin — port has its own round-trip tool) and write only that cluster's report to a caller-chosen .json file in an already-existing folder. Handler core.phase5_tools.phase5_report_handler.",
     "class": "confirm"
   },
   "phone_link_call": {
-    "basis": "Call a person on your phone through Microsoft Phone Link \u2014 say \"call mum\" or \"call Priya on my phone\". Handler core.phone_link.phone_link_call_tool.",
+    "basis": "Call a person on your phone through Microsoft Phone Link — say \"call mum\" or \"call Priya on my phone\". Handler core.phone_link.phone_link_call_tool.",
     "class": "confirm"
+  },
+  "phone_link_status": {
+    "basis": "Are you on a call? Read the Phone Link call state and answer with who you are talking to and for how long — 'Yes, with Mum, 12 minutes' — or 'No call in progress.' Read-only: the call state plus the latest open call record, never a call placed. Handler core.phone_link.phone_link_status_tool.",
+    "class": "read"
   },
   "phone_notifications": {
     "basis": "Phone notifications on the PC: list shows sender + app only (bodies withheld until an explicit read), read shows one in full. Reads the Notifications tab through Phone Link. Handler core.phone_link._tool_phone_notifications.",
@@ -1960,7 +2132,7 @@
     "class": "free"
   },
   "pixelate_image": {
-    "basis": "Pixelate ONE picture into retro pixel art, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo2_effects.pixelate_image.",
+    "basis": "Pixelate ONE picture into retro pixel art, saving the result as a NEW file — the original is never touched. Handler core.skills_photo2_effects.pixelate_image.",
     "class": "confirm"
   },
   "plant_care_log": {
@@ -1972,15 +2144,15 @@
     "class": "read"
   },
   "play_game": {
-    "basis": "Play a game on screen by voice \u2014 VYUK plays Microsoft Minesweeper (Classic, Beginner) in its own window, one verified move at a time, while you watch. Handler core.skills_games.play_game.",
+    "basis": "Play a game on screen by voice — VYUK plays Microsoft Minesweeper (Classic, Beginner) in its own window, one verified move at a time, while you watch. Handler core.skills_games.play_game.",
     "class": "confirm"
   },
   "play_music": {
-    "basis": "Play music \u2014 starts actual playback. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_play_music.",
+    "basis": "Play music — starts actual playback. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_play_music.",
     "class": "free"
   },
   "pomodoro": {
-    "basis": "Run a Pomodoro focus timer on VYUK's reminder list: schedules an announcement when each focus round ends ('Pomodoro done \u2014 take a break') and, between rounds, when each break ends, for as many cycles as asked. Handler core.skills_productivity2_timers.pomodoro.",
+    "basis": "Run a Pomodoro focus timer on VYUK's reminder list: schedules an announcement when each focus round ends ('Pomodoro done — take a break') and, between rounds, when each break ends, for as many cycles as asked. Handler core.skills_productivity2_timers.pomodoro.",
     "class": "free"
   },
   "port_roundtrip": {
@@ -2000,7 +2172,7 @@
     "class": "confirm"
   },
   "power_requests": {
-    "basis": "Show what is currently keeping this PC awake \u2014 processes, drivers or settings that have filed power requests blocking sleep or display-off (powercfg /requests). Handler core.skills_system3_power.power_requests.",
+    "basis": "Show what is currently keeping this PC awake — processes, drivers or settings that have filed power requests blocking sleep or display-off (powercfg /requests). Handler core.skills_system3_power.power_requests.",
     "class": "read"
   },
   "practice_log": {
@@ -2008,7 +2180,7 @@
     "class": "free"
   },
   "preference_status": {
-    "basis": "Preference status: the recorded preferences with evidence, trust and staleness, plus surfaced conflicts \u2014 a pure read of the preference facts. Handler core.phase17_tools.preference_status_handler.",
+    "basis": "Preference status: the recorded preferences with evidence, trust and staleness, plus surfaced conflicts — a pure read of the preference facts. Handler core.phase17_tools.preference_status_handler.",
     "class": "read"
   },
   "presence_report": {
@@ -2020,11 +2192,11 @@
     "class": "free"
   },
   "preview_photo_organisation": {
-    "basis": "Show exactly what organising a photo folder would do \u2014 which photos would move where \u2014 without moving, creating or writing anything. Handler core.photo_organise.preview_photo_organisation.",
+    "basis": "Show exactly what organising a photo folder would do — which photos would move where — without moving, creating or writing anything. Handler core.photo_organise.preview_photo_organisation.",
     "class": "read"
   },
   "price_per_unit": {
-    "basis": "Compare two offers fairly by price per unit of size \u2014 a big pack against a small one. Handler core.skills_money_growth.price_per_unit.",
+    "basis": "Compare two offers fairly by price per unit of size — a big pack against a small one. Handler core.skills_money_growth.price_per_unit.",
     "class": "read"
   },
   "price_watch": {
@@ -2032,11 +2204,11 @@
     "class": "free"
   },
   "print_file": {
-    "basis": "Print a file on the default printer (documents, PDFs, images \u2014 whatever Windows can print for that file type). Handler core.skills_plus_apps_files.print_file.",
+    "basis": "Print a file on the default printer (documents, PDFs, images — whatever Windows can print for that file type). Handler core.skills_plus_apps_files.print_file.",
     "class": "confirm"
   },
   "printer_status": {
-    "basis": "Printer status: the installed printers with their status and queued job counts, in plain language \u2014 a read of the installed-printer probe. Handler core.phase21_tools.printer_status_handler.",
+    "basis": "Printer status: the installed printers with their status and queued job counts, in plain language — a read of the installed-printer probe. Handler core.phase21_tools.printer_status_handler.",
     "class": "read"
   },
   "privacy_usage": {
@@ -2048,11 +2220,11 @@
     "class": "read"
   },
   "process_control": {
-    "basis": "Inspect running processes: 'list' (top 15 by CPU), 'top_memory' (top 10 by RAM), or 'kill_pid' to terminate one process by pid and verify that it actually exited \u2014 kill_pid requires confirm=true. Handler core.desktop.control_plus_desktop.process_control.",
+    "basis": "Inspect running processes: 'list' (top 15 by CPU), 'top_memory' (top 10 by RAM), or 'kill_pid' to terminate one process by pid and verify that it actually exited — kill_pid requires confirm=true. Handler core.desktop.control_plus_desktop.process_control.",
     "class": "confirm"
   },
   "prompt_tune": {
-    "basis": "Local prompt optimisation + evaluation \u2014 the optimisation half of DSPy, rebuilt from scratch (no code adopted). Handler core.prompt_tune.prompt_tune.",
+    "basis": "Local prompt optimisation + evaluation — the optimisation half of DSPy, rebuilt from scratch (no code adopted). Handler core.prompt_tune.prompt_tune.",
     "class": "confirm"
   },
   "public_ip": {
@@ -2060,7 +2232,7 @@
     "class": "read"
   },
   "qr_decode_image": {
-    "basis": "Read a QR code from an image file and report exactly what it says \u2014 a link or plain text. Handler core.skills_web6_local.qr_decode_image.",
+    "basis": "Read a QR code from an image file and report exactly what it says — a link or plain text. Handler core.skills_web6_local.qr_decode_image.",
     "class": "read"
   },
   "quick_math": {
@@ -2071,8 +2243,12 @@
     "basis": "Build a four-option multiple-choice question from the user's own flashcards: one card's front, its back plus three other cards' backs as distractors, lettered A to D. Handler core.skills_study_drills.quiz_me.",
     "class": "free"
   },
+  "quiz_me_on_notes": {
+    "basis": "Quiz me from my notes — multiple-choice questions drawn from the notes only, with the answers checked against them. The quiz items are saved to the deck and question 1 is set as the pending quiz question (C-M4: never shown unless the state landed). Handler core.wave4e_voice_tools.quiz_me_on_notes.",
+    "class": "free"
+  },
   "quote_of_morning": {
-    "basis": "Give one quote for the day from a built-in bank of public-domain classics (Franklin, Thoreau, Dickinson, Shakespeare and friends), matched to the theme of your first calendar event when Google Calendar is connected \u2014 work, travel, family, health, study or celebration \u2014 or a general quote when there's no event. Handler core.skills_fun_daily.quote_of_morning.",
+    "basis": "Give one quote for the day from a built-in bank of public-domain classics (Franklin, Thoreau, Dickinson, Shakespeare and friends), matched to the theme of your first calendar event when Google Calendar is connected — work, travel, family, health, study or celebration — or a general quote when there's no event. Handler core.skills_fun_daily.quote_of_morning.",
     "class": "read"
   },
   "quote_vault": {
@@ -2084,7 +2260,7 @@
     "class": "read"
   },
   "random_choice": {
-    "basis": "Pick one option at random from a comma-separated list ('pizza, sushi, tacos') \u2014 for coin-flip moments, not real decisions. Handler core.skills_smart_chance.random_choice.",
+    "basis": "Pick one option at random from a comma-separated list ('pizza, sushi, tacos') — for coin-flip moments, not real decisions. Handler core.skills_smart_chance.random_choice.",
     "class": "read"
   },
   "read_clipboard": {
@@ -2132,15 +2308,15 @@
     "class": "read"
   },
   "recipe_scale": {
-    "basis": "Scale a recipe up or down: give the ingredients, one per line, each starting with its amount (whole numbers, decimals, fractions like 1/2 and mixed amounts like 1 1/2 all work), and a factor \u2014 2 doubles, 0.5 halves. Handler core.skills_kitchen_scale.recipe_scale.",
+    "basis": "Scale a recipe up or down: give the ingredients, one per line, each starting with its amount (whole numbers, decimals, fractions like 1/2 and mixed amounts like 1 1/2 all work), and a factor — 2 doubles, 0.5 halves. Handler core.skills_kitchen_scale.recipe_scale.",
     "class": "read"
   },
   "record_audio": {
-    "basis": "Record the microphone for the given number of seconds (1\u2013120) and save the clip as a .wav file in VYUK's recordings folder. Handler core.skills_media.record_audio.",
+    "basis": "Record the microphone for the given number of seconds (1–120) and save the clip as a .wav file in VYUK's recordings folder. Handler core.skills_media.record_audio.",
     "class": "free"
   },
   "reflex_game": {
-    "basis": "Play Chrome's Dino game (or the moving-target clicker) with VYUK's real-time reflex loop \u2014 the fast loop that reads only what changed on screen many times a second and reacts in milliseconds. Handler core.skills_games.reflex_game.",
+    "basis": "Play Chrome's Dino game (or the moving-target clicker) with VYUK's real-time reflex loop — the fast loop that reads only what changed on screen many times a second and reacts in milliseconds. Handler core.skills_games.reflex_game.",
     "class": "confirm"
   },
   "regex_test": {
@@ -2148,7 +2324,7 @@
     "class": "read"
   },
   "registry_read": {
-    "basis": "Look INSIDE the Windows registry without changing anything (read-only by design \u2014 VYUK never writes to the registry with this tool): give a path starting with HKCU, HKLM or HKCR to list its values, and optionally a value name to read just that one. Handler core.skills_system_env_disk.registry_read.",
+    "basis": "Look INSIDE the Windows registry without changing anything (read-only by design — VYUK never writes to the registry with this tool): give a path starting with HKCU, HKLM or HKCR to list its values, and optionally a value name to read just that one. Handler core.skills_system_env_disk.registry_read.",
     "class": "read"
   },
   "release_checklist": {
@@ -2171,6 +2347,10 @@
     "basis": "RECORD ONLY, NOTHING RELEASED OR SIGNED: re-validate a caller-supplied release descriptor (route, verify, or train) by re-running the builder that made it, and write only the release record to a caller-chosen .json file in an already-existing folder. Handler core.release_spine_tools.release_record_handler.",
     "class": "confirm"
   },
+  "remember_connection": {
+    "basis": "Record how the owner knows two people \u2014 a typed edge with user-stated provenance in the local people graph; nothing is inferred from contacts, calendar or messages. Handler core.wave4f_voice_tools.remember_connection.",
+    "class": "free"
+  },
   "remember_person": {
     "basis": "Store a person the user mentioned - name, relationship and a note - in VYUK's local people store, so it can be recalled later. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_remember_person.",
     "class": "free"
@@ -2184,11 +2364,15 @@
     "class": "free"
   },
   "remember_user_fact": {
-    "basis": "Store something the user asked you to remember \u2014 a preference, personal fact, habit, instruction, or any passing detail \u2014 into long-term persistent memory. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_remember_fact.",
+    "basis": "Store something the user asked you to remember — a preference, personal fact, habit, instruction, or any passing detail — into long-term persistent memory. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_remember_fact.",
     "class": "free"
   },
+  "remove_second_person": {
+    "basis": "Remove the second person (owner only, owner PIN required): their PIN stops working immediately, their profile data is deleted (or archived under the owner's control when delete_data is false), and the removal is written to the audit log. Handler core.profiles._tool_remove_second_person.",
+    "class": "confirm"
+  },
   "rent_split": {
-    "basis": "Split a total \u2014 rent, a deposit, any shared cost \u2014 between people in proportion to share weights such as room sizes or fractions. Handler core.skills_money_growth.rent_split.",
+    "basis": "Split a total — rent, a deposit, any shared cost — between people in proportion to share weights such as room sizes or fractions. Handler core.skills_money_growth.rent_split.",
     "class": "read"
   },
   "replace_in_file": {
@@ -2199,6 +2383,10 @@
     "basis": "Replay a recorded programme of her own successful tool calls through the funnel, in order. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_replay_programme.",
     "class": "confirm"
   },
+  "report_last_crash": {
+    "basis": "What happened last time? The crash dialog, read aloud — what VYUK crashed on, what was NOT recorded, and the offer. Read-only: the pending crash read; reading never dismisses it. Handler core.wave4e_voice_tools.report_last_crash.",
+    "class": "read"
+  },
   "reschedule_calendar_event": {
     "basis": "Move one event on the user's Google Calendar to a new time, by its title (and the day, if it could be more than one) or by its event id. Handler core.google_services_calendar.reschedule_event.",
     "class": "confirm"
@@ -2207,8 +2395,12 @@
     "basis": "Research metadata only, through a caller-supplied fetcher; the funnel supplies none, so a live funnel call reports honestly unavailable instead of sending a request. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_research.",
     "class": "read"
   },
+  "research_writeup": {
+    "basis": "Research a topic and write it up with sourced claims: every [Sn] marker comes from a citation ledger built from the sources you collected, never hand-typed — the write-up is re-read after writing and every marker is checked against the ledger. Handler core.proof_chain_tools.research_writeup_handler.",
+    "class": "confirm"
+  },
   "resize_image": {
-    "basis": "Resize ONE image (keeping its format), saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_media_convert.resize_image.",
+    "basis": "Resize ONE image (keeping its format), saving the result as a NEW file — the original is never touched. Handler core.skills_media_convert.resize_image.",
     "class": "confirm"
   },
   "restore_backup": {
@@ -2216,11 +2408,11 @@
     "class": "confirm"
   },
   "restore_deleted_file": {
-    "basis": "Get a deleted file back from the Windows Recycle Bin by name \u2014 asks first, verifies the file at its original path, refuses honestly when it is not in the Bin. Handler core.backup._tool_restore_deleted_file.",
+    "basis": "Get a deleted file back from the Windows Recycle Bin by name — asks first, verifies the file at its original path, refuses honestly when it is not in the Bin. Handler core.backup._tool_restore_deleted_file.",
     "class": "confirm"
   },
   "restore_point_before_changes": {
-    "basis": "Create a safety restore point before making changes, then verify it: the point is created with Checkpoint-Computer and confirmed by reading the restore-point list back \u2014 the result names the point and its creation time, or says honestly if creation or confirmation failed. Handler core.skills_system6_safety.restore_point_before_changes.",
+    "basis": "Create a safety restore point before making changes, then verify it: the point is created with Checkpoint-Computer and confirmed by reading the restore-point list back — the result names the point and its creation time, or says honestly if creation or confirmation failed. Handler core.skills_system6_safety.restore_point_before_changes.",
     "class": "confirm"
   },
   "restore_window_layout": {
@@ -2228,12 +2420,16 @@
     "class": "free"
   },
   "resume_goal": {
-    "basis": "Resume an interrupted goal by its text or id \u2014 but only when the goal has a saved plan: the remaining plan steps are re-approved first, then run from where the goal stopped. Handler core.resume_tools.resume_goal_handler.",
+    "basis": "Resume an interrupted goal by its text or id — but only when the goal has a saved plan: the remaining plan steps are re-approved first, then run from where the goal stopped. Handler core.resume_tools.resume_goal_handler.",
     "class": "confirm"
   },
   "resume_task": {
-    "basis": "Resume an interrupted task by its title or id \u2014 run its remaining steps from where it stopped. Handler core.resume_tools.resume_task_handler.",
+    "basis": "Resume an interrupted task by its title or id — run its remaining steps from where it stopped. Handler core.resume_tools.resume_task_handler.",
     "class": "confirm"
+  },
+  "review_learned": {
+    "basis": "Read what VYUK has learned about the owner from the review inbox \u2014 conflicts, inferred facts and unseen learned facts, each with its evidence \u2014 a pure read; nothing is marked reviewed or resolved by the read. Handler core.wave4f_voice_tools.review_learned.",
+    "class": "read"
   },
   "rhythm_subdivide": {
     "basis": "Give the length in milliseconds of every common note value at a tempo: whole, half, quarter, eighth and sixteenth notes, plus eighth and quarter triplets. Handler core.skills_music.rhythm_subdivide.",
@@ -2248,12 +2444,16 @@
     "class": "confirm"
   },
   "rock_paper_scissors": {
-    "basis": "Play rock-paper-scissors against VYUK She picks fairly at random, the result names both throws and who won, and the running score \u2014 your wins, her wins, draws \u2014 is kept in memory. Handler core.skills_fun_party.rock_paper_scissors.",
+    "basis": "Play rock-paper-scissors against VYUK She picks fairly at random, the result names both throws and who won, and the running score — your wins, her wins, draws — is kept in memory. Handler core.skills_fun_party.rock_paper_scissors.",
     "class": "free"
   },
   "roll_dice": {
-    "basis": "Roll dice in tabletop notation: NdM with an optional +K or -K modifier \u2014 '2d6+3', 'd20', '3d8-1' (default '1d6'). Handler core.skills_smart_chance.roll_dice.",
+    "basis": "Roll dice in tabletop notation: NdM with an optional +K or -K modifier — '2d6+3', 'd20', '3d8-1' (default '1d6'). Handler core.skills_smart_chance.roll_dice.",
     "class": "read"
+  },
+  "rollback_update": {
+    "basis": "Roll back to the previous VYUK build \u2014 restores the staged previous version; when no previous build is staged it says so, never a fabricated rollback. Handler core.wave4f_voice_tools.rollback_update.",
+    "class": "confirm"
   },
   "roman_convert": {
     "basis": "Convert between ordinary numbers and Roman numerals. Handler core.skills_smart_convert.roman_convert.",
@@ -2264,15 +2464,15 @@
     "class": "read"
   },
   "room_noise_level": {
-    "basis": "Listen to the room for about five seconds and report how noisy it is in words \u2014 quiet room, calm office, busy office or loud \u2014 with the measured average level. Handler core.skills_senses_checks.room_noise_level.",
+    "basis": "Listen to the room for about five seconds and report how noisy it is in words — quiet room, calm office, busy office or loud — with the measured average level. Handler core.skills_senses_checks.room_noise_level.",
     "class": "read"
   },
   "rotate_image": {
-    "basis": "Rotate ONE image, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo_edit.rotate_image.",
+    "basis": "Rotate ONE image, saving the result as a NEW file — the original is never touched. Handler core.skills_photo_edit.rotate_image.",
     "class": "confirm"
   },
   "rotate_pdf": {
-    "basis": "Rotate pages of a PDF by 90, 180 or 270 degrees, saving the result as a NEW file ('<name>_rotated.pdf' beside the input by default; never overwritten \u2014 a ' (2)'-style suffix is used and reported). Handler core.skills_files3_inspect.rotate_pdf.",
+    "basis": "Rotate pages of a PDF by 90, 180 or 270 degrees, saving the result as a NEW file ('<name>_rotated.pdf' beside the input by default; never overwritten — a ' (2)'-style suffix is used and reported). Handler core.skills_files3_inspect.rotate_pdf.",
     "class": "confirm"
   },
   "rss_digest": {
@@ -2287,6 +2487,14 @@
     "basis": "Run a shell command on the user's computer and return its output. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_run_command.",
     "class": "confirm"
   },
+  "run_day": {
+    "basis": "Run the day's plan by voice \u2014 morning briefing, due reminders, today's routines and the next 24 hours of calendar, each leg read from its own production source; a failed leg is reported, never a fabricated plan. Handler core.wave4f_voice_tools.run_day.",
+    "class": "confirm"
+  },
+  "run_doctor": {
+    "basis": "Run the Doctor self-tests by voice \u2014 the safe subset of core.doctor checks (no brain, cloud, real-Chrome, mic or watcher probes); the verdict counts passes, warnings and failures from the checks' own output. Handler core.wave4f_voice_tools.run_doctor.",
+    "class": "confirm"
+  },
   "run_plan": {
     "basis": "Run a saved plan: walks its steps in order, executing each step's tool call. Handler core.brain.planner_plans.run_plan_tool.",
     "class": "confirm"
@@ -2294,6 +2502,10 @@
   "run_proactivity_bench": {
     "basis": "Run the 36-case proactivity bench: scripted scenarios with known right/wrong intervention decisions, scored for precision/recall/F1. Handler core.proactivity.run_proactivity_bench_handler.",
     "class": "free"
+  },
+  "run_proof_chain": {
+    "basis": "Run one of the four non-game proof chains end to end as a live_chain turn: 'fusion' (write the Fusion script, run it, measure the STL against the spoken spec, slice, verify the G-code), 'video_edit' (check the clips, build the real OTIO cut timeline, verify it, import into Resolve, export, verify the export — the transcribe step is not part of this chain), 'daw' (compose the note plan, write the project, render the backing track, verify the WAV, open it in LMMS), or 'migration' (inventory the old PC with hashes, copy folder by folder, re-hash every copy, write the ledger). Handler core.proof_chain_tools.run_proof_chain_handler.",
+    "class": "confirm"
   },
   "run_routine": {
     "basis": "Run a saved routine: executes each of its tool calls in order. Handler core.brain.planner_routines.run_routine_as_task.",
@@ -2316,7 +2528,7 @@
     "class": "confirm"
   },
   "save_email_draft": {
-    "basis": "Save a Gmail draft \u2014 the reply the user dictated, or a new mail \u2014 without sending it. Handler core.google_services_gmail.save_email_draft.",
+    "basis": "Save a Gmail draft — the reply the user dictated, or a new mail — without sending it. Handler core.google_services_gmail.save_email_draft.",
     "class": "confirm"
   },
   "save_routine": {
@@ -2324,7 +2536,7 @@
     "class": "confirm"
   },
   "save_snippet": {
-    "basis": "Save a named piece of text (an address, an email signature, a bank-details block, a standard reply\u2026) so it can be pasted later with paste_snippet. Handler core.skills_productivity.save_snippet.",
+    "basis": "Save a named piece of text (an address, an email signature, a bank-details block, a standard reply…) so it can be pasted later with paste_snippet. Handler core.skills_productivity.save_snippet.",
     "class": "free"
   },
   "save_window_layout": {
@@ -2332,7 +2544,7 @@
     "class": "free"
   },
   "saved_wifi_networks": {
-    "basis": "List the Wi-Fi networks this PC has saved profiles for \u2014 the networks it has connected to before and will rejoin automatically. Handler core.skills_network_diag.saved_wifi_networks.",
+    "basis": "List the Wi-Fi networks this PC has saved profiles for — the networks it has connected to before and will rejoin automatically. Handler core.skills_network_diag.saved_wifi_networks.",
     "class": "read"
   },
   "savings_goal": {
@@ -2344,7 +2556,7 @@
     "class": "read"
   },
   "scan_wifi_networks": {
-    "basis": "The Wi-Fi radar: scan the networks in range and report each one's strongest signal, whether it's secured, the channel its loudest access point sits on, and how many access points carry the name \u2014 strongest first, up to 25. Handler core.skills_nose.scan_wifi_networks.",
+    "basis": "The Wi-Fi radar: scan the networks in range and report each one's strongest signal, whether it's secured, the channel its loudest access point sits on, and how many access points carry the name — strongest first, up to 25. Handler core.skills_nose.scan_wifi_networks.",
     "class": "read"
   },
   "scheduled_agents": {
@@ -2352,7 +2564,7 @@
     "class": "confirm"
   },
   "score_intervention": {
-    "basis": "Score one candidate intervention and record the measurement: 'what would you have done?' Returns the score, the threshold, the decision (intervene/silent) and the reasons \u2014 measurement only, no action is ever taken. Handler core.proactivity.score_intervention_handler.",
+    "basis": "Score one candidate intervention and record the measurement: 'what would you have done?' Returns the score, the threshold, the decision (intervene/silent) and the reasons — measurement only, no action is ever taken. Handler core.proactivity.score_intervention_handler.",
     "class": "free"
   },
   "screen_break_plan": {
@@ -2364,7 +2576,7 @@
     "class": "free"
   },
   "screen_diff": {
-    "basis": "Compare the screen now against a saved baseline picture and describe what changed in words: how much of the screen changed and in which areas (top-left, centre, bottom-right\u2026). Handler core.skills_hands3_capture_scroll.screen_diff.",
+    "basis": "Compare the screen now against a saved baseline picture and describe what changed in words: how much of the screen changed and in which areas (top-left, centre, bottom-right…). Handler core.skills_hands3_capture_scroll.screen_diff.",
     "class": "free"
   },
   "screen_look": {
@@ -2376,7 +2588,7 @@
     "class": "free"
   },
   "screenshot_region": {
-    "basis": "Take a verified screenshot of one rectangular part of the screen (top-left corner x, y and width, height in pixels; coordinates may be negative on multi-monitor setups) and save it as an image file \u2014 to VYUK's screenshots folder by default, or to the given path (an existing file is never overwritten; a suffixed copy is saved instead). Handler core.skills_screen_capture.screenshot_region.",
+    "basis": "Take a verified screenshot of one rectangular part of the screen (top-left corner x, y and width, height in pixels; coordinates may be negative on multi-monitor setups) and save it as an image file — to VYUK's screenshots folder by default, or to the given path (an existing file is never overwritten; a suffixed copy is saved instead). Handler core.skills_screen_capture.screenshot_region.",
     "class": "free"
   },
   "screenshot_to_text_note": {
@@ -2384,11 +2596,11 @@
     "class": "confirm"
   },
   "scroll_until_found": {
-    "basis": "Scroll the focused window down step by step, reading the screen with OCR after each scroll, until a word or phrase appears \u2014 then report where it is. Handler core.skills_hands3_capture_scroll.scroll_until_found.",
+    "basis": "Scroll the focused window down step by step, reading the screen with OCR after each scroll, until a word or phrase appears — then report where it is. Handler core.skills_hands3_capture_scroll.scroll_until_found.",
     "class": "free"
   },
   "search_documents": {
-    "basis": "Search my documents for X: semantic-first search over the files VYUK indexed from the folders you chose (index_files) \u2014 plain text, Office documents and PDFs. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_search_documents.",
+    "basis": "Search my documents for X: semantic-first search over the files VYUK indexed from the folders you chose (index_files) — plain text, Office documents and PDFs. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_search_documents.",
     "class": "read"
   },
   "search_email": {
@@ -2416,7 +2628,7 @@
     "class": "read"
   },
   "semver_compare": {
-    "basis": "Compare two semantic versions (major.minor.patch, with an optional prerelease like -beta.1) and say which is newer \u2014 or that they are the same. Handler core.skills_dev_explain.semver_compare.",
+    "basis": "Compare two semantic versions (major.minor.patch, with an optional prerelease like -beta.1) and say which is newer — or that they are the same. Handler core.skills_dev_explain.semver_compare.",
     "class": "read"
   },
   "send_email": {
@@ -2428,7 +2640,7 @@
     "class": "read"
   },
   "sentence_stats": {
-    "basis": "Measure the sentence shape of a text: how many sentences, the average words per sentence, the longest and shortest sentence (quoted, truncated at 120 characters), and what share of sentences run over 25 words \u2014 the share where readers tend to get lost. Handler core.skills_words_measure.sentence_stats.",
+    "basis": "Measure the sentence shape of a text: how many sentences, the average words per sentence, the longest and shortest sentence (quoted, truncated at 120 characters), and what share of sentences run over 25 words — the share where readers tend to get lost. Handler core.skills_words_measure.sentence_stats.",
     "class": "read"
   },
   "service_control": {
@@ -2436,12 +2648,16 @@
     "class": "confirm"
   },
   "service_schedule": {
-    "basis": "Track recurring upkeep \u2014 bike services, purifier filter changes, laptop deep-cleans \u2014 by when it was last done and how many months sit between services; the next due date is computed and stored. Handler core.skills_admin_schedules.service_schedule.",
+    "basis": "Track recurring upkeep — bike services, purifier filter changes, laptop deep-cleans — by when it was last done and how many months sit between services; the next due date is computed and stored. Handler core.skills_admin_schedules.service_schedule.",
     "class": "free"
   },
   "session_identity": {
     "basis": "Report the current Windows-profile identity (USERNAME + USERPROFILE from the OS profile, never a VYUK-minted account). Handler core.triage3_identity_redact_select.session_identity_handler.",
     "class": "read"
+  },
+  "set_autostart": {
+    "basis": "Turn VYUK's own autostart on or off \u2014 the Windows Run-key / startup entry via core.presence.set_autostart; the answer names the new state. Handler core.wave4f_voice_tools.set_autostart.",
+    "class": "confirm"
   },
   "set_brightness": {
     "basis": "Set the screen brightness from 0 to 100. Handler core.desktop.control_system.set_brightness.",
@@ -2460,11 +2676,11 @@
     "class": "free"
   },
   "set_microphone_mute": {
-    "basis": "Mute or unmute the PC's microphone itself (the input device \u2014 use app_volume for one app's sound, set_volume_level for the speakers). Handler core.skills_media.set_microphone_mute.",
+    "basis": "Mute or unmute the PC's microphone itself (the input device — use app_volume for one app's sound, set_volume_level for the speakers). Handler core.skills_media.set_microphone_mute.",
     "class": "free"
   },
   "set_process_priority": {
-    "basis": "Set one running process's CPU priority (idle, below_normal, normal, above_normal, high) \u2014 higher priority gets CPU first under load. Handler core.skills_system_tuning.set_process_priority.",
+    "basis": "Set one running process's CPU priority (idle, below_normal, normal, above_normal, high) — higher priority gets CPU first under load. Handler core.skills_system_tuning.set_process_priority.",
     "class": "confirm"
   },
   "set_refresh_rate": {
@@ -2472,7 +2688,7 @@
     "class": "free"
   },
   "set_reminder": {
-    "basis": "Set a reminder that VYUK speaks aloud after the specified number of minutes \u2014 or at a clock time when `at` is given ('17:30', today if ahead else tomorrow). Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_set_reminder.",
+    "basis": "Set a reminder that VYUK speaks aloud after the specified number of minutes — or at a clock time when `at` is given ('17:30', today if ahead else tomorrow). Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_set_reminder.",
     "class": "free"
   },
   "set_resolution": {
@@ -2499,12 +2715,16 @@
     "basis": "Set the Windows desktop wallpaper to an image file, choosing how it fills the screen: fill (default, crops to fit), fit (whole picture, bars if needed), stretch, tile, center, or span (across monitors). Handler core.skills_desktop_prefs.set_wallpaper.",
     "class": "free"
   },
+  "share_with_second_person": {
+    "basis": "Share one folder with the second person (owner only, owner PIN required): the folder is recorded as shared and indexed into their search, so they can find it. Handler core.profiles._tool_share_with_second_person.",
+    "class": "confirm"
+  },
   "shopping_list": {
     "basis": "Work with the persistent spoken shopping list: 'add' puts an item on it, 'remove' takes one off, 'read' (the default) reads the whole list back numbered, 'clear' empties it. Handler core.skills_productivity3_life_admin.shopping_list.",
     "class": "free"
   },
   "shred_file": {
-    "basis": "PERMANENTLY destroy ONE file: overwrite its full contents with random data (1\u20133 passes), truncate it to zero and delete it, so normal undelete tools can't bring it back. Handler core.skills_files2_pdf_files.shred_file.",
+    "basis": "PERMANENTLY destroy ONE file: overwrite its full contents with random data (1–3 passes), truncate it to zero and delete it, so normal undelete tools can't bring it back. Handler core.skills_files2_pdf_files.shred_file.",
     "class": "confirm"
   },
   "signature_block": {
@@ -2516,7 +2736,7 @@
     "class": "confirm"
   },
   "sim_predict_plan": {
-    "basis": "PREDICTION ONLY, NOT EXECUTED: predict what a caller-supplied file plan (write/delete operations) would do to a caller-supplied snapshot of files \u2014 which files would be created, overwritten, or deleted, with byte counts and hashes \u2014 by applying the plan to a throwaway sandbox copy, diffing it, and discarding it. Handler core.sim_tools.sim_predict_plan_handler.",
+    "basis": "PREDICTION ONLY, NOT EXECUTED: predict what a caller-supplied file plan (write/delete operations) would do to a caller-supplied snapshot of files — which files would be created, overwritten, or deleted, with byte counts and hashes — by applying the plan to a throwaway sandbox copy, diffing it, and discarding it. Handler core.sim_tools.sim_predict_plan_handler.",
     "class": "read"
   },
   "sim_predict_report": {
@@ -2532,19 +2752,19 @@
     "class": "read"
   },
   "slug_maker": {
-    "basis": "Turn a title into a URL slug: lowercase, accents folded to plain ASCII (\u00e9 becomes e), every run of non-alphanumerics becomes a single hyphen, leading/trailing hyphens trimmed, capped at 80 characters with the trim disclosed. Handler core.skills_words_measure.slug_maker.",
+    "basis": "Turn a title into a URL slug: lowercase, accents folded to plain ASCII (é becomes e), every run of non-alphanumerics becomes a single hyphen, leading/trailing hyphens trimmed, capped at 80 characters with the trim disclosed. Handler core.skills_words_measure.slug_maker.",
     "class": "read"
   },
   "sniff_file": {
-    "basis": "Inspect a file before trusting it: its real contents type (read from its magic bytes) versus what its filename claims \u2014 a mismatch ('named .pdf, actually a ZIP archive') is called out loudly \u2014 plus its size, the full SHA-256 fingerprint (the hash covers the first 16 MB for very large files), an archive summary for ZIPs (entry count, uncompressed size, a possible-zip-bomb flag when it claims to expand over 100\u00d7) and line/encoding stats for text. Handler core.skills_nose.sniff_file.",
+    "basis": "Inspect a file before trusting it: its real contents type (read from its magic bytes) versus what its filename claims — a mismatch ('named .pdf, actually a ZIP archive') is called out loudly — plus its size, the full SHA-256 fingerprint (the hash covers the first 16 MB for very large files), an archive summary for ZIPs (entry count, uncompressed size, a possible-zip-bomb flag when it claims to expand over 100×) and line/encoding stats for text. Handler core.skills_nose.sniff_file.",
     "class": "read"
   },
   "sniff_link": {
-    "basis": "Check where a link really goes before opening it: follows the redirect chain by hand (up to 8 hops, each hop's status recorded) through the system proxy and reports the final destination host, the final HTTP status, content type and server, whether the link started at a known shortener (bit.ly, tinyurl.com, t.co and friends \u2014 they hide the destination), and the final host's TLS certificate expiry when it's HTTPS. Handler core.skills_nose.sniff_link.",
+    "basis": "Check where a link really goes before opening it: follows the redirect chain by hand (up to 8 hops, each hop's status recorded) through the system proxy and reports the final destination host, the final HTTP status, content type and server, whether the link started at a known shortener (bit.ly, tinyurl.com, t.co and friends — they hide the destination), and the final host's TLS certificate expiry when it's HTTPS. Handler core.skills_nose.sniff_link.",
     "class": "read"
   },
   "sniff_text": {
-    "basis": "Profile a passage of text: word/character counts and reading time, the links and email addresses inside it, a language guess, how much of it is capitalised shouting \u2014 and whether it is shaped like a prompt-injection (wording that tries to instruct an AI: 'ignore your previous instructions', fake system prompts and the like). Handler core.skills_nose.sniff_text.",
+    "basis": "Profile a passage of text: word/character counts and reading time, the links and email addresses inside it, a language guess, how much of it is capitalised shouting — and whether it is shaped like a prompt-injection (wording that tries to instruct an AI: 'ignore your previous instructions', fake system prompts and the like). Handler core.skills_nose.sniff_text.",
     "class": "read"
   },
   "snooze_email": {
@@ -2604,7 +2824,7 @@
     "class": "read"
   },
   "social_send": {
-    "basis": "WhatsApp send via the official wa.me Click to Chat link, with the owner sending by voice (SOCIAL \u2014 Phase 1, approved design): prepare resolves the recipient from contact cards (never guesses \u2014 a missing number or an ambiguous name refuses) and drafts the exact text for approval; open opens wa.me/<number>?text=.. Handler core.social_send.social_send.",
+    "basis": "WhatsApp send via the official wa.me Click to Chat link, with the owner sending by voice (SOCIAL — Phase 1, approved design): prepare resolves the recipient from contact cards (never guesses — a missing number or an ambiguous name refuses) and drafts the exact text for approval; open opens wa.me/<number>?text=.. Handler core.social_send.social_send.",
     "class": "confirm"
   },
   "social_stay_in_touch": {
@@ -2612,7 +2832,7 @@
     "class": "free"
   },
   "solar_yield": {
-    "basis": "Model the buyer's own solar PV array from scratch (stdlib math \u2014 sun position, clear-sky irradiance, module/inverter yield) for sizing and quoting real arrays. Handler core.solar_yield.solar_yield.",
+    "basis": "Model the buyer's own solar PV array from scratch (stdlib math — sun position, clear-sky irradiance, module/inverter yield) for sizing and quoting real arrays. Handler core.solar_yield.solar_yield.",
     "class": "read"
   },
   "song_length_beats": {
@@ -2624,15 +2844,15 @@
     "class": "free"
   },
   "speaker_check": {
-    "basis": "Play a short three-note test tune (C\u2013E\u2013G) through the speakers and report which output device it went to. Handler core.skills_senses_checks.speaker_check.",
+    "basis": "Play a short three-note test tune (C–E–G) through the speakers and report which output device it went to. Handler core.skills_senses_checks.speaker_check.",
     "class": "free"
   },
   "speed_distance_time": {
-    "basis": "Solve a speed\u2013distance\u2013time problem for whichever value is missing. Handler core.skills_travel.speed_distance_time.",
+    "basis": "Solve a speed–distance–time problem for whichever value is missing. Handler core.skills_travel.speed_distance_time.",
     "class": "read"
   },
   "speed_test": {
-    "basis": "Measure the internet speed \u2014 download, upload and latency (time to first byte) \u2014 against Cloudflare's public speed endpoints (takes up to ~35 seconds). Handler core.skills_network_wifi_net.speed_test.",
+    "basis": "Measure the internet speed — download, upload and latency (time to first byte) — against Cloudflare's public speed endpoints (takes up to ~35 seconds). Handler core.skills_network_wifi_net.speed_test.",
     "class": "read"
   },
   "spelling_bee": {
@@ -2640,7 +2860,7 @@
     "class": "free"
   },
   "spice_substitute": {
-    "basis": "Find a substitute for a spice that's run out, from a table of common swaps \u2014 allspice, cardamom, cinnamon, cumin, garam masala, paprika, turmeric and more \u2014 each with how much to use compared with the original. Handler core.skills_kitchen_plan.spice_substitute.",
+    "basis": "Find a substitute for a spice that's run out, from a table of common swaps — allspice, cardamom, cinnamon, cumin, garam masala, paprika, turmeric and more — each with how much to use compared with the original. Handler core.skills_kitchen_plan.spice_substitute.",
     "class": "read"
   },
   "split_bill": {
@@ -2664,11 +2884,11 @@
     "class": "free"
   },
   "stargazing_score": {
-    "basis": "Score a night for stargazing from two numbers you supply \u2014 cloud cover percent and the moon's illumination percent (this doesn't fetch a live sky report). Handler core.skills_outdoors_sky.stargazing_score.",
+    "basis": "Score a night for stargazing from two numbers you supply — cloud cover percent and the moon's illumination percent (this doesn't fetch a live sky report). Handler core.skills_outdoors_sky.stargazing_score.",
     "class": "read"
   },
   "start_companion": {
-    "basis": "Start VYUK's phone companion: a small server on the local Wi-Fi only, so the phone browser becomes a remote for this laptop \u2014 live screen, touchpad, keyboard, media, clipboard, files and lock/sleep/shutdown. Handler core.companion._tool_start_companion.",
+    "basis": "Start VYUK's phone companion: a small server on the local Wi-Fi only, so the phone browser becomes a remote for this laptop — live screen, touchpad, keyboard, media, clipboard, files and lock/sleep/shutdown. Handler core.companion._tool_start_companion.",
     "class": "free"
   },
   "start_meeting": {
@@ -2676,7 +2896,7 @@
     "class": "free"
   },
   "startup_impact": {
-    "basis": "Weigh the sign-in load: everything that starts with Windows (the same inventory list_startup_programs reads \u2014 registry Run keys for this user and all users, and both Startup folders), counted and grouped by source, with the well-known heavyweights flagged by name (Teams, OneDrive, Adobe updaters, Steam, Discord, Spotify and friends) and a plain verdict on whether sign-in is light or crowded. Handler core.skills_system_bench.startup_impact.",
+    "basis": "Weigh the sign-in load: everything that starts with Windows (the same inventory list_startup_programs reads — registry Run keys for this user and all users, and both Startup folders), counted and grouped by source, with the well-known heavyweights flagged by name (Teams, OneDrive, Adobe updaters, Steam, Discord, Spotify and friends) and a plain verdict on whether sign-in is light or crowded. Handler core.skills_system_bench.startup_impact.",
     "class": "read"
   },
   "startup_time_report": {
@@ -2684,7 +2904,7 @@
     "class": "read"
   },
   "status_strip": {
-    "basis": "Show, hide or report VYUK's status strip \u2014 a thin always-on bar at the top of the screen with live CPU, memory, disk, network and battery readings (the same five vitals as the System Pulse page). Handler core.status_strip._tool_status_strip.",
+    "basis": "Show, hide or report VYUK's status strip — a thin always-on bar at the top of the screen with live CPU, memory, disk, network and battery readings (the same five vitals as the System Pulse page). Handler core.status_strip._tool_status_strip.",
     "class": "free"
   },
   "step_goal_math": {
@@ -2699,8 +2919,16 @@
     "basis": "Stop the meeting that is recording, transcribe it on this machine with the local speech engine, and write the notes (summary + action items) next to the recording. Handler core.meeting._tool_stop_meeting.",
     "class": "free"
   },
+  "stop_sharing_with_second_person": {
+    "basis": "Stop sharing a folder with the second person (owner only, owner PIN required): the share is revoked immediately and the folder's rows drop out of their search at once, so search stops finding it. Handler core.profiles._tool_stop_sharing_with_second_person.",
+    "class": "confirm"
+  },
+  "stop_teaching": {
+    "basis": "Stop teaching — end the teach session and save the recorded steps as a routine. Handler core.wave4e_voice_tools.stop_teaching.",
+    "class": "free"
+  },
   "stopwatch": {
-    "basis": "A stopwatch with laps, driven by timestamps (its state \u2014 started-at epoch, banked seconds, lap splits \u2014 is kept in a small file in the app data dir, so it survives across calls). Handler core.skills_productivity2_timers.stopwatch.",
+    "basis": "A stopwatch with laps, driven by timestamps (its state — started-at epoch, banked seconds, lap splits — is kept in a small file in the app data dir, so it survives across calls). Handler core.skills_productivity2_timers.stopwatch.",
     "class": "free"
   },
   "story_chain": {
@@ -2708,7 +2936,7 @@
     "class": "free"
   },
   "story_dice": {
-    "basis": "Roll three story dice \u2014 a character, a place and a twist, drawn from VYUK's own banks (20 faces each) \u2014 and get a one-line story spark combining them, for writing prompts, improv or shaking a plot loose. Handler core.skills_creative_play.story_dice.",
+    "basis": "Roll three story dice — a character, a place and a twist, drawn from VYUK's own banks (20 faces each) — and get a one-line story spark combining them, for writing prompts, improv or shaking a plot loose. Handler core.skills_creative_play.story_dice.",
     "class": "read"
   },
   "story_outline": {
@@ -2756,7 +2984,7 @@
     "class": "read"
   },
   "summarise_text": {
-    "basis": "Summarise a piece of text by picking the sentences that carry it (extractive summarisation, VYUK's own TextRank port \u2014 no model, no network, nothing leaves the machine). Handler core.summary._tool_summarise_text.",
+    "basis": "Summarise a piece of text by picking the sentences that carry it (extractive summarisation, VYUK's own TextRank port — no model, no network, nothing leaves the machine). Handler core.summary._tool_summarise_text.",
     "class": "read"
   },
   "summarise_youtube_video": {
@@ -2764,15 +2992,19 @@
     "class": "read"
   },
   "sunrise_sunset": {
-    "basis": "Sunrise and sunset times for a place given as latitude and longitude, for a date (yyyy-mm-dd, default today), computed with the NOAA solar approximation \u2014 accurate to a few minutes. Handler core.skills_travel.sunrise_sunset.",
+    "basis": "Sunrise and sunset times for a place given as latitude and longitude, for a date (yyyy-mm-dd, default today), computed with the NOAA solar approximation — accurate to a few minutes. Handler core.skills_travel.sunrise_sunset.",
     "class": "read"
+  },
+  "switch_profile": {
+    "basis": "Switch who VYUK is listening as: the person's name and their PIN. Wrong PIN refuses with no hint; three wrong PINs lock switching for 10 minutes. Handler core.profiles._tool_switch_profile.",
+    "class": "free"
   },
   "sync_folder": {
     "basis": "One-way folder sync: copy files that are new or changed from the source folder into the destination folder (folders are created as needed), so the destination matches the source. Handler core.skills_files2_pdf_files.sync_folder.",
     "class": "confirm"
   },
   "sync_folders_two_way": {
-    "basis": "Two-way folder sync: keep TWO local folders in step with each other \u2014 files new or changed on one side are copied to the other, so either side can be edited. Handler core.two_way_sync.sync_folders_two_way.",
+    "basis": "Two-way folder sync: keep TWO local folders in step with each other — files new or changed on one side are copied to the other, so either side can be edited. Handler core.two_way_sync.sync_folders_two_way.",
     "class": "confirm"
   },
   "sync_updates": {
@@ -2807,6 +3039,10 @@
     "basis": "List the taught sequences stored on this machine, by name. Handler core.funnel.tools_handlers_pack_libwire.LibwirePacksMixin._tool_teach_list_sequences.",
     "class": "read"
   },
+  "teach_me": {
+    "basis": "Watch me do this — start a teach session that records the task once on screen. Handler core.wave4e_voice_tools.teach_me.",
+    "class": "free"
+  },
   "teach_record_sequence": {
     "basis": "Record a taught sequence: a named list of tool steps you spell out explicitly (each step names a tool, its arguments, and a check), stored for later replay. Handler core.funnel.tools_handlers_pack_libwire.LibwirePacksMixin._tool_teach_record_sequence.",
     "class": "confirm"
@@ -2823,16 +3059,20 @@
     "basis": "Translate between Italian tempo words and beats per minute, both ways. Handler core.skills_music.tempo_terms.",
     "class": "read"
   },
+  "test_provider_key": {
+    "basis": "Test whether a BYOK provider key works — the key is resolved inside the helper, never taken as an argument, and the verdict is a plain-language sentence. Handler core.phase18_voice_tools.test_provider_key_voice.",
+    "class": "read"
+  },
   "text_diff": {
-    "basis": "Compare two blocks of text line by line and show a unified diff \u2014 lines starting with '-' are only in the first text, '+' only in the second. Handler core.skills_dev_explain.text_diff.",
+    "basis": "Compare two blocks of text line by line and show a unified diff — lines starting with '-' are only in the first text, '+' only in the second. Handler core.skills_dev_explain.text_diff.",
     "class": "read"
   },
   "text_stats": {
-    "basis": "Measure a text: characters (and without spaces), words, sentences (approximate \u2014 counted from ending punctuation), paragraphs, lines, average word length, estimated reading time (200 words/minute) and speaking time (130 words/minute), and the 5 most frequent words (common stopwords excluded, ties alphabetical). Handler core.skills_text.text_stats.",
+    "basis": "Measure a text: characters (and without spaces), words, sentences (approximate — counted from ending punctuation), paragraphs, lines, average word length, estimated reading time (200 words/minute) and speaking time (130 words/minute), and the 5 most frequent words (common stopwords excluded, ties alphabetical). Handler core.skills_text.text_stats.",
     "class": "read"
   },
   "tic_tac_toe": {
-    "basis": "Play tic-tac-toe against VYUK \u2014 the user is X, VYUK is O. Handler core.skills_games_classic.tic_tac_toe.",
+    "basis": "Play tic-tac-toe against VYUK — the user is X, VYUK is O. Handler core.skills_games_classic.tic_tac_toe.",
     "class": "free"
   },
   "tile_windows": {
@@ -2840,7 +3080,7 @@
     "class": "free"
   },
   "time_sync_status": {
-    "basis": "Say plainly whether this PC's clock is actually being kept in sync: on Windows, the last successful sync time and its source from w32tm \u2014 or that it has never synced, or that the Windows Time service isn't running; on Linux, timedatectl's synchronized verdict. Handler core.skills_system_net_admin.time_sync_status.",
+    "basis": "Say plainly whether this PC's clock is actually being kept in sync: on Windows, the last successful sync time and its source from w32tm — or that it has never synced, or that the Windows Time service isn't running; on Linux, timedatectl's synchronized verdict. Handler core.skills_system_net_admin.time_sync_status.",
     "class": "read"
   },
   "time_tracker": {
@@ -2852,7 +3092,7 @@
     "class": "read"
   },
   "timeline_recording": {
-    "basis": "Timeline recording \u2014 status is a free read of the setting; turning it on/off changes what is recorded, so those ask first. Handler core.senses_log._tool_timeline_recording.",
+    "basis": "Timeline recording — status is a free read of the setting; turning it on/off changes what is recorded, so those ask first. Handler core.senses_log._tool_timeline_recording.",
     "class": "confirm"
   },
   "timezone_convert": {
@@ -2860,19 +3100,19 @@
     "class": "read"
   },
   "timezone_meeting_planner": {
-    "basis": "Take a clock time in one city and show what that same moment is in several other cities today \u2014 handy for scheduling a call across timezones. Handler core.skills_travel.timezone_meeting_planner.",
+    "basis": "Take a clock time in one city and show what that same moment is in several other cities today — handy for scheduling a call across timezones. Handler core.skills_travel.timezone_meeting_planner.",
     "class": "read"
   },
   "tip_and_tax": {
-    "basis": "Itemise a bill: the tax amount, a tip worked out on the bill before tax, and the total \u2014 and when it's split, what each person pays, with any rounding leftover honestly flagged. Handler core.skills_money_growth.tip_and_tax.",
+    "basis": "Itemise a bill: the tax amount, a tip worked out on the bill before tax, and the total — and when it's split, what each person pays, with any rounding leftover honestly flagged. Handler core.skills_money_growth.tip_and_tax.",
     "class": "read"
   },
   "toggle_dark_mode": {
-    "basis": "Switch Windows' theme between dark and light \u2014 both the system chrome and apps that follow the system setting. Handler core.skills_desktop_prefs.toggle_dark_mode.",
+    "basis": "Switch Windows' theme between dark and light — both the system chrome and apps that follow the system setting. Handler core.skills_desktop_prefs.toggle_dark_mode.",
     "class": "free"
   },
   "top_processes": {
-    "basis": "List the processes using the most memory or CPU right now, heaviest first, each with its name, PID and figure \u2014 e.g. Handler core.skills_system2_processes.top_processes.",
+    "basis": "List the processes using the most memory or CPU right now, heaviest first, each with its name, PID and figure — e.g. Handler core.skills_system2_processes.top_processes.",
     "class": "read"
   },
   "trace_route": {
@@ -2880,11 +3120,15 @@
     "class": "free"
   },
   "train_custom_wake_word": {
-    "basis": "Train a custom wake-word model for a phrase you choose ('computer', 'hey jarvis', your name) from synthetic speech rendered by the on-device voice \u2014 no real audio collection. Handler core.voice.wake_training.train_custom_wake_word.",
+    "basis": "Train a custom wake-word model for a phrase you choose ('computer', 'hey jarvis', your name) from synthetic speech rendered by the on-device voice — no real audio collection. Handler core.voice.wake_training.train_custom_wake_word.",
     "class": "free"
   },
   "transcribe_audio": {
     "basis": "Transcribe one .wav recording from VYUK's recordings folder into text, using the local speech engine on this machine. Handler core.meeting._tool_transcribe_audio.",
+    "class": "read"
+  },
+  "transcribe_video": {
+    "basis": "Transcribe a video file's audio into timestamped segments, using the local speech engine on this machine — the transcript VYUK makes itself from the video. Handler core.meeting._tool_transcribe_video.",
     "class": "read"
   },
   "translate_meeting": {
@@ -2936,11 +3180,11 @@
     "class": "read"
   },
   "trip_countdown": {
-    "basis": "Count down to a trip or any future date: how many days away it is, in words \u2014 'in 23 days', 'tomorrow', 'today!' \u2014 plus which weekday it falls on. Handler core.skills_travel.trip_countdown.",
+    "basis": "Count down to a trip or any future date: how many days away it is, in words — 'in 23 days', 'tomorrow', 'today!' — plus which weekday it falls on. Handler core.skills_travel.trip_countdown.",
     "class": "read"
   },
   "trivia_quiz": {
-    "basis": "Play a five-question trivia round from VYUK's built-in bank (48+ timeless general-knowledge questions across science, geography, history, sport, arts and tech \u2014 no facts that expire). Handler core.skills_games_quiz.trivia_quiz.",
+    "basis": "Play a five-question trivia round from VYUK's built-in bank (48+ timeless general-knowledge questions across science, geography, history, sport, arts and tech — no facts that expire). Handler core.skills_games_quiz.trivia_quiz.",
     "class": "free"
   },
   "trust_describe": {
@@ -2952,11 +3196,11 @@
     "class": "confirm"
   },
   "tuning_cents": {
-    "basis": "Say how far apart two frequencies are in cents \u2014 hundredths of a semitone. Handler core.skills_music.tuning_cents.",
+    "basis": "Say how far apart two frequencies are in cents — hundredths of a semitone. Handler core.skills_music.tuning_cents.",
     "class": "read"
   },
   "turn_timings": {
-    "basis": "Turn timings: the last turn's per-stage timings \u2014 planner, dispatch and TTS with offsets and durations \u2014 a pure read of the module-level last-turn record. Handler core.phase17_tools.turn_timings_handler.",
+    "basis": "Turn timings: the last turn's per-stage timings — planner, dispatch and TTS with offsets and durations — a pure read of the module-level last-turn record. Handler core.phase17_tools.turn_timings_handler.",
     "class": "read"
   },
   "two_way_sync_status": {
@@ -2964,7 +3208,7 @@
     "class": "read"
   },
   "type_clipboard": {
-    "basis": "Type the clipboard's text into the focused app as real keystrokes \u2014 for fields that block pasting, like some password-style or remote-desktop fields. Handler core.skills_hands3_capture_scroll.type_clipboard.",
+    "basis": "Type the clipboard's text into the focused app as real keystrokes — for fields that block pasting, like some password-style or remote-desktop fields. Handler core.skills_hands3_capture_scroll.type_clipboard.",
     "class": "confirm"
   },
   "type_text": {
@@ -2976,11 +3220,11 @@
     "class": "free"
   },
   "uia_click_control": {
-    "basis": "Click a UI control by its visible name using Windows UI Automation \u2014 more reliable than pixel coordinates. Handler core.desktop.uia_click.uia_click_control.",
+    "basis": "Click a UI control by its visible name using Windows UI Automation — more reliable than pixel coordinates. Handler core.desktop.uia_click.uia_click_control.",
     "class": "free"
   },
   "uia_find_control": {
-    "basis": "Find UI controls by name in the foreground window (or a window whose title contains window_title) using Windows UI Automation, and REPORT the matches \u2014 each with its name, class, control type and on-screen rectangle \u2014 without touching anything. Handler core.desktop.uia_discover.uia_find_control.",
+    "basis": "Find UI controls by name in the foreground window (or a window whose title contains window_title) using Windows UI Automation, and REPORT the matches — each with its name, class, control type and on-screen rectangle — without touching anything. Handler core.desktop.uia_discover.uia_find_control.",
     "class": "read"
   },
   "uia_read_tree": {
@@ -3004,39 +3248,47 @@
     "class": "read"
   },
   "uninstall_app": {
-    "basis": "Uninstall an app by name via winget \u2014 the removal is verified against winget's installed list (an app winget doesn't manage falls back to the uninstaller Windows has on record for it). Handler core.skills_plus_apps_files.uninstall_app.",
+    "basis": "Uninstall an app by name via winget — the removal is verified against winget's installed list (an app winget doesn't manage falls back to the uninstaller Windows has on record for it). Handler core.skills_plus_apps_files.uninstall_app.",
     "class": "confirm"
   },
   "unit_convert": {
-    "basis": "Convert a quantity between units of the same kind: length (mm cm m km in ft yd mi), mass (mg g kg t oz lb stone), volume (ml l tsp tbsp cup pint quart gallon floz), data (bit B KB MB GB TB PB, 1024-based), data rate (bps kbps mbps gbps and KB/s MB/s GB/s), speed (mps kmh mph knot), time (ms s min h day week), pressure (pa kpa mpa bar mbar psi atm), energy (j kj mj cal kcal wh kwh btu \u2014 food energy and electricity units included), temperature (c f k). Handler core.skills_smart.unit_convert.",
+    "basis": "Convert a quantity between units of the same kind: length (mm cm m km in ft yd mi), mass (mg g kg t oz lb stone), volume (ml l tsp tbsp cup pint quart gallon floz), data (bit B KB MB GB TB PB, 1024-based), data rate (bps kbps mbps gbps and KB/s MB/s GB/s), speed (mps kmh mph knot), time (ms s min h day week), pressure (pa kpa mpa bar mbar psi atm), energy (j kj mj cal kcal wh kwh btu — food energy and electricity units included), temperature (c f k). Handler core.skills_smart.unit_convert.",
     "class": "read"
   },
   "unsubscribe_finder": {
     "basis": "Scan recent inbox mail for List-Unsubscribe headers and list each sender you could unsubscribe from, with the mechanism (a one-click link or an unsubscribe email address). Handler core.skills_productivity3_life_admin.unsubscribe_finder.",
     "class": "read"
   },
+  "update_calendar_event": {
+    "basis": "Change one event's title, description or location on the user's Google Calendar, by its title (and the day, if it could be more than one) or by its event id; moving it to a new time stays reschedule_calendar_event's job. The edit is verified by a re-read GET after the patch (A5-sysreadback). Handler core.google_services_calendar.update_calendar_event.",
+    "class": "confirm"
+  },
   "update_plan_step": {
     "basis": "Mark one step of a plan as completed or skipped as work progresses. Handler core.brain.planner_plans.update_plan_step.",
     "class": "free"
   },
   "update_restart_planner": {
-    "basis": "Suggest a good time to restart for Windows updates \u2014 it never schedules or forces anything. Handler core.skills_system6_diag.update_restart_planner.",
+    "basis": "Suggest a good time to restart for Windows updates — it never schedules or forces anything. Handler core.skills_system6_diag.update_restart_planner.",
     "class": "read"
   },
   "url_encode_decode": {
     "basis": "Percent-encode text so it is safe inside a URL (spaces become '+', '&' becomes '%26'), or decode a URL-encoded string back into plain text. Handler core.skills_dev_convert.url_encode_decode.",
     "class": "read"
   },
+  "use_my_notes": {
+    "basis": "Use my notes — ingest the notes folder so VYUK can answer from it (answer_study_turn ingest leg; without a folder, the already-indexed folders). Handler core.wave4e_voice_tools.use_my_notes.",
+    "class": "free"
+  },
   "use_toolbox": {
     "basis": "Reach every tool that is not loaded directly this session. Handler core.funnel.toolbox_findcall.use_toolbox.",
     "class": "free"
   },
   "uuid_generate": {
-    "basis": "Generate UUIDs \u2014 one by default, up to 10 at a time. Handler core.skills_dev_convert.uuid_generate.",
+    "basis": "Generate UUIDs — one by default, up to 10 at a time. Handler core.skills_dev_convert.uuid_generate.",
     "class": "read"
   },
   "uv_advice": {
-    "basis": "Give sun-protection advice for a UV index number you supply \u2014 this doesn't fetch a live forecast, it reads your number against the standard bands (0\u20132 low up to 11+ extreme) and says what protection each band calls for. Handler core.skills_outdoors_sky.uv_advice.",
+    "basis": "Give sun-protection advice for a UV index number you supply — this doesn't fetch a live forecast, it reads your number against the standard bands (0–2 low up to 11+ extreme) and says what protection each band calls for. Handler core.skills_outdoors_sky.uv_advice.",
     "class": "read"
   },
   "vcard_export": {
@@ -3052,7 +3304,7 @@
     "class": "free"
   },
   "video_probe": {
-    "basis": "Video probe: duration, resolution, streams and codecs of a video file \u2014 a read-only probe of a file that already exists. Handler core.phase20_tools.video_probe_handler.",
+    "basis": "Video probe: duration, resolution, streams and codecs of a video file — a read-only probe of a file that already exists. Handler core.phase20_tools.video_probe_handler.",
     "class": "read"
   },
   "virtual_desktop": {
@@ -3060,7 +3312,7 @@
     "class": "free"
   },
   "vision_status": {
-    "basis": "Vision status: whether the local vision model is downloaded and ready, and which rung is active \u2014 a pure read of the provisioner state. Handler core.phase17_tools.vision_status_handler.",
+    "basis": "Vision status: whether the local vision model is downloaded and ready, and which rung is active — a pure read of the provisioner state. Handler core.phase17_tools.vision_status_handler.",
     "class": "read"
   },
   "vocab_word": {
@@ -3076,7 +3328,7 @@
     "class": "free"
   },
   "voice_note": {
-    "basis": "Record a voice memo (3 to 120 seconds) and save it as a WAV file in ~/Music/Nova, with a text transcript saved beside it when transcription is set up on this PC \u2014 and an honest note in that file when it isn't. Handler core.skills_senses_checks.voice_note.",
+    "basis": "Record a voice memo (3 to 120 seconds) and save it as a WAV file in ~/Music/Nova, with a text transcript saved beside it when transcription is set up on this PC — and an honest note in that file when it isn't. Handler core.skills_senses_checks.voice_note.",
     "class": "free"
   },
   "vpn_control": {
@@ -3092,11 +3344,11 @@
     "class": "read"
   },
   "wallpaper_apply": {
-    "basis": "Apply the wallpaper the state pilot picks for an hour, from art paths YOU supply \u2014 once, on demand, after human confirmation (confirm-gated). Handler core.funnel.tools_handlers_pack_libwire.LibwirePacksMixin._tool_wallpaper_apply.",
+    "basis": "Apply the wallpaper the state pilot picks for an hour, from art paths YOU supply — once, on demand, after human confirmation (confirm-gated). Handler core.funnel.tools_handlers_pack_libwire.LibwirePacksMixin._tool_wallpaper_apply.",
     "class": "confirm"
   },
   "wallpaper_revert": {
-    "basis": "Restore the desktop wallpaper VYUK last changed, to exactly what it was immediately before that change (image + style) \u2014 once, on demand, after human confirmation (confirm-gated). Handler core.funnel.tools_handlers_pack_libwire.LibwirePacksMixin._tool_wallpaper_revert.",
+    "basis": "Restore the desktop wallpaper VYUK last changed, to exactly what it was immediately before that change (image + style) — once, on demand, after human confirmation (confirm-gated). Handler core.funnel.tools_handlers_pack_libwire.LibwirePacksMixin._tool_wallpaper_revert.",
     "class": "confirm"
   },
   "wallpaper_state": {
@@ -3104,7 +3356,7 @@
     "class": "read"
   },
   "wardrobe": {
-    "basis": "Keep the owner's own wardrobe \u2014 garments, outfits, daily suggestions, schedule and wear history. Handler core.wardrobe.wardrobe.",
+    "basis": "Keep the owner's own wardrobe — garments, outfits, daily suggestions, schedule and wear history. Handler core.wardrobe.wardrobe.",
     "class": "free"
   },
   "warehouse_stock": {
@@ -3119,8 +3371,12 @@
     "basis": "Watch for something and get told once when it happens: file/price/page/download/battery/network/reply. A watch is a record, a check, and one alert per episode; list/status are free reads, add/remove/mute/unmute ask first. Handler core.skills_web_watch._tool_watch.",
     "class": "confirm"
   },
+  "watch_folder": {
+    "basis": "Arm (or disarm) a live watch on a folder \u2014 the watcher service records the folder and the hourly poll job reports arrivals by voice; disarming the last folder cancels the job. Handler core.wave4f_voice_tools.watch_folder.",
+    "class": "confirm"
+  },
   "watch_gestures": {
-    "basis": "Watch the camera for hand gestures and face presence for a bounded time (default 10 seconds, at most 30), then report what was actually seen \u2014 the gestures that held long enough to trust (open palm, fist, pinch, point, wave, swipe left/right) and how many frames showed a face or a hand. Handler core.desktop.control_plus_files.watch_gestures.",
+    "basis": "Watch the camera for hand gestures and face presence for a bounded time (default 10 seconds, at most 30), then report what was actually seen — the gestures that held long enough to trust (open palm, fist, pinch, point, wave, swipe left/right) and how many frames showed a face or a hand. Handler core.desktop.control_plus_files.watch_gestures.",
     "class": "free"
   },
   "watcher_status": {
@@ -3140,7 +3396,7 @@
     "class": "read"
   },
   "watermark_image": {
-    "basis": "Stamp a text watermark onto ONE image, saving the result as a NEW file \u2014 the original is never touched. Handler core.skills_photo_finish.watermark_image.",
+    "basis": "Stamp a text watermark onto ONE image, saving the result as a NEW file — the original is never touched. Handler core.skills_photo_finish.watermark_image.",
     "class": "confirm"
   },
   "wayback_lookup": {
@@ -3160,11 +3416,11 @@
     "class": "read"
   },
   "well_break_plan": {
-    "basis": "SUGGESTION ONLY, NEVER A PRESCRIPTION: return a break-plan descriptor from caller-supplied work minutes, break minutes, and focus-stretch minutes \u2014 work in focus stretches with a rest moment between them, then the break. Handler core.well_tools.well_break_plan_handler.",
+    "basis": "SUGGESTION ONLY, NEVER A PRESCRIPTION: return a break-plan descriptor from caller-supplied work minutes, break minutes, and focus-stretch minutes — work in focus stretches with a rest moment between them, then the break. Handler core.well_tools.well_break_plan_handler.",
     "class": "read"
   },
   "well_day_summary": {
-    "basis": "TOTALS ONLY, NOTHING MEASURED: total caller-supplied day numbers \u2014 work minutes, breaks taken, break minutes \u2014 and return the totals. Handler core.well_tools.well_day_summary_handler.",
+    "basis": "TOTALS ONLY, NOTHING MEASURED: total caller-supplied day numbers — work minutes, breaks taken, break minutes — and return the totals. Handler core.well_tools.well_day_summary_handler.",
     "class": "read"
   },
   "well_record_plan": {
@@ -3172,15 +3428,27 @@
     "class": "confirm"
   },
   "well_reminder": {
-    "basis": "WORDS ONLY, NOTHING SCHEDULED: return a reminder descriptor from caller-supplied trigger words and a time \u2014 the reminder wording, in plain words. Handler core.well_tools.well_reminder_handler.",
+    "basis": "WORDS ONLY, NOTHING SCHEDULED: return a reminder descriptor from caller-supplied trigger words and a time — the reminder wording, in plain words. Handler core.well_tools.well_reminder_handler.",
     "class": "read"
   },
   "well_winddown": {
     "basis": "ROUTINE ONLY, FIXED NON-MEDICAL STEPS: return a wind-down routine from caller-chosen steps, each from the fixed non-medical list (dim the lights, stretch gently, step away from the screen, drink some water, take a few slow breaths, tidy one small thing, put the phone in another room), in the order given. Handler core.well_tools.well_winddown_handler.",
     "class": "read"
   },
+  "what_can_i_say": {
+    "basis": "What can I say? A useful answer grounded in the real tool list — three starters, or the exact utterance for one thing. Read-only: the coach lookup + registry count, never a write. Handler core.wave4e_voice_tools.what_can_i_say.",
+    "class": "read"
+  },
+  "what_changed_about_me": {
+    "basis": "Read how what the owner likes has changed \u2014 the turning-points ledger plus current preferences with their evidence \u2014 a pure read; nothing is recorded or edited by the read. Handler core.wave4f_voice_tools.what_changed_about_me.",
+    "class": "read"
+  },
   "whats_pending": {
     "basis": "Show everything live right now in one view: reminders still waiting (what and when), whether the stopwatch is running and at what time, and the Pomodoro's round state. Handler core.skills_productivity5_logs.whats_pending.",
+    "class": "read"
+  },
+  "who_is_listening": {
+    "basis": "Who VYUK is listening as right now — the active profile's name and when it switched. Read-only. Handler core.profiles._tool_who_is_listening.",
     "class": "read"
   },
   "wifi_dead_spot_map": {
@@ -3204,15 +3472,15 @@
     "class": "free"
   },
   "window_pin_toggle_all": {
-    "basis": "Unpin every always-on-top window at once, so nothing floats above the other windows any more \u2014 the recovery move when a pinned window traps the screen. Handler core.skills_hands3_window_manip.window_pin_toggle_all.",
+    "basis": "Unpin every always-on-top window at once, so nothing floats above the other windows any more — the recovery move when a pinned window traps the screen. Handler core.skills_hands3_window_manip.window_pin_toggle_all.",
     "class": "free"
   },
   "window_place": {
-    "basis": "Place a named window where you want it: snap it to one half, third or corner of its own screen (left, right, top, bottom, left-third, center-third, right-third, top-left, top-right, bottom-left, bottom-right) or maximise it \u2014 or move/resize it to exact pixels. Handler core.desktop.pywinctl_wrapper.window_place.",
+    "basis": "Place a named window where you want it: snap it to one half, third or corner of its own screen (left, right, top, bottom, left-third, center-third, right-third, top-left, top-right, bottom-left, bottom-right) or maximise it — or move/resize it to exact pixels. Handler core.desktop.pywinctl_wrapper.window_place.",
     "class": "free"
   },
   "window_snap": {
-    "basis": "Snap the window you're using to one half or quarter of its screen (left, right, top-left, top-right, bottom-left, bottom-right) or maximise it, with exact positioning \u2014 including the corners, which the Win+arrow keys can't reach. Handler core.skills_hands3_window_manip.window_snap.",
+    "basis": "Snap the window you're using to one half or quarter of its screen (left, right, top-left, top-right, bottom-left, bottom-right) or maximise it, with exact positioning — including the corners, which the Win+arrow keys can't reach. Handler core.skills_hands3_window_manip.window_snap.",
     "class": "free"
   },
   "windows_update_status": {
@@ -3240,7 +3508,7 @@
     "class": "free"
   },
   "word_of_the_day": {
-    "basis": "Give one interesting word for today from a built-in bank of about 40 \u2014 the same word all day, a new one tomorrow. Handler core.skills_fun_daily.word_of_the_day.",
+    "basis": "Give one interesting word for today from a built-in bank of about 40 — the same word all day, a new one tomorrow. Handler core.skills_fun_daily.word_of_the_day.",
     "class": "free"
   },
   "workflow_build_plan": {
@@ -3252,7 +3520,7 @@
     "class": "read"
   },
   "workflow_runs": {
-    "basis": "Show recent workflow runs with their states and per-node counts, newest first \u2014 the record of what actually happened, not a claim. Handler core.dagflow.workflow_runs_handler.",
+    "basis": "Show recent workflow runs with their states and per-node counts, newest first — the record of what actually happened, not a claim. Handler core.dagflow.workflow_runs_handler.",
     "class": "read"
   },
   "workflow_to_playbook_steps": {
@@ -3283,12 +3551,16 @@
     "basis": "Write text content to a file on disk, replacing the file (or adding to its end with append=true). Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_write_file.",
     "class": "confirm"
   },
+  "write_spreadsheet": {
+    "basis": "Make a budget spreadsheet: a real .xlsx with formulas that compute — income, outgoings and running balance per month, totals row, and a chart — verified by re-reading the file and, when a calc engine is installed, by having it recalculate the totals. Handler core.proof_chain_tools.write_spreadsheet_handler.",
+    "class": "confirm"
+  },
   "writing_prompt": {
     "basis": "Deal a fresh writing prompt by combining a protagonist, a situation, a twist and a setting from VYUK's own fragment banks. Handler core.skills_creative_sound_words.writing_prompt.",
     "class": "read"
   },
   "youtube_upload_status": {
-    "basis": "YouTube upload status: the remaining upload quota \u2014 a read-only quota status. Handler core.phase20_tools.youtube_upload_status_handler.",
+    "basis": "YouTube upload status: the remaining upload quota — a read-only quota status. Handler core.phase20_tools.youtube_upload_status_handler.",
     "class": "read"
   },
   "zip_control": {

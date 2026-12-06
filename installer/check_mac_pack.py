@@ -191,6 +191,28 @@ def _is_macho(path: Path) -> bool:
     return head in _MACHO_MAGICS
 
 
+def _lipo_archs(path: Path) -> list[str] | None:
+    """``lipo -archs`` for `path` as a word list, or None when
+    lipo is unavailable / the call fails. Wave 4d (W-63): the
+    macOS-only slice check — the gate requires arm64 + x86_64,
+    and only lipo can read slices (the magic only says fat).
+    Never raises; an unreadable answer is None, never a pass."""
+    import shutil
+    import subprocess
+
+    if shutil.which("lipo") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["lipo", "-archs", str(path)],
+            capture_output=True, text=True, timeout=30)
+    except Exception:  # noqa: BLE001 — a failing lipo is unknown
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.split()
+
+
 def check_mac_pack(assets_dir: str | Path,
                    *, verify_sha: bool = False):
     """(ok, lines, total_bytes) for the staged Mac slim pack under
@@ -295,6 +317,31 @@ def check_mac_pack(assets_dir: str | Path,
         lines.append(f"OK: ocr/tesseract — "
                      f"{format_bytes(tess.stat().st_size)}"
                      f"{' (fat/universal)' if magic in (bytes.fromhex('CAFEBABE'), bytes.fromhex('CAFEBABF')) else ''}")
+        # Wave 4d (W-63): on macOS the gate requires BOTH slices
+        # — the merge step lipo's the arm64 bottle with the Intel
+        # slice from the build-intel-tesseract job, and a thin
+        # binary must fail here, never ship. Off macOS (Linux lab
+        # runs of this script, and its tests) there is no lipo to
+        # ask, so the magic check above is the whole gate — the
+        # thin/fat distinction is enforced where it can be read.
+        if sys.platform == "darwin":
+            arches = _lipo_archs(tess)
+            if arches is None:
+                lines.append("NOTE: ocr/tesseract — lipo is not "
+                             "available, so the slice check was "
+                             "skipped (Mach-O magic already passed).")
+            elif "arm64" not in arches or "x86_64" not in arches:
+                ok = False
+                lines.append("FAIL: ocr/tesseract is not universal2 "
+                             f"(lipo -archs: {' '.join(arches) or 'none'}) "
+                             "— the merge step must lipo the arm64 "
+                             "bottle with the Intel slice (see "
+                             ".github/workflows/build-mac-dmg.yml); "
+                             "a thin binary ships dead OCR on the "
+                             "other chip.")
+            else:
+                lines.append("OK: ocr/tesseract — universal2 "
+                             "(arm64 + x86_64)")
         if not os.access(tess, os.X_OK):
             ok = False
             lines.append("FAIL: ocr/tesseract is not executable — "

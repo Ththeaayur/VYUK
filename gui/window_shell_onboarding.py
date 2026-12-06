@@ -54,6 +54,98 @@ class ShellOnboardingMixin:
         self._run_onboarding(choice_only=True)
 
 
+    def start_voice_setup(self, dlg):
+        """Start voice setup on an open onboarding dialog (Wave 4c,
+        W-74): the voice driver over the dialog's existing stage
+        machine. The driver speaks each stage's question (via
+        speak_text — the same TTS the window uses for announcements)
+        and shows the matching dialog page, so a sighted helper
+        sees the same step; the listen loop feeds utterances to
+        the driver through _on_transcript (see
+        gui/window_session_learning.py). On finish the driver
+        hands back the stage states and this method marks the
+        finished steps done on the dialog's progress, so
+        _run_onboarding's finished check passes and the dialog
+        accepts — a voice run that ends is a finished run, not a
+        skipped one. The driver is stored on self so the
+        transcript hook can reach it; it is cleared on finish.
+        Never raises: a voice-setup failure degrades to the
+        silent wizard, never to a broken first run."""
+        try:
+            from voice_assistant.core.setup_voice import (
+                STAGE_DIALOG_STEPS, VoiceSetupDriver)
+            from voice_assistant.core.gui_facade import (
+                speak_text as _speak)
+        except Exception:  # noqa: BLE001 — silent wizard stands
+            return
+
+        def _speak(text):
+            try:
+                _speak(text)
+            except Exception:  # noqa: BLE001 — the page still shows
+                pass
+
+        def _show_stage(stage):
+            try:
+                step = STAGE_DIALOG_STEPS.get(stage)
+                page = dlg._first_page_of_step(step) if step else None
+                if page is not None:
+                    dlg.pages.setCurrentWidget(page)
+            except Exception:  # noqa: BLE001 — the question still speaks
+                pass
+
+        def _on_cloud():
+            # The user chose the cloud brain: start the Google
+            # sign-in the dialog already owns (opens the browser
+            # and waits for consent) — the driver then speaks
+            # the unvoiceable step and waits for "done".
+            try:
+                dlg._signin_google()
+            except Exception:  # noqa: BLE001 — the spoken wait stands
+                pass
+
+        def _on_finish(states):
+            try:
+                progress = getattr(dlg, "_progress", None)
+                if progress is not None:
+                    for stage, value in states.items():
+                        if value == "done":
+                            progress.mark_done(stage)
+                        elif value == "skipped":
+                            progress.skip_stage(stage)
+                # A finished voice run is a finished first run:
+                # accept the dialog so _run_onboarding's finished
+                # check (all stages done) can pass — except a run
+                # stopped early leaves stages open and the dialog
+                # is left for the user, not forced shut.
+                from voice_assistant.core.setup_voice import (
+                    STAGES as _stages)
+                if all(states.get(name) == "done" for name in _stages):
+                    dlg.accept()
+            except Exception:  # noqa: BLE001 — the dialog stands
+                pass
+            finally:
+                self._voice_setup_driver = None
+
+        try:
+            driver = VoiceSetupDriver(
+                speak=_speak, show_stage=_show_stage,
+                on_finish=_on_finish, on_cloud=_on_cloud)
+            self._voice_setup_driver = driver
+            # Wave 4e (W-23): resume from the dialog's stored
+            # progress — a voice-requested run on a first run
+            # already begun does not re-ask finished stages.
+            _states = None
+            try:
+                _progress = getattr(dlg, "_progress", None)
+                _states = _progress.summary() \
+                    if _progress is not None else None
+            except Exception:  # noqa: BLE001 — no stored progress
+                _states = None  # reads as a fresh start
+            driver.start(_states)
+        except Exception:  # noqa: BLE001 — silent wizard stands
+            self._voice_setup_driver = None
+
     def _run_onboarding(self, choice_only: bool = False):
         # v5.65 (Wave 10 — PF-19): the full first run does not
         # proceed past Terms + Privacy without an explicit Accept.
@@ -113,6 +205,33 @@ class ShellOnboardingMixin:
         # (onboarding_flow marks them all just before accept),
         # so require both. Skip / window-X close rejects, and
         # leaves onboarded unset so the wizard re-runs.
+        # Wave 4c (W-74): voice setup mode — the installer
+        # launches with --voice-setup and main.py sets
+        # VYUK_VOICE_SETUP; the driver speaks the stages and
+        # the listen loop answers them. Choice-only runs never
+        # take this branch (they are not a first run).
+        # Wave 4e (W-23): a fresh install's first launch also
+        # reaches the driver — first_launch_voice_setup is True
+        # when voice was requested OR no first-run stage has ever
+        # started (all open). A first run already begun does not
+        # re-enter voice unasked; the silent wizard stands.
+        if not choice_only:
+            try:
+                from voice_assistant.core.setup_voice import (
+                    first_launch_voice_setup as _first_voice,
+                    voice_setup_requested as _voice_requested)
+                _progress = getattr(dlg, "_progress", None)
+                _states = None
+                try:
+                    _states = _progress.summary() \
+                        if _progress is not None else None
+                except Exception:  # noqa: BLE001 — unreadable reads
+                    _states = None  # as never-started (fresh install)
+                if _first_voice(_states,
+                                voice_requested=_voice_requested()):
+                    self.start_voice_setup(dlg)
+            except Exception:  # noqa: BLE001 — silent wizard stands
+                pass
         result = dlg.exec()
         finished = False
         if result == QDialog.DialogCode.Accepted:

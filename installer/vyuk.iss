@@ -66,6 +66,19 @@ OutputBaseFilename=VYUK-Setup-6.3.0
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
+; Wave 4c (W-73) — the floor: Windows 10 1809 (build 17763), the
+; Qt6 / PySide6 >= 6.6.0 floor. Inno refuses honestly on anything
+; older ("This program requires Windows 10 version 1809 or
+; later") instead of installing an app whose GUI framework
+; cannot run there. The installer plan's checklist says
+; "Windows 10 or 11, 64-bit" — 1809 is the oldest Windows 10
+; that floor covers; Windows 11 is any 10.0.22000+.
+MinVersion=10.0.17763
+; Wave 4c (W-73) — 1 GB reserved as a backstop behind the
+; InitializeSetup check below (3 GB free required). The check
+; speaks with actual numbers; this reserves the space so Inno
+; itself refuses when the drive cannot hold the app at all.
+ExtraDiskSpaceRequired=1073741824
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName=VYUK
@@ -145,7 +158,13 @@ Name: "{autodesktop}\VYUK"; Filename: "{app}\vyuk.exe"; Tasks: desktopicon
 Name: "{usersendto}\VYUK"; Filename: "{app}\vyuk.exe"
 
 [Run]
-Filename: "{app}\vyuk.exe"; Description: "{cm:LaunchProgram,VYUK}"; Flags: nowait postinstall skipifsilent
+; Wave 4c (W-74): the postinstall launch really does auto-launch
+; straight into voice setup mode now — the --voice-setup flag
+; (main.py) opens onboarding with the voice driver speaking
+; ("Let's set you up by voice") instead of the silent wizard.
+; The Finished page's line above says the same thing, and the
+; mode's code lives in core/setup_voice.py.
+Filename: "{app}\vyuk.exe"; Parameters: "--voice-setup"; Description: "{cm:LaunchProgram,VYUK}"; Flags: nowait postinstall skipifsilent
 ; Register the browser host at install (Phase 3): writes the
 ; host manifest (allowed_origins) + PythonPath key so the
 ; extension can connect on first run without waiting for a
@@ -157,6 +176,45 @@ Filename: "{app}\vyuk.exe"; Parameters: "--register-browser-host"; Flags: runhid
 var
   UninstallDataPage: TInputOptionWizardPage;
   UninstallDeleteData: Boolean;
+
+{ Wave 4c (W-73) — the disk-space refusal. The slim installer
+  needs ~3 GB free on the install drive (installer plan B2:
+  the installer + the extracted app + Whisper + first-run room).
+  Inno's ExtraDiskSpaceRequired above is the backstop; this
+  check is the honest message: it names the drive, the space
+  VYUK needs, and the space actually free — "you need 3 GB
+  free, you have 1.2 GB" — instead of a bare failure. Silent
+  installs cannot answer a dialog, so a silent run fails
+  without one (False, no message box); an interactive run
+  shows the message and refuses. GetSpaceOnDisk64 is Inno 6;
+  the 3 GB figure is the plan's, not a guess. }
+function InitializeSetup(): Boolean;
+var
+  Drive: String;
+  FreeSpace: Int64;
+  NeedGB, HaveGB: String;
+begin
+  Result := True;
+  Drive := ExtractFileDrive(ExpandConstant('{app}'));
+  if Drive = '' then
+    Drive := ExtractFileDrive(ExpandConstant('{pf}'));
+  if Drive = '' then
+    Exit;
+  if not GetSpaceOnDisk64(Drive, FreeSpace, nil) then
+    Exit;
+  if FreeSpace >= (3 * 1024 * 1024 * 1024) then
+    Exit;
+  Result := False;
+  if WizardSilent() then
+    Exit;
+  NeedGB := '3 GB';
+  HaveGB := FormatFloat('0.0', FreeSpace / (1024 * 1024 * 1024)) + ' GB';
+  MsgBox('VYUK needs ' + NeedGB + ' free on ' + Drive +
+    ' to install, but only ' + HaveGB + ' is free there. ' +
+    'Free up some space on ' + Drive + ' and run the installer ' +
+    'again — nothing has been installed.',
+    mbError, MB_OK);
+end;
 
 function InitializeUninstall(): Boolean;
 begin

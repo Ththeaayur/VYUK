@@ -927,15 +927,17 @@ class SessionTypedMixin:
         Returns True when ``text`` is an explicit hands-free
         command while the mode is on: an exit phrase disarms
         the mode and restores normal Home (via
-        ``_exit_hands_free_mode`` when the window has it), a
-        repeat phrase re-speaks the last answer (slower on
-        "slowly"), and a voice arming phrase is refused in
-        plain words — voice can never switch the mode on.
-        Returns False for anything else, and the caller sends
-        the turn normally. Never raises: any failure here
-        falls through to the normal send. When the mode is
-        off, nothing here matches — except an arming phrase,
-        which is refused even then, so the refusal is heard.
+        ``_exit_hands_free_mode`` when the window has it), and
+        a repeat phrase re-speaks the last answer (slower on
+        "slowly"). Returns False for anything else, and the
+        caller sends the turn normally. Never raises: any
+        failure here falls through to the normal send. An
+        arming phrase ("go hands-free", ...) is NOT handled
+        here — it falls through to the normal send so the brain
+        routes it to the confirm-gated ``enter_hands_free``
+        funnel tool (Wave 4e, W-04, D-04: voice arming needs an
+        explicit spoken confirmation + an audible announcement,
+        never a silent arm).
         """
         from voice_assistant.core import hands_free as _hf
 
@@ -943,13 +945,6 @@ class SessionTypedMixin:
         if state is None:
             state = _hf.new_state()
             self._hands_free_state = state
-        if _hf.matches_enter_command(text):
-            answer = _hf.ENTER_BY_VOICE_REFUSAL
-            try:
-                self._add_system(answer)
-            except Exception:  # noqa: BLE001 — posting never breaks
-                pass
-            return True
         if not state.active:
             return False
         if _hf.matches_exit_command(text):

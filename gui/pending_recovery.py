@@ -609,6 +609,132 @@ def present_recovery_dialog(window, offer, *, timeout_s=None,
     return "not_now"
 
 
+def build_away_report_dialog(window, offer):
+    """Build the away-report dialog (no exec — testable).
+
+    ``offer`` is one ``away_report_offers`` entry. Returns the
+    dialog; the caller execs it (see
+    :func:`present_away_report_dialog`) or drives its button
+    directly in tests. The dialog carries
+    ``_away_report_outcome`` ("closed" | None) and
+    ``_away_report_btn_close`` for tests.
+
+    Read-only: the report is already saved (the file is the
+    record) — the dialog only shows the spoken report's text, so
+    the offer, the spoken report, and the saved file agree. There
+    is nothing to resume, abandon, or decide; closing it decides
+    nothing, and the next startup offers it again until the owner
+    reads it (the file is never deleted here). Raises on a build
+    failure (the caller treats that as "error", never a decision).
+    """
+    from PySide6.QtWidgets import (
+        QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    )
+
+    from .design_system.dialogs import HudDialog
+    from .style import TEXT_MUTED
+
+    offer = offer if isinstance(offer, dict) else {}
+    line = _as_str(offer.get("line", "")).strip()
+    title = _as_str(offer.get("title", "")).strip()
+
+    dlg = HudDialog(window, title="VYUK — while you were away")
+    layout = dlg.content_layout()
+
+    headline = QLabel(line or "A job finished while you were away.")
+    headline.setStyleSheet("font-size: 16px; font-weight: 600;")
+    headline.setWordWrap(True)
+    layout.addWidget(headline)
+
+    about = QLabel(
+        "This is the saved report for the job — read-only. "
+        "Closing it changes nothing; the report stays saved, and "
+        "the next startup offers it again until you have read it. "
+        "Ask 'What did I miss?' any time to hear it again.")
+    about.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
+    about.setWordWrap(True)
+    layout.addWidget(about)
+
+    row = QHBoxLayout()
+    row.addStretch(1)
+    btn_close = QPushButton("Got it")
+    btn_close.setDefault(True)
+    btn_close.clicked.connect(lambda: _finish_away_report(dlg))
+    row.addWidget(btn_close)
+    layout.addLayout(row)
+    btn_close.setFocus()
+
+    dlg._away_report_outcome = None
+    dlg._away_report_btn_close = btn_close
+    return dlg
+
+
+def _finish_away_report(dlg) -> None:
+    """Record the close and close the dialog."""
+    try:
+        dlg._away_report_outcome = "closed"
+    except Exception:  # noqa: BLE001 — teardown never raises
+        pass
+    try:
+        dlg.accept()
+    except Exception:  # noqa: BLE001 — teardown never raises
+        pass
+
+
+def present_away_report_dialog(window, offer):
+    """Show the away-report dialog for one offer.
+
+    GUI thread only. Returns "closed" for the Got it button or
+    a window close, "error" for any dialog failure. Either way
+    nothing is decided — the report stays saved and the next
+    startup offers it again.
+    """
+    from PySide6.QtWidgets import QDialog
+
+    try:
+        dlg = build_away_report_dialog(window, offer)
+    except Exception:  # noqa: BLE001 — a broken popup
+        return "error"  # decides nothing.
+    try:
+        accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
+    except Exception:  # noqa: BLE001 — a broken popup
+        accepted = False  # decides nothing.
+    if not accepted:
+        return "closed"
+    outcome = getattr(dlg, "_away_report_outcome", None)
+    return outcome if outcome == "closed" else "closed"
+
+
+def review_away_report_queue(window, queue, *, refresh=None):
+    """Offer each away report in turn, then refresh.
+
+    GUI thread only for the dialog half: each queue head gets
+    :func:`present_away_report_dialog` (modal, so the user reads
+    one report before the next appears). Read-only throughout —
+    no outcome ever resumes, abandons, or deletes anything, so
+    there is no worker half and no poll timer; when the queue
+    empties, ``refresh`` (the Activity refresh) runs.
+    ``window`` need only be a dialog parent.
+    """
+    if not queue:
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:  # noqa: BLE001 — refresh never
+                pass  # breaks the review flow.
+        return
+    for offer in list(queue):
+        try:
+            present_away_report_dialog(window, offer)
+        except Exception:  # noqa: BLE001 — a broken Review dialog
+            continue  # decides nothing; the next report still shows.
+    if callable(refresh):
+        try:
+            refresh()
+        except Exception:  # noqa: BLE001 — refresh never
+            pass  # breaks the review flow.
+
+
 # -- worker-safe actions (no Qt) ----------------------------------------
 
 def resume_recovery_offer(offer, *, live_coordinator=None, ledger=None,

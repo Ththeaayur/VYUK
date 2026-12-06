@@ -108,6 +108,18 @@ if (len(sys.argv) >= 3 and sys.argv[1] == "-m"
 if "--minimized" in sys.argv:
     os.environ["NOVA_START_MINIMIZED"] = "1"
 
+# Wave 4c (W-74) — voice setup mode: the installer launches
+# `vyuk.exe --voice-setup` after install (installer/vyuk.iss
+# [Run]) and the flag becomes the env var the window reads
+# BEFORE the gui app is imported/constructed — the same
+# translation as --minimized above, so the mode survives the
+# process boundary and a programmatic launch alike. The GUI
+# (gui/window_shell_onboarding.py _run_onboarding) starts the
+# voice driver when it sees it; without the flag nothing
+# changes. VYUK_VOICE_SETUP=1 set directly works too.
+if "--voice-setup" in sys.argv:
+    os.environ["VYUK_VOICE_SETUP"] = "1"
+
 # Commercial Phase 3 (extension-first): the installer runs
 # `vyuk.exe --register-browser-host` after install to write
 # the native-messaging host manifest + registry keys before
@@ -227,6 +239,57 @@ def main():
         print(f"[profiles] data root: {_profile_root}")
     except Exception as exc:  # noqa: BLE001 — startup survives profiles
         print(f"[profiles] apply_active_profile failed, starting normally: {exc}")
+
+    # Undo store (Wave 4b, W-13): the shared undo store is
+    # configured at startup — not on first Doctor-page visit —
+    # so a voice-only session that never opens Doctor still gets
+    # "Undo that". Same store path the Doctor page configures
+    # (data/undo_w3.json); configure_undo is idempotent for the
+    # same path, so the Doctor page's later call is a no-op. The
+    # restorers are registered here too: a configured store with
+    # no restorer answers every undo with "no restorer
+    # registered" (the file-write and settings-change classes),
+    # so the store alone would not make the voice proof pass.
+    # Same posture as the blocks around it: a failure never stops
+    # VYUK from starting — the session just has no undo store,
+    # exactly as today, and undo_status says so honestly.
+    try:
+        from voice_assistant.core import config as _config_mod
+
+        try:
+            from voice_assistant.core.gui_facade import (
+                resilience_gate as _rg)
+        except Exception:  # noqa: BLE001 — same fallback as Doctor
+            from core.gui_facade import resilience_gate as _rg
+        _rg.configure_undo(str(_config_mod.DATA_DIR / "undo_w3.json"))
+        try:
+            from voice_assistant.core.gui_facade import (
+                undo_producers_p1 as _prod)
+        except Exception:  # noqa: BLE001 — same fallback as Doctor
+            try:
+                from core.gui_facade import undo_producers_p1 as _prod
+            except Exception:  # noqa: BLE001 — no producers, no undo
+                _prod = None
+        if _prod is not None:
+            try:
+                _prod.ensure_producers_registered()
+            except Exception:  # noqa: BLE001 — status still renders
+                pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                undo_completion as _undo7)
+        except Exception:  # noqa: BLE001 — same fallback as Doctor
+            try:
+                from core.gui_facade import undo_completion as _undo7
+            except Exception:  # noqa: BLE001 — no completions, no undo
+                _undo7 = None
+        if _undo7 is not None:
+            try:
+                _undo7.ensure_undo_completion_registered()
+            except Exception:  # noqa: BLE001 — status still renders
+                pass
+    except Exception as exc:  # noqa: BLE001 — startup survives
+        print(f"[undo] configure_undo failed, starting normally: {exc}")
 
     # Install-tree integrity (v5.47, programme item 10): verify the
     # program files on disk against the signed install manifest
@@ -572,6 +635,16 @@ def main():
 
                 _perf.rotate_activity_log()
             except Exception:  # noqa: BLE001 — rotation never breaks launch
+                pass
+            # W-75 (timeline retention): compact on startup too —
+            # the once-a-day guard inside maybe_compact_timeline
+            # makes this safe to repeat, and it covers a machine
+            # that only ever runs for short sessions.
+            try:
+                from voice_assistant.core import senses_log as _sl
+
+                _sl.maybe_compact_timeline()
+            except Exception:  # noqa: BLE001 — compaction never breaks launch
                 pass
 
         _threading.Thread(target=_deferred_startup_checks,

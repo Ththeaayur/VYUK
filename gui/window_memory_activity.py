@@ -655,6 +655,12 @@ class MemoryActivityMixin:
         # A record with its own approval/question offer is
         # never counted here (the queues never mix).
         self._update_activity_recovery_offer(records)
+        # W-37: the away-report offer's visibility + count,
+        # refreshed with the rows above, same shape as the
+        # recovery offer. It reads the away-reports store fresh
+        # (one read, never a stale snapshot) — hidden while no
+        # completed away job is waiting.
+        self._update_activity_away_report_offer()
         # P9: the Missed offer's visibility + count, same shape
         # as the approvals offer. Hidden while nothing is
         # missed. The count is the P8 store's count — one read,
@@ -674,7 +680,7 @@ class MemoryActivityMixin:
         # UI rethink Build 2: the pending row is quiet text —
         # every visible queue is the same kind of thing, so none
         # shouts. The first queue in the fixed order (approval,
-        # question, reconcile, recovery) comes first; hidden
+        # question, reconcile, recovery, away-report) comes first; hidden
         # queues keep their chip weight so nothing else changes.
         # isHidden (not isVisible) is the check: the refresh also
         # runs while the window is still hidden, and isVisible
@@ -682,6 +688,7 @@ class MemoryActivityMixin:
         _pending_order = [
             _pending_btn, _question_btn, _reconcile_btn,
             getattr(self, "_activity_recovery_btn", None),
+            getattr(self, "_activity_away_report_btn", None),
             _missed_btn]
         for _btn in _pending_order:
             if _btn is None:
@@ -1374,6 +1381,59 @@ class MemoryActivityMixin:
             ledger=ledger,
             refresh=self._refresh_activity_tabs)
 
+    def _review_away_reports(self):
+        """Offer each completed away-job report in turn (W-37).
+
+        The offer list is re-read fresh from the away-reports
+        store at click time (never the startup snapshot, so a
+        report saved since launch is offered too). The queue
+        itself lives in gui/pending_recovery (read-only dialog
+        on the GUI thread, refresh when done); this method only
+        gathers the offers. An away-report offer is neither an
+        approval nor a question, so this is a separate queue
+        from both — the three never mix. Reading a report
+        decides nothing: the file stays saved, and the next
+        startup offers it again until the owner has read it.
+        """
+        try:
+            from voice_assistant.gui.pending_recovery import (
+                review_away_report_queue, startup_away_report_offers)
+            queue = startup_away_report_offers()
+        except Exception:  # noqa: BLE001 — the offer is a
+            return  # courtesy; a broken store never breaks chat.
+        if not queue:
+            return
+        review_away_report_queue(
+            self, queue,
+            refresh=self._refresh_activity_tabs)
+
+    def _update_activity_away_report_offer(self, offers=None) -> None:
+        """Away-report offer button + count (W-37).
+
+        Same shape as the recovery offer: hidden while no
+        completed away job is waiting, count otherwise. With no
+        offers passed, the store is re-read fresh (the Activity
+        refresh path); the startup check passes the offers it
+        already read, so startup costs no second read. Guarded
+        no-op until the button exists; a broken store hides the
+        offer, never the page.
+        """
+        _away_btn = getattr(self, "_activity_away_report_btn", None)
+        if _away_btn is None:
+            return
+        try:
+            if offers is None:
+                from voice_assistant.gui.pending_recovery import (
+                    startup_away_report_offers)
+                offers = startup_away_report_offers()
+            _n_away = len(offers or [])
+        except Exception:  # noqa: BLE001 — a broken count
+            _n_away = 0  # hides the offer, never the page.
+        _away_btn.setVisible(_n_away > 0)
+        _away_btn.setText(
+            f"While you were away ({_n_away})"
+            if _n_away else "While you were away")
+
     def _review_missed_approvals(self):
         """Offer each Missed entry its Ask again / Deny choice
         (P9 — the P8 Missed store's first surface).
@@ -1649,21 +1709,104 @@ class MemoryActivityMixin:
         at page construction and rebuilt on every
         Activity show, so the offer is the only state
         this check owns.
+
+        W-37: the completed away-job reports ride the same
+        startup check — startup_away_report_offers is read
+        here, and the Activity away-report offer is live
+        from launch the same way. A broken away-reports
+        store offers nothing and never breaks startup; the
+        offer is read-only, so this still pops nothing,
+        navigates nowhere, and runs nothing.
         """
         try:
             from voice_assistant.core.gui_facade import TaskLedger  # Phase 3 B1a-2: moved to core/brain/
             from voice_assistant.gui.pending_recovery import (
-                startup_recovery_check)
+                startup_away_report_offers, startup_recovery_check)
             ledger = TaskLedger()
             offers = startup_recovery_check(ledger)
         except Exception:  # noqa: BLE001 — the offer is a
-            return 0  # courtesy; never breaks startup.
+            offers = []  # courtesy; never breaks startup.
+            ledger = None
+        if ledger is not None:
+            try:
+                self._update_activity_recovery_offer(
+                    ledger.all_records())
+            except Exception:  # noqa: BLE001 — the offer is
+                pass  # a courtesy; never breaks startup.
+        # W-37: the away-report offer, independent of the
+        # ledger above — a broken ledger must not swallow a
+        # completed away job, and a broken store must not
+        # swallow the recovery offer either.
         try:
-            self._update_activity_recovery_offer(
-                ledger.all_records())
+            away_offers = startup_away_report_offers()
+        except Exception:  # noqa: BLE001 — a broken store
+            away_offers = []  # offers nothing, never breaks startup.
+        try:
+            self._update_activity_away_report_offer(away_offers)
         except Exception:  # noqa: BLE001 — the offer is
             pass  # a courtesy; never breaks startup.
         return len(offers)
+
+    def _run_startup_crash_check(self) -> int:
+        """Startup crash check (Wave 4e, W-22, D-22): when VYUK
+        crashed last time, tell the owner on this launch — what
+        happened, what was NOT recorded, and the Send / Continue
+        offer (``gui/crash_dialog.py``). Returns 1 when the dialog
+        was shown, 0 when there was nothing to tell (no crash, a
+        crash already acknowledged, or a first run still ahead —
+        the onboarding dialog owns the first paint, so the crash
+        waits for the next launch; the signature stays
+        unacknowledged until told). Never raises, never breaks
+        startup: a broken dialog is a silent next-launch retry,
+        never a startup failure. The text is also spoken
+        (guarded, best-effort) so the owner hears it even before
+        reading.
+        """
+        try:
+            from voice_assistant.core import crash_dialog as _cd
+            pending = _cd.pending_crash()
+        except Exception:  # noqa: BLE001 — no dialog, no break
+            return 0
+        if pending is None:
+            return 0
+        try:
+            from voice_assistant.core.gui_facade import qsettings_get
+            if not bool(qsettings_get(
+                    "onboarded",
+                    settings=getattr(self, "settings", None))):
+                return 0
+        except Exception:  # noqa: BLE001 — an unreadable onboarded
+            pass  # flag reads as a completed first run; show it
+        try:
+            from voice_assistant.core.gui_facade import speak_text
+            speak_text(_cd.crash_dialog_text(pending))
+        except Exception:  # noqa: BLE001 — the dialog still shows
+            pass
+        try:
+            from voice_assistant.gui.crash_dialog import (
+                present_crash_dialog)
+            outcome, prepared = present_crash_dialog(self, pending)
+        except Exception:  # noqa: BLE001 — a broken popup is Continue
+            outcome, prepared = "continue", None
+        # Told either way: Continue and Send both end the tell, so
+        # the next launch does not show the same crash again.
+        try:
+            _cd.acknowledge_pending()
+        except Exception:  # noqa: BLE001 — a failed mark retries
+            pass  # next launch (the dialog shows again, honestly)
+        if outcome == "send" and prepared is not None:
+            try:
+                from PySide6.QtWidgets import QFileDialog
+                from voice_assistant.gui.window_trust import (
+                    export_frozen_report)
+                path, _selected = QFileDialog.getSaveFileName(
+                    self, "Save crash report",
+                    "vyuk-crash-report.json", "JSON (*.json)")
+                if path:
+                    export_frozen_report(prepared, path)
+            except Exception:  # noqa: BLE001 — an unsaved report
+                pass  # stays recorded locally; nothing was sent
+        return 1
 
     def _update_journal_reconcile_btn(self):
         """Show Reconcile only for a selected dispatched-

@@ -294,8 +294,23 @@ class SessionWatchMixin:
         except Exception as exc:  # noqa: BLE001 — a lost frame is a lost frame
             print(f"[WatchScreen] deliver failed: {exc}")
 
-    def _play_briefing(self):
-        if self.worker and self.worker.loop and live_session.is_connected:
+    def _speak_briefing_text(self, text):
+        """Speak briefing text through the live session (W-95).
+
+        The speak half of _play_briefing, factored out so the
+        proactive fire path (fire_morning_briefing) speaks through
+        the same seam: the briefing voice preset pace, the
+        self-sent note, the send, the sent earcon, and the chat
+        line. Returns {"ok": bool, "reason": str} — the shape a
+        fire_morning_briefing speak_fn returns. Never raises.
+        """
+        text = str(text or "")
+        if not text.strip():
+            return {"ok": False, "reason": "empty briefing"}
+        if not (self.worker and self.worker.loop
+                and live_session.is_connected):
+            return {"ok": False, "reason": "not connected"}
+        try:
             # v5.17 (Mouth M18): the briefing voice preset — while
             # it's on, the briefing is spoken at the preset pace.
             # The override lives on the session and clears on the
@@ -308,6 +323,17 @@ class SessionWatchMixin:
                 live_session.set_speech_speed_override(pace)
             except Exception:  # noqa: BLE001
                 pass
+            self._note_self_sent(text)
+            asyncio.run_coroutine_threadsafe(
+                live_session.send_text(text), self.worker.loop)
+            self.earcons.sent()
+            self._add_system("Playing your morning briefing…")
+        except Exception as exc:  # noqa: BLE001 — a dead speaker
+            return {"ok": False, "reason": "speak failed: %s" % exc}
+        return {"ok": True, "reason": ""}
+
+    def _play_briefing(self):
+        if self.worker and self.worker.loop and live_session.is_connected:
             # GAPS-28 (G-V9): the button drives the real digest
             # pipeline (core/scheduled_agents.py run_digest) instead
             # of sending a literal prompt. The build is local and
@@ -341,10 +367,8 @@ class SessionWatchMixin:
                 print(f"[Briefing] digest build failed: {exc}")
                 self._notify("I couldn't build your briefing just now.")
                 return
-            self._note_self_sent(text)
-            asyncio.run_coroutine_threadsafe(
-                live_session.send_text(text), self.worker.loop)
-            self.earcons.sent()
-            self._add_system("Playing your morning briefing…")
+            spoken = self._speak_briefing_text(text)
+            if not spoken.get("ok"):
+                self._notify("I couldn't play your briefing just now.")
         else:
             self._notify("Connect first, then I'll play your briefing.")

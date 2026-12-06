@@ -577,6 +577,15 @@ class ShellFrameMixin(ShellBootMixin):
         if not bool(qsettings_get("onboarded", settings=self.settings)):
             QTimer.singleShot(700, self._run_onboarding)
 
+        # Wave 4e (W-22, D-22): the startup crash check shows the
+        # crash dialog when VYUK crashed last time — what happened,
+        # what was NOT recorded, and the Send / Continue offer.
+        # 900 ms: after the onboarding timer is queued, before the
+        # plugin-trust ask. The check itself stays silent while a
+        # first run is still ahead (the crash waits for the next
+        # launch — the signature stays unacknowledged until told).
+        QTimer.singleShot(900, self._run_startup_crash_check)
+
         # v5.48 (programme item 19b): the deferred plugin-trust ask
         # runs once the window is up and the event loop is turning
         # — never during construction/discovery (see

@@ -1168,7 +1168,7 @@ class DoctorPage(QWidget):
         # Fix round (F-P4-02, parent ruling 2026-11-26): the hero
         # counts CHECKS — one outcome per check, the worst verdict
         # that check produced — so the three numbers sum to the
-        # number of checks run (39 for a full run). The worker
+        # number of checks run (40 for a full run). The worker
         # carries them as "check_counts"; a payload without them
         # (an old cached result) falls back to the verdict counts.
         _hero = (payload.get("check_counts")

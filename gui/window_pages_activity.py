@@ -696,6 +696,20 @@ class PagesActivityMixin:
         self._activity_recovery_btn.clicked.connect(
             self._review_recovery)
         _pending_row.addWidget(self._activity_recovery_btn)
+        # W-37: the away-report offer — one button per completed
+        # away job waiting to be read, same shape as the recovery
+        # offer above (hidden while none is pending, count
+        # refreshed by _refresh_activity_tabs); clicking it shows
+        # each saved report in turn. Read-only: nothing runs,
+        # nothing is resumed or abandoned, and the report stays
+        # saved until the owner has read it.
+        self._activity_away_report_btn = QPushButton(
+            "While you were away")
+        self._activity_away_report_btn.setObjectName("chipBtn")
+        self._activity_away_report_btn.setVisible(False)
+        self._activity_away_report_btn.clicked.connect(
+            self._review_away_reports)
+        _pending_row.addWidget(self._activity_away_report_btn)
         # P9: the Missed offer — expired approvals/questions/
         # decisions that timed out and were recorded instead of
         # silently denied. Same shape as the four offers above

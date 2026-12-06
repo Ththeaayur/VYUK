@@ -148,3 +148,45 @@ when every failure lands in buckets 1–3 with proof (bucket
 small. Long suites have no per-test timeouts in the runner;
 a run killed by an external command cap is a partial log,
 not a result — rerun it, do not classify the partial tail.
+
+## The voice-wiring gate (required on every merge; Wave 1)
+
+`tests.test_voice_wiring_gate` is REQUIRED on every merge -- it is
+the guard that stops a phase merging as "library + tests green"
+with no voice path. It is not covered by invoking the full suite
+alone: inclusion today depends on invocation (the chunked full
+suite OOM-kills in one process), so the gate is pinned here by
+name and by chunk file.
+
+Standalone (fast, ~10 s on this Linux box):
+
+```
+python -m unittest tests.test_voice_wiring_gate
+```
+
+Chunked (the merge-path form, one subprocess per module):
+
+```
+python tests/run_tests.py --modules tests/chunk_voice_gate.txt
+```
+
+`tests/chunk_voice_gate.txt` contains one line:
+`test_voice_wiring_gate`. The suite's tests include the two
+Wave 1 tree-enumeration tests, both in class `TreeCoverageTests`:
+
+* `test_module_census_no_orphan_capability` -- enumerates every
+  `core/` + `gui/` module (+ `main.py`, `doctor.py`) via the AST
+  import graph (static imports, `register_lazy` targets, the
+  `gui_facade` lazy table, dynamic pack modules, live handler
+  modules); every module must be named by a gate entry, reached
+  by a registered tool / production caller, or listed in
+  `INTERNAL_ONLY` with a one-line reason. The negative proof:
+  a throwaway library-only module fails this test (Wave 1
+  verified it on a scratch branch, then removed it).
+* `test_audit_gaps_all_have_entries` -- every row of the
+  wiring-fix plan §3 (W-01–W-96) and every entry of the audit
+  2/3/4 gap lists maps to a gate entry (`AUDIT_GAP_COVERAGE`).
+
+A merge that adds a module, a tool, or a gap without the matching
+gate entry fails here first. Do not regenerate `BASELINE_TOOLS`
+to silence a coverage failure -- the failure is the point.

@@ -23,11 +23,13 @@
 # the file the Mac freeze spec's browser_extension datas pick
 # up). With --install-into it is additionally copied to
 # <app>/Contents/Resources/browser_extension/host_launcher —
-# the path the Mac host manifests point at (see
-# core/browser/install_register.py: darwin_launcher_path, whose
-# first frozen candidate is
-# Contents/Resources/browser_extension/host_launcher, with
-# Contents/MacOS/browser_extension/host_launcher as fallback).
+# the SECOND frozen candidate in
+# core/browser/install_register.py: darwin_launcher_path (the
+# first is Contents/Frameworks/_internal/browser_extension/
+# host_launcher, where the spec's datas land it; the third is
+# Contents/MacOS/browser_extension/host_launcher). Any of the
+# three resolves — the copy exists for workflows that move the
+# directory out of _internal, the way the Windows workflow does.
 # The script verifies the result with `lipo -archs` (both arm64
 # and x86_64 must be present, D-MAC-2 universal2) and `file`,
 # and fails loudly if either check fails.

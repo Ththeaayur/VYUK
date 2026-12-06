@@ -34,6 +34,23 @@ written relative to _internal:
   to dist/vyuk/assets right after the freeze (see the
   "Relayout frozen bundle" step). The OCR tessdata lives under
   assets/ocr/.
+
+  Wave 4c (W-73) — SLIM: the spec no longer stages the whole
+  assets/ tree. A blanket entry froze in whatever the build
+  machine happened to hold — the 1.1 GB GGUF, the Kokoro/Piper
+  voices, the Vosk wake model — and the installer came out at
+  1.57 GB. The slim rule is in _slim_assets_datas() below: stage
+  the Whisper small snapshot at assets/whisper/ when present on
+  the build machine (the runtime resolves a staged
+  <assets>/whisper/ pack via bundled_whisper_path()), plus the
+  OCR tessdata at assets/ocr/ when present; NEVER stage
+  top-level models/ or voices/ — those download on demand
+  (GGUF on quota exhaustion or local-only, voices on first use)
+  and must never ride in the installer. VYUK_REQUIRE_WHISPER=1
+  (release builds — set it in the workflow) fails the freeze
+  when the snapshot is absent, mirroring VYUK_REQUIRE_OAUTH_CODES;
+  without it, a missing snapshot is a loud warning and the
+  frozen app fetches Whisper on first run instead.
 * gui/assets/ -> 'gui/assets' (=> _internal/gui/assets): gui/style.py
   and gui/sounds.py resolve gui assets from Path(__file__).parent /
   'assets', and under a frozen onedir build gui modules live in
@@ -137,12 +154,54 @@ elif os.environ.get("VYUK_REQUIRE_OAUTH_CODES", "").strip() == "1":
         "machine's secret store (never committed) and re-run; "
         "installer/check_oauth_codes.py --require checks this first.")
 
+# Wave 4c (W-73) — slim installer staging (see the module
+# docstring): Whisper small + OCR tessdata only, never the
+# top-level models/ or voices/ trees. The workflow stages the
+# Whisper snapshot into assets/whisper/ before the freeze (the
+# "Stage Whisper (slim installer)" step, curl per-file from
+# Systran/faster-whisper-small); this helper stages what is
+# actually there. A build machine that holds a staged GGUF or
+# voice pack in assets/ freezes WITHOUT it — silently shipping
+# the slim package is the point, and check_lite_pack.py
+# --whisper-only is the gate that proves the snapshot is real
+# (model.bin over its floor, SHA-256 against the pin in
+# core/voice/local_assets_whisper.py) before the freeze runs.
+def _slim_assets_datas():
+    assets_dir = os.path.join(TREE_DIR, "assets")
+    entries = []
+    whisper_dir = os.path.join(assets_dir, "whisper")
+    if os.path.isdir(whisper_dir):
+        entries.append((whisper_dir, os.path.join("assets", "whisper")))
+    elif os.environ.get("VYUK_REQUIRE_WHISPER", "").strip() == "1":
+        raise SystemExit(
+            "VYUK_REQUIRE_WHISPER=1 but no Whisper snapshot is "
+            "staged at assets/whisper/ on this build machine — "
+            "refusing the freeze, or the release ships a voice "
+            "assistant that cannot hear its first command. Stage "
+            "the small snapshot from Systran/faster-whisper-small "
+            "(see the workflow's 'Stage Whisper (slim installer)' "
+            "step) and re-run; installer/check_lite_pack.py "
+            "--whisper-only --require --verify-sha checks the "
+            "staged snapshot first.")
+    else:
+        print("WARNING: no Whisper snapshot staged at "
+              "assets/whisper/ — the frozen app will fetch Whisper "
+              "on first run instead of hearing its first command "
+              "offline. Set VYUK_REQUIRE_WHISPER=1 on release "
+              "builds to make this a failure, not a warning.")
+    ocr_dir = os.path.join(assets_dir, "ocr")
+    if os.path.isdir(ocr_dir):
+        entries.append((ocr_dir, os.path.join("assets", "ocr")))
+    return entries
+
+
+_SLIM_ASSETS_DATAS = _slim_assets_datas()
+
 a = Analysis(
     [os.path.join(TREE_DIR, "main.py")],
     pathex=[BUILD_DIR],
     binaries=[],
-    datas=[
-        (os.path.join(TREE_DIR, "assets"), "assets"),
+    datas=_SLIM_ASSETS_DATAS + [
         (os.path.join(TREE_DIR, "gui", "assets"),
          os.path.join("gui", "assets")),
         (os.path.join(TREE_DIR, "plugins"),

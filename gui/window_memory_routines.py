@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from PySide6.QtWidgets import QLabel
 from voice_assistant.core.gui_facade import live_session
-from voice_assistant.core.gui_facade import qsettings_get, qsettings_set_noted
+from voice_assistant.core.gui_facade import qsettings_get
 
 
 def _polish_row_labels(row_widget):
@@ -213,54 +213,67 @@ class MemoryRoutinesMixin:
         self._refresh_plans()
 
     def _check_briefing(self, now=None):
-        """Speak-first morning briefing: at the configured time, once
-        per day, and only when VYUK is already connected (she never
-        connects just for this). `now` is injectable for tests.
+        """Speak-first morning briefing, via fire_morning_briefing
+        (W-95).
 
-        Phase 14 (14d): the fire is presence-gated — the idle
-        probe must say someone is there (unknown is not presence:
-        the briefing is never spoken to a room it cannot prove
-        occupied) — and suppressed during an active call
-        (Q14-D7; the window's own _in_call read). A fire withheld
-        for either reason does NOT claim the day: the briefing is
-        stored by the fire path for the owner to ask for, and the
-        claim stays free for a later fire in the same minute.
+        The minute timer calls this; the fire function owns the
+        guarantees — enabled, the configured minute, once per day
+        (claim-then-speak), quiet hours, presence, call
+        suppression, and the spam ceiling — and stores the
+        briefing for the owner to ask for whenever it withholds
+        one. The window supplies only its own seams: the digest
+        build (the same run_digest text the Play button speaks,
+        with the missed-meetings catch-up line appended when the
+        fire hands one over), the speak half
+        (_speak_briefing_text), the idle probe, and the window's
+        own call read. The connected gate stays here: she never
+        connects just for this — a disconnected minute is skipped
+        silently, exactly as before. D-A66 (the presence gate
+        needs idle-probe True) is unchanged by this move — the
+        probe is the same one, now passed in as presence_fn —
+        and stays a field-check question.
         """
         try:
-            if not bool(qsettings_get("presence/briefing_enabled", settings=self.settings)):
-                return
-            now = now or datetime.datetime.now()
-            target = str(qsettings_get("presence/briefing_time", settings=self.settings) or "07:30")
-            if now.strftime("%H:%M") != target:
-                return
-            today = now.date().isoformat()
-            if getattr(self, "_briefing_fired_date", None) == today:
-                return
-            if str(qsettings_get("presence/briefing_last_date", settings=self.settings) or "") == today:
-                return
             if not live_session.is_connected:
                 return  # skip silently — try again next minute/day
-            try:
-                from voice_assistant.core.gui_facade import (
-                    w7_wiring_presence as _wp)
+            from voice_assistant.core import morning_briefing as _mb
+            from voice_assistant.core.gui_facade import (
+                scheduled_agents as _agents)
 
-                if _wp._idle_probe_signal() is not True:
-                    return  # no proven presence — never speak to an empty room
-            except Exception:  # noqa: BLE001 — a broken probe is "unknown"
-                return
-            try:
-                if bool(getattr(self, "_in_call", lambda: False)()):
-                    return  # on a call — suppressed, never talked over
-            except Exception:  # noqa: BLE001 — an unreadable call state proceeds
-                pass
-            self._briefing_fired_date = today
-            # Round-3 item 14: the in-memory flag stops a second
-            # firing this session, but only the stored date stops
-            # one at the next launch today — a write that never
-            # persists plays the briefing twice in one day. Noted
-            # on failure, never swallowed.
-            qsettings_set_noted("presence/briefing_last_date", today, settings=self.settings)
-            self._play_briefing()
+            def _build(catchup=None):
+                result = _agents.run_digest(speak=False)
+                record = (result.get("digest")
+                          if isinstance(result, dict) else None)
+                if not (isinstance(result, dict) and result.get("ok")
+                        and record):
+                    record = _agents.load_last_digest()
+                text = str((record or {}).get("text") or "")
+                if catchup:
+                    catchup = str(catchup).strip()
+                    if catchup:
+                        text = ((text + "\n" + catchup).strip()
+                                if text.strip() else catchup)
+                return text
+
+            def _presence():
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        w7_wiring_presence as _wp)
+                    return _wp._idle_probe_signal()
+                except Exception:  # noqa: BLE001 — a broken probe is "unknown"
+                    return None
+
+            result = _mb.fire_morning_briefing(
+                now=now, settings=self.settings,
+                presence_fn=_presence,
+                on_call_fn=lambda: bool(
+                    getattr(self, "_in_call", lambda: False)()),
+                speak_fn=self._speak_briefing_text,
+                briefing_fn=_build)
+            if isinstance(result, dict) \
+                    and result.get("outcome") == "spoken":
+                moment = now or datetime.datetime.now()
+                self._briefing_fired_date = moment.date().isoformat()
         except Exception:  # noqa: BLE001
             pass
 

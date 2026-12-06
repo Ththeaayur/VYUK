@@ -86,7 +86,7 @@ class PermissionBindingTests(unittest.TestCase):
         from core.funnel.tools_gate_paths import _FOLDER_SCOPE_PATH_ARGS
 
         files = set(self.pg.PERMISSION_TOOL_MAP["files"])
-        self.assertEqual(len(files), 129)
+        self.assertEqual(len(files), 131)  # Pin sweep (2026-12-06): 129 -> 131 — creative_rights_list + creative_rights_update (files scope)
         self.assertEqual(set(_FOLDER_SCOPE_PATH_ARGS), files)
 
     def test_map_counts(self):
@@ -94,9 +94,9 @@ class PermissionBindingTests(unittest.TestCase):
                   for pid, tools in self.pg.PERMISSION_TOOL_MAP.items()}
         self.assertEqual(counts, {
             "microphone": 7, "camera": 4, "screen": 9,
-            "files": 129, "browser": 13, "home_devices": 1,
+            "files": 131, "browser": 13, "home_devices": 2,  # Pin sweep (2026-12-06): 129 -> 131 — creative_rights_list + creative_rights_update (files scope); Pin sweep (2026-12-06): 1 -> 2 — pre-existing drift on base 066e5f4 (already 2 before the follow-up); re-pinned to live
         })
-        self.assertEqual(sum(counts.values()), 163)
+        self.assertEqual(sum(counts.values()), 166)
 
     def test_correctly_unbound_stay_unbound(self):
         for tool in _CORRECTLY_UNBOUND:

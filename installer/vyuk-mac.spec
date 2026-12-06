@@ -295,8 +295,9 @@ a = Analysis(
     # (see the header, deviation 4). Entries already reachable
     # statically are harmless duplicates.
     hiddenimports=[
-# 119 entries
+# 122 entries
         "diskcache",
+        "keyring",
         "sounddevice",
         "superqt",
         "AVFoundation",
@@ -317,6 +318,7 @@ a = Analysis(
         "voice_assistant.core.config",
         "voice_assistant.core.desktop.control",
         "voice_assistant.core.google_services",
+        "voice_assistant.core.google_services_token",
         "voice_assistant.core.packaged_oauth",
         "voice_assistant.core.desktop.hotkeys",
         "voice_assistant.core.health.integrity",
@@ -331,6 +333,7 @@ a = Analysis(
         "voice_assistant.core.voice.mic_doctor",
         "voice_assistant.core.brain.planner",
         "voice_assistant.core.platform",
+        "voice_assistant.core.phone_link",
         "voice_assistant.core.plugin_loader",
         "voice_assistant.core.presence",
         "voice_assistant.core.resilience.resilience_clock",

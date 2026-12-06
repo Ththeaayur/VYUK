@@ -379,6 +379,18 @@ class MemoryWatchersMixin:
             pass
 
     def closeEvent(self, event):
+        # W-76 (timeline): the last session before shutdown never
+        # landed in the timeline — flush it here, before any other
+        # teardown, so the final session is there on the next
+        # start. flush_session never raises; closing must never
+        # break on it.
+        try:
+            facade = getattr(self, "gui_facade", None)
+            sl = getattr(facade, "senses_log", None) if facade else None
+            if sl is not None:
+                sl.flush_session()
+        except Exception:  # noqa: BLE001 — closing must never break
+            pass
         # Field-check fix #3 (U7): the Doctor checks worker is a
         # QThread that outlives the window — closing while it runs
         # used to abort the process (SIGABRT, "QThread: Destroyed

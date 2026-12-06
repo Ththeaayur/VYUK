@@ -364,6 +364,20 @@ class SessionLearningMixin:
         # by the first matching echo.
         if role == "user" and self._consume_suppressed_echo(text):
             return
+        # Wave 4c (W-74): voice setup mode — while the voice
+        # driver is active, a user utterance answers the setup
+        # question instead of becoming a chat turn. The driver
+        # owns the utterance (it never reaches the brain, the
+        # history, or a command); the listen loop itself is
+        # W-23's work (Wave 4e) — this hook is only the routing.
+        if role == "user":
+            try:
+                driver = getattr(self, "_voice_setup_driver", None)
+                if driver is not None and driver.active:
+                    driver.answer(text or "")
+                    return
+            except Exception:  # noqa: BLE001 — the turn stands
+                pass
         self._transcript_history.append({"role": role, "content": text})
         if role == "user":
             # Field-check fix #7 (U4 #29): a genuine new user

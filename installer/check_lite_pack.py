@@ -35,6 +35,19 @@ under the 2 GiB asset cap, and faster-whisper fetches it on
 first run instead (see installer/WINDOWS_BUILD_CHECKLIST.md).
 The staged total then counts only the bundled files.
 
+--whisper-only (Wave 4c, W-73 — the SLIM installer gate):
+check ONLY the Whisper snapshot row and nothing else. The
+slim installer bundles Whisper and no other model, so the
+Lite-pack rows (GGUF, Kokoro, Piper, Vosk) must NOT be
+checked — a build machine that happens to hold them in
+assets/ must not be asked about them, and their absence is
+not a failure. The workflow's "Stage Whisper (slim installer)"
+step runs this mode with --require --verify-sha before the
+freeze. The size warning line is the slim target (~1.0 GB
+whole-installer warning from the installer plan), not the
+2 GiB asset cap: a staged snapshot past ~1.0 GB total leaves
+no room for the frozen app + Whisper inside the slim target.
+
 Stdlib only, plus core/install_polish.py for the pack table.
 """
 
@@ -100,7 +113,8 @@ def _sha256_of(path: Path) -> str:
 
 def check_lite_pack(assets_dir: str | Path,
                     *, verify_sha: bool = False,
-                    without_whisper: bool = False):
+                    without_whisper: bool = False,
+                    whisper_only: bool = False):
     """(ok, lines, total_bytes) for the staged Lite pack under
     `assets_dir`. ok is False when any file is missing/short, a
     whisper snapshot has no usable model.bin, or the staged total
@@ -109,7 +123,11 @@ def check_lite_pack(assets_dir: str | Path,
     except for the optional GGUF hash. With without_whisper the
     Whisper snapshot row is skipped whole (not staged, not
     counted): the release leaves Whisper to first-run download
-    so the installer fits the cap."""
+    so the installer fits the cap. With whisper_only (Wave 4c,
+    W-73) ONLY the Whisper row is checked — the slim installer
+    bundles Whisper and no other model, so the GGUF / voice /
+    Vosk rows are neither required nor counted; the size line
+    is judged against the slim target, not the 2 GiB cap."""
     root = Path(assets_dir)
     lines: list[str] = []
     total = 0
@@ -120,7 +138,11 @@ def check_lite_pack(assets_dir: str | Path,
                  "Lite pack into assets/ before freezing (see "
                  "installer/WINDOWS_BUILD_CHECKLIST.md)."],
                 0)
-    for rel, floor, kind in LITE_PACK_FILES:
+    rows = LITE_PACK_FILES
+    if whisper_only:
+        rows = tuple(row for row in LITE_PACK_FILES
+                     if row[2] == "whisper")
+    for rel, floor, kind in rows:
         if without_whisper and kind == "whisper":
             lines.append(f"SKIPPED: {rel} — left to first-run download "
                          "(--without-whisper)")
@@ -208,6 +230,19 @@ def check_lite_pack(assets_dir: str | Path,
         else:  # pragma: no cover — table kinds are fixed above
             raise ValueError(f"unknown Lite pack kind: {kind!r}")
     lines.append(f"Total staged Lite pack: {format_bytes(total)}")
+    if whisper_only:
+        # Wave 4c (W-73): the slim gate judges the staged
+        # snapshot against the slim target, not the 2 GiB asset
+        # cap — the whole installer (frozen app ~0.5 GB +
+        # Whisper ~484 MB) must land near ~800 MB, so a staged
+        # snapshot past ~1.0 GB is a failure, not a warning.
+        if total >= 1_000_000_000:
+            ok = False
+            lines.append("FAIL: staged Whisper snapshot alone is over "
+                         "~1.0 GB — the slim installer cannot fit its "
+                         "~800 MB target with this snapshot. Re-stage "
+                         "the pinned faster-whisper-small release.")
+        return (ok, lines, total)
     if total >= MAX_INSTALLER_ASSET_BYTES:
         ok = False
         lines.append("FAIL: staged Lite pack alone is at/over the "
@@ -228,13 +263,23 @@ def main(argv: list[str] | None = None) -> int:
     require = "--require" in args
     verify_sha = "--verify-sha" in args
     without_whisper = "--without-whisper" in args
+    # Wave 4c (W-73): the slim gate — check ONLY the Whisper
+    # snapshot row. Mutually exclusive with --without-whisper
+    # (which skips the very row this mode exists to check).
+    whisper_only = "--whisper-only" in args
+    if whisper_only and without_whisper:
+        print("FAIL: --whisper-only and --without-whisper contradict "
+              "each other — one checks only Whisper, the other "
+              "skips it.")
+        return 1
     assets_dir: str = str(_TREE_ROOT / "assets")
     if "--assets-dir" in args:
         idx = args.index("--assets-dir")
         if idx + 1 < len(args):
             assets_dir = args[idx + 1]
     ok, lines, _total = check_lite_pack(assets_dir, verify_sha=verify_sha,
-                                        without_whisper=without_whisper)
+                                        without_whisper=without_whisper,
+                                        whisper_only=whisper_only)
     for line in lines:
         print(line)
     if require and not ok:
