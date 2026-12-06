@@ -212,7 +212,17 @@ class MemoryRoutinesMixin:
     def _check_briefing(self, now=None):
         """Speak-first morning briefing: at the configured time, once
         per day, and only when VYUK is already connected (she never
-        connects just for this). `now` is injectable for tests."""
+        connects just for this). `now` is injectable for tests.
+
+        Phase 14 (14d): the fire is presence-gated — the idle
+        probe must say someone is there (unknown is not presence:
+        the briefing is never spoken to a room it cannot prove
+        occupied) — and suppressed during an active call
+        (Q14-D7; the window's own _in_call read). A fire withheld
+        for either reason does NOT claim the day: the briefing is
+        stored by the fire path for the owner to ask for, and the
+        claim stays free for a later fire in the same minute.
+        """
         try:
             if not bool(qsettings_get("presence/briefing_enabled", settings=self.settings)):
                 return
@@ -227,6 +237,19 @@ class MemoryRoutinesMixin:
                 return
             if not live_session.is_connected:
                 return  # skip silently — try again next minute/day
+            try:
+                from voice_assistant.core.gui_facade import (
+                    w7_wiring_presence as _wp)
+
+                if _wp._idle_probe_signal() is not True:
+                    return  # no proven presence — never speak to an empty room
+            except Exception:  # noqa: BLE001 — a broken probe is "unknown"
+                return
+            try:
+                if bool(getattr(self, "_in_call", lambda: False)()):
+                    return  # on a call — suppressed, never talked over
+            except Exception:  # noqa: BLE001 — an unreadable call state proceeds
+                pass
             self._briefing_fired_date = today
             # Round-3 item 14: the in-memory flag stops a second
             # firing this session, but only the stored date stops
@@ -298,6 +321,34 @@ class MemoryRoutinesMixin:
                     pass
             if changed:
                 self._save_heads_up_seen()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _check_meeting_warnings(self, now=None):
+        """Phase 14 (14d): one spoken warning per meeting, 10
+        minutes before it starts, only when presence confirms
+        someone is there — on the same minute beat as the calendar
+        heads-ups. Each warning is spoken through the watcher
+        speech path (which itself holds notices during a call)
+        and posted in chat; the core function owns the once-only
+        record and the missed-meeting catch-up. `now` is
+        injectable for tests. Never raises."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                morning_briefing as _mb)
+
+            def _speak(text):
+                try:
+                    self._add_system(text)
+                except Exception:  # noqa: BLE001 — chat is best-effort here
+                    pass
+                try:
+                    self._maybe_speak_watcher_notice("meeting_warning", text)
+                except Exception:  # noqa: BLE001 — speech is best-effort here
+                    pass
+                return {"ok": True, "reason": ""}
+
+            _mb.check_meeting_warnings(now=now, speak_fn=_speak)
         except Exception:  # noqa: BLE001
             pass
 

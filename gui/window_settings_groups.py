@@ -3,7 +3,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QAbstractScrollArea,
     QAbstractSpinBox,
-    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -86,7 +85,7 @@ class SettingsGroupsMixin:
         notices.addWidget(ambient_hint)
         self._init_presence_card()
 
-    def _build_suggestions_cards(self, _g_notices, c_layout):
+    def _build_suggestions_cards(self, _g_notices, _g_advanced):
         # Refactor Phase 1 step 5: section moved verbatim from SettingsMixin._build_settings_page.
 
         # ---- Suggestions (v5.49, programme item 35): the
@@ -99,26 +98,11 @@ class SettingsGroupsMixin:
         # module's own settings-seam design. Acting on a card
         # always runs through execute()'s gates — these controls
         # govern SHOWING and auto-acting, never privilege.
-        # S4 (settings audit): "Advanced" disclosure — everything
-        # not in the five everyday groups lives here, collapsed
-        # by default (the old "More settings" disclosure, renamed
-        # to the doc's vocabulary; internal attribute names kept).
-        # Built here so the cards below can join more_layout in
-        # order; the disclosure button + container join c_layout
-        # right after the everyday groups.
-        self._more_expanded = False
-        self.more_toggle_btn = QPushButton("Advanced ▸")
-        self.more_toggle_btn.setStyleSheet(
-            f"text-align: left; font-weight: 600; color: {TEXT};"
-            " background: transparent; border: none; padding: 8px 2px;")
-        self.more_toggle_btn.clicked.connect(self._on_more_toggled)
-        c_layout.addWidget(self.more_toggle_btn)
-        self.more_container = QWidget()
-        more_layout = QVBoxLayout(self.more_container)
-        more_layout.setContentsMargins(0, 0, 0, 0)
-        more_layout.setSpacing(12)
-        self.more_container.setVisible(False)
-        c_layout.addWidget(self.more_container)
+        # UI P6 (§4.7): the "Advanced" disclosure is gone —
+        # Advanced is the last rail item, a first-class section,
+        # so its cards join _g_advanced directly and nothing
+        # here builds a toggle or a container. The Suggestions
+        # card itself stays in Notifications.
         suggestions_card = self._settings_card(
             _g_notices, "Suggestions",
             "VYUK can offer to act — open a meeting link, dim the screen — as a card you accept or dismiss. Accepting runs the action through the same checks as anything she does.")
@@ -150,7 +134,6 @@ class SettingsGroupsMixin:
         suggestions_hint.setObjectName("cardHint")
         suggestions_hint.setWordWrap(True)
         suggestions_card.addWidget(suggestions_hint)
-        return more_layout
 
     def _build_privacy_cards(self, _g_privacy):
         # Refactor Phase 1 step 5: section moved verbatim from SettingsMixin._build_settings_page.
@@ -358,33 +341,44 @@ class SettingsGroupsMixin:
     def _set_voice_pin(self):
         """Loophole batch 4: ask for a 4–8 digit PIN (typed
         twice, masked), store it protected, refresh the status.
-        A spoken PIN can be overheard — the dialog says so."""
+        A spoken PIN can be overheard — the dialog says so.
+
+        P9: ONE in-theme dialog (HudDialog.prompt_confirm),
+        not two sequential stock text-input prompts. A
+        mismatch or a non-digit / wrong-length PIN shows the
+        §4.5 error in place inside the dialog and nothing is
+        stored; cancelling stores nothing either."""
         try:
-            from PySide6.QtWidgets import QInputDialog, QLineEdit
+            from .design_system.dialogs import HudDialog
             from voice_assistant.core.gui_facade import (
                 voice_pin as _vp)
             from voice_assistant.core.gui_facade import (
                 config_module as _cfg_mod)
-            first, ok = QInputDialog.getText(
+
+            def _pin_ok(value):
+                # Same rule as core/voice_pin.set_voice_pin:
+                # digits only, 4–8 long (MIN_PIN_LEN/MAX_PIN_LEN).
+                text = str(value or "").strip()
+                if text.isdigit() and 4 <= len(text) <= 8:
+                    return None
+                return (
+                    "A voice PIN is 4 to 8 digits",
+                    "Use digits only, 4 to 8 of them — nothing "
+                    "was changed.")
+
+            pin = HudDialog.prompt_confirm(
                 self, "Set voice PIN",
                 "A 4–8 digit PIN you can say aloud to unlock a "
                 "voice session (\"voice PIN 1234\").\nAnyone who "
                 "hears it can use it — pick digits you do not "
                 "use anywhere else.",
-                QLineEdit.EchoMode.Password)
-            if not ok or not (first or "").strip():
-                return
-            second, ok2 = QInputDialog.getText(
-                self, "Set voice PIN",
                 "Type the PIN again to confirm.",
-                QLineEdit.EchoMode.Password)
-            if not ok2 or second != first:
-                self.voice_pin_label.setText(
-                    "The two PINs did not match — nothing was "
-                    "changed.")
+                placeholder="4–8 digits",
+                validate=_pin_ok)
+            if pin is None:
                 return
             try:
-                _vp.set_voice_pin(str(_cfg_mod.DATA_DIR), first)
+                _vp.set_voice_pin(str(_cfg_mod.DATA_DIR), pin)
             except ValueError:
                 self.voice_pin_label.setText(
                     "A voice PIN is 4 to 8 digits — nothing was "

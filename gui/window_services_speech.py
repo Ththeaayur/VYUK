@@ -627,7 +627,7 @@ class ServicesSpeechMixin:
         else:
             self.status_pill.setText(STATUS_DISPLAY_WORDS.get(word, word))
             # Look-fix 2 (2026-11-24): a neutral-role word resolves
-            # to the house NEUTRAL (#7E9AA6, ~2.5:1 on Light) — the
+            # to the house NEUTRAL token (~2.5:1 on Light) — the
             # strip's set_theme re-resolves the resting sheet, but
             # this write would put the faint colour straight back
             # on the next status change. Substitute the resolved

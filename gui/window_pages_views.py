@@ -26,11 +26,14 @@ end-to-end interaction tests (blueprint §09 exit gate).
 What Phase 3 does NOT build (the dependency gates proved the seam
 missing, so the surface is absent, not faked): suggested replies
 (no reply-generation seam), email-to-calendar extraction (no event
-extraction seam), a Contacts Call button (no GUI prefill seam for
-the voice-call path — the phone detail gets a Copy action),
-labels / archive / folders (no seam), recurrence (create_event has
-no recurrence parameter), a missed-call filter or count (the
-outcome vocabulary holds only "completed" and "answered").
+extraction seam), labels / archive / folders (no seam),
+recurrence (create_event has no recurrence parameter), a missed-call
+filter or count (the outcome vocabulary holds only "completed" and
+"answered"). Build Phase 8 filled one gap from this list: the
+Contacts Call button now exists — a phone detail gets a Call button
+that dials through Phone Link after one explicit confirm (see
+``_views_contact_call``); the "no GUI prefill seam" line below is
+kept as the record of what Phase 3 found, not as the current state.
 The Week now-line runs on a page-scoped 60 s timer (the
 window-wide 1 s vitals tick the plan assumed does not exist in a
 connectable form — flagged for the parent to rule).
@@ -59,7 +62,6 @@ from PySide6.QtWidgets import (
     QDateTimeEdit,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -68,7 +70,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -83,6 +84,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .design_system.dialogs import HudDialog
 from .design_system.drawer import ContextDrawer
 from .design_system.empty import EmptyState
 from .design_system.pills import StatusPill
@@ -98,6 +100,7 @@ from .style import (
     TEXT_MUTED,
     TYPE_CARD_TITLE,
 )
+from .style_tokens import CONTACT_TINTS, SELECTED_INK, WHITE
 
 # Stack indices (frozen 0–7 stay put; the views take 8–11).
 PAGE_CALENDAR = 8
@@ -124,7 +127,7 @@ _MAX_CONTACT_DETAIL_CHARS = 200
 # body-sheet, p-selector and no-sheet all render nothing bright,
 # while an inline span renders 307 solid pixels at full brightness),
 # so the body's default colour left the event line faint grey while
-# the conflict span (inline #B0C1CD) read bright — the hierarchy
+# the conflict span (inline, theme text_muted) read bright — the hierarchy
 # inverted. The token is long and distinctive so no real event title
 # (already html-escaped) can contain it.
 _VIEWS_ROW_INK = "__VYUK_ROW_INK__"
@@ -345,7 +348,7 @@ class _ViewsMonthDelegate(QStyledItemDelegate):
         self._text = QColor(TEXT)
         self._muted = QColor(TEXT_MUTED)
         self._accent = QColor(ACCENT)
-        self._selected_ink = QColor("#06222B")
+        self._selected_ink = QColor(SELECTED_INK)
 
     def set_theme(self, resolved: dict) -> None:
         try:
@@ -450,7 +453,7 @@ class _ViewsWeekDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self._text = QColor(TEXT)
         self._accent = QColor(ACCENT)
-        self._ink = QColor("#06222B")
+        self._ink = QColor(SELECTED_INK)
         self._today_col = -1
         self._today_tint = QColor(ACCENT)
         self._today_tint.setAlpha(20)
@@ -459,7 +462,7 @@ class _ViewsWeekDelegate(QStyledItemDelegate):
         try:
             self._text = QColor(resolved.get("text", TEXT))
             self._accent = QColor(resolved.get("accent", ACCENT))
-            self._ink = QColor("#06222B")
+            self._ink = QColor(SELECTED_INK)
             self._today_tint = QColor(self._accent)
             self._today_tint.setAlpha(20)
         except Exception:  # noqa: BLE001 — theme never breaks paint
@@ -558,18 +561,18 @@ class _ViewsRichTextDelegate(QStyledItemDelegate):
         # dark ink the table delegates use on selection. A table
         # cell's selection background is a solid accent fill, so
         # dark ink reads there; a list row's selection background
-        # is only a faint accent tint (rgba(53, 214, 255, 52) —
-        # the selected row measured #0b2c34 over black, every
-        # top-band pixel dark), so dark ink on a selected row is
-        # dark-on-dark and the event line vanishes. The tint is
-        # dark in both themes, so the light text stays readable.
+        # is only a faint accent tint — the selected row measured
+        # (11, 44, 52) over black, every top-band pixel dark — so
+        # dark ink on a selected row is dark-on-dark and the event
+        # line vanishes. The tint is dark in both themes, so the
+        # light text stays readable.
         ink = self._text
         doc = QTextDocument()
         doc.setDefaultFont(opt.font)
         # The event line's ink rides inline (see _VIEWS_ROW_INK):
         # the body's default stylesheet does NOT colour the text
         # in this Qt build — the line rendered faint grey while
-        # the conflict span (inline #B0C1CD) read bright — so the
+        # the conflict span (inline, theme text_muted) read bright — so the
         # paint-time ink is substituted into the row markup here.
         # Selected rows take the dark ink, like the month cells.
         _html = (index.data(Qt.ItemDataRole.DisplayRole) or "")
@@ -633,7 +636,7 @@ class _ViewsNowTag(QLabel):
         from PySide6.QtGui import QPainter
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(ACCENT))
-        painter.setPen(QColor("#06222B"))
+        painter.setPen(QColor(SELECTED_INK))
         painter.setFont(self.font())
         painter.drawText(self.rect(),
                          Qt.AlignmentFlag.AlignCenter, "Now")
@@ -967,7 +970,7 @@ class PagesViewsMixin:
                         f" gridline-color: {line}; }}"
                         f"QTableWidget::item {{ color: {text}; }}"
                         f"QTableWidget::item:selected {{"
-                        f" background: {accent}; color: #06222B; }}"
+                        f" background: {accent}; color: {SELECTED_INK}; }}"
                         f"QTableWidget QHeaderView::section {{"
                         f" background: {surface_2}; color: {text}; }}")
             delegate = getattr(self, "_views_month_delegate", None)
@@ -3271,8 +3274,10 @@ class PagesViewsMixin:
         confirm (P3-15): at most 5, at most 25 MB each; a missing
         or unreadable file refuses the send in the drawer, before
         the approval card is ever shown."""
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Add attachments")
+        paths = HudDialog.pick_files(
+            self, "Add attachments",
+            "Choose files to attach to this email. At most 5 "
+            "attachments, at most 25 MB each.")
         for path in paths or []:
             if attach_list.count() >= _ATTACH_MAX_FILES:
                 receipt.setText(
@@ -3311,10 +3316,11 @@ class PagesViewsMixin:
                            or (values.get("body") or "").strip()
                            or values.get("attachments"))
         if has_content:
-            answer = QMessageBox.question(
-                self, "Discard this draft?",
-                "Discard this draft? It is not saved anywhere.")
-            if answer != QMessageBox.StandardButton.Yes:
+            # P9: the discard confirm is an in-theme confirm
+            # now, not a stock message box.
+            if not HudDialog.confirm(
+                    self, "Discard this draft?",
+                    "Discard this draft? It is not saved anywhere."):
                 return
         self._views_compose_draft = None
         self._views_compose_saved = None
@@ -3533,7 +3539,7 @@ class PagesViewsMixin:
         return 1
 
     def _views_contact_tint(self, name: str) -> str:
-        tints = ("#7C6AA8", "#5B8C7B", "#8C6B4A", "#5B7A9C", "#9C5B74")
+        tints = CONTACT_TINTS
         idx = sum(name.encode("utf-8", "ignore")) % len(tints)
         return tints[idx]
 
@@ -3643,9 +3649,9 @@ class PagesViewsMixin:
         disc.setFixedSize(48, 48)
         disc.setAlignment(Qt.AlignCenter)
         disc.setStyleSheet(
-            "border-radius: 24px; background: %s; color: #FFFFFF; "
+            "border-radius: 24px; background: %s; color: %s; "
             "font-size: 17px; font-weight: 600;"
-            % self._views_contact_tint(name))
+            % (self._views_contact_tint(name), WHITE))
         top.addWidget(disc)
         name_lbl = QLabel(name)
         name_lbl.setObjectName("bodyStrong")
@@ -3798,6 +3804,24 @@ class PagesViewsMixin:
             copy_btn.clicked.connect(
                 lambda _c, _d=detail: self._views_contact_copy(_d))
             btn_row.addWidget(copy_btn)
+            # Build Phase 8 (Phone Link calling): the missing
+            # Contacts Call button seam. A phone detail gets a
+            # Call button beside Copy — it dials that number
+            # through Phone Link after one explicit confirm.
+            # Non-phone details keep Copy / Edit / Delete only.
+            try:
+                from voice_assistant.core.gui_facade import phone_link
+                _is_phone = phone_link.phone_number_from_detail(
+                    detail) is not None
+            except Exception:  # noqa: BLE001 — no Call button
+                _is_phone = False  # then; Copy still works.
+            if _is_phone:
+                call_btn = QPushButton("Call")
+                call_btn.setObjectName("viewsContactCall")
+                call_btn.clicked.connect(
+                    lambda _c, _n=name, _d=detail:
+                    self._views_contact_call(_n, _d))
+                btn_row.addWidget(call_btn)
             edit_btn = QPushButton("Edit")
             edit_btn.clicked.connect(
                 lambda _c, _d=detail: self._views_contact_edit_detail(
@@ -3842,6 +3866,55 @@ class PagesViewsMixin:
     def _views_contact_copy(self, detail: str) -> None:
         QApplication.clipboard().setText(detail)
         self._views_toast("Copied to clipboard.")
+
+    def _views_contact_call(self, name: str, detail: str) -> None:
+        """Build Phase 8 (Phone Link calling): the Contacts Call
+        button — the GUI prefill seam the Phase 3 docstring said
+        was missing. One explicit approval through the Phase 1
+        confirm contract (60 s, safe default Don't allow, no
+        always-allow), then the engine dials this exact number
+        through Phone Link. The confirm IS the yes, so the
+        engine is called with confirm already given — it is
+        never asked twice. The outcome (placed / verified /
+        refused with its fix) lands as a system line via the
+        ``phone_link_completed`` bridge signal, because the call
+        itself runs on a worker thread and a worker must never
+        touch widgets (no toast from a non-GUI thread).
+        """
+        from voice_assistant.core.gui_facade import phone_link
+
+        number = phone_link.phone_number_from_detail(detail)
+        if number is None:
+            self._views_toast("That detail is not a phone number.")
+            return
+        display = str(name or number).strip() or number
+        if not self._views_confirm_write(
+                "phone_link_call", "Call on my phone",
+                "Call %s (%s) on your phone through Phone Link?"
+                % (display, number)):
+            return
+
+        import json
+        import threading
+
+        signals = getattr(self, "signals", None)
+
+        def run():
+            try:
+                result = phone_link.place_phone_link_call(
+                    number, confirm=lambda: True)
+                message = str(result.get("message") or "")
+            except Exception as exc:  # noqa: BLE001 — worker
+                # failure is an answer, never silence.
+                message = ("I couldn't place that Phone Link call "
+                           "just now (%s)." % exc)
+            try:
+                signals.phone_link_completed.emit(json.dumps(
+                    {"kind": "final", "message": message}))
+            except Exception:  # noqa: BLE001 — result lost only
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _views_contact_save_new(self, name: str, detail: str) -> None:
         from voice_assistant.core.gui_facade import skills_admin_schedules

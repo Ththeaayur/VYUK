@@ -151,8 +151,13 @@ def _confirm_headline(tool_name: str, summary: str) -> str:
         return (f"This will remove {target}." if target
                 else "This will remove things on this PC.")
     if "send" in low and "email" in low:
-        return (f"This will send an email to {target}." if target
-                else "This will send an email.")
+        # Phase 14f-2: the confirm dialog for a send names that
+        # it cannot be taken back (the cannot-undo list, shown
+        # BEFORE the irreversible action).
+        return (f"This will send an email to {target} — once sent, "
+                "it cannot be taken back." if target
+                else "This will send an email — once sent, it "
+                "cannot be taken back.")
     if low == "run_command":
         return "This will run a command on this PC."
     if any(w in low for w in ("power", "shutdown", "restart",

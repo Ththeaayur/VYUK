@@ -276,6 +276,105 @@ class MemoryPresenceMixin:
             self._set_presence_status(
                 f"Daily nudge time change failed: {exc}")
 
+    def _sync_mini_orb_presentation(self):
+        """Push the current mute / private / reduced-motion state
+        to the mini orb (P9, P7 wiring owed): without this the
+        two orbs disagree until the next toggle. Never raises."""
+        mini = getattr(self, "mini_orb", None)
+        if mini is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                audio_manager as _am)
+            mini.set_muted(bool(getattr(_am, "is_muted", False)))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                private_mode as _private_mode)
+            mini.set_private_mode(bool(_private_mode.private_mode_on()))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if hasattr(self, "_motion_reduced"):
+                mini.set_reduced_motion(bool(self._motion_reduced()))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _forward_to_mini_orb(self, method, value):
+        """Call one presentation setter on the mini orb, if it
+        exists (P9, P7 wiring owed). Never raises — a missing
+        mini orb (or a window built without it) never breaks
+        the main-orb path that called here."""
+        try:
+            mini = getattr(self, "mini_orb", None)
+            if mini is None:
+                return
+            fn = getattr(mini, method, None)
+            if callable(fn):
+                fn(value)
+        except Exception:  # noqa: BLE001 — a mini-orb forward
+            pass  # never breaks the main-orb path.
+
+    def _register_orb_degrade_listeners(self):
+        """Register the main orb's watchdog listener (P9, P7
+        wiring owed, §7 A8): the orb owns the watchdog and the
+        window pushes its level everywhere else the ladder
+        applies — the mini orb, the Assistant particle field,
+        and every HudBackdrop — so one ladder is applied
+        everywhere. Backdrops are created lazily, so each
+        level change re-discovers them with findChildren
+        instead of caching them. The WaveformRibbon has no
+        live window instance (only the class in ambience.py),
+        so nothing is wired for it. Safe to call again: the
+        listener is registered once."""
+        vis = getattr(self, "visualizer", None)
+        if vis is None or not hasattr(vis, "add_degrade_listener"):
+            return
+        if getattr(self, "_orb_degrade_listener_registered", False):
+            return
+        self._orb_degrade_listener_registered = True
+        try:
+            vis.add_degrade_listener(self._push_orb_degrade_level)
+        except Exception:  # noqa: BLE001 — a failed listener
+            self._orb_degrade_listener_registered = False  # never
+            return  # breaks presence; the orb still degrades alone.
+        # Push the current level now, so the first paint already
+        # matches the orb instead of waiting for the next change.
+        try:
+            self._push_orb_degrade_level(int(vis.degrade_level))
+        except Exception:  # noqa: BLE001 — a failed first push
+            pass  # never breaks presence.
+
+    def _push_orb_degrade_level(self, level):
+        """Push one watchdog level to every degrade target but
+        the main orb (P9, §7 A8). Never raises."""
+        try:
+            level = int(level)
+        except (TypeError, ValueError):
+            return
+        mini = getattr(self, "mini_orb", None)
+        if mini is not None:
+            try:
+                mini.set_degrade_level(level)
+            except Exception:  # noqa: BLE001
+                pass
+        field = getattr(self, "particle_field", None)
+        if field is not None:
+            try:
+                field.set_degrade_level(level)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            from .design_system.backdrop import HudBackdrop
+            for bd in self.findChildren(HudBackdrop):
+                try:
+                    bd.set_degrade_level(level)
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001 — a backdrop lookup
+            pass  # never breaks a level change.
+
     def _init_presence(self):
         """Build the mini orb, start the routine scheduler + briefing
         timer, and apply the launch behaviours. Called once, at the
@@ -298,6 +397,13 @@ class MemoryPresenceMixin:
             print(f"[Presence] mini orb unavailable: {exc}")
             self.mini_orb = None
 
+        # P9 (P7 wiring owed): the mini orb is built after mute /
+        # private / reduced-motion were last applied to the main
+        # orb, so sync them now, and register the watchdog
+        # listener so the degrade ladder reaches every target.
+        self._sync_mini_orb_presentation()
+        self._register_orb_degrade_listeners()
+
         self._start_routine_scheduler()
         self._init_watchers()
 
@@ -310,6 +416,7 @@ class MemoryPresenceMixin:
         self._calendar_timer = QTimer(self)
         self._calendar_timer.setInterval(60_000)
         self._calendar_timer.timeout.connect(lambda: self._check_calendar_heads_up())
+        self._calendar_timer.timeout.connect(lambda: self._check_meeting_warnings())
         self._calendar_timer.start()
         # NOSE N1 (v5.44): held watcher notices get their digest
         # when a call ends even if no new notice arrives to notice

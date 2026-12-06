@@ -4,7 +4,6 @@ from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QAbstractSpinBox,
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -22,6 +21,8 @@ from PySide6.QtWidgets import (
 )
 from voice_assistant.core.gui_facade import config
 
+from .style import ACCENT
+
 
 
 class SettingsThinkMixin:
@@ -34,7 +35,7 @@ class SettingsThinkMixin:
         # lives in Advanced as the mechanism): setting its index fires
         # the existing currentIndexChanged handler, so env saving and
         # every dependent behaviour stay exactly as they were.
-        think = self._settings_card(_g_connect, "How VYUK thinks", "Where VYUK does her thinking. The choice is used the next time you connect.")
+        think = self._settings_card(_g_connect, "How VYUK thinks", "Where VYUK thinks. The choice is used the next time you connect.")
         seg_row = QHBoxLayout()
         seg_row.setSpacing(6)
         self.btn_engine_pc = QPushButton("On this PC · recommended")
@@ -58,21 +59,13 @@ class SettingsThinkMixin:
         self.brain_truth_lbl.setObjectName("muted")
         self.brain_truth_lbl.setWordWrap(True)
         think.addWidget(self.brain_truth_lbl)
-        # Phase 4 (D-P4-33): stored-vs-effective lines for the
-        # keys and the cloud service — presence only, never a
-        # key value. Refreshed with the brain truth line.
-        self.api_key_truth_lbl = QLabel("")
-        self.api_key_truth_lbl.setObjectName("muted")
-        self.api_key_truth_lbl.setWordWrap(True)
-        think.addWidget(self.api_key_truth_lbl)
-        self.groq_key_truth_lbl = QLabel("")
-        self.groq_key_truth_lbl.setObjectName("muted")
-        self.groq_key_truth_lbl.setWordWrap(True)
-        think.addWidget(self.groq_key_truth_lbl)
-        self.cloud_provider_truth_lbl = QLabel("")
-        self.cloud_provider_truth_lbl.setObjectName("muted")
-        self.cloud_provider_truth_lbl.setWordWrap(True)
-        think.addWidget(self.cloud_provider_truth_lbl)
+        # UI P6 (P5 follow-up): the stored-vs-effective lines for
+        # the keys and the cloud service moved out of this card
+        # into the Advanced "Your own model keys" card, beside
+        # the key boxes they describe — presence only, never a
+        # key value. The engine truth line above stays here;
+        # _refresh_brain_truth refreshes all four by attribute
+        # name, so the move changes no handler.
         # v5.25: the full three-option comparison (incl. Both) lives
         # in the choice dialog — the segmented control above only
         # switches the engine, so give it a permanent door here.
@@ -83,41 +76,35 @@ class SettingsThinkMixin:
             lambda _=False: self._run_onboarding(choice_only=True))
         think.addWidget(self.btn_brain_choice)
 
-        # Cloud face of the card: a provider picker (v5.15), then
-        # one key box per provider — Gemini Live (moved from the old
-        # Gemini API card, which is dissolved) and Groq.
+        # Cloud face of the card: the Google sign-in only.
+        # Wave 2 Track A (Phase 11, 11-7): the cloud-provider
+        # picker and both key boxes moved out of this card into
+        # the Advanced "Your own model keys" card (finding A-01)
+        # — normal Settings shows no key box any more. The
+        # sign-in stays here: it is the free Gemini brain.
+        # Fix-up (11-7): the refactor deleted the cloud-face
+        # container with the picker — but the sign-in box still
+        # needs a face to live in, and _sync_think_card toggles
+        # think_cloud_box by engine. The container now holds
+        # only the sign-in box; the picker + key boxes live in
+        # the Advanced BYOK card.
         self.think_cloud_box = QWidget()
         cloud_layout = QVBoxLayout(self.think_cloud_box)
         cloud_layout.setContentsMargins(0, 0, 0, 0)
         cloud_layout.setSpacing(8)
-        provider_row = QHBoxLayout()
-        provider_row.setSpacing(6)
-        provider_label = QLabel("Cloud service")
-        provider_label.setObjectName("cardHint")
-        provider_row.addWidget(provider_label)
-        self.combo_cloud_provider = QComboBox()
-        self.combo_cloud_provider.setAccessibleName("Cloud brain provider")
-        self.combo_cloud_provider.addItem(
-            "Gemini Live — best voice", "gemini")
-        self.combo_cloud_provider.addItem(
-            "Groq — Llama 3.3 70B, fast text brain", "groq")
-        _provider = str(getattr(config, "cloud_provider", "gemini")
-                        or "gemini").strip().lower()
-        self.combo_cloud_provider.setCurrentIndex(
-            1 if _provider == "groq" else 0)
-        self.combo_cloud_provider.currentIndexChanged.connect(
-            lambda *_: self._on_cloud_provider_changed())
-        provider_row.addWidget(self.combo_cloud_provider, stretch=1)
-        cloud_layout.addLayout(provider_row)
-
         self.think_gemini_box = QWidget()
         gemini_layout = QVBoxLayout(self.think_gemini_box)
         gemini_layout.setContentsMargins(0, 0, 0, 0)
         gemini_layout.setSpacing(8)
         # Round-3 OAuth build: sign in with Google instead of a
-        # key — one tap, same free tier. The key box below stays
-        # as the legacy fallback.
-        signin_hint = QLabel("Prefer no key? Sign in with Google instead — one tap, same free tier. Your sign-in is stored only on this device, never anywhere else.")
+        # key — one tap. (Commercial Phase 4: the old "same free
+        # tier" wording is gone — Gemini API quotas are per
+        # Google Cloud project and VYUK's client is one shared
+        # project, so the cloud brain is a shared, limited
+        # allowance, not each user's own tier. The on-device
+        # brain takes over when it's used up.) The key box below
+        # stays as the legacy fallback.
+        signin_hint = QLabel("Sign in with Google — one tap. The cloud brain is a shared, limited free allowance, not unlimited — the on-device brain takes over when it's used up. Your sign-in is stored only on this device, never anywhere else.")
         signin_hint.setObjectName("cardHint")
         signin_hint.setWordWrap(True)
         gemini_layout.addWidget(signin_hint)
@@ -137,75 +124,35 @@ class SettingsThinkMixin:
         self.btn_gemini_signout.clicked.connect(self._on_gemini_signout_clicked)
         signin_btn_row.addWidget(self.btn_gemini_signout)
         gemini_layout.addLayout(signin_btn_row)
-        cloud_hint = QLabel("Only needed for the cloud brain if you don't sign in with Google above. Get a free key from Google AI Studio. Stored only on this device, never shared.")
-        cloud_hint.setObjectName("cardHint")
-        cloud_hint.setWordWrap(True)
-        gemini_layout.addWidget(cloud_hint)
-        self.input_api_key = QLineEdit(config.api_key)
-        self.input_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.input_api_key.setAccessibleName("Gemini API key")
-        self.input_api_key.setPlaceholderText("Paste your key…")
-        self.input_api_key.textChanged.connect(
-            lambda _t="": self._sync_test_key_button())
-        gemini_layout.addWidget(self.input_api_key)
-        key_btn_row = QHBoxLayout()
-        key_btn_row.setSpacing(6)
-        btn_save_key = QPushButton("Save key")
-        btn_save_key.setObjectName("primaryBtn")
-        btn_save_key.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
-        btn_save_key.clicked.connect(self._save_api_key)
-        key_btn_row.addWidget(btn_save_key, stretch=1)
-        # v3.2: one cheap Google metadata call proves the key AND the
-        # voice-model name before the user ever presses Connect, so a
-        # bad key / dead model / dead network stops being a guessing
-        # game. Runs on a worker thread (see _test_api_key).
-        self.btn_test_key = QPushButton("Test key")
-        self.btn_test_key.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
-        self.btn_test_key.clicked.connect(self._test_api_key)
-        key_btn_row.addWidget(self.btn_test_key)
-        gemini_layout.addLayout(key_btn_row)
-        self.key_test_label = QLabel("")
-        self.key_test_label.setObjectName("cardHint")
-        self.key_test_label.setWordWrap(True)
-        gemini_layout.addWidget(self.key_test_label)
-        self._sync_test_key_button()
+        # P5 (§5.4): the normal card keeps exactly one line of
+        # signpost to the Advanced key UI — a link, never a paste
+        # box. The key boxes live only in Settings → Advanced →
+        # "Your own model keys" (Phase 11). The presence-only
+        # truth lines above stay: they are status, not key entry,
+        # and the Advanced picker change reports through them.
+        signpost_row = QHBoxLayout()
+        signpost_row.setSpacing(6)
+        signpost_text = QLabel("Using VYUK's free sign-in.")
+        signpost_text.setObjectName("cardHint")
+        signpost_text.setWordWrap(True)
+        signpost_row.addWidget(signpost_text)
+        self.btn_byok_signpost = QPushButton(
+            "Advanced: use your own key →")
+        self.btn_byok_signpost.setAccessibleName(
+            "Open Advanced own model keys")
+        self.btn_byok_signpost.setStyleSheet(
+            "background: transparent; border: none; "
+            "text-align: left; padding: 0px; "
+            "text-decoration: underline; "
+            f"color: {ACCENT};")
+        self.btn_byok_signpost.clicked.connect(
+            self._open_byok_card)
+        signpost_row.addWidget(self.btn_byok_signpost)
+        signpost_row.addStretch(1)
+        gemini_layout.addLayout(signpost_row)
         self._refresh_gemini_signin_row()
         cloud_layout.addWidget(self.think_gemini_box)
 
-        self.think_groq_box = QWidget()
-        groq_layout = QVBoxLayout(self.think_groq_box)
-        groq_layout.setContentsMargins(0, 0, 0, 0)
-        groq_layout.setSpacing(8)
-        groq_hint = QLabel("Groq thinks on its own computers — your laptop just sends and receives words, so it stays cool and fast. Get a free key from console.groq.com. Stored only on this device, never shared.")
-        groq_hint.setObjectName("cardHint")
-        groq_hint.setWordWrap(True)
-        groq_layout.addWidget(groq_hint)
-        self.input_groq_key = QLineEdit(
-            str(getattr(config, "groq_api_key", "") or ""))
-        self.input_groq_key.setAccessibleName("Groq API key")
-        self.input_groq_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.input_groq_key.setPlaceholderText("Paste your Groq key…")
-        self.input_groq_key.textChanged.connect(
-            lambda _t="": self._sync_test_groq_button())
-        groq_layout.addWidget(self.input_groq_key)
-        groq_btn_row = QHBoxLayout()
-        groq_btn_row.setSpacing(6)
-        btn_save_groq_key = QPushButton("Save Groq key")
-        btn_save_groq_key.setObjectName("primaryBtn")
-        btn_save_groq_key.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
-        btn_save_groq_key.clicked.connect(self._save_groq_key)
-        groq_btn_row.addWidget(btn_save_groq_key, stretch=1)
-        self.btn_test_groq_key = QPushButton("Test key")
-        self.btn_test_groq_key.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
-        self.btn_test_groq_key.clicked.connect(self._test_groq_key)
-        groq_btn_row.addWidget(self.btn_test_groq_key)
-        groq_layout.addLayout(groq_btn_row)
-        self.groq_key_test_label = QLabel("")
-        self.groq_key_test_label.setObjectName("cardHint")
-        self.groq_key_test_label.setWordWrap(True)
-        groq_layout.addWidget(self.groq_key_test_label)
-        self._sync_test_groq_button()
-        cloud_layout.addWidget(self.think_groq_box)
         self._sync_cloud_provider()
         think.addWidget(self.think_cloud_box)
 
@@ -219,7 +166,7 @@ class SettingsThinkMixin:
         local_layout = QVBoxLayout(self.think_local_box)
         local_layout.setContentsMargins(0, 0, 0, 0)
         local_layout.setSpacing(8)
-        local_hint = QLabel("Works fully offline. Her brain downloads itself in the background the first time you connect.")
+        local_hint = QLabel("Works fully offline. The on-PC brain downloads itself in the background the first time you connect.")
         local_hint.setObjectName("cardHint")
         local_hint.setWordWrap(True)
         local_layout.addWidget(local_hint)
@@ -227,13 +174,13 @@ class SettingsThinkMixin:
         pack_layout = QVBoxLayout(self.think_pack_box)
         pack_layout.setContentsMargins(0, 0, 0, 0)
         pack_layout.setSpacing(8)
-        self.pack_storage_label = QLabel("Her on-PC brain files: —")
+        self.pack_storage_label = QLabel("On-PC brain files: —")
         self.pack_storage_label.setObjectName("cardHint")
         self.pack_storage_label.setWordWrap(True)
         pack_layout.addWidget(self.pack_storage_label)
         download_row = QHBoxLayout()
         download_row.setSpacing(6)
-        self.btn_setup_local = QPushButton("Download her on-PC brain")
+        self.btn_setup_local = QPushButton("Download the on-PC brain")
         self.btn_setup_local.clicked.connect(self._setup_local_brain)
         download_row.addWidget(self.btn_setup_local, stretch=1)
         self.btn_pause_download = QPushButton("Pause download")
@@ -241,7 +188,7 @@ class SettingsThinkMixin:
         self.btn_pause_download.setVisible(False)
         download_row.addWidget(self.btn_pause_download)
         pack_layout.addLayout(download_row)
-        self.btn_remove_pack = QPushButton("Remove her on-PC brain files")
+        self.btn_remove_pack = QPushButton("Remove the on-PC brain files")
         self.btn_remove_pack.setObjectName("chipBtn")
         self.btn_remove_pack.clicked.connect(self._remove_offline_pack)
         pack_layout.addWidget(self.btn_remove_pack)
@@ -272,6 +219,19 @@ class SettingsThinkMixin:
         think.addWidget(self.think_local_box)
 
         self._build_world_card(_g_connect)
+
+    def _open_byok_card(self):
+        """P5 (§5.4): the signpost link opens the Advanced key
+        card — show_settings_card expands Advanced, scrolls the
+        "Your own model keys" card into view, and flashes it.
+        Guarded: a bare mixin without the Settings shell just
+        does nothing."""
+        try:
+            show = getattr(self, "show_settings_card", None)
+            if callable(show):
+                show("Your own model keys")
+        except Exception:  # noqa: BLE001 — the link is a nicety
+            pass
 
     def _on_engine_segment_clicked(self, engine: str):
         """v2.9 segmented 'How VYUK thinks' choice. The buttons only
@@ -441,15 +401,26 @@ class SettingsThinkMixin:
                 if stored_reader else None
         except Exception:  # noqa: BLE001 — truth display degrades
             stored = None
-        if stored not in ("gemini", "groq"):
+        # Wave 2 Track A (Phase 11, 11-7): the names come from
+        # the provider table now, not a two-provider literal — a
+        # BYOK pick used to read as "not saved yet" here.
+        try:
+            from voice_assistant.core.gui_facade import (
+                TEXT_PROVIDER_TABLE as _table)
+
+            names = {"gemini": "Gemini Live"}
+            names.update({pid: str(row["display"])
+                          for pid, row in _table.items()})
+        except Exception:  # noqa: BLE001
+            names = {"gemini": "Gemini Live", "groq": "Groq"}
+        if stored not in names:
             stored = None
         try:
             picked = self._cloud_provider()
         except Exception:  # noqa: BLE001
             picked = "gemini"
-        if picked not in ("gemini", "groq"):
+        if picked not in names:
             picked = "gemini"
-        names = {"gemini": "Gemini Live", "groq": "Groq"}
         if stored is None:
             label.setText(
                 "Saved service: not saved yet — running on "

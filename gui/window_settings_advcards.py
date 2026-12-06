@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QAbstractScrollArea,
     QAbstractSpinBox,
-    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -52,13 +51,56 @@ from .style import (
 
 
 
+def _help_details_lines(version: str, doctor_text: str,
+                        summary: dict | None) -> list[str]:
+    """The Help card's "Copy details" text (Phase 18 §6b,
+    installer plan I3): version + Doctor summary + ledger
+    counts. Pure (no Qt, no clipboard) so the content rule is
+    testable without a window: Doctor lines are check statuses,
+    ledger lines are counts + sentences, never prompt/reply/
+    memory or screen content."""
+    lines = ["VYUK %s" % str(version)]
+    doctor_lines = [line.strip() for line in
+                    str(doctor_text or "").splitlines()
+                    if line.strip()][:10]
+    if doctor_lines:
+        lines.append("")
+        lines.append("Doctor summary:")
+        lines.extend(doctor_lines)
+    else:
+        lines.append("Doctor: not run yet — open the Doctor "
+                     "page and run the checks.")
+    if isinstance(summary, dict):
+        try:
+            lines.append("")
+            lines.append("Ledger: %d entries recorded" % int(
+                summary.get("total") or 0))
+            for sentence in (summary.get("newest") or [])[:3]:
+                if sentence:
+                    lines.append("- %s" % sentence)
+        except Exception:  # noqa: BLE001 — no ledger lines
+            pass
+    return lines
+
+
 class SettingsAdvCardsMixin:
 
-    def _build_adv_cards1(self, _g_appearance, more_layout):
+    def _build_adv_cards1(self, _g_appearance, _g_privacy, _g_voice,
+                            _g_cost, _g_advanced):
+        # UI P6 (§4.7): the Advanced drawer is gone — its cards
+        # move to the section they belong to. This builder takes
+        # one layout per section it touches: Your settings file
+        # + Backup passphrase -> Privacy & permissions;
+        # Keyboard shortcuts -> Voice & language; Settings store
+        # + the Help widget -> Advanced; Theme packs stays in
+        # Appearance. (_g_cost is unused here; it is kept in the
+        # signature so adv_cards1/2 take the same shape.)
         # Refactor Phase 1 step 5: section moved verbatim from SettingsMixin._build_settings_page.
 
+        # UI P6: Your settings file lives in Privacy &
+        # permissions now (it is about taking your data away).
         settings_file = self._settings_card(
-            more_layout, "Your settings file",
+            _g_privacy, "Your settings file",
             "Take your choices to another PC, or keep a backup. "
             "Keys and secrets are never included.")
         sf_row = QHBoxLayout()
@@ -82,8 +124,10 @@ class SettingsAdvCardsMixin:
         # without one, every backup (scheduled or exported)
         # refuses. The passphrase itself is protected by the
         # secrets store and never enters a backup.
+        # UI P6: Backup passphrase lives in Privacy &
+        # permissions now (it guards your data).
         backup_pp = self._settings_card(
-            more_layout, "Backup passphrase",
+            _g_privacy, "Backup passphrase",
             "Backups are encrypted with this passphrase — without "
             "one, no backup runs. Keep it somewhere safe: a "
             "backup cannot be restored without it, and VYUK "
@@ -108,8 +152,10 @@ class SettingsAdvCardsMixin:
         self._refresh_backup_passphrase_status()
         # S12 (S3): the real shortcuts, in one place. Only
         # what the code actually binds is listed here.
+        # UI P6: Keyboard shortcuts lives in Voice &
+        # language now (it is how you talk to her).
         shortcuts = self._settings_card(
-            more_layout, "Keyboard shortcuts",
+            _g_voice, "Keyboard shortcuts",
             "The keys VYUK listens for.")
         # v5.57 (redo, A9.2): the one list (SHORTCUT_ROWS) — the
         # "?" overlay renders from the same rows, so the two can
@@ -137,7 +183,7 @@ class SettingsAdvCardsMixin:
             # The native card + the "?" sheet are the one list
             # now; the class stays in pf_surfaces for reuse.
             self._w9_help_widget = _pf.HelpWidget()
-            more_layout.addWidget(self._w9_help_widget)
+            _g_advanced.addWidget(self._w9_help_widget)
         except Exception:  # noqa: BLE001 — Settings must still build
             pass
 
@@ -229,7 +275,7 @@ class SettingsAdvCardsMixin:
             _store = _w9s.settings_store(self.settings)
             _migrated = _w9s.migrate_settings_store(_store)
             _model_card = self._settings_card(
-                more_layout, "Settings store",
+                _g_advanced, "Settings store",
                 "The shared settings model, live: one row per "
                 "setting, its current value, and a reset where "
                 "the store owns the key. Reset removes the key "
@@ -293,29 +339,29 @@ class SettingsAdvCardsMixin:
 
     def _set_backup_passphrase(self):
         """Loophole batch 3 (#10): ask for a passphrase (typed
-        twice, masked), store it protected, refresh the status."""
+        twice, masked), store it protected, refresh the status.
+
+        P8: ONE in-theme dialog (HudDialog.prompt_confirm),
+        not two sequential stock text-input prompts.
+        A mismatch shows the §4.5 error in place inside the
+        dialog and nothing is stored; cancelling stores
+        nothing either.
+        """
         try:
-            from PySide6.QtWidgets import QInputDialog, QLineEdit
+            from .design_system.dialogs import HudDialog
             from voice_assistant.core.gui_facade import backup as _backup
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
-            first, ok = QInputDialog.getText(
+            value = HudDialog.prompt_confirm(
                 self, "Set backup passphrase",
                 "Backups will be encrypted with this passphrase.\n"
                 "Keep it somewhere safe — a backup cannot be "
                 "restored without it.",
-                QLineEdit.EchoMode.Password)
-            if not ok or not (first or "").strip():
-                return
-            second, ok2 = QInputDialog.getText(
-                self, "Set backup passphrase",
                 "Type the passphrase again to confirm.",
-                QLineEdit.EchoMode.Password)
-            if not ok2 or second != first:
-                self.backup_passphrase_label.setText(
-                    "The two passphrases did not match — nothing "
-                    "was changed.")
+                placeholder="Backup passphrase",
+                masked=True, ok_label="Set passphrase")
+            if value is None or not value.strip():
                 return
-            _backup.set_backup_passphrase(str(_cfg_mod.DATA_DIR), first)
+            _backup.set_backup_passphrase(str(_cfg_mod.DATA_DIR), value)
             self._refresh_backup_passphrase_status()
         except Exception:  # noqa: BLE001 — Settings must still work
             pass
@@ -333,14 +379,22 @@ class SettingsAdvCardsMixin:
         except Exception:  # noqa: BLE001 — Settings must still work
             pass
 
-    def _build_adv_cards2(self, more_layout):
+    def _build_adv_cards2(self, _g_privacy, _g_cost, _g_advanced):
+        # UI P6 (§4.7): Advanced holds ONLY the local brain,
+        # diagnostics, updates, and BYOK — plus Help/About,
+        # which are support/meta and have no other home.
+        # Feedback & crash reports + Data portability move to
+        # Privacy & permissions; Power & network moves to
+        # Usage & cost. System status, Doctor, Report a
+        # problem, Help, Models & storage, What's new and
+        # About stay in Advanced.
         # Refactor Phase 1 step 5: section moved verbatim from SettingsMixin._build_settings_page.
 
         # v5.56 (Wave 2, Stream F — PF-7 / PF-10 / PF-12):
         # three cards wiring the trust surfaces. The About card
         # below is untouched.
         trust = self._settings_card(
-            more_layout, "System status",
+            _g_advanced, "System status",
             "What is down, what still works, what to do — and "
             "how power and network are throttling VYUK right now.")
         self.trust_status_label = QLabel("")
@@ -405,7 +459,7 @@ class SettingsAdvCardsMixin:
         # card only opens it (page 7, still in the stack, just
         # without a sidebar entry).
         doctor = self._settings_card(
-            more_layout, "Doctor",
+            _g_advanced, "Doctor",
             "Her health, at a glance — what passed, what needs a "
             "look, and what to do next.")
         self.btn_doctor_card = QPushButton("Open Doctor")
@@ -413,7 +467,7 @@ class SettingsAdvCardsMixin:
         doctor.addWidget(self.btn_doctor_card)
 
         report = self._settings_card(
-            more_layout, "Report a problem",
+            _g_advanced, "Report a problem",
             "Bundle diagnostics, preview exactly what is inside, "
             "and export it only with your consent. Nothing is "
             "sent anywhere automatically — there is no support "
@@ -422,6 +476,53 @@ class SettingsAdvCardsMixin:
         self.btn_report_problem.clicked.connect(self._open_report_problem)
         report.addWidget(self.btn_report_problem)
 
+        # Phase 18 §6b (installer plan I3): the Help entry. The
+        # support page itself does not exist yet — no support
+        # page on the Pages site, so the external URL is OWED
+        # (owner creates it; the card gains an "Open support
+        # page" button once it exists). Until then the card is
+        # the in-app help surface: the version, already filled
+        # in and visible; "Copy details" puts version + Doctor
+        # summary + ledger counts on the clipboard for pasting
+        # into any support channel; the two buttons open the
+        # Doctor page (where Send diagnostics lives) and the
+        # Report a problem dialog. No GitHub issues, no logs to
+        # find by hand — that is the I3 bar, and this card meets
+        # it in-app.
+        try:
+            from voice_assistant.core.gui_facade import VERSION \
+                as _help_version
+            _help_version = str(_help_version)
+        except Exception:  # noqa: BLE001 — unknown is honest
+            _help_version = "unknown"
+        help_card = self._settings_card(
+            _g_advanced, "Help",
+            f"VYUK {_help_version} — get help without hunting "
+            "for logs. Copy your details (version included) and "
+            "paste them wherever support asks, or send "
+            "diagnostics from the Doctor page.")
+        self.help_version_label = QLabel(f"Version: {_help_version}")
+        self.help_version_label.setObjectName("cardHint")
+        self.help_version_label.setWordWrap(True)
+        help_card.addWidget(self.help_version_label)
+        help_row = QHBoxLayout()
+        self.btn_help_copy = QPushButton("Copy details for support")
+        self.btn_help_copy.clicked.connect(
+            self._on_help_copy_details)
+        help_row.addWidget(self.btn_help_copy)
+        self.btn_help_doctor = QPushButton("Open Doctor")
+        self.btn_help_doctor.clicked.connect(
+            lambda: self._show_page(7))
+        help_row.addWidget(self.btn_help_doctor)
+        self.btn_help_report = QPushButton("Report a problem…")
+        self.btn_help_report.clicked.connect(self._open_report_problem)
+        help_row.addWidget(self.btn_help_report)
+        help_card.addLayout(help_row)
+        self._help_copy_status = QLabel("")
+        self._help_copy_status.setObjectName("cardHint")
+        self._help_copy_status.setWordWrap(True)
+        help_card.addWidget(self._help_copy_status)
+
         # Loophole batch 7 (#6): feedback & crash reporting —
         # opt-in, off by default, separate from sign-in. The
         # toggle writes the config field + FEEDBACK_REPORTING_ENABLED
@@ -429,8 +530,10 @@ class SettingsAdvCardsMixin:
         # private-mode toggle). The status line says what is
         # recorded right now, and how many crash signatures sit
         # locally.
+        # UI P6: Feedback & crash reports lives in Privacy &
+        # permissions now (it is about what leaves the PC).
         feedback = self._settings_card(
-            more_layout, "Feedback & crash reports",
+            _g_privacy, "Feedback & crash reports",
             "Sends only the feedback label and a hash of the turn "
             "— never the words. Crash reports carry only the crash "
             "signature — never what you said or did. Off unless "
@@ -458,12 +561,19 @@ class SettingsAdvCardsMixin:
         # reported, never hidden. Models & storage: installed
         # models + sizes, removable with a clean fallback.
         # What's new: the full changelog, always retrievable.
+        # UI P6: Data portability lives in Privacy &
+        # permissions now (it is about taking your data away).
         port = self._settings_card(
-            more_layout, "Data portability",
+            _g_privacy, "Data portability",
             "Take your data with you: export settings, memory and "
             "milestones as one bundle, or import a bundle into "
             "this install. Nothing is dropped silently — the "
-            "import report lists what applied and what didn't.")
+            "import report lists what applied and what didn't. "
+            "Your data is a folder; copy it and you keep "
+            "everything. Copying the folder copies your memories "
+            "and settings. It does not copy your Google sign-in — "
+            "you sign in again on the new PC — and it does not "
+            "copy your keys unless you export them separately.")
         self._w10_port_status = QLabel("")
         self._w10_port_status.setObjectName("cardHint")
         self._w10_port_status.setWordWrap(True)
@@ -478,7 +588,7 @@ class SettingsAdvCardsMixin:
         port.addLayout(_port_row)
 
         models = self._settings_card(
-            more_layout, "Models & storage",
+            _g_advanced, "Models & storage",
             "Installed models and how much space they use. "
             "Removing a model reclaims its space and the app "
             "falls back cleanly to the next available tier — "
@@ -506,27 +616,35 @@ class SettingsAdvCardsMixin:
             pass
 
         whatsnew = self._settings_card(
-            more_layout, "What's new",
+            _g_advanced, "What's new",
             "Every shipped version's changes, in plain language. "
             "The startup dialog shows only what's new since your "
             "last version; this list always shows everything.")
-        self._w10_whatsnew_label = QLabel("")
-        self._w10_whatsnew_label.setObjectName("cardHint")
-        self._w10_whatsnew_label.setWordWrap(True)
-        whatsnew.addWidget(self._w10_whatsnew_label)
+        # UI P9 (P4 follow-up): the real ChangelogWidget lives
+        # here now — one nested card per pending entry, or the
+        # shared EmptyState when up to date — instead of the
+        # plain-text blob. Its title label is "cardTitle", not
+        # "sectionTitle", so the Settings search map keeps
+        # exactly one "What's new" entry (this card).
         try:
             from voice_assistant.gui.changelog_widget import (
-                format_entries as _fmt)
+                ChangelogWidget as _ChangelogWidget)
             from voice_assistant.core.gui_facade import changelog as _cl
-            self._w10_whatsnew_label.setText(
-                _fmt(_cl.pending_entries(None)) or
-                "You're up to date — nothing new to show.")
+            self._w10_whatsnew_widget = _ChangelogWidget(
+                entries=_cl.pending_entries(None))
+            whatsnew.addWidget(self._w10_whatsnew_widget)
         except Exception:  # noqa: BLE001 — the card must build
-            self._w10_whatsnew_label.setText(
+            self._w10_whatsnew_widget = None
+            self._w10_whatsnew_label = QLabel(
                 "Changelog is unavailable right now.")
+            self._w10_whatsnew_label.setObjectName("cardHint")
+            self._w10_whatsnew_label.setWordWrap(True)
+            whatsnew.addWidget(self._w10_whatsnew_label)
 
+        # UI P6: Power & network lives in Usage & cost now
+        # (it is about what the PC spends running her).
         power = self._settings_card(
-            more_layout, "Power & network",
+            _g_cost, "Power & network",
             "On battery, background checks slow down and local "
             "inference throttles; on a metered connection, model "
             "downloads and updates pause. Everything resumes on "
@@ -543,7 +661,7 @@ class SettingsAdvCardsMixin:
             self.power_status_label.setText(
                 "Power state is unavailable right now.")
 
-        about = self._settings_card(more_layout, "About")
+        about = self._settings_card(_g_advanced, "About")
         about.addWidget(QLabel(f"VYUK — version {VERSION} · Premium"))
         # UX-safe batch: the skill count and the brain phrase are
         # LIVE, never hard-coded. The count comes from the same
@@ -633,6 +751,71 @@ class SettingsAdvCardsMixin:
     # allowlist in .env beside the host. ONE button tests the
     # connection and saves — a failed test saves NOTHING (S-P5-03);
     # there is no separate Save button to drift from the test.
+    def _build_cost_cards(self, _g_cost):
+        """UI P6 (§6.2): Usage & cost — the cost summary card.
+        Reads the live ledger (gui/window_cost.cost_summary +
+        render_cost_text, 2-decimal dollars) and a "View full
+        ledger" button opening the ledger dialog (the same
+        dialog the System status card's Cost ledger button
+        opens). The card's status line refreshes with the
+        Settings summary (see _refresh_cost_card)."""
+        cost = self._settings_card(
+            _g_cost, "Usage & cost",
+            "What VYUK spends, in plain dollars — today, this "
+            "month, and per brain. Free tiers stay free; a BYOK "
+            "key spends against your own provider account.")
+        self._cost_card_label = QLabel("")
+        self._cost_card_label.setObjectName("cardHint")
+        self._cost_card_label.setWordWrap(True)
+        cost.addWidget(self._cost_card_label)
+        self.btn_cost_full_ledger = QPushButton("View full ledger…")
+        self.btn_cost_full_ledger.clicked.connect(self._open_cost_ledger)
+        cost.addWidget(self.btn_cost_full_ledger)
+        self._refresh_cost_card()
+
+    def _refresh_cost_card(self):
+        """The Usage & cost card's status line — the ledger's
+        plain text, or an honest "not yet available". Never
+        raises."""
+        try:
+            from voice_assistant.gui.window_cost import (
+                cost_summary as _cost_summary,
+                render_cost_text as _render_cost)
+            label = getattr(self, "_cost_card_label", None)
+            if label is not None:
+                label.setText(_render_cost(_cost_summary()))
+        except Exception:  # noqa: BLE001 — a status line never
+            pass  # breaks Settings
+
+    def _build_devices_cards(self, _g_devices):
+        """UI P9 (P6 follow-up): Devices — the live Devices page
+        content, in the section, not a link card. The Devices
+        page itself (stack 14) is unchanged and still reachable
+        from the nav; this is a second DevicesPage instance
+        (the page has no timer and no polling — manual refresh
+        + on-show re-read only — so a second instance costs
+        nothing and the two can never drift apart by more than
+        one manual refresh). It renders lazily: the first
+        refresh runs when the Devices section is selected (see
+        _select_settings_section), so the build-time search map
+        sees only this card plus the page's drawer title
+        ("Device") — not the page's room titles, which render
+        only on refresh (see the P6 census pin note)."""
+        devices = self._settings_card(
+            _g_devices, "Devices",
+            "The devices on your network — this PC, the phone "
+            "companion, and anything VYUK can reach. This is the "
+            "live Devices page, right here in Settings.")
+        try:
+            from .window_pages_p5 import DevicesPage as _DevicesPage
+
+            self._settings_devices_page = _DevicesPage(self)
+            devices.addWidget(self._settings_devices_page)
+        except Exception:  # noqa: BLE001 — the card must build
+            self._settings_devices_page = None
+            devices.addWidget(QLabel(
+                "Devices is unavailable on this machine."))
+
     def _build_ha_card(self, _g_connect):
         from voice_assistant.core.gui_facade import (
             home_assistant_config as _hac)
@@ -1108,6 +1291,42 @@ class SettingsAdvCardsMixin:
             show_report_problem_dialog(self, turn_text=turn)
         except Exception:  # noqa: BLE001
             pass
+
+    def _on_help_copy_details(self):
+        """Phase 18 §6b (installer plan I3): copy the support
+        details — version + Doctor summary + ledger counts — to
+        the clipboard, so the version is already filled in
+        wherever the user pastes it. Content-free by
+        construction: Doctor lines are check statuses, ledger
+        lines are counts + sentences, never prompt/reply/memory
+        or screen content. Never raises."""
+        try:
+            from PySide6.QtWidgets import QApplication
+            from voice_assistant.core.gui_facade import (
+                VERSION as _VERSION, record_family as _rf)
+            doctor_text = ""
+            try:
+                page = getattr(self, "doctor_page", None)
+                doctor_text = str(
+                    getattr(page, "_last_report_text", "") or "")
+            except Exception:  # noqa: BLE001 — no Doctor summary
+                doctor_text = ""
+            try:
+                summary = _rf.ledger_summary()
+            except Exception:  # noqa: BLE001 — no ledger lines
+                summary = None
+            text = "\n".join(_help_details_lines(
+                str(_VERSION), doctor_text, summary))
+            QApplication.clipboard().setText(text)
+            label = getattr(self, "_help_copy_status", None)
+            if label is not None:
+                label.setText(
+                    "Details copied — paste them wherever support "
+                    "asks.")
+        except Exception:  # noqa: BLE001 — a failed copy says so
+            label = getattr(self, "_help_copy_status", None)
+            if label is not None:
+                label.setText("Copy failed — nothing was copied.")
 
     def _on_feedback_reporting_toggled(self, on: bool):
         # Loophole batch 7 (#6): persists like the Privacy

@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -24,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .design_system.dialogs import HudDialog
 
 class ShellActivityMixin:
 
@@ -79,9 +79,13 @@ class ShellActivityMixin:
             self._notify(
                 "Nothing to export yet — the conversation is empty.")
             return
-        path, _sel = QFileDialog.getSaveFileName(
-            self, "Export conversation", "visor-conversation.md",
-            "Markdown files (*.md);;Text files (*.txt)")
+        # P9: the export picker is an in-theme preamble now.
+        path = HudDialog.pick_file(
+            self, "Export conversation",
+            "Choose where to save the conversation as a readable "
+            "Markdown file — who said what, and when.",
+            "Markdown files (*.md);;Text files (*.txt)", save=True,
+            initial="visor-conversation.md")
         if not path:
             return
         parts = ["# Conversation with VYUK", ""]

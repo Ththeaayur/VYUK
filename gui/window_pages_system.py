@@ -486,16 +486,21 @@ class PagesSystemMixin:
         """v5.65 (Wave 10 — EY-H): repair from a caller-supplied
         pristine directory or ZIP; unrepairable files are listed."""
         try:
-            from PySide6.QtWidgets import QFileDialog as _QFD
             from voice_assistant.core.gui_facade import asset_repair as _rep  # Phase 3 H1: moved to core/health/
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
             from pathlib import Path as _Path
-            _src, _ = _QFD.getOpenFileName(
+            # P9: the pristine-source pickers are in-theme
+            # preambles now — a file (ZIP) first, then a folder.
+            _src = HudDialog.pick_file(
                 self, "Pristine source (directory or ZIP)",
-                "", "All files (*)")
+                "Choose a pristine copy of VYUK — a ZIP file or "
+                "a directory — to repair installed files from.",
+                "All files (*)")
             if not _src:
-                _src = _QFD.getExistingDirectory(
-                    self, "Pristine source directory")
+                _src = HudDialog.pick_folder(
+                    self, "Pristine source directory",
+                    "Choose a directory holding a pristine copy "
+                    "of VYUK to repair installed files from.")
                 if not _src:
                     return
             _root = str(_Path(str(_cfg_mod.DATA_DIR)).parent)

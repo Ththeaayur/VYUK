@@ -2,6 +2,7 @@
 from voice_assistant.core.gui_facade import (
     config, gate_custom_accent, migrate_theme_name, normalize_verbosity,
     os_motion)
+from .design_system.dialogs import HudDialog
 from .style import THEMES as STYLE_THEMES
 from .visualizer import (
     THEMES,
@@ -28,7 +29,6 @@ from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QAbstractSpinBox,
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -84,6 +84,19 @@ class SettingsAppearanceMixin:
         qsettings_set_noted("appearance/glass", bool(checked), settings=self.settings)
         self._apply_saved_glass()
 
+    def _on_boot_toggled(self, checked: bool):
+        """UI P9: the boot-screen toggle writes the one boot key
+        (boot/show_boot) — the same key the overlay's "Don't show
+        again" box writes, so the two never disagree. Takes
+        effect from the next launch; the running session is
+        untouched. Never raises: Settings must still work."""
+        try:
+            from .boot_screen import set_boot_enabled as _set_boot
+
+            _set_boot(bool(checked))
+        except Exception:  # noqa: BLE001 — Settings must still work
+            pass
+
 
     # ------------------------------------------------- ambience
 
@@ -106,6 +119,9 @@ class SettingsAppearanceMixin:
         if viz is not None:
             try:
                 viz.set_reduced_motion(self._motion_reduced())
+                # P9 (P7 wiring owed): the mini orb stills too.
+                self._forward_to_mini_orb(
+                    "set_reduced_motion", self._motion_reduced())
             except Exception:  # noqa: BLE001
                 pass
         if field is None:
@@ -458,13 +474,6 @@ class SettingsAppearanceMixin:
             except Exception:  # noqa: BLE001 — components are a nicety
                 pass
             try:
-                for hdr in getattr(self, "_settings_group_headers", {}):
-                    hdr.setStyleSheet(
-                        f"font-size: {TYPE_CARD_TITLE}px;"
-                        f" font-weight: 600; color: {text};")
-            except Exception:  # noqa: BLE001 — components are a nicety
-                pass
-            try:
                 self._refresh_plain_text_inputs(resolved)
             except Exception:  # noqa: BLE001 — components are a nicety
                 pass
@@ -608,10 +617,10 @@ class SettingsAppearanceMixin:
             # colour resolves.
             for attr, name, colour, size in (
                     ("btn_send", "send", text, 20),
-                    ("btn_mic", "mic", text, 26),
+                    ("btn_mic", "mic", text, 24),
                     ("_btn_dictate", "pencil", muted, 16),
-                    ("btn_screen", "monitor", muted, 19),
-                    ("btn_briefing", "play", text, 13)):
+                    ("btn_screen", "monitor", muted, 20),
+                    ("btn_briefing", "play", text, 16)):
                 btn = getattr(self, attr, None)
                 if btn is not None:
                     try:
@@ -628,10 +637,10 @@ class SettingsAppearanceMixin:
                     pass
             # Title bar (built in window_shell_frame).
             for attr, name, size in (
-                    ("btn_cmd_pill", "search", 14),
-                    ("btn_win_min", "minus", 13),
-                    ("btn_win_max", "square", 12),
-                    ("btn_win_close", "x", 13)):
+                    ("btn_cmd_pill", "search", 16),
+                    ("btn_win_min", "minus", 16),
+                    ("btn_win_max", "square", 16),
+                    ("btn_win_close", "x", 16)):
                 btn = getattr(self, attr, None)
                 if btn is not None:
                     try:
@@ -672,7 +681,7 @@ class SettingsAppearanceMixin:
                 if icon_name is None:
                     continue
                 try:
-                    btn.setIcon(make_icon(icon_name, muted, 18))
+                    btn.setIcon(make_icon(icon_name, muted, 20))
                 except Exception:  # noqa: BLE001 — one icon never breaks boot
                     pass
         except Exception:  # noqa: BLE001 — appearance never breaks boot
@@ -789,21 +798,38 @@ class SettingsAppearanceMixin:
                     edit.setText(city)
             except Exception:  # noqa: BLE001
                 pass
+            # UI P9: the boot-screen toggle follows the one boot
+            # key. Blocked signals: syncing must not re-write
+            # the key (or re-fire the toggle handler).
+            try:
+                from .boot_screen import boot_enabled as _boot_on
+
+                switch = getattr(self, "chk_boot_screen", None)
+                if switch is not None:
+                    switch.blockSignals(True)
+                    try:
+                        switch.setChecked(bool(_boot_on()))
+                    finally:
+                        switch.blockSignals(False)
+            except Exception:  # noqa: BLE001 — sync never breaks Settings
+                pass
             self._sync_motion_controls()
         except Exception:  # noqa: BLE001
             pass
 
     def _on_custom_accent(self):
         current = str(qsettings_get("appearance/custom_hex", settings=self.settings))
-        color = QColorDialog.getColor(
-            QColor(current), self, "Pick an accent colour")
-        if not color.isValid():
+        # P9: the accent picker is in-theme now
+        # (HudDialog.pick_color, P8) — no native colour dialog
+        # anywhere in this path. None = cancelled.
+        hexv = HudDialog.pick_color(
+            self, "Pick an accent colour", current=current)
+        if hexv is None:
             return
         # D4: store the gated (effective) value, so the label
         # always shows the accent actually applied. A failing pick
-        # lands on cyan; no new dialog is raised here (dialogs
-        # migrate to HudDialog in Phase C).
-        hexv = gate_custom_accent(color.name().upper())
+        # lands on cyan; no new dialog is raised here.
+        hexv = gate_custom_accent(hexv.upper())
         if derive_theme(hexv) is None:
             return
         qsettings_set("appearance/custom_hex", hexv, settings=self.settings)

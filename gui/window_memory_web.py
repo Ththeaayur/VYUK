@@ -348,9 +348,29 @@ class MemoryWebMixin:
             if len(widgets) > 2 and widgets[2] is not None:
                 widgets[2].setText("Remember this")
             if k == old_key:
-                _store.save_fact(old_cat, k, v, source=old_source)
+                try:
+                    saved = bool(_store.save_fact(
+                        old_cat, k, v, source=old_source))
+                except Exception:  # noqa: BLE001 — refused save
+                    saved = False
+                if not saved:
+                    # Refused save (e.g. credential-shaped value):
+                    # keep the edit open and the old fact intact.
+                    self._mem_editing_fact = old
+                    self._refresh_memories()
+                    return
             else:
-                _store.save_fact(old_cat, k, v, source=old_source)
+                try:
+                    saved = bool(_store.save_fact(
+                        old_cat, k, v, source=old_source))
+                except Exception:  # noqa: BLE001 — refused save
+                    saved = False
+                if not saved:
+                    # Refused save: the old fact must survive —
+                    # never delete it, keep the edit open.
+                    self._mem_editing_fact = old
+                    self._refresh_memories()
+                    return
                 fresh = _store.get_fact(old_cat, k)
                 new_id = fresh.get("id") \
                     if isinstance(fresh, dict) else None
@@ -360,18 +380,29 @@ class MemoryWebMixin:
                     except Exception:  # noqa: BLE001
                         pass
                 try:
-                    _store.delete_fact(old["id"])
+                    removed = bool(_store.delete_fact(old["id"]))
                 except Exception:  # noqa: BLE001
-                    pass
+                    removed = False
                 old_copy = dict(old)
                 old_copy["_rename_new_id"] = new_id
+                # 10b F12: the save landed, so the rename itself
+                # happened — but if the old row could not be
+                # removed, say so in the undo label instead of
+                # presenting a clean rename.
+                label = (f"Renamed “{old_key}”." if removed else
+                         f"Renamed “{old_key}” — the old entry "
+                         "could not be removed, so both are stored.")
                 self._show_mem_undo(
-                    [old_copy], label=f"Renamed “{old_key}”.")
+                    [old_copy], label=label)
             self.input_mem_k.clear()
             self.input_mem_v.clear()
             self._refresh_memories()
             return
-        if _store.save_fact("general", k, v):
+        try:
+            saved = bool(_store.save_fact("general", k, v))
+        except Exception:  # noqa: BLE001 — refused save
+            saved = False
+        if saved:
             self.input_mem_k.clear()
             self.input_mem_v.clear()
         self._refresh_memories()

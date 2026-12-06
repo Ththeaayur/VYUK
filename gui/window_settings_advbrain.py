@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QAbstractScrollArea,
     QAbstractSpinBox,
-    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -44,7 +43,7 @@ from voice_assistant.core.gui_facade import qsettings_get
 
 class SettingsAdvBrainMixin:
 
-    def _build_adv_brain_cards(self, more_layout):
+    def _build_adv_brain_cards(self, _g_advanced):
         # Refactor Phase 1 step 5: section moved verbatim from SettingsMixin._build_settings_page.
 
         # ---- S4 (settings audit): the old "Advanced" card is now
@@ -54,7 +53,9 @@ class SettingsAdvBrainMixin:
         # inside (QSettings "advanced/open", default shut) is
         # unchanged; the engine combo lives here as the mechanism
         # — the segmented control above drives it.
-        advanced = self._settings_card(more_layout, "Local brain", "For tinkerers — how the local brain runs, and the knobs most people never need.")
+        # UI P6: the Local brain card is the first card
+        # of the Advanced section (the drawer is gone).
+        advanced = self._settings_card(_g_advanced, "Local brain", "For tinkerers — how the local brain runs, and the knobs most people never need.")
         self.btn_brain_advanced = QPushButton("Show advanced options ▸")
         self.btn_brain_advanced.setObjectName("chipBtn")
         self.btn_brain_advanced.setCheckable(True)
@@ -424,3 +425,206 @@ class SettingsAdvBrainMixin:
         self.combo_local_backend.currentIndexChanged.connect(self._on_local_backend_changed)
         self._update_backend_visibility()
         self._refresh_pack_storage()
+
+    def _build_byok_card(self, _g_advanced):
+        # Wave 2 Track A (Phase 11, 11-7): "Your own model keys" —
+        # the Advanced card the provider picker + key boxes moved
+        # into (finding A-01). One row per provider, driven by the
+        # provider table — never hand-built per provider, so a
+        # lineup change is a table row, not a UI change. The card
+        # is Advanced-only: normal Settings shows no key box, and
+        # the free Gemini brain stays the default. Key fields are
+        # NEVER pre-filled (D-A29): the status line says whether
+        # a key is saved and where, and the field only ever holds
+        # what the user just typed. Test tests the typed key only
+        # (D-A33) — the saved key is proven when you connect.
+        try:
+            from voice_assistant.core.gui_facade import (
+                TEXT_PROVIDER_TABLE as _table)
+
+            table = dict(_table)
+        except Exception:  # noqa: BLE001
+            table = {}
+        byok = self._settings_card(
+            _g_advanced, "Your own model keys",
+            "Optional, for advanced users only — bring a key from "
+            "another AI provider and VYUK can think with it. You "
+            "pay that provider directly; the free Gemini brain "
+            "stays the default and nothing here is needed to use "
+            "VYUK.")
+        # The cloud-service picker, moved here from "How VYUK
+        # thinks" — same attribute name, so _cloud_provider() and
+        # _on_cloud_provider_changed() keep working unchanged.
+        provider_row = QHBoxLayout()
+        provider_row.setSpacing(6)
+        provider_label = QLabel("Cloud service")
+        provider_label.setObjectName("cardHint")
+        provider_row.addWidget(provider_label)
+        self.combo_cloud_provider = QComboBox()
+        self.combo_cloud_provider.setAccessibleName(
+            "Cloud brain provider")
+        self.combo_cloud_provider.addItem(
+            "Gemini Live — best voice", "gemini")
+        for pid, row in table.items():
+            self.combo_cloud_provider.addItem(
+                str(row["display"]), pid)
+        _provider = str(getattr(config, "cloud_provider", "gemini")
+                        or "gemini").strip().lower()
+        _idx = self.combo_cloud_provider.findData(_provider)
+        self.combo_cloud_provider.setCurrentIndex(
+            _idx if _idx >= 0 else 0)
+        self.combo_cloud_provider.currentIndexChanged.connect(
+            lambda *_: self._on_cloud_provider_changed())
+        provider_row.addWidget(self.combo_cloud_provider, stretch=1)
+        byok.addLayout(provider_row)
+        # UI P6 (P5 follow-up): the stored-vs-effective lines for
+        # the keys and the cloud service — presence only, never a
+        # key value — beside the key boxes they describe. Moved
+        # here from "How VYUK thinks"; same attribute names, so
+        # _refresh_brain_truth works unchanged.
+        self.api_key_truth_lbl = QLabel("")
+        self.api_key_truth_lbl.setObjectName("muted")
+        self.api_key_truth_lbl.setWordWrap(True)
+        byok.addWidget(self.api_key_truth_lbl)
+        self.groq_key_truth_lbl = QLabel("")
+        self.groq_key_truth_lbl.setObjectName("muted")
+        self.groq_key_truth_lbl.setWordWrap(True)
+        byok.addWidget(self.groq_key_truth_lbl)
+        self.cloud_provider_truth_lbl = QLabel("")
+        self.cloud_provider_truth_lbl.setObjectName("muted")
+        self.cloud_provider_truth_lbl.setWordWrap(True)
+        byok.addWidget(self.cloud_provider_truth_lbl)
+
+        self._byok_rows = {}
+        # Gemini first (the legacy-key row only — the "Continue
+        # with Google" sign-in stays in the normal card), then
+        # the table in table order.
+        self._build_byok_row(byok, "gemini", None)
+        for pid, row in table.items():
+            self._build_byok_row(byok, pid, row)
+        self._refresh_byok_rows()
+
+    def _build_byok_row(self, card_layout, provider, row):
+        """One provider row in the BYOK card. `row` is the table
+        row, or None for the Gemini legacy-key row."""
+        display = "Gemini" if provider == "gemini" \
+            else str(row["display"])
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        name = QLabel(display)
+        name.setStyleSheet("font-size: 14px; font-weight: 600;")
+        layout.addWidget(name)
+        if row is not None:
+            cost = QLabel(str(row["cost_line"]) + " "
+                          + str(row["data_note"]))
+        else:
+            cost = QLabel(
+                "The legacy key — only needed if you don't sign in "
+                "with Google above. Free from Google AI Studio. "
+                "Prompt text + tool calls go to Google's servers.")
+        cost.setObjectName("cardHint")
+        cost.setWordWrap(True)
+        layout.addWidget(cost)
+
+        field = QLineEdit()
+        field.setEchoMode(QLineEdit.EchoMode.Password)
+        field.setAccessibleName(f"{display} API key")
+        field.setPlaceholderText(f"Paste your {display} key…")
+        layout.addWidget(field)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+        btn_save = QPushButton("Save key")
+        btn_save.setObjectName("primaryBtn")
+        btn_save.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
+        btn_save.clicked.connect(
+            lambda _=False, _p=provider: self._save_provider_key(_p))
+        btn_row.addWidget(btn_save, stretch=1)
+        btn_test = QPushButton("Test key")
+        btn_test.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
+        if provider == "gemini":
+            # The Gemini key test is the cloud diagnostic
+            # (REST + Live), not the provider validator.
+            btn_test.clicked.connect(self._test_api_key)
+        else:
+            btn_test.clicked.connect(
+                lambda _=False, _p=provider: self._test_provider_key(_p))
+        btn_row.addWidget(btn_test)
+        btn_remove = QPushButton("Remove")
+        btn_remove.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
+        btn_remove.clicked.connect(
+            lambda _=False, _p=provider: self._remove_provider_key(_p))
+        btn_row.addWidget(btn_remove)
+        layout.addLayout(btn_row)
+        status = QLabel("")
+        status.setObjectName("cardHint")
+        status.setWordWrap(True)
+        layout.addWidget(status)
+
+        entry = {"field": field, "save_button": btn_save,
+                 "test_button": btn_test, "remove_button": btn_remove,
+                 "status_label": status}
+        if provider == "gemini":
+            # Legacy attribute names, so the Gemini key test, its
+            # button sync, and the think card's truth lines keep
+            # working unchanged.
+            self.input_api_key = field
+            self.btn_test_key = btn_test
+            self.key_test_label = status
+            field.textChanged.connect(
+                lambda _t="": self._sync_test_key_button())
+        else:
+            field.textChanged.connect(
+                lambda _t="", _p=provider: self._sync_byok_test_button(_p))
+        if provider == "groq":
+            self.input_groq_key = field
+            self.btn_test_groq_key = btn_test
+            self.groq_key_test_label = status
+        if row is not None:
+            # Model picker (default / fast): writes the ACTIVE
+            # model — the <provider>_model field the session reads
+            # per turn (D-A28).
+            model_row = QHBoxLayout()
+            model_row.setSpacing(6)
+            model_label = QLabel("Model")
+            model_label.setObjectName("cardHint")
+            model_row.addWidget(model_label)
+            model_combo = QComboBox()
+            model_combo.setAccessibleName(f"{display} model")
+            model_combo.addItem(
+                f"{row['default_model']} — default",
+                row["default_model"])
+            model_combo.addItem(
+                f"{row['fast_model']} — fast", row["fast_model"])
+            model_combo.currentIndexChanged.connect(
+                lambda *_a, _p=provider: self._on_byok_model_picked(_p))
+            model_row.addWidget(model_combo, stretch=1)
+            layout.addLayout(model_row)
+            entry["model_combo"] = model_combo
+            if row.get("needs_cap"):
+                # Monthly cap + live meter (billable providers
+                # only — Groq's free tier has no bill to cap).
+                cap_row = QHBoxLayout()
+                cap_row.setSpacing(6)
+                cap_label = QLabel("Monthly cap ($)")
+                cap_label.setObjectName("cardHint")
+                cap_row.addWidget(cap_label)
+                cap_field = QLineEdit()
+                cap_field.setAccessibleName(
+                    f"{display} monthly cap in dollars")
+                cap_field.setPlaceholderText("10")
+                cap_field.editingFinished.connect(
+                    lambda _p=provider: self._save_byok_cap(_p))
+                cap_row.addWidget(cap_field)
+                cap_row.addStretch()
+                layout.addLayout(cap_row)
+                entry["cap_field"] = cap_field
+                meter = QLabel("")
+                meter.setObjectName("cardHint")
+                meter.setWordWrap(True)
+                layout.addWidget(meter)
+                entry["meter_label"] = meter
+        self._byok_rows[provider] = entry
+        card_layout.addWidget(box)
+

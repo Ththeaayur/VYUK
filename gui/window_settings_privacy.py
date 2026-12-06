@@ -15,16 +15,22 @@ class SettingsPrivacyMixin:
     # ------------------------------------------- remembered approvals
     def _w10_export_data(self):
         """v5.65 (Wave 10 — PF-4): export settings + memory +
-        milestones as one verified bundle."""
+        milestones as one verified bundle. Phase 18 §5e: the GUI
+        export calls the same seam the voice tool calls
+        (backup.export_my_data) — one bundle path, one format,
+        assistant.db included; the Settings-only portability
+        bundle (no assistant.db) is no longer written here."""
         try:
-            from PySide6.QtWidgets import QFileDialog
+            from .design_system.dialogs import HudDialog
             from voice_assistant.core.gui_facade import backup as _backup
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
-            from voice_assistant.core.gui_facade import portability as _port
-            from voice_assistant.core.gui_facade import w10_wiring as _w10
-            _path, _ = QFileDialog.getSaveFileName(
-                self, "Export my data", "vyuk-data-bundle.vyukbak",
-                "VYUK data bundle (*.vyukbak)")
+            _path = HudDialog.pick_file(
+                self, "Export my data",
+                "Choose where to save your data bundle. It is "
+                "encrypted with your backup passphrase — without "
+                "one set, the export refuses.",
+                "VYUK data bundle (*.vyukbak)", save=True,
+                initial="vyuk-data-bundle.vyukbak")
             if not _path:
                 return
             # Loophole batch 3 (#10): an export is an encrypted
@@ -39,15 +45,12 @@ class SettingsPrivacyMixin:
                     "set one in Settings (Advanced → Backup "
                     "passphrase) first.")
                 return
-            _settings = _w10.collect_portability_settings(
-                _cfg_mod.config,
+            _rep = _backup.export_my_data(
+                _path,
                 qsettings_get=lambda k, d=None: (
                     qsettings_get(k, settings=self.settings)
                     if qsettings_contains(k, settings=self.settings)
                     else None))
-            _rep = _port.export_bundle(str(_cfg_mod.DATA_DIR),
-                                       _settings, _path,
-                                       passphrase=_passphrase)
             self._w10_port_status.setText(
                 f"Exported {_rep['settings_keys']} settings, "
                 f"{_rep['memory_files']} memory files, "
@@ -62,41 +65,44 @@ class SettingsPrivacyMixin:
 
     def _w10_import_data(self):
         """v5.65 (Wave 10 — PF-4): import a bundle; the report
-        lists applied / missing / extra / failed — never hidden."""
+        lists applied / missing / extra / failed — never hidden.
+        Phase 18 §5e: the GUI import calls the same seam the
+        voice tool calls (backup.import_my_data) — verify first,
+        keep the pre-restore folder as a dated backup, then
+        restore (assistant.db included)."""
         try:
-            from PySide6.QtWidgets import QFileDialog
+            from .design_system.dialogs import HudDialog
             from voice_assistant.core.gui_facade import backup as _backup
             from voice_assistant.core.gui_facade import config_module as _cfg_mod
-            from voice_assistant.core.gui_facade import portability as _port
-            from voice_assistant.core.gui_facade import w10_wiring as _w10
-            _path, _ = QFileDialog.getOpenFileName(
-                self, "Import a data bundle", "",
+            _path = HudDialog.pick_file(
+                self, "Import a data bundle",
+                "Choose a data bundle to restore from. Your "
+                "current data is kept as a dated backup first.",
                 "VYUK data bundle (*.vyukbak *.zip)")
             if not _path:
                 return
             # Loophole batch 3 (#10): an import decrypts with the
             # stored backup passphrase; a legacy plain bundle or
-            # a wrong passphrase is refused by import_bundle and
+            # a wrong passphrase is refused by import_my_data and
             # reported in the status line below.
-            _rep = _port.import_bundle(
-                _path, str(_cfg_mod.DATA_DIR),
-                passphrase=_backup.get_backup_passphrase(
-                    str(_cfg_mod.DATA_DIR)))
-            _applied = _w10.apply_portability_settings(
-                _rep.get("settings", {}),
-                config_save_fn=_cfg_mod.save_env_setting,
+            _rep = _backup.import_my_data(
+                _path,
                 qsettings_set=lambda k, v: qsettings_set(
                     k, v, settings=self.settings))
             self._w10_port_status.setText(
                 f"Imported: applied "
                 f"{len(_rep.get('applied', []))} files, "
-                f"{len(_applied['applied'])} settings; missing "
+                f"{len(_rep.get('settings_applied', []))} settings; "
+                f"missing "
                 f"{len(_rep.get('missing', []))}, extra "
                 f"{len(_rep.get('extra', []))}, failed "
                 f"{len(_rep.get('failed', []))}"
                 + (f"; skipped settings: "
-                   f"{', '.join(_applied['skipped'])}"
-                   if _applied["skipped"] else "") + ".")
+                   f"{', '.join(_rep.get('settings_skipped', []))}"
+                   if _rep.get("settings_skipped") else "")
+                + (f"; previous data kept at "
+                   f"{_rep.get('snapshot')}"
+                   if _rep.get("snapshot") else "") + ".")
             self._apply_saved_settings()
         except Exception as exc:  # noqa: BLE001 — report, don't raise
             try:

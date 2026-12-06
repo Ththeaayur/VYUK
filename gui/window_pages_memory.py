@@ -15,14 +15,12 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QBoxLayout,
     QComboBox,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -31,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .design_system import HudBackdrop, HudPanel, HudSwitch, HudTabs
+from .design_system.dialogs import HudDialog
 from .design_system.empty import EmptyState
 from .design_system.flowlayout import FlowLayout
 from .design_system.switches import toggle_row
@@ -858,8 +857,11 @@ class PagesMemoryMixin:
 
     def _on_doc_add_folder(self) -> None:
         """Pick a folder to index into document memory."""
-        folder = QFileDialog.getExistingDirectory(
-            self, "Index a folder into document memory")
+        folder = HudDialog.pick_folder(
+            self, "Index a folder into document memory",
+            "Choose a folder to index into VYUK's document memory. "
+            "Its files become searchable passages; the files "
+            "themselves are never moved or changed.")
         if not folder:
             return
         try:
@@ -889,13 +891,12 @@ class PagesMemoryMixin:
         source = self._doc_selected_source
         if not source:
             return
-        answer = QMessageBox.question(
-            self, "Forget document",
-            f"Forget this document?\n{source}\n\nIts passages leave "
-            "VYUK's memory. The file itself is not deleted.",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
+        # P9: the forget confirm is an in-theme confirm now,
+        # not a stock message box.
+        if not HudDialog.confirm(
+                self, "Forget document",
+                f"Forget this document?\n{source}\n\nIts passages leave "
+                "VYUK's memory. The file itself is not deleted."):
             return
         try:
             from voice_assistant.core.gui_facade import (
@@ -2146,8 +2147,8 @@ class PagesMemoryMixin:
             self.skills_catalog = None
             self.skills_cat_card = None
         # UI Phase 2, D-P2-17: the count line re-reads from the
-        # registry (never cached) — "772 capabilities — 11 groups",
-        # or "M of 772 shown" while filtering. Empty (rather than
+        # registry (never cached) — "775 capabilities — 11 groups",
+        # or "M of 775 shown" while filtering. Empty (rather than
         # wrong) if the registry cannot be read.
         self._update_skills_count_line()
         # The galaxy container: the star map, full width — hidden
@@ -2539,7 +2540,7 @@ class PagesMemoryMixin:
 
     def _update_skills_count_line(self):
         """The count line re-reads from the registry (D-P2-17) —
-        "772 capabilities — 11 groups", or "M of 772 shown"
+        "775 capabilities — 11 groups", or "M of 775 shown"
         while filtering. Empty (rather than wrong) if the
         registry cannot be read."""
         label = getattr(self, "skills_count_label", None)

@@ -10,6 +10,7 @@ from PySide6.QtCore import (
     QObject,
     QPointF,
     QSettings,
+    QSize,
     Qt,
     QTime,
     QTimer,
@@ -23,7 +24,6 @@ from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QAbstractSpinBox,
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QStackedWidget,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -50,6 +51,7 @@ from voice_assistant.core.gui_facade import (
 from voice_assistant.core.gui_facade import VERSION
 from .design_system.panels import HudPanel
 from .design_system.switches import HudSwitch
+from .icons import make_icon
 from .style import (
     build_stylesheet,
     derive_theme,
@@ -133,6 +135,43 @@ from .window_settings_advcards import _about_hint_text  # refactor P1 step 5 (mo
 from .window_settings_voice import _SoundsEnabledStore  # refactor P1 step 5 (moved verbatim)
 
 
+# UI P6 (§4.7, §6.2): the Settings sections, in rail order, with
+# the one-line description each section page carries under its
+# title. Advanced is the last rail item, a first-class section —
+# not a collapsed drawer. The rail icons are true Phosphor
+# glyphs from the bundle (mic / lock / palette / bell / cloud /
+# currency-dollar / house / sliders) — no lookalike reuse.
+_SETTINGS_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("Voice & language",
+     "Voice, wake word, microphone, and language."),
+    ("Privacy & permissions",
+     "Who VYUK takes orders from, and what needs your OK first."),
+    ("Appearance",
+     "Theme, text size, density, and motion."),
+    ("Notifications",
+     "What VYUK keeps an eye on — and mentions only when it matters."),
+    ("Connections",
+     "How VYUK thinks, your Google account, Chrome, and the home hub."),
+    ("Usage & cost",
+     "What VYUK spends, and what the PC spends running her."),
+    ("Devices",
+     "The devices on your network."),
+    ("Advanced",
+     "For advanced users — the local brain, diagnostics, updates, "
+     "and your own keys."),
+)
+_SETTINGS_SECTION_ICONS = {
+    "Voice & language": "mic",
+    "Privacy & permissions": "lock",
+    "Appearance": "palette",
+    "Notifications": "bell",
+    "Connections": "cloud",
+    "Usage & cost": "currency-dollar",
+    "Devices": "house",
+    "Advanced": "sliders",
+}
+
+
 class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMixin, _SettingsAdvBrainMixin, _SettingsAdvCardsMixin, _SettingsAppearanceMixin, _SettingsPrivacyMixin):
 
     def _settings_card(self, parent_layout: QVBoxLayout, title: str, hint: str | None = None):
@@ -182,16 +221,93 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         return layout
 
 
-    # ------------------------------------------------- v5.57 settings tiers
-    def _on_more_toggled(self):
-        """Flip the "Advanced" disclosure (default collapsed)."""
-        expanded = not getattr(self, "_more_expanded", False)
-        self._more_expanded = expanded
+    def _select_settings_section(self, name):
+        """UI P6: show one Settings section — rail checked state,
+        header title + description, and the section's cards in
+        the one shared scroll area. Unknown names keep the
+        current section. The switch is a 220 ms EASE_ENTER glide
+        (plan §4.7, the same transition a page switch uses) when
+        the window is visible; at build time it is instant.
+        Never raises."""
         try:
-            self.more_container.setVisible(expanded)
-            self.more_toggle_btn.setText(
-                "Advanced ▾" if expanded else "Advanced ▸")
-        except Exception:  # noqa: BLE001
+            sections = getattr(self, "_settings_sections", None) or {}
+            if not name or name not in sections:
+                return
+            info = sections[name]
+            self._settings_current_section = name
+            for _n, _btn in (
+                    getattr(self, "_settings_rail_buttons", None)
+                    or {}).items():
+                _btn.setChecked(_n == name)
+            title_lbl = getattr(self, "_settings_section_title", None)
+            if title_lbl is not None:
+                title_lbl.setText(name)
+            desc_lbl = getattr(self, "_settings_section_desc", None)
+            if desc_lbl is not None:
+                desc_lbl.setText(info.get("description") or "")
+            # UI P9: the Devices section's embedded DevicesPage
+            # renders on first selection (lazy — the build-time
+            # search map must see only the card, not the page's
+            # room titles). Re-render on every selection: the
+            # hub state may have changed while Settings was
+            # elsewhere, and the page has no timer.
+            if name == "Devices":
+                try:
+                    _dev = getattr(self, "_settings_devices_page", None)
+                    if _dev is not None:
+                        _dev.refresh()
+                except Exception:  # noqa: BLE001 — refresh is a nicety
+                    pass
+            scroll = getattr(self, "settings_scroll", None)
+            content = info.get("content")
+            stack = getattr(self, "_settings_stack", None)
+            if stack is not None and content is not None:
+                stack.setCurrentWidget(content)
+                self.settings_content = content
+                try:
+                    scroll.verticalScrollBar().setValue(0)
+                except Exception:  # noqa: BLE001 — scroll is a nicety
+                    pass
+                try:
+                    if self.isVisible():
+                        self._start_page_transition(content, direction=0)
+                except Exception:  # noqa: BLE001 — glide is a nicety
+                    pass
+        except Exception:  # noqa: BLE001 — section switch never breaks
+            pass
+
+    def _on_settings_rail_clicked(self, name):
+        """A rail row: leave any active search (blocked, so the
+        results view does not rebuild mid-jump) and show the
+        section."""
+        try:
+            search = getattr(self, "settings_search", None)
+            if search is not None and search.text():
+                search.blockSignals(True)
+                try:
+                    search.clear()
+                finally:
+                    search.blockSignals(False)
+            self._settings_searching = False
+            self._select_settings_section(name)
+        except Exception:  # noqa: BLE001 — rail never breaks Settings
+            pass
+
+    def _open_settings_search_result(self, title: str):
+        """A search-result row: clear the search (blocked, so the
+        results view does not rebuild mid-jump) and land on the
+        card's section + card."""
+        try:
+            search = getattr(self, "settings_search", None)
+            if search is not None:
+                search.blockSignals(True)
+                try:
+                    search.clear()
+                finally:
+                    search.blockSignals(False)
+            self._settings_searching = False
+            self.show_settings_card(title)
+        except Exception:  # noqa: BLE001 — a result row never breaks
             pass
 
     def _note_settings_feedback(self, text: str):
@@ -211,144 +327,140 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
             pass
 
     def _on_settings_search(self, text: str):
-        """Filter Settings cards by their text (titles, hints,
-        buttons, combos). While searching, Advanced opens so matches
-        behind it stay visible; clearing restores the disclosure.
-        Group headers hide while searching when their whole group
-        hides, so a search never shows an empty group heading.
-
-        Settings redesign §4b: the box matches PLAIN WORDS, not
-        setting names — core/settings_search.match_cards maps a
-        phrase like "make her quieter" or "stop listening" to the
-        cards it means, and those cards show alongside any
-        literal text match.
-        """
+        """UI P6: Settings search is a dedicated results view, not
+        a rebuild of the page. Cards never move: the query ranks
+        the card map (core/settings_search.rank_cards — best tier
+        first, page order within a tier) and the results view
+        lists the matches grouped by section, each row jumping
+        to the section + card. Clearing the search returns to
+        the section that was showing. The visible SET is the
+        match set — ranking only orders the rows. No card is
+        re-parented, hidden, or rebuilt on any keystroke."""
         query = (text or "").strip().lower()
         try:
-            if query:
-                self.more_container.setVisible(True)
-            else:
-                self.more_container.setVisible(
-                    getattr(self, "_more_expanded", False))
-            matched_titles = set()
-            _ranked_cards = []
-            if query:
-                try:
-                    from voice_assistant.core.gui_facade import (
-                        settings_search as _ss)
+            if not query:
+                self._settings_searching = False
+                # Clearing the search empties the results view
+                # (rows + count + empty state) before the section
+                # returns, so no stale row survives the clear.
+                rows_layout = getattr(
+                    self, "_settings_search_rows_layout", None)
+                if rows_layout is not None:
+                    while rows_layout.count():
+                        item = rows_layout.takeAt(0)
+                        widget = item.widget() if item is not None else None
+                        if widget is not None:
+                            widget.deleteLater()
+                count_lbl = getattr(self, "_settings_search_count", None)
+                if count_lbl is not None:
+                    count_lbl.setText("")
+                empty = getattr(self, "settings_search_empty", None)
+                if empty is not None:
+                    empty.setVisible(False)
+                self._select_settings_section(
+                    getattr(self, "_settings_section_before_search", None)
+                    or getattr(self, "_settings_current_section", None)
+                    or "Voice & language")
+                return
+            if not getattr(self, "_settings_searching", False):
+                self._settings_section_before_search = getattr(
+                    self, "_settings_current_section", None)
+            self._settings_searching = True
+            ranked: list[str] = []
+            try:
+                from voice_assistant.core.gui_facade import (
+                    settings_search as _ss)
 
-                    _titles = []
-                    for _card in getattr(
-                            self, "_settings_card_texts", {}):
-                        for _lbl in _card.findChildren(
-                                QLabel, "sectionTitle"):
-                            _titles.append(_lbl.text())
-                            break
-                    matched_titles = set(
-                        _ss.match_cards(query, _titles))
-                    # Round-2 N3: relevance ranking — the matched
-                    # cards, best tier first, page order within a
-                    # tier (core/settings_search.match_tier). The
-                    # visible SET is unchanged; only the order
-                    # moves (see _settings_search_move_results).
-                    _scored = []
-                    for _idx, (_card, _hay) in enumerate(
-                            getattr(self, "_settings_card_texts",
-                                    {}).items()):
-                        _t = ""
-                        for _lbl in _card.findChildren(
-                                QLabel, "sectionTitle"):
-                            _t = _lbl.text()
-                            break
-                        _tier = _ss.match_tier(query, _t, _hay)
-                        if _tier is not None:
-                            _scored.append((_tier, _idx, _card))
-                    _scored.sort(key=lambda _s: (_s[0], _s[1]))
-                    _ranked_cards = [_c for _t, _i, _c in _scored]
-                except Exception:  # noqa: BLE001 — literal match stands
-                    matched_titles = set()
-                    _ranked_cards = []
-            # Round-2 N3: every search starts from the cards back
-            # home (a no-op when nothing moved); clearing the
-            # search restores the page exactly. Guarded: the bare
-            # mixin in the tests has no results area.
-            _restore = getattr(
-                self, "_settings_search_restore_cards", None)
-            if _restore is not None:
-                _restore()
-            for card, hay in getattr(
-                    self, "_settings_card_texts", {}).items():
-                title = ""
-                for _lbl in card.findChildren(QLabel, "sectionTitle"):
-                    title = _lbl.text()
+                _titles = list(
+                    getattr(self, "_settings_card_titles", {}) or {})
+                ranked = _ss.rank_cards(
+                    query, _titles,
+                    getattr(self, "_settings_card_titles", {}) or {})
+            except Exception:  # noqa: BLE001 — literal match stands
+                ranked = []
+            self._render_settings_search_results(query, ranked)
+        except Exception:  # noqa: BLE001 — search never breaks Settings
+            pass
+
+    def _render_settings_search_results(self, query, ranked_titles):
+        """Rebuild the results view's rows for one query (labels
+        + buttons only — the cards never move). Grouped by
+        section in rail order; capped at 20 rows with an honest
+        +N line. When nothing matches, the empty state below
+        carries the explanations instead. The section header
+        above the scroll area names the search while results
+        show."""
+        try:
+            rows_layout = getattr(
+                self, "_settings_search_rows_layout", None)
+            if rows_layout is None:
+                return
+            while rows_layout.count():
+                item = rows_layout.takeAt(0)
+                widget = item.widget() if item is not None else None
+                if widget is not None:
+                    widget.deleteLater()
+            title_lbl = getattr(self, "_settings_section_title", None)
+            if title_lbl is not None:
+                title_lbl.setText("Search results")
+            desc_lbl = getattr(self, "_settings_section_desc", None)
+            if desc_lbl is not None:
+                desc_lbl.setText(
+                    f"Settings matching \u201c{query}\u201d — pick one "
+                    "to jump to it.")
+            for _n, _btn in (
+                    getattr(self, "_settings_rail_buttons", None)
+                    or {}).items():
+                _btn.setChecked(False)
+            sections = getattr(self, "_settings_card_sections", {}) or {}
+            shown = 0
+            cap = 20
+            # UI P6: rows are the ranked list, flat — relevance
+            # order is the established behaviour (a "battery"
+            # search puts Power & network first, not whichever
+            # section comes first in the rail). The section each
+            # row jumps to rides in its accessible description.
+            for title in ranked_titles or []:
+                if shown >= cap:
                     break
-                card.setVisible(not query or query in hay
-                                or title in matched_titles)
-            # Round-2 N3: the ranked matches move into the results
-            # area at the top of the page, so the card the user
-            # means is on top instead of whichever group comes
-            # first in the page. Guarded: the bare mixin in the
-            # tests has no results area.
-            if query and _ranked_cards:
-                _move = getattr(
-                    self, "_settings_search_move_results", None)
-                if _move is not None:
-                    _move(_ranked_cards)
-            # S4: group headers follow their group — a header
-            # hides while searching only when every card in its
-            # group hides. UI rethink Build 3: "every card", not
-            # "every widget" — the old any-visible-widget rule
-            # kept headers over empty pf wrappers (the wrapper
-            # stays visible while its inner card hides), so a
-            # no-match search left orphan headings over blank
-            # space. A card counts when it descends from the
-            # group box (the Permissions / Citizenship wrappers'
-            # inner cards count for their groups). A group with
-            # no cards in the map at all keeps the old rule, so
-            # a header never vanishes for real non-card content.
-            for _hdr, _box in getattr(
-                    self, "_settings_group_headers", {}).items():
-                _cards = [c for c in getattr(
-                    self, "_settings_card_texts", {})
-                    if _box.isAncestorOf(c)]
-                if _cards:
-                    _any = any(c.isVisible() for c in _cards)
+                btn = QPushButton(title)
+                btn.setObjectName("navBtn")
+                btn.setAccessibleDescription(
+                    f"Open the {title} setting in "
+                    f"{sections.get(title, '')}")
+                btn.clicked.connect(
+                    lambda _checked=False, t=title:
+                    self._open_settings_search_result(t))
+                rows_layout.addWidget(btn)
+                shown += 1
+            total = len(ranked_titles or [])
+            count_lbl = getattr(self, "_settings_search_count", None)
+            if count_lbl is not None:
+                if total == 0:
+                    count_lbl.setText(
+                        f"No setting matches \u201c{query}\u201d.")
+                elif total > shown:
+                    count_lbl.setText(
+                        f"{total} settings match \u201c{query}\u201d — "
+                        f"showing {shown}, keep typing to narrow.")
+                elif total == 1:
+                    count_lbl.setText(
+                        f"1 setting matches \u201c{query}\u201d.")
                 else:
-                    _lay = _box.layout()
-                    _any = False
-                    if _lay is not None:
-                        for _i in range(_lay.count()):
-                            _item = _lay.itemAt(_i)
-                            _w = _item.widget() if _item is not None else None
-                            if _w is not None and _w is not _hdr \
-                                    and _w.isVisible():
-                                _any = True
-                                break
-                _hdr.setVisible(not query or _any)
-            # Round-2 N3: while searching, the results are a flat
-            # ranked list, so no group heading applies — hide them
-            # all. (The loop above already hid the empty ones;
-            # this covers a group whose every card moved into the
-            # results area.) Clearing restores them through the
-            # loop above.
-            if query:
-                for _hdr in getattr(
-                        self, "_settings_group_headers", {}):
-                    _hdr.setVisible(False)
-            # UI rethink Build 3 (§3.4): the empty state — a search
-            # matching no card shows the explanations + next step
-            # instead of a blank page.
-            _any_card_visible = any(
-                card.isVisible()
-                for card in getattr(self, "_settings_card_texts", {}))
-            self._render_settings_search_empty(query, _any_card_visible)
-            # v5.57 (redo): results start at the top — without
-            # this, a search typed while scrolled deep leaves the
-            # viewport past the shrunken content, showing blank.
+                    count_lbl.setText(
+                        f"{total} settings match \u201c{query}\u201d.")
             scroll = getattr(self, "settings_scroll", None)
-            if scroll is not None:
-                scroll.verticalScrollBar().setValue(0)
-        except Exception:  # noqa: BLE001
+            results = getattr(self, "_settings_search_results", None)
+            stack = getattr(self, "_settings_stack", None)
+            if stack is not None and results is not None:
+                stack.setCurrentWidget(results)
+                self.settings_content = results
+                try:
+                    scroll.verticalScrollBar().setValue(0)
+                except Exception:  # noqa: BLE001 — scroll is a nicety
+                    pass
+            self._render_settings_search_empty(query, total > 0)
+        except Exception:  # noqa: BLE001 — results never break search
             pass
 
     def _render_settings_search_empty(self, query, any_card_visible):
@@ -417,137 +529,113 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                 " or open Settings and look under Advanced.")
         empty.setVisible(True)
 
-    def show_settings_card(self, title: str):
-        """v5.57 (redo): open Settings on one named card.
-
-        Used by the command palette's setting rows and the Doctor
-        page's next-step buttons. Expands "Advanced" when the
-        card lives there, scrolls it into view, and flashes its
-        border once. Unknown titles land on Settings itself.
+    def show_settings_card(self, title, *, _depth=0):
+        """UI P6: jump to a card by its sectionTitle text — the
+        card's section opens (and any active search clears),
+        the scroll area glides to the card, and the card flashes
+        so the jump lands on something visible. Matches on the
+        card's first visible text row; cards that hide their
+        title (the Doctor card's title sits in a hidden widget)
+        match on the next row. Unknown titles are a no-op (a
+        stale deeplink must not crash Settings) — and a missing
+        page means the window is not built yet, so _depth stops
+        recursion after one retry.
         """
-        try:
-            self._show_page(4)
-        except Exception:  # noqa: BLE001
+        title = str(title or "").strip()
+        if not title:
             return
         try:
             content = getattr(self, "settings_content", None)
+            sections = getattr(self, "_settings_card_sections", None)
             scroll = getattr(self, "settings_scroll", None)
-            if content is None or scroll is None:
+            if content is None or sections is None or scroll is None:
+                if _depth == 0:
+                    QTimer.singleShot(50, lambda: self.show_settings_card(
+                        title, _depth=1))
                 return
+            try:
+                self._show_page(4)
+            except Exception:  # noqa: BLE001 — the page may already show
+                pass
+            if getattr(self, "_settings_searching", False):
+                search = getattr(self, "settings_search", None)
+                if search is not None:
+                    search.blockSignals(True)
+                    try:
+                        search.clear()
+                    finally:
+                        search.blockSignals(False)
+                self._settings_searching = False
+            section = sections.get(title)
+            if section is None:
+                # A title may have moved since the palette or
+                # Doctor snapshot — fall back to a rescan.
+                for _name, _info in (
+                        getattr(self, "_settings_sections", None)
+                        or {}).items():
+                    for _lbl in _info["content"].findChildren(
+                            QLabel, "sectionTitle"):
+                        if _lbl.text() == title:
+                            section = _name
+                            break
+                    if section is not None:
+                        break
+            if section is not None:
+                self._select_settings_section(section)
+            # UI settings slice: find the card in the section now
+            # showing, scroll the scroll area to it, and flash.
+            content = getattr(self, "settings_content", None)
             target = None
-            for label in content.findChildren(QLabel, "sectionTitle"):
-                if label.text() == title:
-                    target = label.parentWidget()
-                    break
+            if content is not None:
+                for _lbl in content.findChildren(QLabel, "sectionTitle"):
+                    if _lbl.text() == title:
+                        target = _lbl.parentWidget()
+                        break
+                if target is None:
+                    for _lbl in content.findChildren(QLabel):
+                        if _lbl.text() == title and _lbl.isVisible():
+                            target = _lbl.parentWidget()
+                            break
             if target is None:
                 return
-            more = getattr(self, "more_container", None)
-            if more is not None:
-                node = target
-                behind = False
-                while node is not None:
-                    if node is more:
-                        behind = True
-                        break
-                    node = node.parentWidget()
-                if behind and not getattr(self, "_more_expanded", False):
-                    self._on_more_toggled()
-                    # Round-2 N3: the expansion only takes effect on
-                    # the next layout pass, so a scroll issued right
-                    # now measures the collapsed geometry and lands
-                    # short (Language top task: scroll 6545, Local
-                    # brain still out of view). Force both layouts
-                    # now, scroll, and re-scroll once the layout
-                    # pass has run (below).
-                    try:
-                        _more_lay = more.layout()
-                        if _more_lay is not None:
-                            _more_lay.activate()
-                        _content_lay = content.layout()
-                        if _content_lay is not None:
-                            _content_lay.activate()
-                    except Exception:  # noqa: BLE001 — the re-scroll stands
-                        pass
-            scroll.ensureWidgetVisible(target)
-            target.setStyleSheet(f"border: 1px solid {ACCENT};")
-            QTimer.singleShot(1400, lambda: target.setStyleSheet(""))
-            # Round-2 N3: re-scroll once the layout pass has run —
-            # the synchronous scroll above can still measure stale
-            # geometry when the Advanced drawer just opened. Only
-            # when Settings is still the shown page; never raises
-            # (the target may be gone by then).
-            def _rescroll_after_layout():
+
+            def _scroll_to_card():
                 try:
-                    if scroll.isVisible():
-                        scroll.ensureWidgetVisible(target)
-                except Exception:  # noqa: BLE001 — target may be gone
+                    scroll.ensureWidgetVisible(target, 0, 80)
+                except Exception:  # noqa: BLE001 — visibility is a nicety
                     pass
-            QTimer.singleShot(0, _rescroll_after_layout)
-        except Exception:  # noqa: BLE001
+
+            _scroll_to_card()
+            QTimer.singleShot(0, _scroll_to_card)
+            try:
+                target.setStyleSheet(f"border: 1px solid {ACCENT};")
+                QTimer.singleShot(
+                    1400, lambda: target.setStyleSheet(""))
+            except Exception:  # noqa: BLE001 — flash is a nicety
+                pass
+        except Exception:  # noqa: BLE001 — a jump never breaks Settings
             pass
 
-    def _settings_search_restore_cards(self):
-        """Move every search-moved card back to its recorded home
-        (parent layout + index). Round-2 N3: ranking moves matched
-        cards into the results area while searching; every search
-        — and clearing the search — starts from the cards home.
-        Cards already home are untouched. Never raises."""
-        try:
-            homes = getattr(self, "_settings_card_homes", None) or {}
-            results = getattr(self, "_settings_search_results", None)
-            if results is not None:
-                results.setVisible(False)
-            for card, (lay, idx) in homes.items():
-                try:
-                    parent = card.parentWidget()
-                    if parent is not None and parent.layout() is lay:
-                        continue
-                    lay.insertWidget(min(idx, lay.count()), card)
-                except Exception:  # noqa: BLE001 — one card never blocks
-                    pass
-        except Exception:  # noqa: BLE001 — restore never raises
-            pass
-
-    def _settings_search_move_results(self, ranked_cards):
-        """Move ranked cards into the results area, in order.
-        Round-2 N3. addWidget re-parents a card from its home —
-        or re-sorts one already here — so iterating in ranked
-        order builds the ranked list. Never raises."""
-        try:
-            results = getattr(self, "_settings_search_results", None)
-            layout = getattr(self, "_settings_search_results_layout", None)
-            if results is None or layout is None:
-                return
-            for card in ranked_cards or ():
-                try:
-                    layout.addWidget(card)
-                except Exception:  # noqa: BLE001 — one card never blocks
-                    pass
-            results.setVisible(True)
-        except Exception:  # noqa: BLE001 — ranking never raises
-            pass
+    # UI P6: _settings_search_restore_cards and
+    # _settings_search_move_results are deleted with the old
+    # search — the results view never re-parents a card, so
+    # there is nothing to move or restore. The names stay here
+    # as a comment so a grep for them finds why they are gone.
 
     def _build_settings_page(self) -> QWidget:
-        # v2.9 re-home: the same controls, a calmer map. UI rethink
-        # Build 3 (§6.4): Settings search FIRST, then a quiet summary
-        # header, then Top tasks, then five everyday groups —
-        # Voice & language, Privacy & permissions, Appearance,
-        # Notifications, Connections — each holding the cards that
-        # belong to it (S4 settings audit), then an Advanced
-        # disclosure (default collapsed) holding the Local brain
-        # card and every reference/diagnostics card. Every widget
-        # keeps its attribute name, handler and persisted key from
-        # the pre-S4 layout — only the homes changed, plus the two
-        # S4 dedups (ShortcutsWidget display, citizenship
-        # autostart cross-link) and four value-wording hints.
+        # UI P6 (§4.7, §6.2): Settings is eight sections behind a
+        # left rail, one section per page — the ~40 cards on one
+        # endless scroll are grouped, and the Advanced drawer is
+        # gone (Advanced is the last rail item, a first-class
+        # section). One shared scroll area shows the current
+        # section's cards; the search box above opens a dedicated
+        # results view instead of moving cards. Every widget keeps
+        # its attribute name, handler and persisted key from the
+        # pre-P6 layout — only the homes changed, plus the P6
+        # regrouping (see _build_adv_cards1/2). The search box,
+        # summary header and Top tasks stay at the top of the
+        # page, always visible; only the section cards scroll.
         page, layout = self._page_shell("Settings", "Your key, voice, and look — all stored on this device.", kicker=True)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        content.setObjectName("chatContent")
-        c_layout = QVBoxLayout(content)
-        c_layout.setContentsMargins(2, 2, 2, 2)
-        c_layout.setSpacing(12)
 
         # UI rethink Build 3 (§3.4/§6.4): the search box is FIRST on
         # the page — above the summary header and the Top tasks, not
@@ -557,7 +645,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self.settings_search.setAccessibleName("Search settings")
         self.settings_search.setPlaceholderText("Type what you want to change")
         self.settings_search.textChanged.connect(self._on_settings_search)
-        c_layout.addWidget(self.settings_search)
+        layout.addWidget(self.settings_search)
 
         # UI settings slice: one page-level feedback line under the
         # search box. Handlers that previously changed a setting
@@ -568,7 +656,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self.settings_feedback_label.setObjectName("muted")
         self.settings_feedback_label.setWordWrap(True)
         self.settings_feedback_label.setVisible(False)
-        c_layout.addWidget(self.settings_feedback_label)
+        layout.addWidget(self.settings_feedback_label)
 
         # ---- Summary header (quiet block, not a card): who VYUK is
         # right now, in one line, refreshed whenever the page opens.
@@ -589,7 +677,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self.settings_summary_label.setObjectName("muted")
         self.settings_summary_label.setWordWrap(True)
         header_layout.addWidget(self.settings_summary_label)
-        c_layout.addWidget(header)
+        layout.addWidget(header)
 
         # Settings redesign §4b: Top tasks — the five things
         # people actually open Settings for, one tap to the
@@ -623,17 +711,132 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
             top_row.addWidget(_btn)
             self._settings_top_tasks[_label] = _btn
         top_row.addStretch()
-        c_layout.addLayout(top_row)
+        layout.addLayout(top_row)
 
+        # UI P6: the rail + content column. The rail is 200 px,
+        # one checkable navBtn row per section (icon 20 + label;
+        # the checked state is the current section). The content
+        # column is the section header — 20 px Orbitron title via
+        # the pageTitle rule + one-line muted description — over
+        # the ONE shared scroll area, which shows the current
+        # section's cards or the results view while searching.
+        # The rail is outside the scroll area, so it never scrolls
+        # out of view (same rule as the sidebar footer, §8).
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(16)
+        rail = QFrame()
+        rail.setObjectName("settingsRail")
+        rail.setFixedWidth(200)
+        rail_layout = QVBoxLayout(rail)
+        rail_layout.setContentsMargins(0, 0, 0, 0)
+        rail_layout.setSpacing(4)
+        self._settings_rail_buttons: dict = {}
+        for _name, _desc in _SETTINGS_SECTIONS:
+            _btn = QPushButton(_name)
+            _btn.setObjectName("navBtn")
+            _btn.setCheckable(True)
+            _btn.setIcon(make_icon(
+                _SETTINGS_SECTION_ICONS.get(_name, "sliders"),
+                TEXT_MUTED, 20))
+            _btn.setIconSize(QSize(20, 20))
+            _btn.setAccessibleDescription(
+                f"Show the {_name} settings section")
+            _btn.clicked.connect(
+                lambda _checked=False, n=_name:
+                self._on_settings_rail_clicked(n))
+            rail_layout.addWidget(_btn)
+            self._settings_rail_buttons[_name] = _btn
+        rail_layout.addStretch()
+        body.addWidget(rail)
+
+        content_col = QVBoxLayout()
+        content_col.setContentsMargins(0, 0, 0, 0)
+        content_col.setSpacing(8)
+        self._settings_section_title = QLabel("")
+        self._settings_section_title.setObjectName("pageTitle")
+        content_col.addWidget(self._settings_section_title)
+        self._settings_section_desc = QLabel("")
+        self._settings_section_desc.setObjectName("muted")
+        self._settings_section_desc.setWordWrap(True)
+        content_col.addWidget(self._settings_section_desc)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        # UI P6: the scroll area holds ONE stacked widget for the
+        # life of the page — the section contents + the results
+        # view are its pages. QScrollArea.setWidget() DELETES the
+        # previous widget, so switching sections by re-setting
+        # the scroll widget would destroy the section just left
+        # (its cards included) — the stack switches without
+        # deleting anything.
+        self._settings_stack = QStackedWidget()
+        scroll.setWidget(self._settings_stack)
+        content_col.addWidget(scroll, stretch=1)
+        body.addLayout(content_col, stretch=1)
+        layout.addLayout(body, stretch=1)
+
+        # UI P6: one content widget per section — cards join their
+        # section's layout, so display order is section order
+        # regardless of build order. Builders keep their
+        # signatures; only the layout they receive changes.
+        self._settings_sections: dict = {}
+        for _name, _desc in _SETTINGS_SECTIONS:
+            _content = QWidget()
+            _content.setObjectName("settingsSection")
+            _lay = QVBoxLayout(_content)
+            _lay.setContentsMargins(2, 2, 2, 2)
+            _lay.setSpacing(12)
+            self._settings_sections[_name] = {
+                "content": _content, "layout": _lay,
+                "description": _desc}
+        _g_voice = self._settings_sections["Voice & language"]["layout"]
+        _g_privacy = self._settings_sections[
+            "Privacy & permissions"]["layout"]
+        _g_appearance = self._settings_sections["Appearance"]["layout"]
+        _g_notices = self._settings_sections["Notifications"]["layout"]
+        _g_connect = self._settings_sections["Connections"]["layout"]
+        _g_cost = self._settings_sections["Usage & cost"]["layout"]
+        _g_devices = self._settings_sections["Devices"]["layout"]
+        _g_advanced = self._settings_sections["Advanced"]["layout"]
+        # UI P6: the section contents are pages of the one
+        # stacked widget (see the scroll-area comment above) —
+        # added here, in rail order, before the builders fill
+        # them.
+        for _name, _desc in _SETTINGS_SECTIONS:
+            self._settings_stack.addWidget(
+                self._settings_sections[_name]["content"])
+
+        # UI P6: the search results view — built once, rows rebuilt
+        # per keystroke (labels + buttons only; the cards never
+        # move). It lives in the same scroll area as the sections;
+        # the search box swaps it in. The match-count line sits
+        # above the rows; the empty state below carries the
+        # explanations when nothing matches.
+        self._settings_search_results = QWidget()
+        self._settings_stack.addWidget(self._settings_search_results)
+        _results_layout = QVBoxLayout(self._settings_search_results)
+        _results_layout.setContentsMargins(2, 2, 2, 2)
+        _results_layout.setSpacing(12)
+        self._settings_search_count = QLabel("")
+        self._settings_search_count.setObjectName("muted")
+        self._settings_search_count.setWordWrap(True)
+        _results_layout.addWidget(self._settings_search_count)
+        self._settings_search_rows = QWidget()
+        self._settings_search_rows_layout = QVBoxLayout(
+            self._settings_search_rows)
+        self._settings_search_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._settings_search_rows_layout.setSpacing(4)
+        _results_layout.addWidget(self._settings_search_rows)
         # UI rethink Build 3 (§3.4): the search empty-state. A search
         # that matches no card used to leave the page blank. Now it
         # shows what the old "Settings, explained" card held — the
         # plain-line explanations (pf_settings_help.
         # SETTING_EXPLANATIONS) filtered by the query — plus the
         # next step. The card itself is gone (43 → 42 cards); its
-        # content lives here. The rows deliberately do NOT use the
-        # "sectionTitle" object name, so the card-text map below
-        # never mistakes this block for a card.
+        # content lives here, in the results view. The rows
+        # deliberately do NOT use the "sectionTitle" object name,
+        # so the card-text map below never mistakes this block
+        # for a card.
         self.settings_search_empty = QWidget()
         empty_layout = QVBoxLayout(self.settings_search_empty)
         empty_layout.setContentsMargins(6, 2, 6, 0)
@@ -651,37 +854,8 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self.settings_search_empty_next.setWordWrap(True)
         empty_layout.addWidget(self.settings_search_empty_next)
         self.settings_search_empty.setVisible(False)
-        c_layout.addWidget(self.settings_search_empty)
-
-        # S4 (settings audit): five everyday groups, in the doc's
-        # order. Each group is a container + header; cards join
-        # their group's layout (not c_layout) so display order
-        # is group order regardless of build order. Headers use
-        # "settingsGroupTitle" (never "sectionTitle") so Settings
-        # search and the palette's derived card rows ignore them.
-        # Group membership is recorded for search: a header hides
-        # while searching only when its whole group hides.
-        self._settings_group_headers: dict = {}
-
-        def _group(title):
-            box = QWidget()
-            lay = QVBoxLayout(box)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(12)
-            hdr = QLabel(title)
-            hdr.setObjectName("settingsGroupTitle")
-            hdr.setStyleSheet(f"font-size: {TYPE_CARD_TITLE}px; font-weight: 600;"
-                              f" color: {TEXT};")
-            lay.addWidget(hdr)
-            c_layout.addWidget(box)
-            self._settings_group_headers[hdr] = box
-            return lay
-
-        _g_voice = _group("Voice & language")
-        _g_privacy = _group("Privacy & permissions")
-        _g_appearance = _group("Appearance")
-        _g_notices = _group("Notifications")
-        _g_connect = _group("Connections")
+        _results_layout.addWidget(self.settings_search_empty)
+        _results_layout.addStretch()
 
         # Refactor Phase 1 step 5: card sections live in their group mixins; order unchanged.
         self._build_think_cards(_g_connect)
@@ -690,80 +864,93 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         self._build_ha_card(_g_connect)
         self._build_voice_cards(_g_voice, _g_appearance, _g_connect)
         self._build_notices_cards(_g_notices)
-        more_layout = self._build_suggestions_cards(_g_notices, c_layout)
+        self._build_suggestions_cards(_g_notices, _g_advanced)
         self._build_privacy_cards(_g_privacy)
         self._build_eyes_cards(_g_privacy)
         self._build_firstopen_cards(_g_privacy)
         self._build_browser_cards(_g_privacy)
         self._build_audit_cards(_g_privacy)
         self._build_approvals_cards(_g_privacy)
-        self._build_adv_brain_cards(more_layout)
-        self._build_adv_cards1(_g_appearance, more_layout)
-        self._build_adv_cards2(more_layout)
+        self._build_adv_brain_cards(_g_advanced)
+        # Wave 2 Track A (Phase 11, 11-7): the BYOK card sits in
+        # Advanced next to the Local brain card.
+        self._build_byok_card(_g_advanced)
+        self._build_adv_cards1(_g_appearance, _g_privacy, _g_voice,
+                               _g_cost, _g_advanced)
+        # UI P6: the cost summary card comes first in Usage & cost,
+        # then Power & network (moved out of Advanced).
+        self._build_cost_cards(_g_cost)
+        self._build_adv_cards2(_g_privacy, _g_cost, _g_advanced)
+        # UI P6: Devices is a link card for now — its page content
+        # move needs window_pages_views.py, out of P6 scope. The
+        # section exists in the rail and in search; the card is
+        # one tap from the page itself.
+        self._build_devices_cards(_g_devices)
 
-
-        c_layout.addStretch()
+        # UI P6: cards top-align in each section.
+        for _info in self._settings_sections.values():
+            _info["layout"].addStretch()
         # v5.57 (redo): keep the scroll/content + a card-text map
         # (titles, hints, buttons, combos, checks — lowercased)
-        # for Settings search and show_settings_card.
+        # for Settings search and show_settings_card. The map
+        # covers every section (built in rail order, so ranking
+        # ties keep page order); the content widget is the
+        # section on screen. _settings_card_titles is the
+        # title -> haystack map the search ranks over, and
+        # _settings_card_sections is the title -> section map
+        # a jump-to-card follows.
         self.settings_scroll = scroll
-        self.settings_content = content
         self._settings_card_texts = {}
-        for _lbl in content.findChildren(QLabel, "sectionTitle"):
-            _card = _lbl.parentWidget()
-            if _card is None:
-                continue
-            _parts = []
-            for _w in _card.findChildren(QLabel):
-                _parts.append(_w.text())
-            for _w in _card.findChildren(QPushButton):
-                _parts.append(_w.text())
-            for _w in _card.findChildren(QComboBox):
-                for _i in range(_w.count()):
-                    _parts.append(_w.itemText(_i))
-            for _w in _card.findChildren(QCheckBox):
-                _parts.append(_w.text())
-            # Phase 0: Settings toggles are HudSwitches now — their
-            # label rides as text(), so the search map reads it the
-            # same way (the QCheckBox loop above stays for any
-            # checkbox a later card adds).
-            for _w in _card.findChildren(HudSwitch):
-                _parts.append(_w.text())
-            self._settings_card_texts[_card] = " ".join(_parts).lower()
-        # Round-2 N3: the ranked search results area — matched
-        # cards move here in relevance order while searching
-        # (see _on_settings_search), and the homes map records
-        # where each card lives so clearing the search puts every
-        # card back exactly. The area sits right under the search
-        # empty-state, above the groups; hidden when not searching.
-        self._settings_search_results = QWidget()
-        self._settings_search_results_layout = QVBoxLayout(
-            self._settings_search_results)
-        self._settings_search_results_layout.setContentsMargins(0, 0, 0, 0)
-        self._settings_search_results_layout.setSpacing(12)
-        self._settings_search_results.setVisible(False)
-        c_layout.insertWidget(
-            c_layout.indexOf(self.settings_search_empty) + 1,
-            self._settings_search_results)
-        self._settings_card_homes = {}
-        for _card in self._settings_card_texts:
-            _parent = _card.parentWidget()
-            _lay = _parent.layout() if _parent is not None else None
-            if _lay is not None:
-                self._settings_card_homes[_card] = (
-                    _lay, _lay.indexOf(_card))
-        scroll.setWidget(content)
+        self._settings_card_titles = {}
+        self._settings_card_sections = {}
+        for _name, _desc in _SETTINGS_SECTIONS:
+            _content = self._settings_sections[_name]["content"]
+            for _lbl in _content.findChildren(QLabel, "sectionTitle"):
+                _card = _lbl.parentWidget()
+                if _card is None:
+                    continue
+                _parts = []
+                for _w in _card.findChildren(QLabel):
+                    _parts.append(_w.text())
+                for _w in _card.findChildren(QPushButton):
+                    _parts.append(_w.text())
+                for _w in _card.findChildren(QComboBox):
+                    for _i in range(_w.count()):
+                        _parts.append(_w.itemText(_i))
+                for _w in _card.findChildren(QCheckBox):
+                    _parts.append(_w.text())
+                # Phase 0: Settings toggles are HudSwitches now — their
+                # label rides as text(), so the search map reads it the
+                # same way (the QCheckBox loop above stays for any
+                # checkbox a later card adds).
+                for _w in _card.findChildren(HudSwitch):
+                    _parts.append(_w.text())
+                _hay = " ".join(_parts).lower()
+                self._settings_card_texts[_card] = _hay
+                # Two cards can share a title (the Help card and
+                # the Help widget's inner card) — the title map
+                # holds the UNION of their text, so a search
+                # matches the title when either card matches (the
+                # old single-content map showed both).
+                _prev = self._settings_card_titles.get(_lbl.text(), "")
+                self._settings_card_titles[_lbl.text()] = (
+                    f"{_prev} {_hay}".strip() if _prev else _hay)
+                self._settings_card_sections[_lbl.text()] = _name
         # Phase 0 field fix: forward unfocused wheel events on the
         # page's value controls to the page scroll area (see
         # _SettingsWheelFilter). Installed here, after every card is
-        # built, so it covers all controls on the page at once.
+        # built, so it covers all controls on the page at once —
+        # every section's content, plus the results view.
         self._settings_wheel_filter = _SettingsWheelFilter(scroll)
         # PySide6 findChildren takes a single type, not a tuple.
         for _t in (QComboBox, QSlider, QAbstractSpinBox,
                    QPlainTextEdit, QListWidget):
-            for _w in content.findChildren(_t):
+            for _name, _desc in _SETTINGS_SECTIONS:
+                for _w in self._settings_sections[_name][
+                        "content"].findChildren(_t):
+                    _w.installEventFilter(self._settings_wheel_filter)
+            for _w in self._settings_search_results.findChildren(_t):
                 _w.installEventFilter(self._settings_wheel_filter)
-        layout.addWidget(scroll, stretch=1)
         # v5.56 (PF-5): the settings opener for failure-script
         # open_setting actions — switching to THIS page (the
         # captured `page` widget, never a hardcoded page index)
@@ -778,18 +965,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                 if pages is not None:
                     pages.setCurrentWidget(page)
                 if want:
-                    for frame in page.findChildren(QFrame):
-                        # Phase C: migrated cards are HudPanels
-                        # ("hudPanel"); unmigrated ones still carry
-                        # "settingsCard". Both scroll into view.
-                        if frame.objectName() not in (
-                                "settingsCard", "hudPanel"):
-                            continue
-                        for label in frame.findChildren(QLabel):
-                            if label.objectName() == "sectionTitle" \
-                                    and label.text() == want:
-                                scroll.ensureWidgetVisible(frame)
-                                break
+                    self.show_settings_card(want)
             except Exception:  # noqa: BLE001 — opener never raises
                 pass
             return {"opened": str(card_name or ""), "page": "settings",
@@ -804,4 +980,10 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         # are filled on first build (and refreshed with the
         # header whenever the brain choice changes).
         self._refresh_settings_summary()
+        # UI P6: land on the first section (no glide at build —
+        # the window is not visible yet).
+        self._settings_current_section = None
+        self._settings_searching = False
+        self._settings_section_before_search = None
+        self._select_settings_section("Voice & language")
         return page
