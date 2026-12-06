@@ -46,6 +46,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtGui import QDesktopServices  # noqa: E402
     from PySide6.QtWidgets import QApplication as _QA  # noqa: E402
+    from PySide6.QtWidgets import QDialog as _QDialog  # noqa: E402
     from PySide6.QtWidgets import QLabel as _QLabel  # noqa: E402
     _QT = True
 except Exception:  # noqa: BLE001 — headless / no Qt
@@ -107,7 +108,11 @@ def _os_ns(state, reason=""):
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class MacGuideOnboardingTests(unittest.TestCase):
-    """F-7: the Mac first-run guide page in the 4-step order."""
+    """F-7: the Mac first-run guide page in the 3-step order
+    (merge #7: installer Phase 4 cut the Done page out of the
+    wizard, so the walk is hello → sign-in → voice → Mac guide
+    and Next on the guide finishes; the Done moment lives on
+    Home now)."""
 
     @classmethod
     def setUpClass(cls):
@@ -123,24 +128,29 @@ class MacGuideOnboardingTests(unittest.TestCase):
             dlg = self._dialog()
             self.assertIsNotNone(dlg._mac_first_run_page)
             self.assertIn(dlg._mac_first_run_page, dlg._page_order)
+            # Merge #7: the old "permissions" stage name is gone
+            # with the installer's 3-step cut — the guide is an
+            # interstitial inside the voice step now.
             self.assertEqual(
                 dlg._stage_of_page(dlg._mac_first_run_page),
-                "permissions")
+                "voice")
             self.assertIn(dlg._mac_first_run_page,
                           dlg._applicable_pages())
+            # Merge #7: the browser page is a deleted None
+            # sentinel in installer Phase 4, so it can no longer
+            # anchor the order — the guide follows the mic page
+            # and is last in the walked order instead.
             idx = {w: i for i, w in enumerate(dlg._page_order)}
-            self.assertLess(idx[dlg._mac_first_run_page],
-                            idx[dlg._browser_page])
-            # The walk is still four steps + the guide: the
-            # browser page anchors the order but is not walked.
-            self.assertNotIn(dlg._browser_page,
-                             dlg._applicable_pages())
+            self.assertLess(idx[dlg._mic_page],
+                            idx[dlg._mac_first_run_page])
+            self.assertEqual(idx[dlg._mac_first_run_page],
+                             len(dlg._page_order) - 1)
             self.assertEqual(
                 dlg._applicable_pages(),
                 [dlg._hello_page, dlg._signin_page, dlg._mic_page,
-                 dlg._mac_first_run_page, dlg._done_page])
+                 dlg._mac_first_run_page])
 
-    def test_mac_guide_page_walked_between_mic_and_done(self):
+    def test_mac_guide_page_walked_between_mic_and_finish(self):
         with mock.patch.object(sys, "platform", "darwin"):
             dlg = self._dialog()
             seen = [dlg.pages.currentWidget()]
@@ -151,23 +161,28 @@ class MacGuideOnboardingTests(unittest.TestCase):
             dlg.btn_next.click()
             seen.append(dlg.pages.currentWidget())
             # The guide is an interstitial inside the voice step:
-            # the chrome reads "Step 3 of 4 — Voice" on it, and
-            # the 4-step count stands.
-            self.assertIn("Step 3 of 4", dlg._step_label.text())
+            # the chrome reads "Step 3 of 3 — Voice" on it, and
+            # the 3-step count stands (merge #7: installer Phase
+            # 4 cut the Done page out of the wizard).
+            self.assertIn("Step 3 of 3", dlg._step_label.text())
             self.assertIn("Voice", dlg._step_label.text())
             self.assertEqual(dlg._step_bar.value(), 3)
-            dlg.btn_next.click()
-            seen.append(dlg.pages.currentWidget())
             self.assertEqual(
                 seen,
                 [dlg._hello_page, dlg._signin_page, dlg._mic_page,
-                 dlg._mac_first_run_page, dlg._done_page])
-            self.assertIn("Step 4 of 4", dlg._step_label.text())
-            dlg.btn_back.click()
-            self.assertIs(dlg.pages.currentWidget(),
-                          dlg._mac_first_run_page)
+                 dlg._mac_first_run_page])
+            # Back still walks guide → mic, and Next returns.
             dlg.btn_back.click()
             self.assertIs(dlg.pages.currentWidget(), dlg._mic_page)
+            dlg.btn_next.click()
+            self.assertIs(dlg.pages.currentWidget(),
+                          dlg._mac_first_run_page)
+            # Next on the guide finishes the wizard (accept) —
+            # there is no Done page any more; the Done moment
+            # lives on Home.
+            dlg.btn_next.click()
+            self.assertEqual(dlg.result(),
+                             _QDialog.DialogCode.Accepted)
 
     def test_mac_guide_page_skipped_by_choice_only_on_darwin(self):
         with mock.patch.object(sys, "platform", "darwin"):
@@ -179,10 +194,11 @@ class MacGuideOnboardingTests(unittest.TestCase):
         self.assertNotEqual(sys.platform, "darwin")
         dlg = self._dialog()
         self.assertIsNone(dlg._mac_first_run_page)
+        # Merge #7: the Done page left the wizard in installer
+        # Phase 4 — the order is three steps, no Done, no guide.
         self.assertEqual(
             list(dlg._page_order),
-            [dlg._hello_page, dlg._signin_page, dlg._mic_page,
-             dlg._done_page])
+            [dlg._hello_page, dlg._signin_page, dlg._mic_page])
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")

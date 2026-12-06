@@ -10,6 +10,11 @@ Pins, on Linux only (D-MAC-6 — no Mac exists):
 * F-8: the packaging-drift BASE_COMMIT pin is the catch-up base
   (8820386e), and the Windows installer files differ from it by
   exactly the named M6 F-10 one-line removal — nothing else.
+  Merge #7: the installer track (Phases 0–5) now owns
+  build-installer.yml (Phase 1 F-0 fix) and vyuk.iss (Phase 1
+  privacy/uninstall pages), so those two files are named
+  exceptions too — the guard still pins the spec to the one
+  line and still fails if any other Windows file changes.
 * F-10: the Windows packaging-drift derivation excludes the
   darwin-only hiddenimports (a derivation defect, not a real
   Windows gap — every load site is darwin-gated), and the dead
@@ -120,13 +125,21 @@ def test_f8_base_commit_is_catchup_base_and_windows_files_match():
         cwd=TREE_ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     changed = [line for line in proc.stdout.splitlines() if line.strip()]
-    assert set(changed) <= {"installer/vyuk.spec"}, (
+    # Merge #7: the installer track owns build-installer.yml and
+    # vyuk.iss now (Phase 1), so they join the spec as named
+    # exceptions — the guard still fails on any other file.
+    assert set(changed) <= {
+        "installer/vyuk.spec",
+        "installer/vyuk.iss",
+        ".github/workflows/build-installer.yml",
+    }, (
         f"Windows installer files differ from {BASE_COMMIT} beyond "
-        f"the named M6 F-10 exception: {changed}")
-    if not changed:
+        f"the named M6 F-10 exception + merge #7 installer files: "
+        f"{changed}")
+    if "installer/vyuk.spec" not in changed:
         return
     proc = subprocess.run(
-        ["git", "diff", "-U0", BASE_COMMIT, "--", *WINDOWS_FILES],
+        ["git", "diff", "-U0", BASE_COMMIT, "--", "installer/vyuk.spec"],
         cwd=TREE_ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     content = [line for line in proc.stdout.splitlines()

@@ -1846,6 +1846,67 @@ class ShellAssistantMixin:
             except Exception:  # noqa: BLE001 — unreadable: show it
                 _task_done = False
             tcard.setVisible(bool(_onboarded) and not _task_done)
+            # Installer Phase 4 (I4): the question appears only
+            # AFTER the first task completes — never mid-task,
+            # never before any task. The completion signal is the
+            # first_task_completed milestone (the funnel records
+            # it on the first successful task, guided or spoken);
+            # the reveal rides this refresh, which runs when Home
+            # shows and after the wizard closes, so the question
+            # lands on the next Home refresh after the task —
+            # never while the turn is still running. Once the
+            # user answers or dismisses, the flag above hides
+            # the card for good: the question is asked once.
+            _completed = False
+            _due = False
+            _frf = None
+            try:
+                from voice_assistant.core import (
+                    first_run_feedback as _frf)
+                from voice_assistant.core.gui_facade import (
+                    record_family as _rf)
+                _completed = _frf.first_task_completed()
+                # Installer Phase 4 (retry rule): a "not quite"
+                # answer does not end the offer — the question is
+                # due again only for a NEW attempt, i.e. the
+                # latest Try tap is newer than the latest answer.
+                # A broken read never asks.
+                _answer_ts = None
+                try:
+                    _entries = _rf.read_events(
+                        "first-run-feedback", limit=10)
+                    _answer_ts = _frf.latest_answer_ts(_entries)
+                except Exception:  # noqa: BLE001 — no answer stamp
+                    _answer_ts = None
+                _due = _frf.feedback_due(
+                    onboarded=bool(_onboarded),
+                    guided_task_done=bool(_task_done),
+                    completed=_completed,
+                    last_answer_ts=_answer_ts,
+                    last_sent_at=getattr(
+                        self, "_first_task_sent_at", None))
+            except Exception:  # noqa: BLE001 — unreadable: hide it;
+                _due = False  # a broken read never asks
+            _ask_row = getattr(self, "_first_task_ask_row", None)
+            if _ask_row is not None:
+                _ask_row.setVisible(
+                    bool(_onboarded) and not _task_done and _due)
+            # ... and a Try tap whose task never completed leaves
+            # a dead card (Try disabled, no question) unless the
+            # button comes back: after TRY_AGAIN_AFTER_S with no
+            # milestone, the run failed or stalled, so Try is
+            # offered again instead of stranding the user.
+            _try_btn = getattr(self, "btn_first_task_try", None)
+            if (_try_btn is not None and not _try_btn.isEnabled()
+                    and _frf is not None):
+                try:
+                    if _frf.try_again_due(
+                            getattr(self, "_first_task_sent_at",
+                                    None),
+                            completed=_completed):
+                        _try_btn.setEnabled(True)
+                except Exception:  # noqa: BLE001 — a broken clock
+                    pass  # never re-enables on a guess
 
     def _send_home_command(self, text: str) -> None:
         """Send a plain command through the existing typed-chat
@@ -1863,10 +1924,14 @@ class ShellAssistantMixin:
             pass
 
     def _on_first_task_try(self):
-        """Phase 18 §6a (C2): the guided task — send the command,
-        stamp when it was sent (the I4 answer attaches the
-        ledger entries recorded after this stamp), and show the
-        I4 question in the card."""
+        """Phase 18 §6a (C2): the guided task — send the command
+        and stamp when it was sent (the I4 answer attaches the
+        ledger entries recorded after this stamp). Installer
+        Phase 4 (I4): the question is NOT shown here — it appears
+        only after the task completes, on the next Home refresh
+        (see _refresh_setup_cards). Showing it now would ask
+        "did it do what you asked?" while the task is still
+        running."""
         try:
             import datetime
 
@@ -1876,9 +1941,6 @@ class ShellAssistantMixin:
         except Exception:  # noqa: BLE001 — no stamp: the answer
             self._first_task_sent_at = None  # carries no excerpt
         self._send_home_command("Open Notepad and type my name")
-        row = getattr(self, "_first_task_ask_row", None)
-        if row is not None:
-            row.setVisible(True)
         try:
             self.btn_first_task_try.setEnabled(False)
         except Exception:  # noqa: BLE001 — the question is the state
@@ -1901,8 +1963,14 @@ class ShellAssistantMixin:
 
     def _on_first_task_answer(self, answer: str):
         """I4: record the one first-run answer in the ledger (a
-        "Not quite" carries the ledger's last-turn entries), mark
-        the guided task done, and hide the card."""
+        "Not quite" carries the ledger's last-turn entries).
+        A "yes" marks the guided task done and hides the card.
+        A "not quite" does NOT end the offer — the card stays,
+        Try is re-enabled for another attempt, and the question
+        is due again only for that new attempt (see
+        _refresh_setup_cards / first_run_feedback.feedback_due).
+        A failed attempt must never strand the user with no way
+        back to Done."""
         try:
             from voice_assistant.core.gui_facade import record_family
 
@@ -1911,12 +1979,20 @@ class ShellAssistantMixin:
                 since=getattr(self, "_first_task_sent_at", None))
         except Exception:  # noqa: BLE001 — the answer is still
             pass  # the user's; the card hides either way
-        try:
-            from voice_assistant.core.gui_facade import qsettings_set
+        if str(answer or "").strip() == "yes":
+            try:
+                from voice_assistant.core.gui_facade import qsettings_set
 
-            qsettings_set("first_run/guided_task_done", True)
-        except Exception:  # noqa: BLE001 — the card stays up
-            pass
+                qsettings_set("first_run/guided_task_done", True)
+            except Exception:  # noqa: BLE001 — the card stays up
+                pass
+        else:
+            try:
+                _try = getattr(self, "btn_first_task_try", None)
+                if _try is not None:
+                    _try.setEnabled(True)
+            except Exception:  # noqa: BLE001 — Try stays as it was
+                pass
         try:
             self._refresh_setup_cards()
         except Exception:  # noqa: BLE001 — the card keeps its state

@@ -430,15 +430,24 @@ def test_windows_installer_files_untouched():
     # "aiohappyeyeballs" hiddenimport line removed from
     # installer/vyuk.spec. Any other file, or any other line in
     # that file, is still a failure — the guard stays a guard.
-    allowed_files = {"installer/vyuk.spec"}
+    # Merge #7: the installer track owns build-installer.yml
+    # (Phase 1 F-0 fix) and vyuk.iss (Phase 1 privacy/uninstall
+    # pages) now, so they join the spec as named exceptions.
+    allowed_files = {
+        "installer/vyuk.spec",
+        "installer/vyuk.iss",
+        ".github/workflows/build-installer.yml",
+    }
     assert set(changed) <= allowed_files, (
         "Mac work touched Windows installer files (must stay "
         f"byte-identical to {BASE_COMMIT} except the named M6 "
         f"F-10 line): {changed}")
-    if not changed:
+    if "installer/vyuk.spec" not in changed:
         return
+    # Merge #7: scope the one-line pin to the spec — the workflow
+    # and .iss diffs are the named installer exceptions above.
     proc = subprocess.run(
-        ["git", "diff", "-U0", BASE_COMMIT, "--", *WINDOWS_FILES],
+        ["git", "diff", "-U0", BASE_COMMIT, "--", "installer/vyuk.spec"],
         cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     content_lines = [line for line in proc.stdout.splitlines()

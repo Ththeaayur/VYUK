@@ -176,6 +176,84 @@ Filename: "{app}\vyuk.exe"; Parameters: "--register-browser-host"; Flags: runhid
 var
   UninstallDataPage: TInputOptionWizardPage;
   UninstallDeleteData: Boolean;
+  PrivacyPage: TOutputMsgMemoWizardPage;
+
+{ Phase 1 (I2, installer half) — the one-paragraph privacy
+  summary, on its own page immediately before the licence page.
+  Mechanism: Inno has no "text above the licence" property, and
+  the one InfoBeforeFile slot is already the SmartScreen note
+  (whose wording is canonical in core/install_polish.py), so the
+  summary is a custom page created after wpWelcome — the page
+  the user sees right before the licence. CreateOutputMsgMemoPage
+  is the Inno 6 API for a read-only text page, and a page created
+  after wpWelcome sorts before wpLicense. The paragraph is
+  composed only from core/privacy_copy.py (PRIVACY_PROMISE /
+  FEATURE_CARD_PRIVATE) and PRIVACY.md's short version — no new
+  privacy claim is invented here, and EULA.txt is untouched.
+  Note: the strings below are plain ASCII on purpose. This file
+  is UTF-8 without a BOM, and Inno reads a BOM-less script as
+  ANSI — a non-ASCII dash in a string literal could render as
+  mojibake, while the existing non-ASCII bytes are comments
+  only. If the file ever gains a UTF-8 BOM, the hyphens here
+  can become em-dashes. }
+procedure InitializeWizard();
+begin
+  PrivacyPage := CreateOutputMsgMemoPage(wpWelcome,
+    'Your privacy, in one paragraph',
+    'Read this before the licence - it is the plain-language version of what VYUK does with your data.',
+    'The licence that follows is the legal text; this paragraph is what a normal person reads.',
+    'Your memory stays on your device: settings, memories, notes ' +
+    'and history live in VYUK''s data folder on this PC and nowhere ' +
+    'else. What leaves your PC goes to Google, and only to Google; ' +
+    'and only when you use a cloud feature you chose: the Gemini ' +
+    'cloud brain, Gmail, or Google Calendar. With the local brain, ' +
+    'your voice is recognised on this PC and no audio or words go ' +
+    'to a cloud brain to think. Sending mail or adding a calendar ' +
+    'event always needs your approval first.');
+end;
+
+{ Phase 1 (H1) — the size of the data the keep/delete choice
+  applies to, computed at uninstall time. Recursive walk,
+  best-effort: a missing directory counts as 0, an unreadable
+  file counts as 0 (the except swallows it and keeps whatever
+  was counted so far), and a reparse point (junction/symlink,
+  attribute $400) is never followed, so a loop can never hang
+  the uninstaller. }
+function GetDirSize(const Dir: String): Int64;
+var
+  FindRec: TFindRec;
+begin
+  Result := 0;
+  if not DirExists(Dir) then
+    Exit;
+  try
+    if FindFirst(Dir + '\*', FindRec) then
+    begin
+      try
+        repeat
+          if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+          begin
+            if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+            begin
+              if (FindRec.Attributes and $400) = 0 then
+                Result := Result + GetDirSize(Dir + '\' + FindRec.Name);
+            end
+            else
+              Result := Result + FindRec.Size;
+          end;
+        until not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
+    end;
+  except
+  end;
+end;
+
+function FormatGBSize(Bytes: Int64): String;
+begin
+  Result := FormatFloat('0.0', Bytes / (1024 * 1024 * 1024)) + ' GB';
+end;
 
 { Wave 4c (W-73) — the disk-space refusal. The slim installer
   needs ~3 GB free on the install drive (installer plan B2:
@@ -217,6 +295,10 @@ begin
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  DataDir1, DataDir2, DataDir3: String;
+  Size1, Size2, Size3, TotalSize: Int64;
+  SizeText, LocationsText, LargestDir: String;
 begin
   { InitializeUninstall is a Boolean event function: True lets
     the uninstall proceed, False aborts it. This page only asks
@@ -230,19 +312,57 @@ begin
     rendering is owed (see WINDOWS_BUILD_CHECKLIST.md). }
   UninstallDeleteData := False;
   UninstallDataPage := nil;
+  { Phase 1 (H1): weigh the three DelTree locations in
+    CurUninstallStepChanged below, so the page can say how big
+    the data is and where it lives. The Keep option names the
+    size and the location holding the most data; the SubCaption
+    names every location that actually exists. A location that
+    does not exist is not listed. }
+  DataDir1 := ExpandConstant('{app}\data');
+  DataDir2 := ExpandConstant('{app}\_internal\data');
+  DataDir3 := ExpandConstant('{localappdata}\VYUK');
+  Size1 := GetDirSize(DataDir1);
+  Size2 := GetDirSize(DataDir2);
+  Size3 := GetDirSize(DataDir3);
+  TotalSize := Size1 + Size2 + Size3;
+  SizeText := FormatGBSize(TotalSize);
+  if (Size1 >= Size2) and (Size1 >= Size3) then
+    LargestDir := DataDir1
+  else if Size2 >= Size3 then
+    LargestDir := DataDir2
+  else
+    LargestDir := DataDir3;
+  LocationsText := '';
+  if DirExists(DataDir1) then
+    LocationsText := DataDir1;
+  if DirExists(DataDir2) then
+  begin
+    if LocationsText <> '' then
+      LocationsText := LocationsText + '; ';
+    LocationsText := LocationsText + DataDir2;
+  end;
+  if DirExists(DataDir3) then
+  begin
+    if LocationsText <> '' then
+      LocationsText := LocationsText + '; ';
+    LocationsText := LocationsText + DataDir3;
+  end;
+  if LocationsText = '' then
+    LocationsText := DataDir1;
   try
     UninstallDataPage := CreateInputOptionPage(
       wpWelcome,
       'Remove your VYUK data?',
       'VYUK stores your data separately from the program files.',
-      'Choose what happens to your data when VYUK is removed. ' +
+      'Your VYUK data (' + SizeText + ') lives in ' + LocationsText +
+      '. Choose what happens to it when VYUK is removed. ' +
       'Keeping it means a later reinstall finds your history, ' +
       'settings and voices where you left them.',
       True, False);
     UninstallDataPage.Add(
-      'Keep my data (recommended)');
+      'Keep my data (recommended) - ' + SizeText + ' in ' + LargestDir);
     UninstallDataPage.Add(
-      'Delete my data (history, settings, voices, logs)');
+      'Delete my data - history, settings, voices, logs, downloaded models');
     UninstallDataPage.SelectedValueIndex := 0;
   except
     UninstallDataPage := nil;

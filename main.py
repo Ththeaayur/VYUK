@@ -374,6 +374,22 @@ def main():
         print(f"[feedback] crash hook install failed, "
               f"starting normally: {exc}")
 
+    # Installer Phase 4 (I1): the unclean-exit marker — a first-run
+    # crash is invisible to the opt-in signature path (recording
+    # defaults off), so the marker is the only record a vanished
+    # first run leaves: written here at boot, removed only when
+    # the event loop returns normally (see the clear below).
+    # It says nothing about what happened — only that the last
+    # run did not shut down cleanly. Same posture: a failed
+    # install never stops VYUK from starting.
+    try:
+        from voice_assistant.core import crash_dialog as _cd
+
+        _cd.mark_run_started()
+    except Exception as exc:  # noqa: BLE001 — startup survives
+        print(f"[feedback] unclean-exit marker failed, starting "
+              f"normally: {exc}")
+
     # Windows-profile identity (Triage Wire Build 3 — BZ-7.6):
     # resolve whose OS profile the session runs as and report it.
     # Exactly the posture above — report, never block: on a
@@ -795,7 +811,19 @@ def main():
     except Exception:  # noqa: BLE001 — the offer must never break launch
         pass
 
-    sys.exit(app.exec())
+    _code = app.exec()
+    # Clean exit (installer Phase 4, I1): the event loop returned
+    # normally, so this run DID shut down cleanly — clear the
+    # unclean-exit marker. A kill, a segfault, or an exception
+    # out of app.exec() never reaches this line, so the marker
+    # survives those and the next launch tells the owner.
+    try:
+        from voice_assistant.core import crash_dialog as _cd
+
+        _cd.mark_clean_exit()
+    except Exception:  # noqa: BLE001 — exit survives
+        pass
+    sys.exit(_code)
 
 
 if __name__ == "__main__":

@@ -167,6 +167,11 @@ class BridgeSignals(QObject):
     # popup, a voice answer and the gate's decision log all name
     # the same request.
     confirm_requested = Signal(str, str, int)
+    # Installer Phase 3, slice C: the runtime just-in-time
+    # permission ask crosses to the GUI thread the same way as the
+    # confirm gate — the permission id rides the signal, the slot
+    # shows the ask dialog.
+    permission_ask_requested = Signal(str)
     # Fix 9: a voice routine's plan approval crosses to the
     # GUI thread the same way — the task + its preview ride
     # the signal, the slot shows the plan dialog.

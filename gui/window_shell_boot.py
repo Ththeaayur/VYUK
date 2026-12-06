@@ -12,8 +12,178 @@ method sources and window_shell_frame.py for ``__init__``.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
+import threading
+
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
+
+
+class _VoiceProbeDone(QObject):
+    """The cross-thread seam for the deferred voice probe: the
+    probe runs in a daemon thread and its verdict crosses back
+    to the GUI thread as a queued signal (a QTimer.singleShot
+    issued from the worker thread would bind to that thread,
+    which runs no event loop, and never fire)."""
+
+    done = Signal(object)
+
+
+# ------------------------------------------------------- D-INST-06
+# The voice stage's first probe can take up to 5 s
+# (VOICE_PROBE_TIMEOUT_S in core/desktop/boot_sequence.py) — it
+# must never run on the boot tick. _deferred_voice_stages()
+# rebuilds the stage list with the voice stage's check replaced
+# by a fast placeholder (_make_deferred_voice_check): the tick
+# records "unchecked — voice probe deferred" at once, and the
+# real probe runs once, in a daemon thread, behind first paint.
+# When it lands, _apply_deferred_voice_result() writes the real
+# verdict into the stage record the driver owns and refreshes
+# the shell's boot_report on the GUI thread. The 10-stage shape
+# is unchanged (pending is still 10 at start, one tick still
+# advances exactly one stage); only the probe's timing moves.
+# A skipped boot never applies a late probe result.
+def _apply_deferred_voice_result(shell, holder, result):
+    """Write a finished deferred voice probe into the boot
+    record. ``holder`` is the {"sequence": ...} dict the
+    placeholder check closed over; ``result`` is the probe's
+    verdict dict. Never raises; a skipped boot, a missing
+    sequence, or a malformed result simply applies nothing."""
+    try:
+        sequence = holder.get("sequence") if isinstance(
+            holder, dict) else None
+        if sequence is None:
+            return
+        if getattr(sequence, "skipped", False):
+            return
+        if getattr(shell, "_boot_sequence", None) is not sequence:
+            return
+        if not isinstance(result, dict):
+            return
+        verdict = result.get("verdict")
+        if verdict not in ("ready", "degraded", "failed",
+                           "skipped", "unchecked"):
+            verdict = "failed"
+            result = dict(result)
+            result["reason"] = (
+                "voice probe returned unknown verdict "
+                "%r" % (result.get("verdict"),))
+        stages = getattr(sequence, "_stages", None)
+        if not isinstance(stages, list):
+            return
+        voice_stage = None
+        for stage in stages:
+            if isinstance(stage, dict) and stage.get("id") == "voice":
+                voice_stage = stage
+                break
+        if voice_stage is None:
+            return
+        voice_stage["verdict"] = verdict
+        voice_stage["reason"] = str(result.get("reason") or "")
+        voice_stage["checked"] = bool(result.get("checked", True))
+        voice_stage["detail"] = {
+            k: v for k, v in result.items()
+            if k not in ("verdict", "reason", "checked")}
+        try:
+            log = getattr(sequence, "_log", None)
+            if isinstance(log, list):
+                line = "[voice] %s" % verdict
+                if voice_stage["reason"]:
+                    line += " — %s" % voice_stage["reason"]
+                log.append(line + " (deferred probe)")
+        except Exception:  # noqa: BLE001 — the log is a nicety
+            pass
+        try:
+            shell.boot_report = sequence.report()
+        except Exception:  # noqa: BLE001 — the report refresh is best-effort
+            pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                senses_log as _senses)
+            _senses.append_event(
+                "boot",
+                "[voice] %s — %s (deferred probe)"
+                % (verdict, voice_stage["reason"]))
+        except Exception:  # noqa: BLE001 — logging never breaks boot
+            pass
+        try:
+            update = getattr(shell, "_update_boot_screen", None)
+            if callable(update):
+                update()
+        except Exception:  # noqa: BLE001 — the repaint is best-effort
+            pass
+    except Exception:  # noqa: BLE001 — the probe result is a nicety
+        pass
+
+
+def _make_deferred_voice_check(shell, holder, original_check):
+    """The fast placeholder check for the voice stage.
+
+    The first call schedules the real probe exactly once, in a
+    daemon thread, and returns at once with an "unchecked"
+    verdict — the tick never blocks on the probe. When the
+    probe lands, its verdict crosses back to the GUI thread on
+    the emitter's ``done`` signal (created here, on the GUI
+    thread, and kept alive in ``holder``) for
+    _apply_deferred_voice_result; if the emit itself fails the
+    apply runs inline (the record is plain dicts, no Qt object
+    is touched). Never raises."""
+    state = {"scheduled": False}
+    try:
+        emitter = _VoiceProbeDone()
+        emitter.done.connect(
+            lambda result: _apply_deferred_voice_result(
+                shell, holder, result))
+        holder["emitter"] = emitter
+    except Exception:  # noqa: BLE001 — inline apply is the fallback
+        emitter = None
+
+    def _run_probe():
+        try:
+            outcome = original_check()
+        except Exception as exc:  # noqa: BLE001 — the reason IS the report
+            outcome = {"verdict": "failed", "reason": str(exc),
+                       "checked": True}
+        if emitter is not None:
+            try:
+                emitter.done.emit(outcome)
+                return
+            except Exception:  # noqa: BLE001 — fall through to inline
+                pass
+        try:
+            _apply_deferred_voice_result(shell, holder, outcome)
+        except Exception:  # noqa: BLE001 — the probe result is a nicety
+            pass
+
+    def _check():
+        if not state["scheduled"]:
+            state["scheduled"] = True
+            try:
+                threading.Thread(target=_run_probe, daemon=True).start()
+            except Exception:  # noqa: BLE001 — the probe stays deferred
+                pass
+        return {"verdict": "unchecked",
+                "reason": ("voice probe deferred — running after "
+                           "first paint"),
+                "checked": False}
+
+    return _check
+
+
+def _deferred_voice_stages(boot_mod, shell):
+    """The default 10 stages with the voice stage's check
+    replaced by the deferred placeholder (D-INST-06). Returns
+    (stages, holder); the holder gains {"sequence": ...} once
+    the driver constructs the sequence. Raises on any failure
+    — the caller falls back to a plain BootSequence()."""
+    stages = boot_mod.default_stages()
+    holder: dict = {}
+    for stage in stages:
+        if isinstance(stage, dict) and stage.get("id") == "voice":
+            original = stage["check"]
+            stage["check"] = _make_deferred_voice_check(
+                shell, holder, original)
+            break
+    return stages, holder
 
 
 class ShellBootMixin:
@@ -54,17 +224,27 @@ class ShellBootMixin:
     # rendered through _on_status: a boot status would falsely
     # clear the session-liveness probe (window_session_status
     # .py: "any status proves the worker loop is alive" — the
-    # boot is not the worker). The visual boot is gui/boot_screen
-    # .py (BootScreen, shown on start, updated per tick, hidden
-    # on finish/skip) reading self.boot_report; Home is untouched
-    # — the overlay is transparent for mouse input and dismisses
-    # itself, so the boot stays a ritual, never a gate.
+    # boot is not the worker). The visual boot is the splash
+    # (gui/window_widgets_splash.py SplashIgnition, first paint
+    # since Phase 2): these methods are its seam — _show /
+    # _update push the report into the splash's Details view
+    # and wire its Skip button to the skip path below. The old
+    # BootScreen overlay (gui/boot_screen.py) is retired as
+    # first paint; the class stays importable (its own suite
+    # pins show/hide/paint) and the Settings "Show the boot
+    # screen" key keeps its stored value, but nothing shows
+    # the overlay at startup any more. The method names are
+    # kept as they are — test_gaps28 pins them on this mixin.
     #
     # TICK BOUND (honest): one tick runs one stage check. Nine
     # stages are cheap status reads; the voice stage's first
     # probe can take up to 5 s (VOICE_PROBE_TIMEOUT_S in the
-    # module, cached per interpreter after) — one long tick,
-    # never a wait for the whole sequence.
+    # module, cached per interpreter after) — so since Phase 2
+    # (D-INST-06) the voice stage runs a fast placeholder on
+    # its tick and the real probe runs once, in a daemon
+    # thread, behind first paint (see the module-level
+    # helpers above). One long tick never holds the boot, and
+    # the boot budget is the 10 cheap ticks only.
     #
     # SKIP (Escape): a QShortcut on this shell (WidgetShortcut,
     # the default) — it fires only while the shell has focus.
@@ -99,7 +279,18 @@ class ShellBootMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 boot_sequence as _boot_mod)
-            sequence = _boot_mod.BootSequence()
+            # D-INST-06: the voice stage's probe runs behind
+            # first paint (see the module helpers) — the boot
+            # budget is the 10 cheap ticks only. A build that
+            # cannot be deferred falls back to the plain
+            # sequence (correct, just slower on its voice tick).
+            try:
+                _stages, _holder = _deferred_voice_stages(
+                    _boot_mod, self)
+                sequence = _boot_mod.BootSequence(stages=_stages)
+                _holder["sequence"] = sequence
+            except Exception:  # noqa: BLE001 — plain sequence stands
+                sequence = _boot_mod.BootSequence()
         except Exception as exc:  # noqa: BLE001 — startup survives
             print(f"[boot] could not start: {exc}")
             return None
@@ -120,12 +311,13 @@ class ShellBootMixin:
             self._boot_skip_shortcut = shortcut
         except Exception:  # noqa: BLE001 — skip is a nicety
             self._boot_skip_shortcut = None
-        # R7-2: show the visual boot (gui/boot_screen.py) over the
-        # window — it reads self.boot_report, never the status
-        # channel (a boot status would falsely clear the
-        # session-liveness probe). Guarded: a partial shell (the
-        # wiring test's fake shell binds only the five wiring
-        # methods) must still boot.
+        # Phase 2: feed the splash (first paint) the current
+        # report for its Details view and wire its Skip button
+        # to the skip path — it reads self.boot_report, never
+        # the status channel (a boot status would falsely clear
+        # the session-liveness probe). Guarded: a partial shell
+        # (the wiring test's fake shell binds only the five
+        # wiring methods) must still boot.
         try:
             self._show_boot_screen()
         except Exception:  # noqa: BLE001 — the boot never breaks startup
@@ -133,56 +325,71 @@ class ShellBootMixin:
         return sequence
 
     def _boot_screen_widget(self):
-        """Lazily create the R7-2 boot overlay (a child of this
-        window, transparent for mouse input). Returns the widget
-        or None when it could not be created (startup survives —
-        the boot is a ritual, never a gate)."""
-        screen = getattr(self, "_boot_screen", None)
-        if screen is not None:
-            return screen
+        """The boot surface: since Phase 2 the splash
+        (SplashIgnition, first paint — created by the frame
+        during construction), not the retired BootScreen
+        overlay. Returns the splash widget or None when there
+        is none (startup survives — the boot is a ritual,
+        never a gate). The name is kept — test_gaps28 pins it
+        on this mixin."""
         try:
-            from voice_assistant.gui import boot_screen as _bs
-            screen = _bs.BootScreen(self)
-            try:
-                highlight, mid, edge = self.visualizer._colors()
-                screen.set_palette(highlight, mid, edge)
-            except Exception:  # noqa: BLE001 — palette is a nicety
-                pass
-            self._boot_screen = screen
-        except Exception as exc:  # noqa: BLE001 — startup survives
-            print(f"[boot] no boot screen: {exc}")
+            return getattr(self, "_splash", None)
+        except Exception:  # noqa: BLE001 — no surface, plain boot
             return None
-        return screen
 
     def _show_boot_screen(self):
-        """Show the boot overlay with the current report. Never
-        raises."""
+        """Hand the current report to the splash's Details view
+        and wire the splash's Skip button to the shell's own
+        skip path (the same method the Escape shortcut calls).
+        Never raises. The splash is already showing (the frame
+        showed it during construction); nothing here shows a
+        second surface."""
         try:
             screen = self._boot_screen_widget()
-            if screen is not None:
-                screen.show_report(getattr(self, "boot_report", None))
+            if screen is None:
+                return
+            try:
+                setter = getattr(screen, "set_boot_report", None)
+                if callable(setter):
+                    setter(getattr(self, "boot_report", None))
+            except Exception:  # noqa: BLE001 — Details is a nicety
+                pass
+            try:
+                wiring = getattr(screen, "set_skip_callback", None)
+                if callable(wiring):
+                    wiring(self._skip_boot_sequence)
+            except Exception:  # noqa: BLE001 — Skip still dismisses
+                pass
         except Exception:  # noqa: BLE001 — the boot never breaks startup
             pass
 
     def _update_boot_screen(self):
-        """Repaint the boot overlay with the latest report (called
-        once per tick). Never raises."""
+        """Repaint the splash's Details view with the latest
+        report (called once per tick, while the splash is
+        visible). Never raises."""
         try:
-            screen = getattr(self, "_boot_screen", None)
-            if screen is not None and screen.isVisible():
-                screen.show_report(getattr(self, "boot_report", None))
+            screen = self._boot_screen_widget()
+            if screen is None:
+                return
+            try:
+                visible = screen.isVisible()
+            except Exception:  # noqa: BLE001 — repaint anyway
+                visible = True
+            if not visible:
+                return
+            setter = getattr(screen, "set_boot_report", None)
+            if callable(setter):
+                setter(getattr(self, "boot_report", None))
         except Exception:  # noqa: BLE001
             pass
 
     def _hide_boot_screen(self):
-        """Dismiss the boot overlay (completion or skip). Never
-        raises."""
-        try:
-            screen = getattr(self, "_boot_screen", None)
-            if screen is not None:
-                screen.hide_screen()
-        except Exception:  # noqa: BLE001
-            pass
+        """Dismiss the boot surface (completion or skip). Since
+        Phase 2 the splash dismisses itself on its own timers
+        (or on Skip / click / key), so there is no overlay to
+        hide — this is a no-op kept for the callers and for
+        the test_gaps28 pin. Never raises."""
+        return None
 
     def _tick_boot_sequence(self):
         """Run ONE boot stage and record its verdict. Stops
@@ -227,8 +434,8 @@ class ShellBootMixin:
         if sequence.complete:
             self._finish_boot_sequence()
         else:
-            # R7-2: repaint the visual boot with the latest report
-            # (guarded — a partial shell must still tick).
+            # Phase 2: refresh the splash Details with the latest
+            # report (guarded — a partial shell must still tick).
             try:
                 self._update_boot_screen()
             except Exception:  # noqa: BLE001
@@ -255,9 +462,9 @@ class ShellBootMixin:
                 report = None
         self._stop_boot_timer()
         self.boot_report = report
-        # R7-2: dismiss the visual boot (the skip is clean — the
-        # report records that the boot was skipped). Guarded: a
-        # partial shell must still skip.
+        # Phase 2: the splash dismisses itself; _hide is a no-op
+        # (the skip is clean — the report records that the boot
+        # was skipped). Guarded: a partial shell must still skip.
         try:
             self._hide_boot_screen()
         except Exception:  # noqa: BLE001
@@ -281,8 +488,8 @@ class ShellBootMixin:
         if sequence is None:
             return
         self.boot_report = sequence.report()
-        # R7-2: dismiss the visual boot on completion (guarded — a
-        # partial shell must still finish).
+        # Phase 2: the splash dismisses itself; _hide is a no-op
+        # (guarded — a partial shell must still finish).
         try:
             self._hide_boot_screen()
         except Exception:  # noqa: BLE001

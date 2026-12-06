@@ -1,10 +1,15 @@
-"""Phase 18 §6a — the first-run 4-step onboarding cut (D-FIRST-2).
+"""Phase 18 §6a — the first-run 3-step onboarding cut (D-FIRST-2).
 
-The first run is welcome → sign-in → mic test → done. Everything
+The first run is welcome → sign-in → mic test. Everything
 else (the 20-page flow's choice, profile, theme, language, name,
 Google services, permissions asks, self-test, first try) is
 deferred to Settings or a just-in-time ask. The brain-choice
 dialog (choice_only=True) is untouched by the cut.
+
+Phase 4: the first task left the wizard — the guided task and
+the Done moment (orb + one line + "Start talking") live on
+Home now (§2.6), and the Done record is set only by a verified
+first-task success there, never by wizard navigation.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ else:
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class FirstRunCutTests(unittest.TestCase):
-    """The cut itself: exactly four pages, in the plan's order."""
+    """The cut itself: exactly three pages, in the plan's order."""
 
     @classmethod
     def setUpClass(cls):
@@ -64,19 +69,19 @@ class FirstRunCutTests(unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         return dlg
 
-    def test_first_run_applicable_pages_are_exactly_the_four(self):
+    def test_first_run_applicable_pages_are_exactly_the_three(self):
         dlg = self._dialog()
         self.assertEqual(
             dlg._applicable_pages(),
             [dlg._hello_page, dlg._signin_page,
-             dlg._mic_page, dlg._done_page])
+             dlg._mic_page])
 
-    def test_first_run_navigation_order_is_hello_signin_mic_done(self):
+    def test_first_run_navigation_order_is_hello_signin_mic(self):
         dlg = self._dialog()
         self.assertEqual(
             list(dlg._page_order),
             [dlg._hello_page, dlg._signin_page,
-             dlg._mic_page, dlg._done_page])
+             dlg._mic_page])
 
     def test_first_run_opens_on_hello(self):
         dlg = self._dialog()
@@ -90,68 +95,89 @@ class FirstRunCutTests(unittest.TestCase):
         self.assertEqual(dlg.brain_choice, "both")
         self.assertTrue(dlg._page_applies(dlg._signin_page))
 
-    def test_first_run_next_walks_the_four_pages(self):
+    def _pin_first_task_open(self):
+        """The FirstRunCutTests share the live QSettings store
+        (no temp redirect in this file) — a Yes in another
+        suite can leave firstrun/stage/first_task=done there,
+        so pin it open for the walk and restore it after. The
+        pin also proves the walk writes nothing: if Finish
+        marked the first task, the assert below would fail
+        even with the pin in place."""
+        from PySide6.QtCore import QSettings as _QS
+
+        qs = _QS("NovaAI", "Nova")
+        prior = qs.value("firstrun/stage/first_task")
+        qs.setValue("firstrun/stage/first_task", "open")
+        qs.sync()
+
+        def _restore():
+            if prior is None:
+                qs.remove("firstrun/stage/first_task")
+            else:
+                qs.setValue("firstrun/stage/first_task", prior)
+            qs.sync()
+
+        self.addCleanup(_restore)
+
+    def test_first_run_next_walks_the_three_pages(self):
         # The sign-in page's way on without signing in is its
         # own button, not a double-press on Continue — so the
-        # walk is three clicks: hello -> sign-in -> (skip) ->
-        # mic -> done. An unsigned Continue stays on the sign-in
-        # page (see test_signin_page_skippable_by_its_button).
+        # walk is two clicks to the mic page, then Finish:
+        # hello -> sign-in -> (skip) -> mic -> Finish. An
+        # unsigned Continue stays on the sign-in page (see
+        # test_signin_page_skippable_by_its_button). Phase 4:
+        # the mic page is the last one — Finish accepts the
+        # dialog, and the first task is NOT marked done by it
+        # (§2.6). The language write is mocked: the walk must
+        # not touch the worktree .env.
+        from unittest import mock
+
+        from PySide6.QtWidgets import QDialog
+
+        self._pin_first_task_open()
         dlg = self._dialog()
         seen = [dlg.pages.currentWidget()]
         dlg.btn_next.click()
         seen.append(dlg.pages.currentWidget())
         dlg.ob_btn_signin_skip.click()
         seen.append(dlg.pages.currentWidget())
-        dlg.btn_next.click()
-        seen.append(dlg.pages.currentWidget())
+        with mock.patch(
+                "gui.onboarding_flow.set_preferred_language"):
+            dlg.btn_next.click()
         self.assertEqual(
             seen,
             [dlg._hello_page, dlg._signin_page,
-             dlg._mic_page, dlg._done_page])
+             dlg._mic_page])
+        self.assertEqual(dlg.result(), QDialog.Accepted)
+        self.assertEqual(dlg._progress.state("first_task"), "open")
 
     def test_first_run_back_walks_backwards(self):
         dlg = self._dialog()
-        dlg.pages.setCurrentWidget(dlg._done_page)
+        dlg.pages.setCurrentWidget(dlg._mic_page)
         dlg._sync_nav()
-        dlg.btn_back.click()
-        self.assertIs(dlg.pages.currentWidget(), dlg._mic_page)
         dlg.btn_back.click()
         self.assertIs(dlg.pages.currentWidget(), dlg._signin_page)
         dlg.btn_back.click()
         self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
 
     def test_first_run_shows_step_progress(self):
-        # P5: real progress — "Step N of 4 — <title>", a bar at
+        # P5: real progress — "Step N of 3 — <title>", a bar at
         # the current step, and the honest time. No rail, no
         # "under a minute" anywhere in the dialog.
         from PySide6.QtWidgets import QLabel
 
         dlg = self._dialog()
-        self.assertIn("Step 1 of 4", dlg._step_label.text())
+        self.assertIn("Step 1 of 3", dlg._step_label.text())
         self.assertIn("Say hello", dlg._step_label.text())
         self.assertEqual(dlg._step_bar.value(), 1)
         self.assertIn("About 3 minutes", dlg._step_time.text())
         dlg.btn_next.click()
-        self.assertIn("Step 2 of 4", dlg._step_label.text())
+        self.assertIn("Step 2 of 3", dlg._step_label.text())
         self.assertIn("Sign in", dlg._step_label.text())
         self.assertEqual(dlg._step_bar.value(), 2)
         texts = " ".join(w.text() for w in dlg.findChildren(QLabel))
         self.assertNotIn("under a minute", texts)
         self.assertNotIn("INITIALIZING", texts)
-
-    def test_done_page_is_start_talking(self):
-        # P5: the Done moment is one line + one button — the nav
-        # button reads "Start talking", the page carries the orb
-        # and the one line, and the old brain/greeting/mission
-        # lines are gone.
-        dlg = self._dialog()
-        dlg.pages.setCurrentWidget(dlg._done_page)
-        dlg._sync_nav()
-        self.assertEqual(dlg.btn_next.text(), "Start talking")
-        self.assertIsNotNone(getattr(dlg, "_done_orb", None))
-        self.assertFalse(hasattr(dlg, "done_brain_line"))
-        self.assertFalse(hasattr(dlg, "done_greeting_line"))
-        self.assertFalse(hasattr(dlg, "done_mission_line"))
 
     def test_choice_only_dialog_is_untouched_by_the_cut(self):
         dlg = self._dialog(choice_only=True)
@@ -159,7 +185,7 @@ class FirstRunCutTests(unittest.TestCase):
         self.assertNotEqual(
             list(dlg._page_order),
             [dlg._hello_page, dlg._signin_page,
-             dlg._mic_page, dlg._done_page])
+             dlg._mic_page])
         self.assertIn(dlg._choice_page, dlg._applicable_pages())
 
     def test_sync_nav_does_not_crash_on_a_deferred_page(self):
@@ -214,13 +240,24 @@ class FirstRunCutTests(unittest.TestCase):
         # Deferred is not deleted: the pages still exist (and
         # their Settings surfaces carry the picks), so nothing
         # the wizard used to collect is uncollectable.
+        # Coordinator correction (Phase 4): the builders deleted
+        # per the §1.6 disposition (profile → auto-filled /
+        # Settings, theme → Settings, browser / permissions /
+        # self-test / first try → just-in-time or Settings) are
+        # None sentinels by design — the test pinned them as
+        # built, which has failed since Phase 2. The kept builders
+        # still exist; the deleted ones are asserted None, with
+        # their picks carried by their Settings / just-in-time
+        # homes (Phase 2 verified those homes exist).
         dlg = self._dialog()
         for attr in ("_language_page", "_name_page", "_voice_page",
                      "_hello_page", "_welcome_page",
-                     "_choice_page", "_profile_page", "_theme_page",
+                     "_choice_page"):
+            self.assertIsNotNone(getattr(dlg, attr, None), attr)
+        for attr in ("_profile_page", "_theme_page",
                      "_browser_page", "_permissions_page",
                      "_selftest_page", "_first_try_page"):
-            self.assertIsNotNone(getattr(dlg, attr, None), attr)
+            self.assertIsNone(getattr(dlg, attr, None), attr)
 
 
 # The guided first-task card lives on the real MainWindow, so
@@ -239,6 +276,30 @@ class FirstTaskCardTests(_WindowBase):
 
     def setUp(self):
         super().setUp()
+        # Installer Phase 4: the milestone log is pointed at a
+        # temp file (the VA copy — the one the Home card reads).
+        # The override is set AFTER super().setUp() on purpose:
+        # WindowBase.tearDown pops the voice_assistant packages,
+        # so a pre-super() import fails on every test after the
+        # first, and the shim only replaces the package entries —
+        # the cached milestones submodule (which the Home card
+        # reads) is the same object this override lands on. A
+        # MainWindow boot can execute a real funnel tool, and its
+        # success would otherwise record first_task_completed in
+        # the real data/ log, making the card tests
+        # order-dependent (the question would show before any
+        # task was tried). Restored in tearDown.
+        import tempfile
+        from pathlib import Path
+
+        from voice_assistant.core import milestones as _va_ms
+
+        self._va_ms = _va_ms
+        self._ms_prior = _va_ms._path_override
+        self._ms_tmp = tempfile.TemporaryDirectory(
+            prefix="p4_milestones_")
+        _va_ms._path_override = (
+            Path(self._ms_tmp.name) / "milestones.jsonl")
         # QSettings' file path is cached per process, so the
         # dialog tests above (which construct QSettings before
         # this window's temp XDG redirect) share the store with
@@ -248,15 +309,25 @@ class FirstTaskCardTests(_WindowBase):
         from voice_assistant.core.gui_facade import (
             qsettings_get, qsettings_set)
         self._card_priors = {}
-        for key in ("onboarded", "first_run/guided_task_done"):
+        for key in ("onboarded", "first_run/guided_task_done",
+                    "firstrun/stage/first_task"):
             try:
                 self._card_priors[key] = qsettings_get(key)
             except Exception:  # noqa: BLE001
                 self._card_priors[key] = None
         qsettings_set("onboarded", True)
         qsettings_set("first_run/guided_task_done", False)
+        # Phase 4: the Done record lives under this key — a Yes
+        # in the new Done-moment test writes it, so it is pinned
+        # open here and restored after, like the other inputs.
+        qsettings_set("firstrun/stage/first_task", "open")
 
     def tearDown(self):
+        try:
+            self._va_ms._path_override = self._ms_prior
+        except Exception:  # noqa: BLE001 — restore is best-effort
+            pass
+        self._ms_tmp.cleanup()
         try:
             from voice_assistant.core.gui_facade import qsettings_set
             for key, val in getattr(
@@ -286,17 +357,38 @@ class FirstTaskCardTests(_WindowBase):
             _QLabel) if hasattr(c, "text")]
         self.assertTrue(any("Try your first task" in t
                             for t in texts))
-        self.assertTrue(any("open Notepad and type your name" in t
-                            for t in texts))
+        # Phase 4 (slice A): the guided task is the chip — the
+        # tappable button carries the exact command in every
+        # serve state. The body is honest instead of fixed: the
+        # ready line when the funnel can serve, the "Not ready
+        # yet" line with the reason when it positively cannot
+        # (this lab has no key and no sign-in, so the latter).
+        from PySide6.QtWidgets import QPushButton as _QPB
 
-    def test_try_it_sends_the_task_and_shows_the_question(self):
+        from gui.window_home_hud import FIRST_TASK_BODY_READY
+        chips = [c.text() for c in card.findChildren(_QPB)
+                 if hasattr(c, "text")]
+        self.assertIn("Open Notepad and type my name", chips)
+        body = getattr(self.window, "_first_task_body", None)
+        self.assertIsNotNone(body)
+        self.assertTrue(
+            body.text() == FIRST_TASK_BODY_READY
+            or body.text().startswith("Not ready yet"),
+            body.text())
+
+    def test_try_it_sends_the_task_without_showing_the_question(self):
+        # Installer Phase 4 (I4): the question must NOT appear
+        # while the task is still running — Try sends the command
+        # and disables itself, and the question appears only after
+        # the task completes, on the next Home refresh (pinned in
+        # tests/test_install_phase4_honest_surfaces.py).
         self._show_card()
         sent = []
         self.window._send_typed_message = lambda: sent.append(
             self.window.input_cmd.text())
         self.window.btn_first_task_try.click()
         self.assertEqual(sent, ["Open Notepad and type my name"])
-        self.assertTrue(
+        self.assertFalse(
             self.window._first_task_ask_row.isVisible())
         self.assertFalse(self.window.btn_first_task_try.isEnabled())
 
@@ -315,6 +407,8 @@ class FirstTaskCardTests(_WindowBase):
         import tempfile
 
         from voice_assistant.core.gui_facade import (
+            qsettings_get as _qt_get)
+        from voice_assistant.core.gui_facade import (
             record_family as _va_rf)
         self._show_card()
         with tempfile.TemporaryDirectory() as tmp:
@@ -330,6 +424,98 @@ class FirstTaskCardTests(_WindowBase):
             finally:
                 _va_rf.reset_configuration()
         self.assertFalse(self.window.first_task_card.isVisible())
+        # A Yes answers the guided task for good.
+        self.assertTrue(bool(_qt_get("first_run/guided_task_done")))
+
+    def test_done_page_is_start_talking(self):
+        # Phase 4 (§2.6): the Done moment lives on Home now —
+        # the wizard has no Done page any more (this test used
+        # to pin the wizard's nav button). After the guided task
+        # completes and the user answers Yes to the I4 question
+        # on the visible result, Home shows the moment: the orb
+        # flares to full glow, one line, one button
+        # ("Start talking") — and the Done record is set by
+        # that Yes, never by navigation. The button's press
+        # (Connect + focus) is pinned on the stub Home in
+        # tests/test_install_phase4_first_task.py, not here —
+        # pressing it on the real window would toggle Connect.
+        import tempfile
+        from unittest import mock
+
+        from voice_assistant.core import milestones as _va_ms
+        from voice_assistant.core.gui_facade import (
+            qsettings_get, record_family as _va_rf)
+        self._show_card()
+        self.window._send_typed_message = lambda: None
+        self.window.btn_first_task_try.click()
+        _va_ms.record_once("first_task_completed", tool="notepad")
+        self.window._refresh_setup_cards()
+        self.app.processEvents()
+        self.assertTrue(self.window._first_task_ask_row.isVisible())
+        vis = getattr(self.window, "visualizer", None)
+        self.assertIsNotNone(vis)
+        with tempfile.TemporaryDirectory() as tmp:
+            _va_rf.configure(data_dir=tmp)
+            try:
+                with mock.patch.object(vis, "ack_flare") as flare:
+                    self.window.btn_first_task_yes.click()
+                    self.app.processEvents()
+                flare.assert_called_once()
+            finally:
+                _va_rf.reset_configuration()
+        self.assertFalse(self.window.first_task_card.isVisible())
+        done_card = getattr(self.window, "first_task_done_card",
+                            None)
+        self.assertIsNotNone(done_card)
+        self.assertTrue(done_card.isVisible())
+        self.assertEqual(
+            self.window._first_task_done_line.text(),
+            "You're all set — press Connect, then just talk.")
+        self.assertEqual(
+            self.window._first_task_done_btn.text(), "Start talking")
+        self.assertTrue(
+            getattr(self.window, "_first_task_done_moment_live",
+                    False))
+        self.assertEqual(
+            qsettings_get("firstrun/stage/first_task"), "done")
+
+    def test_not_quite_leaves_the_card_and_reenables_try(self):
+        # Phase 4 (I4 retry rule + §2.6): a "not quite" answer
+        # does NOT end the offer — the card stays, Try comes
+        # back for another attempt, guided_task_done stays
+        # unset, and the Done record is NOT set (only a Yes on
+        # the visible result records Done).
+        import tempfile
+
+        from voice_assistant.core import milestones as _va_ms
+        from voice_assistant.core.gui_facade import (
+            qsettings_get, record_family as _va_rf)
+        self._show_card()
+        self.window._send_typed_message = lambda: None
+        self.window.btn_first_task_try.click()
+        self.assertFalse(self.window.btn_first_task_try.isEnabled())
+        _va_ms.record_once("first_task_completed", tool="notepad")
+        self.window._refresh_setup_cards()
+        self.app.processEvents()
+        self.assertTrue(self.window._first_task_ask_row.isVisible())
+        with tempfile.TemporaryDirectory() as tmp:
+            _va_rf.configure(data_dir=tmp)
+            try:
+                self.window.btn_first_task_no.click()
+                self.app.processEvents()
+                entries = _va_rf.read_events("first-run-feedback")
+                self.assertEqual(len(entries), 1)
+                self.assertEqual(
+                    entries[0]["data"]["answer"], "not_quite")
+            finally:
+                _va_rf.reset_configuration()
+        self.assertTrue(self.window.first_task_card.isVisible())
+        self.assertFalse(self.window._first_task_ask_row.isVisible())
+        self.assertTrue(self.window.btn_first_task_try.isEnabled())
+        self.assertFalse(
+            bool(qsettings_get("first_run/guided_task_done")))
+        self.assertNotEqual(
+            qsettings_get("firstrun/stage/first_task"), "done")
 
     def test_not_quite_attaches_the_last_turn_ledger_entries(self):
         import tempfile

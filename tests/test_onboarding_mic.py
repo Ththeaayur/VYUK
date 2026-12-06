@@ -1,12 +1,22 @@
 """B6: onboarding surfaces the live microphone state.
 
-The permissions page's Microphone row reads the SAME state the
-Permissions page reads (permissions_model with no overrides:
-durable grants store + B3 platform probe + device reader) and
-shows VYUK-side and Windows-side separately, plus the
-three-way diagnosis. It never writes the store, never pops the
-first-use ask (the ask fires on the wizard's Microphone page —
-D8 — and at a human Connect), never flips anything (D8).
+Phase 2 migration: the live Microphone row used to sit on the
+wizard's (deleted) permissions page; it now lives in Settings
+→ Privacy as PermissionsWidget (gui/pf_permissions.py, built
+by _build_privacy_cards). DialogTests below pins the same
+live-row behaviour on that widget — one row per permission
+with live VYUK-side and Windows-side state, refresh re-reads
+after a flip, the settings button jumps without writing, a
+fresh install reads denied, never ready — plus the negative:
+the wizard no longer carries the row at all.
+
+The helper still reads the SAME state the Permissions page
+reads (permissions_model with no overrides: durable grants
+store + B3 platform probe + device reader) and shows VYUK-side
+and Windows-side separately, plus the three-way diagnosis. It
+never writes the store, never pops the first-use ask (the ask
+fires on the wizard's Microphone page — D8 — and at a human
+Connect), never flips anything (D8).
 
 Qt tests need PySide6 (the .venv-qt interpreter); on an
 interpreter without it they skip, following the programme's
@@ -103,6 +113,7 @@ _APP = None
 _VA_SNAPSHOT = None
 onboarding_mic_state = None
 permissions_model = None
+PermissionsWidget = None
 OnboardingDialog = None
 QApplication = None
 
@@ -119,7 +130,7 @@ def setUpModule():
     """
     global _APP, _VA_SNAPSHOT, _QT
     global onboarding_mic_state, permissions_model
-    global OnboardingDialog, QApplication
+    global PermissionsWidget, OnboardingDialog, QApplication
     _VA_SNAPSHOT = {k: v for k, v in sys.modules.items()
                     if k == "voice_assistant"
                     or k.startswith("voice_assistant.")}
@@ -139,11 +150,13 @@ def setUpModule():
         from gui.onboarding_pages import (  # noqa: E402
             onboarding_mic_state as _oms)
         from gui.pf_permissions import (  # noqa: E402
+            PermissionsWidget as _PW,
             permissions_model as _pm)
         from gui.onboarding import (  # noqa: E402
             OnboardingDialog as _OD)
         onboarding_mic_state = _oms
         permissions_model = _pm
+        PermissionsWidget = _PW
         OnboardingDialog = _OD
         QApplication = _QA
     except Exception:  # noqa: BLE001 — GUI import failed, skip
@@ -191,11 +204,24 @@ def _device_absent():
 class _DataGuard:
     """Restore data/ after a test (consumers-batch pattern)."""
 
+    # Phase 2 slice D: data/ can hold multi-GB partial model
+    # downloads — a run left a 2.38 GB GGUF .part here, and
+    # read_bytes() on it OOMs the lab cell (the suite died in
+    # setUp before a single assertion ran). Only snapshot files
+    # up to this size (the JSON/SQLite state the guard exists
+    # for); larger files are out of scope — tests must not
+    # modify them, and the guard never deletes or restores
+    # them. Mirrors the cap in test_install_phase2_wizard_shell.
+    _MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
     def _scan(self):
         found = {}
         for path in sorted((ROOT / "data").rglob("*")):
             if path.is_file():
                 try:
+                    if (path.stat().st_size
+                            > self._MAX_SNAPSHOT_BYTES):
+                        continue
                     found[path.relative_to(ROOT / "data")] = \
                         path.read_bytes()
                 except OSError:
@@ -364,66 +390,123 @@ class HelperTests(_StoreMixin):
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class DialogTests(_StoreMixin):
-    """The permissions page shows the live row in the dialog."""
+    """Phase 2 migration: the permissions page's live mic row
+    moved out of the wizard into Settings → Privacy as
+    PermissionsWidget. These tests pin the same live-row
+    behaviour on that widget — and the negative, that the
+    wizard no longer carries the row at all."""
 
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def _dialog(self):
+    def _widget(self, **kwargs):
+        """The Settings PermissionsWidget with the same fakes
+        HelperTests uses (allowed Windows probe, present
+        device), so the live row is deterministic."""
+        widget = PermissionsWidget(
+            platform_probe=kwargs.pop("platform_probe", _probe()),
+            device_reader=kwargs.pop("device_reader",
+                                     _device_present),
+            **kwargs)
+        self.addCleanup(widget.deleteLater)
+        return widget
+
+    def _mic_labels(self, widget):
+        return (widget._state_labels["microphone"].text(),
+                widget._os_labels["microphone"].text(),
+                widget._diagnosis_labels["microphone"].text())
+
+    def test_wizard_no_longer_carries_the_mic_row(self):
+        # Phase 2: the wizard's permissions page is deleted
+        # (dlg._permissions_page is a None sentinel) and with
+        # it the _ob_mic_* row — the row lives in Settings now.
+        # Phase 4: the Done page is deleted the same way
+        # (dlg._done_page is a None sentinel) — the Done moment
+        # lives on Home now (§2.6), and "Start talking" belongs
+        # to the Home Done card, not to the wizard's nav.
         dlg = OnboardingDialog()
         self.addCleanup(dlg.deleteLater)
-        return dlg
+        for attr in ("_ob_mic_vyuk", "_ob_mic_os", "_ob_mic_diag",
+                     "_ob_mic_refresh", "_ob_mic_settings"):
+            self.assertFalse(hasattr(dlg, attr), attr)
+        self.assertIsNone(dlg._permissions_page)
+        self.assertIsNone(dlg._done_page)
+        self.assertIsNone(dlg._step_of_page(dlg._done_page))
+        self.assertNotIn(dlg._done_page, dlg._page_order)
+        self.assertNotIn(dlg._done_page, dlg._applicable_pages())
+        self.assertEqual(len(dlg._FIRST_RUN_STEPS), 3)
+        self.assertEqual(
+            [s[0] for s in dlg._FIRST_RUN_STEPS],
+            ["hello", "signin", "voice"])
+        # The mic page is the last applicable page, so its nav
+        # button is "Finish" — never "Start talking".
+        dlg.pages.setCurrentWidget(dlg._mic_page)
+        dlg._sync_nav()
+        self.assertEqual(dlg.btn_next.text(), "Finish")
+        from PySide6.QtWidgets import QLabel
 
-    def _mic_labels(self, dlg):
-        return (dlg._ob_mic_vyuk.text(),
-                dlg._ob_mic_os.text(),
-                dlg._ob_mic_diag.text())
+        texts = " ".join(
+            w.text() for w in dlg.findChildren(QLabel))
+        self.assertNotIn("Start talking", texts)
+        # …and the replacement exists: the Settings widget
+        # renders a microphone row.
+        widget = self._widget()
+        self.assertIn("microphone", widget._switches)
+        self.assertIn("microphone", widget._state_labels)
+        self.assertIn("microphone", widget._os_labels)
+        self.assertIn("microphone", widget._diagnosis_labels)
 
     def test_row_shows_live_state_at_construction(self):
         self._grant("granted")
-        dlg = self._dialog()
-        vyuk, os_line, _diag = self._mic_labels(dlg)
-        # Lab is Linux: the Windows probe honestly reads unknown.
+        widget = self._widget()
+        vyuk, os_line, diag = self._mic_labels(widget)
         self.assertEqual(vyuk, "On — VYUK can use this right now.")
-        self.assertIn("couldn't be read", os_line)
+        self.assertTrue(os_line.startswith("Windows: on"))
+        self.assertIn("should work", diag)
 
     def test_refresh_re_reads_after_a_flip(self):
         self._grant("granted")
-        dlg = self._dialog()
-        self.assertEqual(self._mic_labels(dlg)[0],
+        widget = self._widget()
+        self.assertEqual(self._mic_labels(widget)[0],
                          "On — VYUK can use this right now.")
         self._grant("denied")
-        dlg._ob_mic_refresh.click()
-        self.assertEqual(self._mic_labels(dlg)[0],
+        widget._refresh_from_store()
+        self.assertEqual(self._mic_labels(widget)[0],
                          "Off — VYUK cannot use this.")
+        self.assertFalse(widget.mic_notice.isHidden())
 
     def test_settings_button_signals_and_closes_without_writing(self):
+        # Phase 2 migration: the old dialog's "Open Settings"
+        # button (signal + accept) is gone with the dialog; the
+        # widget's equivalent is the per-row "Open Windows
+        # microphone settings" jump. It opens the OS page and
+        # writes nothing — no grant flip, no ask dialog popped.
+        from PySide6.QtGui import QDesktopServices
+
         self._grant("granted")
         before = self._store.read_bytes()
-        dlg = self._dialog()
-        seen = []
-        dlg.open_permissions_requested.connect(
-            lambda: seen.append(True))
-        before_widgets = set(
-            QApplication.topLevelWidgets())
-        dlg._ob_mic_settings.click()
-        self.assertEqual(seen, [True])
-        # The dialog accepted (closed) so the page is visible.
-        self.assertEqual(dlg.result(), 1)
-        # No grant flip, no ask dialog popped.
+        widget = self._widget()
+        before_widgets = set(QApplication.topLevelWidgets())
+        with mock.patch.object(
+                QDesktopServices, "openUrl") as open_url:
+            widget._os_settings_buttons["microphone"].click()
+        self.assertEqual(open_url.call_count, 1)
+        self.assertIn("ms-settings:privacy-microphone",
+                      open_url.call_args[0][0].toString())
         self.assertEqual(self._store.read_bytes(), before)
         new_dialogs = [w for w in QApplication.topLevelWidgets()
-                       if w not in before_widgets and w is not dlg]
+                       if w not in before_widgets and w is not widget]
         self.assertEqual(new_dialogs, [])
 
     def test_fresh_install_reads_denied_not_ready(self):
         # No store file at all: fail-closed mic reads denied —
         # the row must never claim "ready" on a fresh install.
         self.assertFalse(self._store.exists())
-        dlg = self._dialog()
-        self.assertEqual(self._mic_labels(dlg)[0],
+        widget = self._widget()
+        self.assertEqual(self._mic_labels(widget)[0],
                          "Off — VYUK cannot use this.")
+        self.assertFalse(widget.mic_notice.isHidden())
 
 
 if __name__ == "__main__":

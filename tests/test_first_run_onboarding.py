@@ -37,9 +37,15 @@ What this suite proves, per scope §5:
   leg is pinned); the browser page is CDP-only (the add-on
   line is on the page, the extension manifest is untouched
   — ResoBin-only host permissions).
-* Render/walkthrough (Qt) — the wizard renders offscreen with
-  the new pages in §2 order; each ask page shows its Yes/Skip
-  buttons; the browser page shows the connect button and the
+* Render/walkthrough (Qt) — the wizard renders offscreen as
+  the Phase 2 3-step flow (hello, sign-in, voice; Phase 4
+  removed the first task — the Done moment lives on Home);
+  the ask pages are no longer wizard pages — they are
+  just-in-time pages built by _page_ask, and the tests below
+  assert that shape (asks are None sentinels in no step, the
+  helper still renders its copy and answers grants/skips when
+  invoked directly). Each ask page shows its Yes/Skip buttons;
+  the browser connect widget shows the connect button and the
   honest-cost line; the strip shows "Connect my browser" after
   a simulated no-session refusal; the standalone connect
   dialog opens from the strip's opener with a double-open
@@ -230,11 +236,24 @@ def tearDownModule():
 class _DataGuard:
     """Restore data/ after a test (consumers-batch pattern)."""
 
+    # Phase 2 slice D: data/ can hold multi-GB partial model
+    # downloads — a run left a 2.38 GB GGUF .part here, and
+    # read_bytes() on it OOMs the lab cell (the suite died in
+    # setUp before a single assertion ran). Only snapshot files
+    # up to this size (the JSON/SQLite state the guard exists
+    # for); larger files are out of scope — tests must not
+    # modify them, and the guard never deletes or restores
+    # them. Mirrors the cap in test_install_phase2_wizard_shell.
+    _MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
     def _scan(self):
         found = {}
         for path in sorted((ROOT / "data").rglob("*")):
             if path.is_file():
                 try:
+                    if (path.stat().st_size
+                            > self._MAX_SNAPSHOT_BYTES):
+                        continue
                     found[path.relative_to(ROOT / "data")] = \
                         path.read_bytes()
                 except OSError:
@@ -653,39 +672,54 @@ class WizardTests(_StoreMixin):
         self.assertFalse(self._store.exists())
 
     def test_ask_pages_in_ruled_order_and_stage(self):
+        # Phase 2 migration: the wizard is 3 steps now — hello,
+        # sign-in, voice — and the ask pages are gone from it.
+        # Phase 4: the first task left the wizard too (§2.6 —
+        # the Done moment lives on Home), so the ruled order is
+        # the 3-step order, and _done_page is a None sentinel
+        # that belongs to no step. The asks are None sentinels
+        # that belong to no step.
         dlg = self._dialog()
-        # Phase 18 §6a (D-FIRST-2): the ruled order lives in the
-        # stack (build) order now — _page_order is the cut's
-        # navigation order (welcome, sign-in, mic, done), not the
-        # full flow.
-        order = [dlg.pages.widget(i)
-                 for i in range(dlg.pages.count())]
-        idx = {w: i for i, w in enumerate(order)}
-        self.assertLess(idx[dlg._language_page],
-                        idx[dlg._browser_page])
-        self.assertLess(idx[dlg._browser_page],
-                        idx[dlg._camera_page])
-        self.assertLess(idx[dlg._camera_page],
-                        idx[dlg._screen_page])
-        self.assertLess(idx[dlg._screen_page],
-                        idx[dlg._files_page])
-        self.assertLess(idx[dlg._files_page],
-                        idx[dlg._permissions_page])
+        self.assertEqual(
+            dlg._page_order,
+            [dlg._hello_page, dlg._signin_page,
+             dlg._mic_page])
+        self.assertEqual(dlg._applicable_pages(), dlg._page_order)
+        for page, step in (
+                (dlg._hello_page, "hello"),
+                (dlg._signin_page, "signin"),
+                (dlg._mic_page, "voice")):
+            self.assertEqual(dlg._step_of_page(page), step)
+        for page, stage in (
+                (dlg._signin_page, "signin"),
+                (dlg._mic_page, "voice")):
+            self.assertEqual(dlg._stage_of_page(page), stage)
+        self.assertIsNone(dlg._done_page)
+        self.assertIsNone(dlg._step_of_page(dlg._done_page))
+        self.assertIsNone(dlg._stage_of_page(dlg._done_page))
+        self.assertNotIn(dlg._done_page, dlg._page_order)
+        self.assertNotIn(dlg._done_page, dlg._applicable_pages())
+        self.assertFalse(dlg._page_applies(dlg._done_page))
+        # The ask pages are None sentinels, in no step, in no
+        # applicable list — neither first-run nor choice-only.
         for page in (dlg._browser_page, dlg._camera_page,
-                     dlg._screen_page, dlg._files_page):
-            self.assertEqual(dlg._stage_of_page(page), "permissions")
-            # Phase 18 §6a: the ask pages are deferred from the
-            # first-run cut (Settings / just-in-time ask instead).
+                     dlg._screen_page, dlg._files_page,
+                     dlg._home_devices_page, dlg._permissions_page):
+            self.assertIsNone(page)
+            self.assertIsNone(dlg._stage_of_page(page))
+            self.assertIsNone(dlg._step_of_page(page))
             self.assertNotIn(page, dlg._applicable_pages())
-        # The choice-only flow (brain only) skips the asks.
+            self.assertNotIn(page, dlg._page_order)
+            self.assertFalse(dlg._page_applies(page))
         choice_only = OnboardingDialog(choice_only=True)
         self.addCleanup(choice_only.deleteLater)
-        applicable = choice_only._applicable_pages()
         for page in (choice_only._browser_page,
                      choice_only._camera_page,
                      choice_only._screen_page,
                      choice_only._files_page):
-            self.assertNotIn(page, applicable)
+            self.assertIsNone(page)
+            self.assertNotIn(page,
+                             choice_only._applicable_pages())
 
     def test_mic_ask_shows_on_fresh_install(self):
         dlg = self._dialog()
@@ -770,7 +804,13 @@ class WizardTests(_StoreMixin):
             how="first-run setup")
 
     def test_camera_ask_grants_via_settings_only(self):
+        # Phase 2 migration: the camera ask is no longer a
+        # wizard page — it is a just-in-time page built by
+        # _page_ask. The grant path (Settings-only, via=
+        # "settings") is unchanged.
         dlg = self._dialog()
+        page = dlg._page_ask("camera")
+        self.addCleanup(page.deleteLater)
         orig = permission_grants.set_permission_state
         vias = []
 
@@ -780,54 +820,61 @@ class WizardTests(_StoreMixin):
 
         with mock.patch.object(
                 permission_grants, "set_permission_state", _record):
-            result = dlg._on_ask_answer(
-                dlg._camera_page, "camera", "yes")
+            result = dlg._on_ask_answer(page, "camera", "yes")
         self.assertEqual(result, "granted")
         self.assertEqual(vias, ["settings"])
         self.assertEqual(
             permission_grants.get_state("camera"), "granted")
-        self.assertFalse(
-            dlg._camera_page._confirm_label.isHidden())
+        self.assertFalse(page._confirm_label.isHidden())
         self.assertIn("Done — the camera is on.",
-                      dlg._camera_page._confirm_label.text())
+                      page._confirm_label.text())
 
     def test_screen_ask_grants(self):
+        # Phase 2 migration: as above, via _page_ask.
         dlg = self._dialog()
-        result = dlg._on_ask_answer(
-            dlg._screen_page, "screen", "yes")
+        page = dlg._page_ask("screen")
+        self.addCleanup(page.deleteLater)
+        result = dlg._on_ask_answer(page, "screen", "yes")
         self.assertEqual(result, "granted")
         self.assertEqual(
             permission_grants.get_state("screen"), "granted")
-        self.assertIn("Done — VYUK can keep what she sees.",
-                      dlg._screen_page._confirm_label.text())
+        # Phase 2 product copy: "keep what is on screen" (the
+        # old "keep what she sees" line was reworded with the
+        # ask pages' move to just-in-time).
+        self.assertIn("Done — VYUK can keep what is on screen.",
+                      page._confirm_label.text())
 
     def test_camera_skip_writes_nothing(self):
+        # Phase 2 migration: as above, via _page_ask.
         dlg = self._dialog()
-        result = dlg._on_ask_answer(
-            dlg._camera_page, "camera", "skip")
+        page = dlg._page_ask("camera")
+        self.addCleanup(page.deleteLater)
+        result = dlg._on_ask_answer(page, "camera", "skip")
         self.assertEqual(result, "skipped")
-        self.assertEqual(dlg._camera_page.ask_result, "skipped")
+        self.assertEqual(page.ask_result, "skipped")
         self.assertFalse(self._store.exists())
         # Fail-closed default on a fresh install (D2 carve-out:
         # camera reads denied with no store) — the skip wrote
         # nothing, so the default stands.
         self.assertEqual(
             permission_grants.get_state("camera"), "denied")
-        self.assertFalse(
-            dlg._camera_page._confirm_label.isHidden())
+        self.assertFalse(page._confirm_label.isHidden())
 
     def test_files_ask_chooses_a_folder(self):
+        # Phase 2 migration: the files ask is a just-in-time
+        # page built by _page_ask, not a wizard page.
         import gui.onboarding_pages as _op
 
         dlg = self._dialog()
+        page = dlg._page_ask("files")
+        self.addCleanup(page.deleteLater)
         with mock.patch.object(
                 _op, "_pick_folder",
                 return_value=self._tmp.name):
-            result = dlg._on_ask_answer(
-                dlg._files_page, "files", "yes")
+            result = dlg._on_ask_answer(page, "files", "yes")
         self.assertEqual(result, "folder")
-        self.assertEqual(dlg._files_page.ask_result, "folder")
-        self.assertEqual(dlg._files_page.chosen_folder,
+        self.assertEqual(page.ask_result, "folder")
+        self.assertEqual(page.chosen_folder,
                          self._tmp.name)
         self.assertIn(self._tmp.name,
                       permission_grants.list_folders())
@@ -837,6 +884,7 @@ class WizardTests(_StoreMixin):
             permission_grants.get_state("files"), "granted")
 
     def test_files_ask_grant_failure_is_honest(self):
+        # Phase 2 migration: as above, via _page_ask.
         # The folder is added but the permission flip fails: the
         # answer is "failed", the grant stays unknown, and the
         # line says the permission didn't switch on — never a
@@ -845,27 +893,30 @@ class WizardTests(_StoreMixin):
         from gui import pf_permissions as _pfp
 
         dlg = self._dialog()
+        page = dlg._page_ask("files")
+        self.addCleanup(page.deleteLater)
         with mock.patch.object(
                 _op, "_pick_folder",
                 return_value=self._tmp.name), mock.patch.object(
                 _pfp, "apply_permission_changes",
                 return_value={"failed": {"files": "nope"}}):
-            result = dlg._on_ask_answer(
-                dlg._files_page, "files", "yes")
+            result = dlg._on_ask_answer(page, "files", "yes")
         self.assertEqual(result, "failed")
-        self.assertEqual(dlg._files_page.ask_result, "failed")
+        self.assertEqual(page.ask_result, "failed")
         self.assertEqual(
             permission_grants.get_state("files"), "unknown")
         self.assertIn(self._tmp.name,
                       permission_grants.list_folders())
         self.assertIn("didn't switch on",
-                      dlg._files_page._confirm_label.text())
+                      page._confirm_label.text())
 
     def test_files_skip_means_ask_each_time(self):
+        # Phase 2 migration: as above, via _page_ask.
         dlg = self._dialog()
+        page = dlg._page_ask("files")
+        self.addCleanup(page.deleteLater)
         before = permission_grants.list_folders()
-        result = dlg._on_ask_answer(
-            dlg._files_page, "files", "skip")
+        result = dlg._on_ask_answer(page, "files", "skip")
         self.assertEqual(result, "skipped")
         # Unchanged: no folder was added, so the list is exactly
         # what it was (the defaults on a fresh store — the skip
@@ -875,38 +926,51 @@ class WizardTests(_StoreMixin):
                          permission_grants.list_folders())
 
     def test_files_picker_cancel_is_a_skip(self):
+        # Phase 2 migration: as above, via _page_ask.
         import gui.onboarding_pages as _op
 
         dlg = self._dialog()
+        page = dlg._page_ask("files")
+        self.addCleanup(page.deleteLater)
         before = permission_grants.list_folders()
         with mock.patch.object(_op, "_pick_folder", return_value=""):
-            result = dlg._on_ask_answer(
-                dlg._files_page, "files", "yes")
+            result = dlg._on_ask_answer(page, "files", "yes")
         self.assertEqual(result, "skipped")
         self.assertEqual(permission_grants.list_folders(), before)
 
     def test_ask_pages_render_the_copy(self):
+        # Phase 2 migration: the ask pages are just-in-time
+        # pages built by _page_ask — the copy they render is
+        # unchanged, and they still carry Yes/Skip.
         dlg = self._dialog()
-        for page, pid in ((dlg._camera_page, "camera"),
-                          (dlg._screen_page, "screen"),
-                          (dlg._files_page, "files")):
+        pages = {}
+        for pid in ("camera", "screen", "files"):
+            page = dlg._page_ask(pid)
+            self.addCleanup(page.deleteLater)
+            pages[pid] = page
+        for pid, page in pages.items():
             self.assertEqual(page.permission_id, pid)
             self.assertEqual(page.ask_result, "unanswered")
             texts = [lbl.text() for lbl in page.findChildren(_QLabel)]
             self.assertIn(_asks.ASK_COPY[pid]["title"], texts)
         self.assertEqual(
-            dlg._camera_page._yes_button.text(), "Yes")
+            pages["camera"]._yes_button.text(), "Yes")
         self.assertEqual(
-            dlg._files_page._yes_button.text(), "Choose a folder")
+            pages["files"]._yes_button.text(), "Choose a folder")
 
     def test_browser_page_renders_the_widget(self):
-        # Field-check #45: the page names this machine's path
-        # (mocked here for determinism) and states the
+        # Phase 2 migration: the browser ask is no longer a
+        # wizard page (dlg._browser_page is a None sentinel) —
+        # the connect widget stands alone and is reached from
+        # Settings / the strip. Field-check #45 still applies
+        # to the widget itself: the page names this machine's
+        # path (mocked here for determinism) and states the
         # extension-first direct line; the conditional cost line
         # is gone.
         dlg = self._dialog()
-        widget = dlg._browser_page.widget
-        self.assertIsInstance(widget, BrowserConnectWidget)
+        self.assertIsNone(dlg._browser_page)
+        widget = BrowserConnectWidget()
+        self.addCleanup(widget.deleteLater)
         self.assertEqual(widget.btn_connect.text(),
                          "Connect my browser")
         with mock.patch.object(
@@ -937,6 +1001,8 @@ class WizardTests(_StoreMixin):
         self.assertFalse(labels[0].isHidden())
 
     def test_ask_page_hides_when_already_granted(self):
+        # Phase 2 migration: the ask is built just-in-time by
+        # _page_ask, which reads the decided state at build.
         # Field-check #11: a resumed wizard must not re-ask a
         # decided permission — the ask hides and the state line
         # names it (camera/screen/files).
@@ -947,43 +1013,64 @@ class WizardTests(_StoreMixin):
         permission_grants.set_permission_state(
             "files", "granted", via="settings", how="Settings")
         dlg = self._dialog()
-        for page, want in (
-                (dlg._camera_page, "already on"),
-                (dlg._screen_page, "already keep"),
-                (dlg._files_page, "already use")):
+        pages = {}
+        for pid in ("camera", "screen", "files"):
+            page = dlg._page_ask(pid)
+            self.addCleanup(page.deleteLater)
+            pages[pid] = page
+        for pid, want in (
+                ("camera", "already on"),
+                ("screen", "already keep"),
+                ("files", "already use")):
+            page = pages[pid]
             self.assertTrue(page._yes_button.isHidden())
             self.assertTrue(page._skip_button.isHidden())
             self.assertFalse(page._confirm_label.isHidden())
             self.assertIn(want, page._confirm_label.text())
 
     def test_ask_page_hides_when_denied(self):
+        # Phase 2 migration: as above, via _page_ask.
         # Decided the other way: a stored denial hides the ask
         # too (the mic page's precedent) and names the way back.
         permission_grants.set_permission_state(
             "camera", "denied", via="settings", how="Settings")
         dlg = self._dialog()
-        self.assertTrue(dlg._camera_page._yes_button.isHidden())
-        self.assertTrue(dlg._camera_page._skip_button.isHidden())
-        self.assertFalse(
-            dlg._camera_page._confirm_label.isHidden())
+        page = dlg._page_ask("camera")
+        self.addCleanup(page.deleteLater)
+        self.assertTrue(page._yes_button.isHidden())
+        self.assertTrue(page._skip_button.isHidden())
+        self.assertFalse(page._confirm_label.isHidden())
         self.assertIn("switched off",
-                      dlg._camera_page._confirm_label.text())
+                      page._confirm_label.text())
 
     def test_ask_pages_never_gate_continue(self):
+        # Phase 2 migration: the ask pages are gone from the
+        # wizard, so they cannot gate Continue — Continue is
+        # enabled on every one of the 3 steps, and the asks are
+        # not in the navigation order at all. Only the brain
+        # choice gates Continue, on the choice page alone.
         dlg = self._dialog()
-        for page in (dlg._browser_page, dlg._camera_page,
-                     dlg._screen_page, dlg._files_page,
-                     dlg._permissions_page):
+        for page in (dlg._hello_page, dlg._signin_page,
+                     dlg._mic_page):
             dlg.pages.setCurrentWidget(page)
             dlg._sync_nav()
             self.assertTrue(
                 dlg.btn_next.isEnabled(),
                 msg="Continue blocked on %r" % page)
+        for page in (dlg._browser_page, dlg._camera_page,
+                     dlg._screen_page, dlg._files_page,
+                     dlg._permissions_page):
+            self.assertIsNone(page)
+            self.assertNotIn(page, dlg._page_order)
         # Only the brain choice gates Continue.
-        dlg.pages.setCurrentWidget(dlg._choice_page)
-        dlg.brain_choice = None
-        dlg._sync_nav()
-        self.assertFalse(dlg.btn_next.isEnabled())
+        choice_only = OnboardingDialog(choice_only=True)
+        self.addCleanup(choice_only.deleteLater)
+        choice_only.pages.setCurrentWidget(choice_only._choice_page)
+        choice_only.brain_choice = None
+        choice_only._sync_nav()
+        self.assertFalse(choice_only.btn_next.isEnabled())
+        choice_only._select_choice("both")
+        self.assertTrue(choice_only.btn_next.isEnabled())
 
     def test_skip_setup_exits_and_records_nothing(self):
         from PySide6.QtWidgets import QDialog
@@ -992,20 +1079,26 @@ class WizardTests(_StoreMixin):
         self.assertFalse(self._store.exists())
         dlg.btn_skip.click()
         self.assertEqual(dlg.result(), QDialog.Rejected)
-        # Phase 18 §6a (D-FIRST-2): the cut's in-memory default
-        # is "both" — but Skip persists nothing (the store
-        # assertion below is the record-nothing proof).
+        # Phase 2 (§2.5.5): Skip is Skip-with-record — the brain
+        # choice is kept (it is the only answer the downloads
+        # depend on) and _skip_recorded is set — but the grants
+        # store is still untouched: Skip persists no permission.
         self.assertEqual(dlg.brain_choice, "both")
+        self.assertTrue(dlg._skip_recorded)
         self.assertFalse(self._store.exists())
 
     def test_skip_setup_keeps_answers_already_given(self):
+        # Phase 2 migration: the already-given answer comes
+        # from a just-in-time _page_ask, not a wizard page.
         # Field-check #10: "Skip setup" exits, but an answer
         # already given stays given — and the nav hint says so.
         from PySide6.QtWidgets import QDialog
 
         dlg = self._dialog()
+        page = dlg._page_ask("camera")
+        self.addCleanup(page.deleteLater)
         self.assertEqual(dlg._on_ask_answer(
-            dlg._camera_page, "camera", "yes"), "granted")
+            page, "camera", "yes"), "granted")
         dlg.btn_skip.click()
         self.assertEqual(dlg.result(), QDialog.Rejected)
         self.assertEqual(

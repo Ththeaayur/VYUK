@@ -108,11 +108,33 @@ class ShellOnboardingMixin:
             try:
                 progress = getattr(dlg, "_progress", None)
                 if progress is not None:
+                    # The driver reports the legacy stage names
+                    # (interaction/brain/permissions/first_mission);
+                    # a first-run dialog's progress is keyed by
+                    # the three step ids, so each finished stage is
+                    # marked under BOTH names — the legacy call is
+                    # a no-op on step-keyed progress (and the step
+                    # call a no-op on legacy-keyed choice_only
+                    # progress), and the mapping is the driver's
+                    # own STAGE_DIALOG_STEPS, not a second table.
+                    # Phase 4: first_mission maps to "first_task",
+                    # which is NOT a wizard step any more — the
+                    # mark is a no-op, and the Done record is set
+                    # only by a verified first-task success on Home
+                    # (§2.6), never here.
+                    from voice_assistant.core.setup_voice import (
+                        STAGE_DIALOG_STEPS as _sds)
                     for stage, value in states.items():
                         if value == "done":
                             progress.mark_done(stage)
+                            _step = _sds.get(stage)
+                            if _step is not None:
+                                progress.mark_done(_step)
                         elif value == "skipped":
                             progress.skip_stage(stage)
+                            _step = _sds.get(stage)
+                            if _step is not None:
+                                progress.skip_stage(_step)
                 # A finished voice run is a finished first run:
                 # accept the dialog so _run_onboarding's finished
                 # check (all stages done) can pass — except a run
@@ -147,6 +169,18 @@ class ShellOnboardingMixin:
             self._voice_setup_driver = None
 
     def _run_onboarding(self, choice_only: bool = False):
+        # Installer Phase 4 (I1): a crash during a previous first
+        # run is told BEFORE the wizard resumes — the crash dialog
+        # is the first paint, then setup resumes (Continue) or
+        # restarts from the beginning (Start fresh). The choice-only
+        # brain prompt is not a first run, so it is never gated.
+        # A failure here never blocks onboarding: the wizard still
+        # opens and the crash waits for the next launch.
+        if not choice_only:
+            try:
+                self._run_first_run_crash_check()
+            except Exception:  # noqa: BLE001 — onboarding proceeds
+                pass
         # v5.65 (Wave 10 — PF-19): the full first run does not
         # proceed past Terms + Privacy without an explicit Accept.
         # The choice-only brain prompt is not a first run, so it
@@ -203,8 +237,12 @@ class ShellOnboardingMixin:
         # behind the modal). That press is not a finish: at a
         # real Finish every first-run stage is marked done
         # (onboarding_flow marks them all just before accept),
-        # so require both. Skip / window-X close rejects, and
-        # leaves onboarded unset so the wizard re-runs.
+        # so require both. Phase 2 slice A (§2.5.5): Skip and
+        # window-X close are different exits — Skip-with-record
+        # (dialog._skip_recorded) sets onboarded below, while a
+        # close rejects without the record and leaves onboarded
+        # unset so the wizard re-runs at the first incomplete
+        # step.
         # Wave 4c (W-74): voice setup mode — the installer
         # launches with --voice-setup and main.py sets
         # VYUK_VOICE_SETUP; the driver speaks the stages and
@@ -236,11 +274,24 @@ class ShellOnboardingMixin:
         finished = False
         if result == QDialog.DialogCode.Accepted:
             try:
-                from .firstrun_g import FIRST_RUN_STAGES as _stages
-
+                # Phase 2 slice A: the finished check reads the
+                # DIALOG's own progress stages — the four step ids
+                # on a first run, the legacy stages on a
+                # choice-only run. Reading the legacy
+                # FIRST_RUN_STAGES here was a live bug: a first-run
+                # dialog never marks those keys, so Finish could
+                # never count as finished and onboarded was never
+                # set. The B6 guard is unchanged: an accept from
+                # the mic row's "Open Settings → Permissions"
+                # press leaves stages open, so it still reads
+                # unfinished.
                 _progress = getattr(dlg, "_progress", None)
-                finished = _progress is not None and all(
-                    _progress.state(name) == "done" for name in _stages)
+                _stages = (getattr(_progress, "stages", None)
+                           or ())
+                finished = (_progress is not None
+                            and len(_stages) > 0 and all(
+                                _progress.state(name) == "done"
+                                for name in _stages))
             except Exception:  # noqa: BLE001 — an unreadable
                 finished = False  # progress reads as unfinished
         # Round-3 OAuth build: a sign-in made in the wizard shows
@@ -284,6 +335,24 @@ class ShellOnboardingMixin:
                 self._run_g_coach_marks()
             except Exception:  # noqa: BLE001 — never break startup
                 pass
+        elif getattr(dlg, "_skip_recorded", False):
+            # Phase 2 slice A (§2.5.5): an explicit "Skip setup"
+            # that recorded which steps were completed counts as
+            # onboarded — the wizard does not re-open, and the
+            # Home "finish setup" card (setup_incomplete())
+            # names the specific missing piece instead of a
+            # generic "finish setup". A window-X close never
+            # reaches this branch: it rejects without the record,
+            # so onboarded stays unset and the wizard re-opens at
+            # the first incomplete step. The changelog is
+            # baselined here too, so a skipped first run is not
+            # greeted by the What's-new backlog at next launch;
+            # the first-open prompt and coach marks are NOT run —
+            # those belong to a finished first run, not a skip.
+            qsettings_set("onboarded", True, settings=self.settings)
+            qsettings_set_noted(
+                "changelog/last_seen_version", VERSION,
+                settings=self.settings)
         self.combo_voice.setCurrentText(config.voice_name)
         # v5.23: the dialog may have recorded a brain choice and
         # (for local/both) already started the pack; re-sync the
