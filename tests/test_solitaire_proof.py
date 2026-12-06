@@ -762,15 +762,18 @@ class TestProof5Halts(_ProofSessionMixin, unittest.TestCase):
         self.assertIn("board_ok", reads[-1]["reason"])
 
     def test_no_card_reader_refuses_honestly(self):
-        # The production read: there is no card reader for real
-        # card art, so a session started with the default
-        # provider refuses at the first read with the reason
-        # named — it never plays on a guessed board. This pins
-        # the autonomous live proof as BLOCKED until the reader
-        # exists (§12, Proof 5).
+        # The production read (Wave 4f, W-07, owner decision D-07):
+        # the vision reader exists now, so the refusal is about
+        # the window, not the reader — on this Linux box there is
+        # no window lister (PyWinCtl unavailable), so the read
+        # refuses with the reason named, and a session started
+        # with the default provider refuses at the start rather
+        # than play on a guessed board. The live proof on real
+        # Windows is the field check (§7), still owed.
         result = skills_games._default_solitaire_read()
         self.assertFalse(result["ok"])
-        self.assertIn("no Solitaire card reader", result["reason"])
+        self.assertIn("couldn't list the open windows",
+                      result["reason"])
         sim = SimulatedSolitaire(sequence_board(),
                                  truth={(0, 0): (3, "S")})
         providers = sim.providers()
@@ -779,7 +782,7 @@ class TestProof5Halts(_ProofSessionMixin, unittest.TestCase):
         line = skills_games.start_game_session(
             "solitaire-klondike", providers=providers)
         self.assertIn("I can't start the game", line)
-        self.assertIn("no Solitaire card reader", line)
+        self.assertIn("couldn't list the open windows", line)
         self.assertFalse(skills_games.game_session_active())
 
 

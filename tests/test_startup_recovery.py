@@ -823,8 +823,16 @@ class StaticPinTests(unittest.TestCase):
         self.assertIn("_run_startup_recovery_check", activity)
         self.assertIn("_review_recovery", activity)
         self.assertIn("_activity_recovery_btn", activity)
+        # W-37 (Wave 4b): the same startup check reads the
+        # away-report offers too, and lights the Activity offer.
+        self.assertIn("startup_away_report_offers", activity)
+        self.assertIn("_review_away_reports", activity)
+        self.assertIn("_update_activity_away_report_offer", activity)
+        self.assertIn("_activity_away_report_btn", activity)
         pages = (ROOT / "gui" / "window_pages_activity.py").read_text()
         self.assertIn("Resume interrupted tasks", pages)
+        self.assertIn("_activity_away_report_btn", pages)
+        self.assertIn("While you were away", pages)
         # The startup check never pops, navigates, or runs:
         # its own source names no dialog, no navigation, no
         # resume — only the ledger read and the refresh.
