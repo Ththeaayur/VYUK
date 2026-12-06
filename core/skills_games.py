@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import threading
 import time
 from pathlib import Path
@@ -590,15 +591,14 @@ GAME_PROFILES = {
             "the game must be Classic Klondike with the board "
             "fully visible."),
         "calibration": {
-            # No pixel calibration yet: there is no card reader
-            # for real card art in this tree (§12, Proof 5), so
-            # the read is a structured board from the
-            # ``solitaire_read`` provider — the headless proof's
-            # simulated board, in the exact shape a real reader
-            # must return. The anchors are the card screen
-            # points that read returns with the board; a read
-            # without points for the move's endpoints refuses
-            # the move before any drag.
+            # Wave 4f (W-07, D-07): the production read IS the
+            # vision reader now (_default_solitaire_read, over
+            # the Phase 17 describe_image seam) — the board
+            # comes off the live window's pixels and is
+            # validated by solitaire_parse_board. The anchors
+            # are the card screen points that read returns with
+            # the board; a read without points for the move's
+            # endpoints refuses the move before any drag.
             "anchors": {
                 "points": ("tableau:<pile>:<index>",
                            "tableau:<pile>:top",
@@ -1330,26 +1330,357 @@ _TILES_JS = r"""
 """
 
 
+# ---------------------------------------------------------------------------
+# Wave 4f (W-07) — the Solitaire card reader, over the Phase 17
+# vision seam (core/vision_backend.py:describe_image).
+#
+# The production read, in order: capture guard, find the
+# Collection window, grab its pixels, ask the vision seam to
+# read the board as JSON, validate the board with
+# solitaire_parse_board (a misread board is refused whole,
+# never played on), and compute the card screen points from
+# the window rect with the fixed Klondike layout below.
+#
+# The layout fractions are the Collection's default window
+# geometry (7 tableau columns; stock + waste + 4 foundations
+# across the top row, suits left-to-right H, D, C, S). They
+# are a FIELD-CHECK item on the real PC: if the Collection
+# lays its piles out differently at the owner's window size,
+# the points — never the board — are what mis-drag, and the
+# chain's verify-after-drag halts the session on the first
+# wrong drag instead of playing on.
+#
+# The reader never guesses a card: a "?" label, a missing
+# pile, a duplicate card, or a VLM answer that is not the
+# asked JSON all refuse the board whole. A face-down card
+# carries no identity (parse enforces it).
+# ---------------------------------------------------------------------------
+
+#: Test seam (the Phase 20 _PHASE20_INJECT pattern): tests
+#: supply {"capture": fn(rect) -> frame dict, "describe":
+#: fn(image_bytes, question) -> describe_image result,
+#: "find_window": fn(profile) -> _default_find_window result}.
+#: Production leaves it empty.
+_SOLITAIRE_VISION_INJECT: dict = {}
+
+#: One card label in the VLM's JSON board: rank + suit
+#: ("AH", "10D", "QS"); "?" is an unreadable face-up card.
+_SOLITAIRE_LABEL_RE = re.compile(r"^(A|K|Q|J|10|[2-9])([HDCS])$")
+
+_SOLITAIRE_RANK_NUMBERS = {"A": 1, "J": 11, "Q": 12, "K": 13}
+
+#: The VLM is asked for JSON only — no prose, so the parse
+#: below can find the board without guessing at sentences.
+_SOLITAIRE_READ_PROMPT = (
+    "Read this Microsoft Solitaire Collection Classic Klondike "
+    "board. Answer with JSON ONLY, no other text, in exactly "
+    "this shape: {\"tableau\": [[\"KH\", \"7D\", null], [], [], [], "
+    "[], [], []], \"foundations\": {\"H\": [], \"D\": [], \"C\": [], "
+    "\"S\": []}, \"stock\": 24, \"waste\": [\"5C\"]}. Tableau has "
+    "exactly 7 piles, bottom card first, top card last; a "
+    "face-down card is null; a face-up card is its rank and "
+    "suit (\"AH\", \"10D\", \"QS\", \"2C\"). Foundations are one pile "
+    "per suit, ascending from the Ace, empty when empty. Stock "
+    "is the face-down count. Waste is the face-up cards, top "
+    "last. If you cannot read a face-up card, write \"?\" for "
+    "it — never guess its rank or suit."
+)
+
+#: Klondike layout as fractions of the game window rect
+#: (left, top, right, bottom). Top row: stock, waste, then
+#: the four foundations. Tableau: 7 columns, first card row
+#: below the top row, overlapped cards stepping down.
+_SOLITAIRE_LAYOUT = {
+    "top_y": 0.10,
+    "stock_x": 0.5 / 7.0,
+    "waste_x": 1.5 / 7.0,
+    "foundation_x": {"H": 3.5 / 7.0, "D": 4.5 / 7.0,
+                     "C": 5.5 / 7.0, "S": 6.5 / 7.0},
+    "tableau_y": 0.30,
+    "tableau_step_y": 0.055,
+}
+
+
+def _solitaire_frame_to_png(frame) -> bytes | None:
+    """A grab_virtual frame dict -> PNG bytes for the vision
+    seam, or None when the frame has no pixels / Pillow is
+    missing. Never raises."""
+    try:
+        arr = (frame or {}).get("frame")
+        if arr is None:
+            return None
+        from io import BytesIO
+
+        from PIL import Image
+
+        image = Image.fromarray(arr.astype("uint8"), "RGB")
+        buf = BytesIO()
+        image.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001 — no pixels, no read
+        return None
+
+
+def _solitaire_label_to_card(label):
+    """One VLM label -> a parse-board card dict, or None when
+    the label is not a card at all. None (JSON null) is a
+    face-down card: identity-free by construction. "?" is an
+    unreadable face-up card — None here too, and the caller
+    refuses the board on it instead of guessing."""
+    if label is None:
+        return {"rank": None, "suit": None, "face_up": False}
+    if not isinstance(label, str):
+        return None
+    match = _SOLITAIRE_LABEL_RE.match(label.strip().upper())
+    if not match:
+        return None
+    rank_text, suit = match.group(1), match.group(2)
+    rank = _SOLITAIRE_RANK_NUMBERS.get(rank_text)
+    if rank is None:
+        try:
+            rank = int(rank_text)
+        except ValueError:
+            return None
+    return {"rank": rank, "suit": suit, "face_up": True}
+
+
+def _solitaire_board_from_json(text):
+    """The VLM's JSON text -> a solitaire_parse_board board
+    dict, or (None, reason). The JSON must hold exactly the
+    asked shape; anything else — prose, a missing pile, a
+    "?" card, a bad label — refuses with the reason, never a
+    partial board."""
+    if not isinstance(text, str) or not text.strip():
+        return None, "the card reader came back empty."
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None, ("the card reader did not answer in JSON — "
+                      "no board to read.")
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError as exc:
+        return None, ("the card reader's answer was not readable "
+                      f"JSON ({exc}) — no board to read.")
+    if not isinstance(data, dict):
+        return None, "the card reader's answer was not a board."
+    tableau_raw = data.get("tableau")
+    foundations_raw = data.get("foundations")
+    stock = data.get("stock")
+    waste_raw = data.get("waste")
+    if (not isinstance(tableau_raw, list) or len(tableau_raw) != 7
+            or not all(isinstance(p, list) for p in tableau_raw)):
+        return None, ("the card reader's board does not have 7 "
+                      "tableau piles — the read misread the board.")
+    if (not isinstance(foundations_raw, dict)
+            or set(foundations_raw) != {"H", "D", "C", "S"}
+            or not all(isinstance(p, list)
+                       for p in foundations_raw.values())):
+        return None, ("the card reader's board does not have 4 "
+                      "foundation piles — the read misread the board.")
+    if (not isinstance(stock, int) or isinstance(stock, bool)
+            or stock < 0):
+        return None, ("the card reader's stock count came back "
+                      f"{stock!r} — the read misread the board.")
+    if not isinstance(waste_raw, list):
+        return None, ("the card reader's waste pile came back "
+                      "unreadable.")
+    tableau = []
+    for pile_index, pile_raw in enumerate(tableau_raw):
+        pile = []
+        for label in pile_raw:
+            if isinstance(label, str) and label.strip() == "?":
+                return None, (
+                    "a card in tableau pile %d could not be read — "
+                    "the board is unreadable, so I stopped rather "
+                    "than play on a guessed board." % (pile_index + 1))
+            card = _solitaire_label_to_card(label)
+            if card is None:
+                return None, (
+                    "a card in tableau pile %d came back as %r, "
+                    "which is not a card — the read misread the "
+                    "board." % (pile_index + 1, label))
+            pile.append(card)
+        tableau.append(pile)
+    foundations = {}
+    for suit, pile_raw in foundations_raw.items():
+        pile = []
+        for label in pile_raw:
+            if isinstance(label, str) and label.strip() == "?":
+                return None, (
+                    "a card in the %s foundation could not be read "
+                    "— the board is unreadable." % suit)
+            card = _solitaire_label_to_card(label)
+            if card is None or not card.get("face_up"):
+                return None, (
+                    "a card in the %s foundation came back as %r, "
+                    "which is not a face-up card — the read misread "
+                    "the board." % (suit, label))
+            pile.append(card)
+        foundations[suit] = pile
+    waste = []
+    for label in waste_raw:
+        if isinstance(label, str) and label.strip() == "?":
+            return None, ("a card in the waste pile could not be "
+                          "read — the board is unreadable.")
+        card = _solitaire_label_to_card(label)
+        if card is None or not card.get("face_up"):
+            return None, (
+                "a card in the waste pile came back as %r, which is "
+                "not a face-up card — the read misread the board."
+                % (label,))
+        waste.append(card)
+    return {"tableau": tableau, "foundations": foundations,
+            "stock": stock, "waste": waste}, ""
+
+
+def _solitaire_points_for_board(rect, board):
+    """Card screen points for a validated board, from the
+    window rect and the fixed Klondike layout: the same keys
+    the headless proof's layout_points returns
+    ("tableau:<pile>:<index>" / ":top" / ":empty", "waste",
+    "stock", "foundation:<suit>")."""
+    left, top, right, bottom = (int(v) for v in rect)
+    width = max(1, right - left)
+    height = max(1, bottom - top)
+    layout = _SOLITAIRE_LAYOUT
+    top_y = top + int(layout["top_y"] * height)
+    points = {
+        "stock": (left + int(layout["stock_x"] * width), top_y),
+        "waste": (left + int(layout["waste_x"] * width), top_y),
+    }
+    for suit, frac in layout["foundation_x"].items():
+        points["foundation:%s" % suit] = (
+            left + int(frac * width), top_y)
+    tableau_y = top + int(layout["tableau_y"] * height)
+    step = int(layout["tableau_step_y"] * height)
+    for pile_index, pile in enumerate(board.get("tableau") or []):
+        col_x = left + int(((pile_index + 0.5) / 7.0) * width)
+        if not pile:
+            points["tableau:%d:empty" % pile_index] = (
+                col_x, tableau_y)
+            continue
+        for card_index in range(len(pile)):
+            points["tableau:%d:%d" % (pile_index, card_index)] = (
+                col_x, tableau_y + card_index * step)
+        points["tableau:%d:top" % pile_index] = (
+            col_x, tableau_y + (len(pile) - 1) * step)
+    return points
+
+
 def _default_solitaire_read():
-    """The production Solitaire read: there is NO card reader
-    for real card art in this tree (plan §5b Proof 5, §12) —
-    rank/suit recognition on small card art is the deferred
-    hard part, and no pixel reader, template matcher, or OCR
-    pass exists for it. So the production read refuses
-    honestly, and the session refuses to start, rather than
-    play on a guessed board. The headless proof supplies its
-    own ``solitaire_read`` provider (the simulated board, in
-    the exact shape a real reader must return); a real reader
+    """The production Solitaire read (Wave 4f, W-07, owner
+    decision D-07): the board off the live Collection window
+    through the Phase 17 vision seam — capture the window,
+    describe_image reads the cards as JSON, the board is
+    validated by solitaire_parse_board, and the card screen
+    points come from the window rect and the fixed Klondike
+    layout. Any step that cannot be done refuses honestly
+    with the reason, and the session refuses to start, rather
+    than play on a guessed board. The headless proof supplies
+    its own ``solitaire_read`` provider (the simulated board,
+    in the exact shape this reader returns); a real reader
     plugs into this same provider with no chain change. Never
     raises."""
-    return {"ok": False,
-            "reason": (
-                "there is no Solitaire card reader on this machine "
-                "— I can see the board's pixels but I cannot read "
-                "card ranks and suits from real card art yet, so I "
-                "won't play on a guessed board. The card reader is "
-                "the owed piece before Solitaire can be played on "
-                "a real game.")}
+    try:
+        from .capture_guard import foreground_capture_block
+    except Exception as exc:  # noqa: BLE001 — no guard, no read
+        return {"ok": False,
+                "reason": f"the capture guard is unavailable ({exc})."}
+    try:
+        if (block := foreground_capture_block()) is not None:
+            return {"ok": False, "board_ok": False,
+                    "reason": str(block)}
+    except Exception as exc:  # noqa: BLE001 — a broken guard
+        return {"ok": False,
+                "reason": f"the capture guard failed ({exc}) — "
+                          "I stopped rather than read blind."}
+    profile = GAME_PROFILES.get("solitaire-klondike") or {}
+    try:
+        if "find_window" in _SOLITAIRE_VISION_INJECT:
+            found = _SOLITAIRE_VISION_INJECT["find_window"](profile)
+        else:
+            found = _default_find_window(profile)
+    except Exception as exc:  # noqa: BLE001 — no window, no read
+        return {"ok": False,
+                "reason": ("I couldn't list the open windows "
+                           f"({exc}) — so I can't tell whether "
+                           "Solitaire is open.")}
+    if not isinstance(found, dict) or not found.get("ok"):
+        reason = ""
+        if isinstance(found, dict):
+            reason = str(found.get("reason") or "")
+        return {"ok": False,
+                "reason": reason or (
+                    "the Solitaire window is not open — open "
+                    "Microsoft Solitaire Collection in Classic "
+                    "Klondike, with the board fully visible.")}
+    rect = found.get("rect")
+    try:
+        if "capture" in _SOLITAIRE_VISION_INJECT:
+            frame = _SOLITAIRE_VISION_INJECT["capture"](rect)
+        else:
+            from .desktop.screen_capture import grab_virtual
+
+            frame = grab_virtual(rect)
+    except Exception as exc:  # noqa: BLE001 — no pixels, no read
+        return {"ok": False,
+                "reason": f"capturing the Solitaire window failed ({exc})."}
+    if not isinstance(frame, dict) or not frame.get("ok"):
+        reason = ""
+        if isinstance(frame, dict):
+            reason = str(frame.get("reason") or "")
+        return {"ok": False,
+                "reason": reason or "capturing the Solitaire window failed."}
+    image_bytes = _solitaire_frame_to_png(frame)
+    if not image_bytes:
+        return {"ok": False,
+                "reason": ("I captured the Solitaire window but "
+                           "couldn't turn it into an image to read — "
+                           "the image library isn't available.")}
+    ocr_text = ""
+    try:
+        from .screen_qa import _default_ocr
+
+        ocr_text, _note = _default_ocr(image_bytes)
+    except Exception:  # noqa: BLE001 — OCR is best-effort here;
+        ocr_text = ""  # the VLM read is the reader, OCR only grounds it
+    try:
+        if "describe" in _SOLITAIRE_VISION_INJECT:
+            described = _SOLITAIRE_VISION_INJECT["describe"](
+                image_bytes, _SOLITAIRE_READ_PROMPT)
+        else:
+            from .vision_backend import describe_image
+
+            described = describe_image(
+                image_bytes, _SOLITAIRE_READ_PROMPT, kind="generic",
+                ocr_text=ocr_text)
+    except Exception as exc:  # noqa: BLE001 — vision failed
+        return {"ok": False,
+                "reason": f"the card reader failed ({exc})."}
+    if not isinstance(described, dict) or not described.get("ok"):
+        reason = ""
+        detail = ""
+        if isinstance(described, dict):
+            reason = str(described.get("reason") or "")
+            detail = str(described.get("detail") or "")
+        return {"ok": False,
+                "reason": ("the card reader couldn't read the board"
+                           + (f" ({reason})" if reason else "")
+                           + (f" — {detail}" if detail else "")
+                           + ".")}
+    board, parse_reason = _solitaire_board_from_json(
+        str(described.get("text") or ""))
+    if board is None:
+        return {"ok": False, "reason": parse_reason}
+    parsed = solitaire_parse_board(board)
+    if not parsed.get("ok"):
+        return {"ok": False,
+                "reason": str(parsed.get("reason") or
+                            "the Solitaire board could not be read.")}
+    board = parsed["board"]
+    points = _solitaire_points_for_board(rect, board)
+    return {"ok": True, "board": board, "points": points}
 
 
 def _default_dom_read():
@@ -3044,9 +3375,11 @@ _REFLEX_RUN = {
 }
 
 #: Reflex games the tool can start, by the name the voice
-#: command uses. The clicker has no shippable page (its proof
-#: page is a test fixture), so it has no opener — the observe
-#: must already see it.
+#: command uses. The clicker's page is the shippable
+#: assets/reflex_clicker.html (W-87) — resolved at open time
+#: by _clicker_page_url, since its file:// URL depends on the
+#: install layout (frozen <exe_dir>/assets, or the repo
+#: assets/ in dev).
 _REFLEX_GAMES = {
     "dino": {"display": "Dino", "title": "Dino",
              "url": "chrome://dino"},
@@ -3173,7 +3506,13 @@ def _observe_clicker(frame):
     of the moving-target page, or None when no single target is
     visible. The target is the one small dark blob on the page;
     the template is cropped from the frame itself, and the strip
-    is the horizontal band the target travels in."""
+    is the page's arena — the 60x40 box the target bounces in,
+    drawn as a #6a6a6a border. The strip IS the arena because
+    the engine's template-strip cap (MAX_STRIP_W/H, 60x40) is
+    also the arena's size: a wider travel band would make the
+    compiled rule refuse the run. No arena on screen means no
+    game visible — None, honestly, rather than a strip the
+    engine would refuse."""
     try:
         import numpy as np
     except Exception:  # noqa: BLE001 — no numpy, no observe
@@ -3196,11 +3535,34 @@ def _observe_clicker(frame):
         if int(dark.sum()) > int(0.05 * height * width):
             return None
         template = np.ascontiguousarray(arr[y0:y1, x0:x1])
-        strip = (max(0, x0 - 40), max(0, y0 - 25),
-                 min(width, x1 + 420), min(height, y1 + 25))
+        # The arena: the #6a6a6a (106 gray) border. Its bounding
+        # box is the strip — the target's whole travel band.
+        arena = (gray >= 102.0) & (gray <= 112.0)
+        ay, ax = np.nonzero(arena)
+        if ay.size == 0:
+            return None
+        sx0, sx1 = int(ax.min()), int(ax.max()) + 1
+        sy0, sy1 = int(ay.min()), int(ay.max()) + 1
+        # The strip must contain the target and fit the engine's
+        # template-strip cap — otherwise the compiled rule
+        # refuses the run, and observing a game that cannot run
+        # is worse than not seeing it.
+        try:
+            from .desktop.reflex_loop import (
+                MAX_STRIP_H as _CAP_H, MAX_STRIP_W as _CAP_W)
+        except Exception:  # noqa: BLE001 — the cap is 60x40
+            _CAP_W, _CAP_H = 60, 40
+        if not (sx0 <= x0 and sy0 <= y0 and sx1 >= x1 and sy1 >= y1):
+            return None
+        if sx1 - sx0 > _CAP_W or sy1 - sy0 > _CAP_H:
+            return None
+        strip = (sx0, sy0, sx1, sy1)
         roi = (max(0, strip[0] - 10), max(0, strip[1] - 10),
                min(width, strip[2] + 10), min(height, strip[3] + 10))
-        if roi[2] - roi[0] < 100 or roi[3] - roi[1] < 30:
+        # The arena ROI is 80x60 (strip + 10 px margin) — the
+        # old 100 px minimum was written for the wide travel
+        # band the arena replaces.
+        if roi[2] - roi[0] < 70 or roi[3] - roi[1] < 30:
             return None
         strip_rel = (strip[0] - roi[0], strip[1] - roi[1],
                      strip[2] - roi[0], strip[3] - roi[1])
@@ -3210,6 +3572,25 @@ def _observe_clicker(frame):
         return None
 
 
+def _clicker_page_url():
+    """The file:// URL of the shippable clicker page (W-87):
+    assets/reflex_clicker.html, resolved through the bundled
+    assets root (frozen <exe_dir>/assets, or the repo assets/
+    in dev). None when the page is not in this install. Never
+    raises."""
+    try:
+        from .voice.local_assets_model import bundled_assets_dir
+
+        root = bundled_assets_dir()
+        if root is not None:
+            page = root / "reflex_clicker.html"
+            if page.is_file():
+                return page.as_uri()
+    except Exception:  # noqa: BLE001 — no page, no opener
+        pass
+    return None
+
+
 def _reflex_open_game(game: str):
     """Open the game's page through the existing slow tier
     (launch_application in the user's real browser), or None
@@ -3217,7 +3598,14 @@ def _reflex_open_game(game: str):
     result's message; the caller re-observes afterwards and
     refuses honestly when the game still is not visible."""
     spec = _REFLEX_GAMES.get(game or "")
-    if spec is None or not spec.get("url"):
+    if spec is None:
+        return None
+    url = spec.get("url")
+    if not url and game == "clicker":
+        # W-87: the clicker's page URL is layout-dependent —
+        # resolve it at open time instead of pinning it.
+        url = _clicker_page_url()
+    if not url:
         return None
     opener = _REFLEX_INJECT.get("open_game")
     if opener is not None:
@@ -3229,7 +3617,7 @@ def _reflex_open_game(game: str):
         from .funnel.tools_registry import tools as _registry
         result = _registry.execute(
             "launch_application",
-            {"app_name": "chrome", "arguments": spec["url"]})
+            {"app_name": "chrome", "arguments": url})
         if isinstance(result, dict):
             return str(result.get("result") or result.get("message")
                        or result)
@@ -3360,8 +3748,8 @@ def start_reflex_run(game: str = "dino", max_seconds=300) -> str:
     if observed is None:
         # The game is not on screen yet — open it through the
         # slow tier and look again (a few seconds for the page
-        # to load). The clicker has no page to open, so its
-        # observe is the only chance and this step is skipped.
+        # to load). The clicker's page is the shippable
+        # assets/reflex_clicker.html (W-87), opened the same way.
         opened = _reflex_open_game(game)
         if opened is None and game != "dino":
             return (f"I can't see {spec['display']} on screen — "
@@ -3468,6 +3856,121 @@ def start_reflex_run(game: str = "dino", max_seconds=300) -> str:
             f"armed at 60 fps and jumps the moment an obstacle "
             f"enters the trigger strip{degraded}. Say 'stop' to "
             "end it.")
+
+
+def start_mastery_round(app: str, opponent: str,
+                        max_seconds=300) -> str:
+    """Arm one mastery round against a proof opponent (W-86).
+
+    The round runs the opponent's moveset table through the
+    reflex loop: the table's tells compile into a rule set
+    (table_rule_set — one rule per tell, rule id = tell id),
+    so the attempt ledger the run leaves behind carries the
+    table's tell ids and the review after it has per-tell
+    data. The table must exist first (practise the opponent
+    to build it); a missing table or a table with no runnable
+    tell refuses, naming what to practise. The table's roi is
+    the capture region — practice observes full-screen, so the
+    probe rects are screen coords. Confirm-gated by the
+    caller (the funnel confirm on the tool path) — this
+    function never asks itself. Returns the start confirmation,
+    or the plain-words refusal when the round cannot start.
+    Never raises.
+    """
+    with _REFLEX_LOCK:
+        running = _REFLEX_RUN.get("session")
+    if running is not None:
+        display = (_REFLEX_GAMES.get(_REFLEX_RUN.get("game") or {})
+                   or {}).get("display") or "a reflex run"
+        return (f"A reflex run is already going ({display}). "
+                "Stop it first — one run at a time.")
+    app = str(app or "").strip()
+    opponent = str(opponent or "").strip()
+    if not app or not opponent:
+        return "Name the opponent to fight — and the app it is in."
+    try:
+        max_seconds = int(max_seconds or 300)
+    except (TypeError, ValueError):
+        max_seconds = 300
+    max_seconds = max(10, min(3600, max_seconds))
+    try:
+        from . import phase22_tools as _phase22
+
+        table = _phase22._store().get_moveset(app, opponent)
+    except Exception as exc:  # noqa: BLE001 — no store, no round
+        return (f"I can't load the moveset table for {opponent} "
+                f"({exc}) — practise it first.")
+    if table is None:
+        return (f"No moveset table for {opponent} in {app} — "
+                "practise the opponent first, so the loop has "
+                "tells to read.")
+    try:
+        from .desktop.reflex_loop import (
+            HubActuator, ReflexSession, compile_rule_set,
+            table_rule_set)
+    except Exception as exc:  # noqa: BLE001 — no reflex module
+        return ("I can't start the reflex loop — the reflex "
+                "engine is unavailable (%s)." % exc)
+    raw, table_errors = table_rule_set(table)
+    if raw is None:
+        return (f"I can't run {opponent} yet — "
+                + "; ".join(table_errors or ["no tell compiled"]))
+    ruleset, errors = compile_rule_set(raw)
+    if ruleset is None:
+        return (f"I can't run {opponent} yet — the table would not "
+                "compile: " + "; ".join(errors or ["unknown error"]))
+    stop_event = threading.Event()
+
+    def _stop_check():
+        return bool(stop_event.is_set()) or _reflex_stop_requested()
+
+    actuator = _REFLEX_INJECT.get("actuator")
+    if actuator is None:
+        try:
+            actuator = HubActuator()
+        except Exception:  # noqa: BLE001 — no hub, no input
+            actuator = None
+    game = "mastery-%s" % opponent.lower()
+    session = ReflexSession(
+        ruleset, app=app, monitor=1, target_fps=60,
+        title=opponent,
+        actuator=actuator, stop_check=_stop_check,
+        capture_fns=_REFLEX_INJECT.get("capture_fns"),
+        guard=_REFLEX_INJECT.get("guard"),
+        preflight=_REFLEX_INJECT.get("preflight"),
+        clock=_REFLEX_INJECT.get("clock"),
+        # The capture region is the table's screen-space box —
+        # the ruleset's own roi is frame-space (see
+        # table_rule_set), so without this the session would
+        # capture the screen origin.
+        region=tuple(raw.get("screen_roi") or ruleset["roi"]))
+    started = session.start()
+    if not started.get("ok"):
+        return ("I can't start the mastery round — %s"
+                % (started.get("reason")
+                   or "the pre-flight refused."))
+    timer = threading.Timer(float(max_seconds), stop_event.set)
+    thread = threading.Thread(
+        target=_run_reflex_session,
+        args=(session, stop_event, game), daemon=True)
+    with _REFLEX_LOCK:
+        _REFLEX_RUN["session"] = session
+        _REFLEX_RUN["thread"] = thread
+        _REFLEX_RUN["stop_event"] = stop_event
+        _REFLEX_RUN["game"] = game
+        _REFLEX_RUN["started_at"] = time.monotonic()
+        _REFLEX_RUN["last_report"] = None
+    timer.daemon = True
+    timer.start()
+    thread.start()
+    degraded = " (degraded capture — slower than real time)" \
+        if started.get("degraded") else ""
+    tells = len(ruleset.get("rules") or [])
+    return (f"Mastery round against {opponent} is running — "
+            f"{tells} tell{'s' if tells != 1 else ''} from the "
+            f"moveset table, armed at 60 fps{degraded}. Say 'stop' "
+            "to end it, then 'review the round' for the per-tell "
+            "numbers.")
 
 
 def stop_reflex_run() -> str:

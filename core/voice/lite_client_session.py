@@ -696,6 +696,29 @@ class LiteLiveSession:
             if _own_timer:
                 finish_turn_timer(self, _timer, "lite")
             return
+        # Wave 4e (W-04/W-05): a spoken "go hands-free" arms the
+        # mode through the confirm-gated enter_hands_free tool, and
+        # a spoken turn while the mode is on is handled by the
+        # in-mode loop before the model ever sees it. Typed turns
+        # never match (the matcher requires a voice turn), and a
+        # non-mode turn falls through unchanged. Runs first, before
+        # the Phone Link matcher. Best-effort, never turn-breaking.
+        try:
+            from ..hands_free import (
+                try_live_hands_free_turn as _try_hands_free_turn,
+            )
+            _loop = asyncio.get_running_loop()
+            _consumed, _message = await _loop.run_in_executor(
+                None, _try_hands_free_turn, text)
+            if _consumed:
+                self._emit_assistant(_message)
+                _timer.mark("reply_ready")
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "lite")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
         # Phase 14 (14c, C-14c-2 — Wave 3 load-bearing fix-up): a
         # spoken "call mum" is the Phone Link chain, not a route
         # — the deterministic matcher runs the funnel tool

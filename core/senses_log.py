@@ -252,6 +252,7 @@ def read_events(limit: int = 100, kind: str | None = None,
 
 _TIMELINE_FILE_NAME = "timeline.jsonl"
 _TIMELINE_SETTINGS_NAME = "timeline_settings.json"
+_TIMELINE_COMPACT_NAME = "timeline_compact.json"
 _TIMELINE_RETENTION_DAYS = 90
 # The idle-watcher's away boundary (20 min): a foreground gap
 # longer than this closes the session.
@@ -439,6 +440,45 @@ def compact_timeline(days: int = _TIMELINE_RETENTION_DAYS, *,
         return {"kept": 0, "dropped": 0}
 
 
+def _compact_state_path(data_dir=None) -> Path:
+    from .config import DATA_DIR as _DD
+
+    return Path(str(data_dir or _DD)) / _TIMELINE_COMPACT_NAME
+
+
+def maybe_compact_timeline(now=None, *, data_dir=None) -> dict:
+    """Compact the timeline at most once per calendar day (W-75).
+
+    The production caller for ``compact_timeline``: the daily
+    tick and startup both call this, and the once-a-day guard
+    (``data/timeline_compact.json`` recording the last compact
+    date) keeps a hot tick from re-reading the whole file every
+    minute. Returns the compact result plus {"compacted": bool}.
+    Never raises."""
+    try:
+        ref = now or datetime.now()
+        today = ref.date().isoformat()
+        state_path = _compact_state_path(data_dir)
+        try:
+            last = json.loads(state_path.read_text(
+                encoding="utf-8")).get("last_compacted")
+        except Exception:  # noqa: BLE001 — no state: compact
+            last = None
+        if last == today:
+            return {"kept": 0, "dropped": 0, "compacted": False}
+        result = compact_timeline(data_dir=data_dir, now=ref)
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(
+                json.dumps({"last_compacted": today}, indent=2),
+                encoding="utf-8")
+        except Exception:  # noqa: BLE001 — state unwritable: retry tomorrow
+            pass
+        return {**result, "compacted": True}
+    except Exception:  # noqa: BLE001 — compaction never breaks a tick
+        return {"kept": 0, "dropped": 0, "compacted": False}
+
+
 def forget_timeline_day(day, *, data_dir=None) -> dict:
     """Delete one day's timeline rows (mirrors
     forget_learned_fact). ``day`` is a date or "YYYY-MM-DD".
@@ -560,6 +600,17 @@ def record_foreground(app_name, now=None, *, data_dir=None) -> None:
             return
         now = now or datetime.now()
         state = _session_state
+        # W-76 (day boundary): a session that started on a
+        # previous calendar day ends at its last sighting — the
+        # new day starts a fresh session, and the old day's work
+        # lands in the timeline instead of staying open forever.
+        if state.get("app") is not None and state.get("start") is not None:
+            try:
+                if state["start"].date() != now.date():
+                    _close_session(state.get("last_seen") or state["start"],
+                                   data_dir=data_dir)
+            except Exception:  # noqa: BLE001 — boundary never breaks ticks
+                pass
         if state.get("app") is None:
             state["app"] = name
             state["start"] = now
@@ -791,6 +842,13 @@ def ask_timeline(query: str, *, data_dir=None, today=None) -> str:
     from datetime import date as _date
 
     ref = today or _date.today()
+    # W-75 (retention): "How much history do you keep?" is a
+    # question about the timeline itself — answer it directly
+    # instead of routing it to a date summary.
+    if ("how much" in text or "how long" in text) and (
+            "history" in text or "keep" in text or "remember" in text):
+        return ("I keep %d days of timeline history — after that "
+                "it is compacted away." % _TIMELINE_RETENTION_DAYS)
     resolved = resolve_day_range(text, today=ref)
     if "document" in text or "file" in text or "find" in text:
         # The mtime-range wrapper over the disk index.

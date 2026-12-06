@@ -48,7 +48,23 @@ parsing, and the stage advance.
 
 from __future__ import annotations
 
+import os
+import sys
+
 STAGES = ("interaction", "brain", "permissions", "first_mission")
+
+# Wave 4c (W-74): which onboarding dialog step each voice stage
+# shows. The voice driver speaks the stage's question; the dialog
+# shows the matching page so a sighted helper sees the same step.
+# The mapping is the driver's, not the dialog's — the dialog's own
+# page order is unchanged, and W-23 (Wave 4e) reuses this seam
+# instead of inventing a second mapping.
+STAGE_DIALOG_STEPS = {
+    "interaction": "hello",
+    "brain": "signin",
+    "permissions": "voice",
+    "first_mission": "first_task",
+}
 
 # The spoken form of each stage: one question, the options spoken
 # aloud. Short sentences — a setup question is not a paragraph.
@@ -207,3 +223,230 @@ def resume_stage(states: dict) -> str | None:
 def unvoiceable_say(step: str) -> str:
     """The spoken text for a step that cannot be voiced (D3)."""
     return UNVOICEABLE_STEPS[step]["say"]
+
+
+# ----------------------------------------------------------------------
+# Wave 4c (W-74) — the voice setup mode: flag + driver.
+#
+# The installer promises "voice setup mode" (installer/vyuk.iss
+# [Run] --voice-setup) and main.py translates the flag into the
+# VYUK_VOICE_SETUP env var before Qt is imported. The GUI reads
+# it in _run_onboarding and starts the driver below; the driver
+# is the reusable seam W-23 (Wave 4e) invokes — it does NOT
+# rewrite onboarding, it only drives the existing stage machine
+# by voice. Pure: no Qt, no voice loop — the GUI supplies the
+# three callbacks (speak / show_stage / on_finish) and the
+# listen loop feeds utterances to answer().
+# ----------------------------------------------------------------------
+
+def voice_setup_requested(argv=None, environ=None) -> bool:
+    """True when the app was launched into voice setup mode: the
+    --voice-setup flag, or the VYUK_VOICE_SETUP env var main.py
+    sets from it. Both forms exist so the flag survives the
+    process boundary (installer -> exe) and the env var survives
+    a programmatic launch; either one alone is enough. Pure —
+    argv/environ are injectable for tests."""
+    args = list(argv if argv is not None else sys.argv[1:])
+    if "--voice-setup" in args:
+        return True
+    env = environ if environ is not None else os.environ
+    return str(env.get("VYUK_VOICE_SETUP", "")).strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def first_launch_voice_setup(stage_states, *,
+                             voice_requested=False) -> bool:
+    """Should this first launch start voice setup? (Wave 4e, W-23.)
+
+    True when voice setup was explicitly requested (the
+    --voice-setup flag / VYUK_VOICE_SETUP env, read by
+    ``voice_setup_requested``) OR when the first run has never
+    started — every stage still "open". ``stage_states`` is the
+    FirstRunProgress summary (stage -> "open"/"done"/"skipped");
+    a missing stage reads as open, so a fresh install (no
+    progress ever written) starts by voice. A first run that was
+    already begun reads False: the owner started the silent
+    wizard once, so a later launch does not re-enter voice
+    unasked — the wizard stands, and a voice-requested launch
+    still resumes it (the driver takes the stored states).
+    Pure — no Qt, no dialog.
+    """
+    if voice_requested:
+        return True
+    states = stage_states or {}
+    return all((states.get(name) or "open") == "open"
+               for name in STAGES)
+
+
+# The helper fallback, spoken when "no" answers the interaction
+# stage — the user cannot hear VYUK, so the driver stays on the
+# stage (next_stage does the same) and says this instead of
+# advancing into a setup nobody can hear.
+_NO_HEAR_LINE = (
+    "If you can't hear me, ask someone nearby to help, or check "
+    "your speakers are on. Say 'repeat that' to hear me again, "
+    "or 'stop setup' to come back later.")
+
+
+class VoiceSetupDriver:
+    """The voice setup state machine (W-74). One driver per
+    onboarding run; the GUI creates it, starts it, and feeds it
+    utterances from the listen loop.
+
+    Callbacks (all supplied by the GUI, all synchronous):
+      speak(text) — say the text aloud (and show it, if the GUI
+        wants the words on screen too).
+      show_stage(stage) — show the dialog page for the stage
+        (STAGE_DIALOG_STEPS maps stage -> dialog step).
+      on_cloud() — the user chose the cloud brain: open the
+        Google sign-in flow in the browser. Optional; None
+        means the dialog's own sign-in button is the way in.
+      on_finish(states) — setup ended (finished or stopped):
+        states maps stage -> "open"/"done"/"skipped", the
+        FirstRunProgress shape, so the dialog can mark the
+        finished steps done and accept.
+
+    The driver never touches Qt, the voice loop, or the dialog
+    directly — W-23 wires the listen loop to answer(); this
+    module only decides what to say next."""
+
+    def __init__(self, *, speak, show_stage, on_finish, on_cloud=None):
+        self._speak = speak
+        self._show_stage = show_stage
+        self._on_finish = on_finish
+        self._on_cloud = on_cloud
+        self.stage: str | None = None
+        self.states: dict[str, str] = {name: "open" for name in STAGES}
+        self.waiting: str | None = None  # unvoiceable step, if any
+
+    @property
+    def active(self) -> bool:
+        """True while setup is running (a stage is current)."""
+        return self.stage is not None
+
+    def start(self, states: dict | None = None) -> None:
+        """Begin (or resume) voice setup: the first stage that is
+        not done/skipped, its page shown and its question spoken.
+        A run with nothing open finishes at once."""
+        if states:
+            for name, value in states.items():
+                if name in self.states:
+                    self.states[name] = value
+        self.stage = resume_stage(self.states)
+        if self.stage is None:
+            self._finish()
+            return
+        self._show_stage(self.stage)
+        self._speak(spoken_form(self.stage)["question"])
+
+    def answer(self, utterance: str) -> None:
+        """Feed one spoken answer in. Never raises; an unheard
+        answer re-asks the current question."""
+        if self.stage is None:
+            return
+        action = parse_setup_answer(utterance)
+        if self.waiting is not None:
+            self._answer_waiting(action)
+            return
+        if action == "stop":
+            self._finish()
+            return
+        if action == "repeat":
+            self._ask_current()
+            return
+        if action == "back":
+            nxt = next_stage(self.stage, "back")
+            self._move_to(nxt)
+            return
+        if action == "no" and self.stage == "interaction":
+            # Cannot hear VYUK: stay on the stage and offer the
+            # helper path (next_stage stays too — the line here
+            # is the driver's half of that decision).
+            self._speak(_NO_HEAR_LINE)
+            return
+        if action == "unknown":
+            self._speak(spoken_form(self.stage)["help"])
+            self._ask_current()
+            return
+        if action == "cloud" and self.stage == "brain":
+            self._start_cloud_wait()
+            return
+        if action.startswith("task:"):
+            # A task is only an answer on the first-mission stage
+            # ("say a task" is its question). On interaction /
+            # brain / permissions a task-shaped utterance is not
+            # an answer to the question asked — re-ask instead of
+            # advancing on gibberish.
+            if self.stage == "first_mission":
+                self.states[self.stage] = "done"
+                self._move_to(next_stage(self.stage, action))
+            else:
+                self._speak(spoken_form(self.stage)["help"])
+                self._ask_current()
+            return
+        if action == "skip":
+            self.states[self.stage] = "skipped"
+        elif action in ("yes", "next", "done", "local", "both"):
+            self.states[self.stage] = "done"
+        else:  # "no" anywhere but interaction: stay, re-ask
+            self._ask_current()
+            return
+        self._move_to(next_stage(self.stage, action))
+
+    def _answer_waiting(self, action: str) -> None:
+        """An answer while the driver waits on an unvoiceable
+        step (today only google_sign_in). "done" marks the brain
+        stage done and advances; "skip" marks it skipped and
+        advances; "repeat" re-says the step; "stop" ends setup;
+        anything else re-says the step (the wait is for done or
+        skip, and the driver says so)."""
+        if action == "stop":
+            self._finish()
+            return
+        if action == "repeat":
+            self._speak(unvoiceable_say(self.waiting))
+            return
+        if action == "done":
+            self.states[self.stage] = "done"
+            self.waiting = None
+            self._move_to(next_stage(self.stage, "done"))
+            return
+        if action == "skip":
+            self.states[self.stage] = "skipped"
+            self.waiting = None
+            self._move_to(next_stage(self.stage, "skip"))
+            return
+        self._speak(unvoiceable_say(self.waiting))
+
+    def _start_cloud_wait(self) -> None:
+        """The user chose the cloud brain: open the sign-in flow,
+        speak the unvoiceable step, and wait for "done" or
+        "skip sign-in". The brain stage is NOT marked done yet —
+        it completes only when the sign-in is done or skipped."""
+        if self._on_cloud is not None:
+            try:
+                self._on_cloud()
+            except Exception:  # noqa: BLE001 — the spoken wait
+                pass  # stands even if the browser never opened
+        self.waiting = "google_sign_in"
+        self._speak(unvoiceable_say("google_sign_in"))
+
+    def _ask_current(self) -> None:
+        """Re-speak the current stage's question."""
+        if self.stage is not None:
+            self._speak(spoken_form(self.stage)["question"])
+
+    def _move_to(self, stage: str | None) -> None:
+        """Move to the next stage (None = setup finished)."""
+        self.stage = stage
+        if stage is None:
+            self._finish()
+            return
+        self._show_stage(stage)
+        self._speak(spoken_form(stage)["question"])
+
+    def _finish(self) -> None:
+        """End the run: stage None, states handed to the GUI."""
+        self.stage = None
+        self.waiting = None
+        self._on_finish(dict(self.states))

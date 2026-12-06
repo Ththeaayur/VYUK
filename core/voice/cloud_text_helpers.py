@@ -821,8 +821,13 @@ def _cost_record(parsed: Any, model: str, prompt_text: str,
 # and falls back to local — never silently downgraded to fast.
 # The reply wiring (D-ROUTE-3: the reply carries the choice
 # line, spoken in voice turns) rides the parameterized session
-# (Phase 11): the session's model selection calls
-# route_choice() and appends the returned line to its reply.
+# (Phase 11): _brain_turn picks the model once per turn through
+# routed_model_for_turn() (below), _chat_completion honours the
+# pick, and _brain_turn appends the returned line to its reply.
+# Wave 3c (W-17) is the fix that made this comment true — audit 4
+# found zero callers of route_choice anywhere in core/; the real
+# seam is GroqSessionTurnMixin._brain_turn /
+# _chat_completion in core/voice/cloud_text_turn.py.
 # ---------------------------------------------------------------------- #
 
 FAST_MODEL_LINE = "Used the fast model."
@@ -862,6 +867,37 @@ def route_choice(difficulty, fast_model, strong_model, *,
             "long_context"):
         return strong, STRONG_MODEL_LINE
     return fast, FAST_MODEL_LINE
+
+
+def routed_model_for_turn(provider, text: str, *,
+                          failed_on_fast: bool = False):
+    """The cloud session's per-turn model pick: (model, choice_line).
+
+    Wave 3c (W-17) — the session seam the build record claimed
+    existed but did not: the difficulty comes from the planner's
+    own classification (routing_difficulty over classify_turn —
+    the ONLY difficulty signal the router reads, D-ROUTE-2) and
+    the fast/strong pair from the provider table, so a hard turn
+    routes strong and a simple turn routes cheap, and the
+    returned choice line is the D-ROUTE-3 line the reply carries
+    (spoken in voice turns). The cap preflight still runs on the
+    chosen model downstream (_chat_completion) — routing never
+    overrides the cap or the ladder (D-ROUTE-4).
+    ``failed_on_fast`` is the escalation input (one retry on
+    fast, then strong); the session does not retry a failed fast
+    call today, so it defaults False and the escalation path is
+    exercised by the router's own tests, not by a live retry.
+    """
+    from ..brain.task_coordinator_classify import (
+        classify_turn, routing_difficulty)
+
+    difficulty = routing_difficulty(
+        classify_turn(text or ""), text or "")
+    return route_choice(
+        difficulty,
+        _provider_fast_model(provider),
+        _provider_model(provider),
+        failed_on_fast=failed_on_fast)
 
 
 def _groq_temperature() -> float:

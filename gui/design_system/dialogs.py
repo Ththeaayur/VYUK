@@ -123,6 +123,14 @@ class HudDialog(QDialog):
                 SURFACE_L2, TEXT, TEXT_MUTED, SURFACE_L1, LINE_STRONG,
                 RADIUS_SM, TEXT, SURFACE_L2, PRIMARY_WASH, TEXT_DISABLED,
                 ACCENT, ACCENT, BG, DANGER, DANGER,
+                # Merge fix (Wave 4b): the hudDefaultBtn[danger]
+                # rule's two values — the 421f0a9 merge added the
+                # rule (2 placeholders) but dropped its args, so
+                # HudDialog.__init__ raised TypeError and NO dialog
+                # could be constructed (recovery dialog test failed
+                # on the base the same way). Values are the main
+                # side's own (682316b): DANGER, DANGER.
+                DANGER, DANGER,
                 AMBER, SURFACE_L1, LINE_STRONG, AMBER,
                 SURFACE_L2, TEXT, LINE_STRONG, RADIUS_MD,
                 SURFACE_L2, TEXT, LINE_STRONG, RADIUS_MD,

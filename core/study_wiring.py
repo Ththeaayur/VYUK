@@ -942,8 +942,31 @@ def answer_study_turn(text: str, buddy=None) -> str:
             result = buddy.quiz(topic=payload or None)
             if not result.get("ok"):
                 return result.get("reason") or NO_MATERIAL_LINE
+            items = result["items"]
+            # Wave 4e (W-02): a quiz that only prints its questions
+            # can never be answered — flashcard_answer grades
+            # against the deck + pending state, and neither was
+            # ever set. Save every item as a card first (the same
+            # store flashcard_review / quiz_me drill from), then
+            # set question 1 as the pending quiz question. C-M4:
+            # a question whose pending state didn't land is never
+            # shown — the honest line instead.
+            cards = [{"front": item["question"],
+                      "back": item["correct"],
+                      "source": item.get("source") or {}}
+                     for item in items]
+            add_cards_to_flashcards(cards)
+            from core.skills_study_helpers import _state_set
+            first = items[0]
+            if not (_state_set("quiz_answer",
+                               first["answer_letter"])
+                    and _state_set("quiz_front", first["question"])):
+                return ("I built the quiz from your notes but "
+                        "couldn't save the first question as the "
+                        "pending one, so I won't show a question "
+                        "you can't answer — try again.")
             out = ["Quiz — from your notes only:"]
-            for number, item in enumerate(result["items"], 1):
+            for number, item in enumerate(items, 1):
                 out.append(f"{number}. {item['question']}")
                 for letter, option in item["options"].items():
                     out.append(f"   {letter}. {option}")
@@ -952,9 +975,11 @@ def answer_study_turn(text: str, buddy=None) -> str:
                     str(source.get("file") or ""))
                 out.append(f"   (Source: {name}, "
                            f"p. {source.get('page', 1)})")
-            out.append("Answer with flashcard_answer and the "
-                       "option letter — or say “start a lesson "
-                       "from my notes” to be taught Socratically.")
+            out.append("Answer question 1 with flashcard_answer "
+                       "and the option letter — the rest are saved "
+                       "in your deck for flashcard_review, or say "
+                       "“start a lesson from my notes” to be taught "
+                       "Socratically.")
             return "\n".join(out)
         if kind == "flashcards":
             saved = buddy.save_flashcards(topic=payload or None)

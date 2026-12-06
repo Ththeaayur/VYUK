@@ -14,8 +14,11 @@ Restricted) is NOT in the default scope set — it is requested only
 by the explicit opt-in (google_signin.connect_youtube_upload). The
 upload refuses honestly when the scope is absent and names the
 opt-in; it never silently signs in. videos.update / videos.delete
-need ``youtube.force-ssl`` / ``youtube``, which VYUK does not
-request — edits and deletes stay Studio-driven.
+/ channel list need ``youtube.force-ssl`` (Sensitive, not
+Restricted) — also NOT in the default scope set, requested only
+by the explicit opt-in below (connect_youtube_studio, W-82); the
+Studio functions refuse honestly when that scope is absent and
+name the opt-in.
 
 Quota: YouTube Data API default 10,000 units/day/project, 1,600 per
 insert (~6 uploads/day). There is no quota-remaining endpoint, so
@@ -41,6 +44,13 @@ from datetime import date as _date
 from pathlib import Path
 
 YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+
+# W-82: the Studio scope (videos.update / videos.delete /
+# channel list). Same literal as
+# google_services_helpers.YOUTUBE_STUDIO_SCOPE (canonical);
+# this module keeps its own copy, as it does for the upload
+# scope above. SENSITIVE, not Restricted; opt-in only.
+YOUTUBE_STUDIO_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 
 # YouTube Data API v3 default quota, per the plan (§4b) — re-measure
 # at the first real upload; the ledger below is VYUK's own count.
@@ -342,10 +352,10 @@ def upload_video(file, title, description="", tags=(), privacy="unlisted",
         if has_scope is False:
             return {"ok": False, "code": "scope-missing",
                     "reason": ("Signed in, but the YouTube upload scope "
-                               "was not granted. Enable it with the "
-                               "opt-in consent (connect_youtube_upload) "
-                               "— the default sign-in never asks for it. "
-                               "Nothing was uploaded.")}
+                               "was not granted — it is an opt-in second "
+                               "consent. Say 'enable YouTube upload' and "
+                               "approve it once; the default sign-in never "
+                               "asks for it. Nothing was uploaded.")}
         quota = quota_remaining_estimate(quota_path, today)
         if quota["remaining_estimate"] < INSERT_COST:
             return {"ok": False, "code": "quota-out",
@@ -528,6 +538,347 @@ def video_status(video_id, client=None):
             "privacy": status.get("privacyStatus", ""),
             "processing_status": processing,
             "upload_status": upload_status}
+
+
+# ---------------------------------------------------------------------------
+# Studio management (W-82, D-20-3): edit / list / delete by voice.
+# ---------------------------------------------------------------------------
+# The connect function lives HERE, not in google_signin.py:
+# google_signin.py is Wave 3c's file (Phase 18) and this wave
+# does not touch it — the flow below is the same shape as
+# google_signin.connect_youtube_upload, one scope wider, reusing
+# the same client config / token flow. If 3c ever wants it moved,
+# it is one function to relocate.
+
+
+def connect_youtube_studio() -> str:
+    """Opt-in second consent for YouTube Studio management (W-82,
+    R20-YT-2 family).
+
+    Re-runs the Google consent with VYUK_SCOPES + youtube.force-ssl
+    and saves the merged grant to both token files — the same shape
+    as connect_youtube_upload, one scope wider. include_granted_
+    scopes=true (in _run_flow) means the reconnect ADDS the new
+    scope to the old grant instead of replacing it. The default
+    sign-in never asks for this scope; only this explicit opt-in
+    does. Opens the system browser for Google's consent page.
+    """
+    from .google_services_helpers import _auth_detail, _LIBS_MISSING
+    from .google_signin import (
+        _NO_CODES,
+        GEMINI_TOKEN_FILENAME,
+        GOOGLE_TOKEN_FILENAME,
+        VYUK_SCOPES,
+        client_config,
+    )
+    from . import google_services_token as _token
+
+    config = client_config()
+    if config is None:
+        return _NO_CODES
+    try:
+        creds = _token._run_flow(config, VYUK_SCOPES
+                                 + [YOUTUBE_STUDIO_SCOPE])
+    except ImportError:
+        return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
+    except Exception as e:  # noqa: BLE001
+        return f"Couldn't connect YouTube Studio ({_auth_detail(e)})."
+    try:
+        _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
+        _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
+    except Exception as e:  # noqa: BLE001
+        return (
+            "Google said yes, but VYUK couldn't save the sign-in "
+            f"({_auth_detail(e)})."
+        )
+    return ("YouTube Studio management is enabled — VYUK can now "
+            "edit titles and descriptions, list your uploads, and "
+            "delete a video, only when you approve each one by "
+            "voice. Deleting always asks separately.")
+
+
+def _studio_scope_check():
+    """(signed_in, has_studio_scope, detail) — the production
+    scope check for the Studio functions, parallel to
+    _default_scope_check. Never raises."""
+    try:
+        from .google_services_services import (
+            _granted_scopes, _load_credentials_detailed)
+    except Exception as e:  # noqa: BLE001
+        return False, False, "Google services unavailable: %s" % e
+    try:
+        creds, state, _detail = _load_credentials_detailed()
+    except Exception as e:  # noqa: BLE001
+        return False, False, "Could not read the sign-in: %s" % e
+    if creds is None:
+        return False, False, ("Not signed in to Google (%s). Sign in "
+                              "first." % state)
+    granted = _granted_scopes(creds)
+    if granted is None:
+        return True, None, ("Signed in; the granted scopes could not "
+                            "be inspected up front.")
+    return True, YOUTUBE_STUDIO_SCOPE in granted, ""
+
+
+def _studio_scope_gate(scope_check=None):
+    """The Studio pre-flight: {ok} or {ok: False, code:
+    'scope-missing'|'not-signed-in', reason}. The reason names
+    the voice command that grants the scope. Never raises."""
+    check = scope_check or _studio_scope_check
+    try:
+        signed_in, has_scope, detail = check()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "code": "not-signed-in",
+                "reason": "Could not check the sign-in: %s" % e}
+    if not signed_in:
+        return {"ok": False, "code": "not-signed-in",
+                "reason": detail or "Not signed in to Google."}
+    if has_scope is False:
+        return {"ok": False, "code": "scope-missing",
+                "reason": ("Signed in, but the YouTube Studio scope "
+                           "was not granted. Say 'enable YouTube "
+                           "Studio' and approve the consent once — "
+                           "the default sign-in never asks for it. "
+                           "Nothing was changed.")}
+    return {"ok": True}
+
+
+def _studio_service(client=None):
+    """A YouTube service for the Studio functions, or
+    (None, reason). Never raises."""
+    if client is not None:
+        return client, None
+    service, state, detail = _default_service()
+    if service is None:
+        return None, ("Could not reach the YouTube API (%s: %s)."
+                      % (state, detail))
+    return service, None
+
+
+def list_youtube_uploads(max_results=10, client=None,
+                         scope_check=None):
+    """List the channel's recent uploads: [{video_id, title,
+    published_at, privacy}]. {ok, uploads} or {ok: False,
+    reason, code}. Never raises."""
+    gate = _studio_scope_gate(scope_check)
+    if not gate.get("ok"):
+        return gate
+    try:
+        limit = max(1, min(int(max_results or 10), 50))
+    except (TypeError, ValueError):
+        limit = 10
+    service, reason = _studio_service(client)
+    if service is None:
+        return {"ok": False, "reason": reason}
+    try:
+        channels = service.channels().list(
+            part="contentDetails", mine=True).execute()
+        items = (channels or {}).get("items") or []
+        if not items:
+            return {"ok": False,
+                    "reason": "No YouTube channel was found on this sign-in."}
+        playlist = ((items[0].get("contentDetails") or {})
+                    .get("relatedPlaylists") or {}).get("uploads")
+        if not playlist:
+            return {"ok": False,
+                    "reason": "The channel has no uploads playlist."}
+        resp = service.playlistItems().list(
+            part="snippet", playlistId=playlist,
+            maxResults=limit).execute()
+        uploads = []
+        for item in (resp or {}).get("items") or []:
+            snippet = item.get("snippet") or {}
+            resource = snippet.get("resourceId") or {}
+            uploads.append({
+                "video_id": resource.get("videoId", ""),
+                "title": snippet.get("title", ""),
+                "published_at": snippet.get("publishedAt", ""),
+            })
+        return {"ok": True, "uploads": uploads}
+    except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return {"ok": False, "code": "scope-missing",
+                    "reason": ("YouTube refused: the sign-in lacks the "
+                               f"Studio scope ({e}). Say 'enable YouTube "
+                               "Studio' and approve the consent once.")}
+        return {"ok": False, "reason": "YouTube list failed: %s" % e}
+
+
+def find_video_by_title(title, client=None, scope_check=None):
+    """Resolve a spoken video title to one video id: the most
+    recent upload whose title contains the words (case-insens-
+    itive). {ok, video_id, title} or {ok: False, reason}. Never
+    raises — an ambiguous match (two uploads match) is a refusal
+    naming both, never a guess."""
+    want = str(title or "").strip()
+    if not want:
+        return {"ok": False, "reason": "Say which video — its title."}
+    listed = list_youtube_uploads(max_results=25, client=client,
+                                  scope_check=scope_check)
+    if not listed.get("ok"):
+        return listed
+    words = want.lower().split()
+    matches = [u for u in listed.get("uploads") or []
+               if all(w in str(u.get("title") or "").lower()
+                      for w in words)]
+    if not matches:
+        return {"ok": False,
+                "reason": f"No upload matches '{want}'."}
+    if len(matches) > 1:
+        names = ", ".join("'%s'" % m.get("title") for m in matches[:3])
+        return {"ok": False,
+                "reason": (f"More than one upload matches '{want}': "
+                           f"{names}. Say which one.")}
+    return {"ok": True, "video_id": matches[0].get("video_id"),
+            "title": matches[0].get("title")}
+
+
+def _resolve_video_id(video, client=None, scope_check=None):
+    """A video id (11 chars, no spaces) passes through; anything
+    else is treated as a title and resolved. Never raises."""
+    ident = str(video or "").strip()
+    if not ident:
+        return {"ok": False, "reason": "Say which video."}
+    if " " not in ident and len(ident) <= 20:
+        return {"ok": True, "video_id": ident, "title": ident}
+    return find_video_by_title(ident, client=client,
+                               scope_check=scope_check)
+
+
+def edit_youtube_video(video_id, title=None, description=None,
+                       tags=None, privacy=None, client=None,
+                       scope_check=None):
+    """Edit a video's title / description / tags / privacy via
+    videos.update. The current snippet is read first and patched
+    (the API wants the FULL snippet on update — sending only the
+    changed fields would wipe category and the rest). The edit is
+    verified by a read-back of the title. {ok, video_id, title,
+    privacy} or {ok: False, reason, code}. Never raises."""
+    gate = _studio_scope_gate(scope_check)
+    if not gate.get("ok"):
+        return gate
+    new_title = None if title is None else str(title).strip()
+    new_desc = None if description is None else str(description)
+    new_tags = None
+    if tags is not None:
+        new_tags = [t.strip() for t in (
+            tags if isinstance(tags, (list, tuple))
+            else str(tags).split(",")) if t.strip()]
+    new_privacy = None if privacy is None else str(privacy).strip().lower()
+    if new_privacy and new_privacy not in PRIVACY_CHOICES:
+        return {"ok": False,
+                "reason": ("Privacy must be public, unlisted, or "
+                           f"private — not {new_privacy!r}.")}
+    if new_title is None and new_desc is None and new_tags is None \
+            and new_privacy is None:
+        return {"ok": False,
+                "reason": "Say what to change — a new title, "
+                          "description, tags, or privacy."}
+    service, reason = _studio_service(client)
+    if service is None:
+        return {"ok": False, "reason": reason}
+    try:
+        resp = service.videos().list(
+            part="snippet,status", id=str(video_id)).execute()
+        items = (resp or {}).get("items") or []
+        if not items:
+            return {"ok": False,
+                    "reason": "No video with id %s was found." % video_id}
+        snippet = dict(items[0].get("snippet") or {})
+        status = dict(items[0].get("status") or {})
+        if new_title is not None:
+            snippet["title"] = new_title
+        if new_desc is not None:
+            snippet["description"] = new_desc
+        if new_tags is not None:
+            snippet["tags"] = new_tags
+        body = {"id": str(video_id), "snippet": snippet}
+        if new_privacy is not None:
+            status["privacyStatus"] = new_privacy
+            body["status"] = status
+        service.videos().update(
+            part="snippet,status" if new_privacy is not None
+            else "snippet", body=body).execute()
+        back = video_status(str(video_id), client=service)
+        if not back.get("ok"):
+            return {"ok": False,
+                    "reason": ("The edit went through but the "
+                               f"read-back failed: {back.get('reason')}.")}
+        return {"ok": True, "video_id": str(video_id),
+                "title": back.get("title"),
+                "privacy": back.get("privacy")}
+    except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return {"ok": False, "code": "scope-missing",
+                    "reason": ("YouTube refused: the sign-in lacks the "
+                               f"Studio scope ({e}). Say 'enable YouTube "
+                               "Studio' and approve the consent once.")}
+        return {"ok": False, "reason": "YouTube edit failed: %s" % e}
+
+
+def delete_youtube_video(video_id, client=None, scope_check=None,
+                         confirm_fn=None):
+    """Delete a video via videos.delete — separately confirmed:
+    the confirm names the video's title, and a refusal or a
+    missing confirm handler deletes nothing. The deletion is
+    verified by a read-back (the video must be gone). {ok,
+    video_id, title} or {ok: False, reason, code}. Never raises."""
+    gate = _studio_scope_gate(scope_check)
+    if not gate.get("ok"):
+        return gate
+    service, reason = _studio_service(client)
+    if service is None:
+        return {"ok": False, "reason": reason}
+    try:
+        current = video_status(str(video_id), client=service)
+        if not current.get("ok"):
+            return current
+        title = current.get("title") or str(video_id)
+        confirm = confirm_fn or _default_delete_confirm
+        try:
+            confirmed = bool(confirm(str(video_id), title))
+        except Exception as e:  # noqa: BLE001 — a failing ask is a no
+            return {"ok": False, "code": "not-confirmed",
+                    "reason": ("The confirmation could not be asked "
+                               f"(%s) — nothing was deleted." % e)}
+        if not confirmed:
+            return {"ok": False, "code": "not-confirmed",
+                    "reason": ("Not confirmed — '%s' was not deleted."
+                               % title)}
+        service.videos().delete(id=str(video_id)).execute()
+        gone = video_status(str(video_id), client=service)
+        if gone.get("ok"):
+            return {"ok": False,
+                    "reason": ("The delete was sent but '%s' is still "
+                               "there — it was not deleted." % title)}
+        if "No video with id" not in str(gone.get("reason") or ""):
+            return {"ok": False,
+                    "reason": ("The delete was sent but the read-back "
+                               f"failed: {gone.get('reason')} — '%s' may "
+                               "still be there." % title)}
+        return {"ok": True, "video_id": str(video_id), "title": title}
+    except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return {"ok": False, "code": "scope-missing",
+                    "reason": ("YouTube refused: the sign-in lacks the "
+                               f"Studio scope ({e}). Say 'enable YouTube "
+                               "Studio' and approve the consent once.")}
+        return {"ok": False, "reason": "YouTube delete failed: %s" % e}
+
+
+def _default_delete_confirm(video_id, title):
+    """Ask the human to confirm a delete, naming the title.
+    No handler means no confirmation (fail-closed). Never raises."""
+    try:
+        from .confirm_gate import has_handler, request_confirmation
+    except Exception:  # noqa: BLE001
+        return False
+    if not has_handler():
+        return False
+    return bool(request_confirmation(
+        "delete_youtube_video",
+        {"video_id": str(video_id), "title": str(title)},
+        verbatim_keys=frozenset({"title"})))
 
 
 def studio_drive_plan(card):

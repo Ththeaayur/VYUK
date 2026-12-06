@@ -48,6 +48,7 @@ from .cloud_text_helpers import (
     openai_to_anthropic,
     openai_tools,
     provider_network_status,
+    routed_model_for_turn,
 )
 
 
@@ -61,7 +62,14 @@ class GroqSessionTurnMixin:
         (_claude_completion) and comes back in the OpenAI shape
         the turn loop already consumes."""
         provider = self._provider_id()
-        model = self._provider_model()
+        # Wave 3c (W-17): the model for this completion is the
+        # turn's routed model when _brain_turn picked one (cheap
+        # vs strong, by the turn's difficulty) — otherwise the
+        # provider's configured model, exactly as before. The
+        # routing decision lives in _brain_turn (once per turn,
+        # not once per tool round); this method only honours it.
+        model = (getattr(self, "_routed_model", None)
+                 or self._provider_model())
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -536,6 +544,32 @@ class GroqSessionTurnMixin:
         if _own_timer:
             _timer = TurnStageTimer()
             self._turn_timer = _timer
+        # Wave 4e (W-04/W-05): a spoken "go hands-free" arms the
+        # mode through the confirm-gated enter_hands_free tool, and
+        # a spoken turn while the mode is on is handled by the
+        # in-mode loop — exit / repeat / confirm-reply / unclear —
+        # before the model ever sees it. Typed turns never match
+        # (the matcher requires a voice turn), and a non-mode turn
+        # falls through unchanged. Runs first, before the Phone
+        # Link matcher. Best-effort, never turn-breaking.
+        try:
+            from ..hands_free import (
+                try_live_hands_free_turn as _try_hands_free_turn,
+            )
+            _loop = asyncio.get_running_loop()
+            _consumed, _message = await _loop.run_in_executor(
+                None, _try_hands_free_turn, user_text)
+            if _consumed:
+                if self.on_transcript:
+                    self.on_transcript("assistant", _message)
+                memory_store.log_message("assistant", _message)
+                note_session_turn(self, "assistant", _message)
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "cloud-text")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
         # Phase 14 (14c, C-14c-2 — Wave 3 load-bearing fix-up): a
         # spoken "call mum" is the Phone Link chain, not a model
         # turn — the deterministic matcher runs the funnel tool
@@ -599,6 +633,26 @@ class GroqSessionTurnMixin:
         self._groq_turn_label = user_text
         user_msg = {"role": "user", "content": user_text}
         self._history.append(user_msg)
+
+        # Wave 3c (W-17): smart routing — this turn's model is
+        # picked ONCE, from the turn's own difficulty (the
+        # planner's classification, not a second classifier),
+        # before any completion runs. The pick + its choice line
+        # ride on the session for the tool-round loop below;
+        # _chat_completion honours the pick, and the reply
+        # carries the line (D-ROUTE-3). Routing never breaks a
+        # turn: a classification failure falls back to the
+        # provider's configured model with no line.
+        self._routed_model = None
+        self._route_choice_line = ""
+        try:
+            _routed, _line = routed_model_for_turn(
+                self._provider_id(), user_text)
+            self._routed_model = _routed
+            self._route_choice_line = _line
+        except Exception:  # noqa: BLE001 — routing is advisory
+            self._routed_model = None
+            self._route_choice_line = ""
 
         # Ambient refresh (v5.44, N4): a packet stashed since the
         # last turn folds into THIS turn's system message only.
@@ -832,6 +886,14 @@ class GroqSessionTurnMixin:
                               "could you ask me again?")
             else:
                 final_text = "Done."
+        # Wave 3c (W-17, D-ROUTE-3): the reply carries the routing
+        # choice line — which model answered and why — spoken in
+        # voice turns, so the cheap/strong choice is never silent.
+        # The line is appended only to a delivered reply (a failed
+        # turn returned False above and never reaches this line).
+        _route_line = getattr(self, "_route_choice_line", "") or ""
+        if _route_line and final_text:
+            final_text = f"{final_text} {_route_line}"
         self._history.append({"role": "assistant", "content": final_text})
         self._cap_history()
         # Phase 14 (14e, D-A58): the assistant reply joins the
@@ -868,6 +930,13 @@ class GroqSessionTurnMixin:
                 return
 
             async def _async_summarise(prompt: str) -> str:
+                # Wave 3c (W-17): the summary is an internal
+                # housekeeping call, not a user turn — it runs on
+                # the provider's configured model, not the last
+                # turn's routed model (a stale cheap pick must
+                # never leak into it).
+                self._routed_model = None
+                self._route_choice_line = ""
                 loop = asyncio.get_running_loop()
                 status, parsed = await loop.run_in_executor(
                     None, self._chat_completion,

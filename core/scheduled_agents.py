@@ -67,7 +67,7 @@ GATING (stated plainly):
   confirm-gated (they create, remove, immediately run, save, or
   schedule-unattended a persisted job/routine). The args-aware branch in
   core/funnel/tools_gate.py gates only those five actions;
-  list / status / digest / away_report are free reads, and run_routine is free
+  list / status / digest / away_report / missed are free reads, and run_routine is free
   dispatch — the run itself asks nothing, but every gated STEP
   still asks at run time through the funnel.
 * A digest run speaks under the manifest the user approved at
@@ -130,6 +130,14 @@ HANDLER_NAME = "operative_agent"
 DIGEST_JOB_ID = "morning_digest"
 DIGEST_JOB_NAME = "Morning digest"
 DIGEST_TIMEZONE = "Asia/Kolkata"
+
+# Wave 4f (W-40): the folder-watch poll job — hourly, speaks
+# new arrivals in the watched folders. The voice tool arms a
+# folder (FolderWatchService) and ensures this job; the job
+# drains the service and speaks only when something arrived.
+FOLDER_WATCH_JOB_ID = "folder_watch_poll"
+FOLDER_WATCH_JOB_NAME = "Folder watch poll"
+FOLDER_WATCH_TIMEZONE = DIGEST_TIMEZONE
 DIGEST_HOUR = 7
 DIGEST_MINUTE = 0
 DIGEST_MISFIRE_GRACE_SECONDS = 3600  # 1h: a 7am digest missed by more is reported, not run late
@@ -160,6 +168,7 @@ _KNOWN_DATA_SOURCES = frozenset({
     "routines",           # RET-1: data/routines.json (nudge counts only)
     "email",              # Phase 14 (14d): 14a triage, counts + needs-reply senders only
     "away_report_store",  # Phase 15 (15.1): the away-job report files
+    "folder_watch",       # Wave 4f (W-40): the folder-watch service's armed folders + settled arrivals (drain only)
 })
 _KNOWN_SIDE_EFFECTS = frozenset({
     "speak_digest",  # speak the digest text aloud (speak_text)
@@ -168,11 +177,13 @@ _KNOWN_SIDE_EFFECTS = frozenset({
     "speak_nudge",   # RET-1: speak the daily nudge aloud (speak_text)
     "store_nudge",   # RET-1: record the nudge outcome in daily_count.json
     "store_away_report",  # Phase 15 (15.1): write the away-job report file
+    "speak_folder_watch",  # Wave 4f (W-40): speak new folder arrivals aloud (speak_text)
+    "store_folder_watch",  # Wave 4f (W-40): record the poll outcome in the run ledger
 })
 
 _ACTIONS = ("list", "status", "setup_digest", "cancel", "run_now",
             "digest", "save_routine", "run_routine",
-            "create_away_job", "away_report")
+            "create_away_job", "away_report", "missed", "nudge")
 _GATED_ACTIONS = frozenset({"setup_digest", "cancel", "run_now"})
 
 # Words too common to prove a summary mentioned an item (same
@@ -185,7 +196,7 @@ _TITLE_STOPWORDS = frozenset({
 
 _TOOL_DESCRIPTION = (
     "Scheduled agents: manage VYUK's scheduled jobs and the morning "
-    "digest. list/status/digest/away_report are reads. setup_digest creates the "
+    "digest. list/status/digest/away_report/missed are reads. setup_digest creates the "
     "morning-digest job (7am, Asia/Kolkata) — confirm-gated, and only "
     "on your explicit setup, never auto-enabled. cancel removes a "
     "scheduled job; run_now runs one immediately under its manifest. "
@@ -199,6 +210,15 @@ _TOOL_DESCRIPTION = (
     "a gated step without a pre-approval pauses instead of running. "
     "away_report reads back a finished away job's report — the "
     "latest one, or one job's — as the speech from the saved record. "
+    "missed reads the engine's persisted missed log and speaks each "
+    "missed job as its own missed-job report (built by "
+    "away_missed_report and saved into the away-reports store, so "
+    "the startup offer and away_report can read it back) — 'What "
+    "did I miss?' is answered with the reports, never raw rows. "
+    "nudge enrols the daily nudge ('remind me to stretch every "
+    "day') — confirm-gated, at the stored time or 7am; when "
+    "already enrolled it reports the enrolment instead of "
+    "re-enrolling. "
     "Every job runs under an OperatorManifest that declares exactly "
     "what it may do; a job that tries anything outside its manifest "
     "is refused, not run."
@@ -358,6 +378,94 @@ def digest_manifest():
         confirm_required=True,
         payload={"job_id": DIGEST_JOB_ID, "kind": "digest"},
     )
+
+
+def folder_watch_manifest():
+    """The folder-watch poll's manifest (Wave 4f, W-40): it may
+    drain the folder-watch service (the armed folders + settled
+    arrivals, nothing else), speak new arrivals, and record the
+    poll outcome — and call exactly one funnel tool (speak_text).
+    Anything else is outside it and is refused."""
+    return create_manifest(
+        FOLDER_WATCH_JOB_ID, FOLDER_WATCH_JOB_NAME,
+        allowed_tools=["speak_text"],
+        allowed_data=["folder_watch"],
+        side_effects=["speak_folder_watch", "store_folder_watch"],
+        confirm_required=True,
+        payload={"job_id": FOLDER_WATCH_JOB_ID, "kind": "folder_watch"},
+    )
+
+
+def ensure_folder_watch_job(timezone=FOLDER_WATCH_TIMEZONE):
+    """Schedule the hourly folder-watch poll (mirror of
+    ensure_nudge_job). Refuses when no folders are armed — a
+    poll job with nothing to watch is not scheduled — or when
+    the job already exists. Starts the engine so the job fires
+    after a restart."""
+    from .desktop import folder_watch as _fw
+    from .desktop import job_scheduler as _engine
+
+    service = _fw.get_folder_watch_service()
+    if not service.list_watched():
+        return {"ok": False,
+                "reason": "no folders are being watched — watch a "
+                          "folder first"}
+    existing, listed = _find_job(_engine, FOLDER_WATCH_JOB_ID)
+    if isinstance(listed, dict) and not listed.get("ok"):
+        return {"ok": False,
+                "reason": "could not check existing jobs: %s"
+                          % listed.get("reason", "unknown")}
+    if existing is not None:
+        return {"ok": False,
+                "reason": ("folder-watch poll is already set up (next "
+                           "fire %s) — cancel it first"
+                           % existing.get("next_fire"))}
+    manifest = folder_watch_manifest()
+    ok, reason = store_manifest(manifest)
+    if not ok:
+        return {"ok": False,
+                "reason": "could not store manifest: %s" % reason}
+    payload = {"job_id": FOLDER_WATCH_JOB_ID, "kind": "folder_watch"}
+    scheduled = _engine.schedule_cron(
+        job_id=FOLDER_WATCH_JOB_ID, handler=HANDLER_NAME,
+        timezone=timezone, payload=payload,
+        misfire_grace_time=DIGEST_MISFIRE_GRACE_SECONDS,
+        name=FOLDER_WATCH_JOB_NAME, minute=0)
+    if not isinstance(scheduled, dict) or not scheduled.get("ok"):
+        delete_manifest(FOLDER_WATCH_JOB_ID)  # roll back: no orphan manifest
+        return {"ok": False,
+                "reason": "could not schedule the folder-watch poll: %s"
+                          % (scheduled.get("reason")
+                             if isinstance(scheduled, dict)
+                             else "unexpected result")}
+    started = ensure_engine_running()
+    result = {"ok": True, "job_id": FOLDER_WATCH_JOB_ID,
+              "timezone": timezone, "next_fire": scheduled.get("next_fire"),
+              "engine_running": started.get("running", False)}
+    if not started.get("ok"):
+        result["note"] = ("folder-watch poll is persisted, but the engine "
+                          "could not start (%s) — it will fire when the "
+                          "engine starts" % started.get("reason"))
+    return result
+
+
+def cancel_folder_watch_job():
+    """Cancel the folder-watch poll job and delete its manifest."""
+    from .desktop import job_scheduler as _engine
+
+    cancelled = _engine.cancel(FOLDER_WATCH_JOB_ID)
+    if not isinstance(cancelled, dict) or not cancelled.get("ok"):
+        return {"ok": False,
+                "reason": "could not cancel job %r: %s"
+                          % (FOLDER_WATCH_JOB_ID, cancelled.get("reason")
+                             if isinstance(cancelled, dict)
+                             else "unexpected result")}
+    ok, reason = delete_manifest(FOLDER_WATCH_JOB_ID)
+    result = {"ok": True, "job_id": FOLDER_WATCH_JOB_ID,
+              "was_next": cancelled.get("next_run_time")}
+    if not ok:
+        result["manifest_note"] = "manifest not removed: %s" % reason
+    return result
 
 
 def load_manifests():
@@ -1033,6 +1141,9 @@ def run_job(payload, registry=None, summariser=None, speak_fn=None,
         return _run_nudge_job(job_id, manifest, registry,
                               speak_fn=speak_fn, activity=activity,
                               calendar_fn=calendar_fn)
+    if kind == "folder_watch":
+        return _run_folder_watch_job(job_id, manifest, registry,
+                                     speak_fn=speak_fn)
     if kind == "steps":
         return _run_steps_job(job_id, manifest, payload, registry)
     if kind == "away":
@@ -1121,6 +1232,67 @@ def _run_nudge_job(job_id, manifest, registry, speak_fn=None,
             "kind": "daily_nudge",
             "outcome": result.get("outcome"),
             "reason": result.get("reason", "")}
+
+
+def _run_folder_watch_job(job_id, manifest, registry, speak_fn=None):
+    """The folder-watch poll run (Wave 4f, W-40): drain the
+    service and speak new arrivals, under the folder-watch
+    manifest. Speaking is allowed only when the manifest allows
+    both the speak_folder_watch side effect and the speak_text
+    tool; without either, the run is refused — an arrival that
+    cannot be spoken is not delivered, and the drain must not
+    silently consume it. With nothing new, the run records
+    "nothing_new" and speaks nothing. Every outcome is recorded
+    in the ledger as one scheduled_agent_run event."""
+    allowed_data = manifest.get("allowed_data", [])
+    if "folder_watch" not in allowed_data:
+        return _refuse_run(
+            job_id, "manifest does not allow reading folder_watch",
+            {"job_id": job_id, "kind": "folder_watch"})
+    for effect in ("speak_folder_watch", "store_folder_watch"):
+        if effect not in manifest.get("side_effects", []):
+            return _refuse_run(
+                job_id, "manifest does not allow %s" % effect,
+                {"job_id": job_id, "kind": "folder_watch"})
+    if "speak_text" not in manifest.get("allowed_tools", []):
+        return _refuse_run(
+            job_id, "manifest does not allow the speak_text tool",
+            {"job_id": job_id, "kind": "folder_watch"})
+    from .desktop import folder_watch as _fw
+
+    service = _fw.get_folder_watch_service()
+    try:
+        service.sweep()
+    except Exception:  # noqa: BLE001 — a failed sweep still drains
+        pass
+    events = service.drain()
+    if not events:
+        _record_run("scheduled_agent_run", {
+            "job_id": job_id, "kind": "folder_watch", "ok": True,
+            "outcome": "nothing_new",
+        })
+        return {"ok": True, "job_id": job_id, "kind": "folder_watch",
+                "outcome": "nothing_new", "arrivals": 0}
+    text = _fw.format_folder_events(events)
+    if speak_fn is None:
+        speak_fn = _default_speak_fn(registry)
+    try:
+        spoken = speak_fn(text)
+    except Exception as exc:  # noqa: BLE001 — a dead speaker is not spoken
+        spoken = {"ok": False, "reason": "speak failed: %s" % exc}
+    if not isinstance(spoken, dict) or "ok" not in spoken:
+        spoken = {"ok": False,
+                  "reason": "speaker returned an unusable result"}
+    _record_run("scheduled_agent_run", {
+        "job_id": job_id, "kind": "folder_watch",
+        "ok": bool(spoken.get("ok")), "outcome": "spoken",
+        "arrivals": len(events),
+        "reason": spoken.get("reason", ""),
+    })
+    return {"ok": bool(spoken.get("ok")), "job_id": job_id,
+            "kind": "folder_watch", "outcome": "spoken",
+            "arrivals": len(events),
+            "reason": spoken.get("reason", "")}
 
 
 def _run_steps_job(job_id, manifest, payload, registry):
@@ -2271,6 +2443,69 @@ def _away_report_action(job_id):
             "report": report, "speech": away_report_speech(report)}
 
 
+def _missed_action():
+    """missed's work: turn the engine's persisted missed log into
+    owner-readable missed-job reports (W-36).
+
+    Each missed job becomes an away_missed_report — the report
+    whose "missed" speech branch had no production caller — built
+    from the job's manifest steps when one survives, saved into
+    the away-reports store (so the startup offer and the
+    away_report action read it back), and spoken via
+    away_report_speech. A job with a saved report already reuses
+    it instead of saving a duplicate. A missed job with no
+    manifest contributes its id + scheduled time only — the
+    report says what was missed, never invents steps. The speech
+    carries the run-late-or-skip offer ("Say run it now, or skip
+    it") from away_report_speech itself.
+    """
+    job_scheduler = _scheduler()
+    missed = job_scheduler.get_missed()
+    missed_jobs = (missed.get("missed", [])
+                   if isinstance(missed, dict) else [])
+    if not missed_jobs:
+        return {"ok": True, "missed": 0, "reports": [],
+                "speech": "No scheduled jobs were missed."}
+    manifests, _manifests_error = load_manifests()
+    reports = []
+    speeches = []
+    for job in missed_jobs:
+        if not isinstance(job, dict):
+            continue
+        job_id = str(job.get("job_id") or job.get("id") or "").strip()
+        if not job_id:
+            continue
+        saved, _err = load_away_report(job_id)
+        if saved is not None:
+            reports.append(saved)
+            speeches.append(away_report_speech(saved))
+            continue
+        manifest = (manifests.get(job_id)
+                    if isinstance(manifests, dict) else None)
+        payload = (manifest or {}).get("payload") or {}
+        steps = payload.get("steps") or []
+        report = away_missed_report(
+            job_id,
+            job.get("scheduled_at") or job.get("recorded_at") or "",
+            job.get("reason") or "",
+            steps=steps,
+            ledger_task_id=str(payload.get("ledger_task_id") or ""))
+        ok, _path = save_away_report(report)
+        if not ok:
+            # An unsaved report is still spoken — the save is
+            # what makes it re-readable, not what makes it true.
+            pass
+        reports.append(report)
+        speeches.append(away_report_speech(report))
+    if not reports:
+        return {"ok": True, "missed": len(missed_jobs), "reports": [],
+                "speech": ("The missed jobs are recorded, but I "
+                           "couldn't read any of them — ask for the "
+                           "job list and I'll name them.")}
+    return {"ok": True, "missed": len(reports), "reports": reports,
+            "speech": " ".join(speeches)}
+
+
 def _run_routine_action(name, registry=None):
     """run_routine's work, separated from the handler so the suite
     and prover can drive it with a fake registry. The run action
@@ -2339,12 +2574,14 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
                      name="", steps=None, schedule=None):
     """The user-facing tool. Actions: list / status / setup_digest /
     cancel / run_now / digest / save_routine / run_routine /
-    create_away_job / away_report.
+    create_away_job / away_report / missed / nudge.
     setup_digest, cancel, run_now, save_routine and create_away_job are
     confirm-gated (the args-aware branch in tools_gate.py); the
     other five are free reads, except run_routine, which is free
     dispatch — the run itself asks nothing, but every gated STEP
-    still asks at run time through the funnel. list is the ONE
+    still asks at run time through the funnel. nudge enrols the
+    daily nudge (confirm-gated, like setup_digest) and reports the
+    enrolment when already enrolled. list is the ONE
     listing for all three schedulers (agent jobs, reminders,
     routines — each entry tagged with its source and address);
     status reports misfires in detail (missed_jobs +
@@ -2468,6 +2705,50 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
                               "not start (%s) — it will fire when the engine "
                               "starts" % started.get("reason"))
         return result
+    if action == "nudge":
+        # Wave 4f (W-14): the voice enrolment for the daily nudge
+        # — accept the opt-in at the stored time (or the 7am
+        # default) and schedule the job, the same two calls the
+        # Settings surface makes (set_opt_in + ensure_nudge_job).
+        # The first-voice-task precondition belongs to the OFFER
+        # (nudge_offer), not to enrolment: the Settings surface
+        # already enrols on demand, and voice enrolment is the
+        # same on-demand opt-in. When already enrolled, report
+        # the enrolment instead of re-enrolling. The import is
+        # function-level: daily_count imports this module for its
+        # manifest helpers.
+        from . import daily_count as _dc
+
+        store = _dc.DailyCountStore()
+        state = store.read()
+        if state.get("opted_in"):
+            job_scheduler = _scheduler()
+            existing, listed = _find_job(job_scheduler, _dc.NUDGE_JOB_ID)
+            if isinstance(listed, dict) and not listed.get("ok"):
+                return {"ok": False,
+                        "reason": "could not check existing jobs: %s"
+                                  % listed.get("reason", "unknown")}
+            return {"ok": True, "enrolled": True,
+                    "time": state.get("nudge_time")
+                            or _dc.DEFAULT_NUDGE_TIME,
+                    "next_fire": (existing.get("next_fire")
+                                  if existing is not None else None)}
+        try:
+            _dc.accept_offer(store=store)
+        except ValueError as exc:
+            return {"ok": False, "reason": str(exc)}
+        ensured = _dc.ensure_nudge_job(store=store, timezone=timezone)
+        if not isinstance(ensured, dict) or not ensured.get("ok"):
+            return {"ok": False,
+                    "reason": ensured.get("reason")
+                              if isinstance(ensured, dict)
+                              else "could not schedule the nudge"}
+        enrolled_state = store.read()
+        return {"ok": True, "enrolled": True,
+                "time": enrolled_state.get("nudge_time")
+                        or _dc.DEFAULT_NUDGE_TIME,
+                "next_fire": ensured.get("next_fire"),
+                "engine_running": ensured.get("engine_running", False)}
     if action == "cancel":
         if not isinstance(job_id, str) or not job_id.strip():
             return {"ok": False, "reason": "cancel needs a job_id"}
@@ -2515,6 +2796,8 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         return _create_away_job_action(job_id, name, steps)
     if action == "away_report":
         return _away_report_action(job_id)
+    if action == "missed":
+        return _missed_action()
     return {"ok": False, "reason": "unhandled action %r" % action}
 
 
@@ -2529,7 +2812,7 @@ def register_all(registry):
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "list, status, setup_digest, cancel, run_now, digest, save_routine, run_routine, create_away_job, or away_report",
+                    "description": "list, status, setup_digest, cancel, run_now, digest, save_routine, run_routine, create_away_job, away_report, missed, or nudge",
                 },
                 "job_id": {
                     "type": "string",

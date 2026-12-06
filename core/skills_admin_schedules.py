@@ -67,6 +67,50 @@ def list_contacts() -> list[dict]:
     return out
 
 
+# Wave 4a (W-47): the voice read over list_contacts — the funnel
+# handler. The spoken message is capped (a long list is paged,
+# never read out in full); the JSON carries the whole list, so
+# the brain can answer a follow-up ("who else?") from the same
+# result. Read-only: one store read, nothing else.
+_SPOKEN_CONTACTS_CAP = 20
+
+
+def list_contacts_voice() -> str:
+    """\"List my contacts\" — every stored person, spoken.
+
+    Returns a JSON string: {"ok", "message", "contacts"} — the
+    message is the spoken list (first 20 people, then "and N
+    more"), the contacts field is the full grouped list from
+    ``list_contacts``. A failed store read is an honest refusal
+    in the message, never an empty list passed off as none.
+    """
+    try:
+        people = list_contacts()
+    except Exception as e:  # noqa: BLE001 — a failed read is a sentence
+        return json.dumps({
+            "ok": False,
+            "message": f"Couldn't read the contact cards: {e}",
+            "contacts": []})
+    if not people:
+        return json.dumps({
+            "ok": True,
+            "message": ("No contacts saved yet — save one with "
+                        "contact_card, action 'save', the person and "
+                        "a labelled detail like 'phone: +91 …'."),
+            "contacts": []})
+    lines = ["%s — %s" % (person["person"],
+                          "; ".join(person["details"]))
+             for person in people[:_SPOKEN_CONTACTS_CAP]]
+    message = ("Your contacts (%d): %s"
+               % (len(people), "; ".join(lines)))
+    if len(people) > _SPOKEN_CONTACTS_CAP:
+        message += (" …and %d more — ask for one person by name "
+                    "to hear their details."
+                    % (len(people) - _SPOKEN_CONTACTS_CAP))
+    return json.dumps({"ok": True, "message": message,
+                       "contacts": people})
+
+
 def _contact_key(person: str, detail: str) -> str:
     """The save key for one contact detail.
 

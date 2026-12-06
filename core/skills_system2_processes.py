@@ -130,6 +130,17 @@ def search_file_contents(query: str, folder: str = "",
     else:
         docs = Path.home() / "Documents"
         root = docs if docs.is_dir() else Path.home()
+    # W-31 (15.5 separation): a folder under another profile's
+    # data root — or, for a second person, outside what the
+    # owner allowed them — is refused here, in the path that
+    # reads it, not just defined in core/profiles.py. The
+    # refusal names the boundary, never what is inside.
+    from . import profiles as _profiles
+    from .config import DATA_DIR as _DATA_DIR
+
+    _check = _profiles.check_cross_boundary(_DATA_DIR, str(root))
+    if not _check["allowed"]:
+        return _check["reason"]
     if not root.is_dir():
         return f"Couldn't search — that folder doesn't exist: {root}"
     if (extensions or "").strip():

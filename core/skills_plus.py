@@ -156,7 +156,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="monitor_control",
-        description="Work with multiple screens: 'list' shows every monitor with its size and position; 'move_window' moves a window (matched by part of its title) onto the monitor with the given number from the list. On macOS, 'list' works (system_profiler); 'move_window' refuses — there is no move action on macOS. To move a window onto a monitor by name, move_window_to_monitor.",
+        description="Work with multiple screens: 'list' shows every monitor with its size and position; 'move_window' moves a window (matched by part of its title) onto the monitor with the given number from the list. On macOS, 'list' works (system_profiler) and 'move_window' works through Accessibility (position set, verified by reading it back). To move a window onto a monitor by name, move_window_to_monitor.",
         parameters={
             "type": "object",
             "properties": {

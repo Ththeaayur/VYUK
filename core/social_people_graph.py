@@ -253,3 +253,47 @@ def load_graph(path):
             f"{where}. Save a new graph to start fresh, or restore "
             f"the set-aside file."
         ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Wave 4f (W-48) — the population seam + default store.
+#
+# The module's hard rule stands: edges are TYPED and carry
+# PROVENANCE, and no edge is ever inferred — not from
+# co-attendance, message frequency, a shared surname, or photo
+# co-occurrence. That rules OUT the contacts-import /
+# calendar-attendees / message-history seams the plan listed:
+# every one of them would manufacture edges the user never
+# stated. The only seam the rule allows is MANUAL user-stated
+# entry: the owner tells VYUK a connection ("Priya is my
+# sister"), and remember_connection stores it with provenance
+# "user_stated <date>". The graph persists at
+# data/people_graph.json; a missing file is an empty graph,
+# never an error.
+# ---------------------------------------------------------------------------
+
+_PEOPLE_GRAPH_FILENAME = "people_graph.json"
+
+
+def default_graph_path() -> str:
+    """The graph's home: data/people_graph.json."""
+    from .config import DATA_DIR
+
+    return os.path.join(str(DATA_DIR), _PEOPLE_GRAPH_FILENAME)
+
+
+def load_default_graph(path=None) -> "PeopleGraph":
+    """The stored graph, or an empty one when no graph has
+    been saved yet. A corrupt file still refuses loudly
+    (load_graph quarantines it) — a damaged graph is never
+    silently replaced by an empty one."""
+    resolved = path if path is not None else default_graph_path()
+    if not os.path.exists(resolved):
+        return PeopleGraph()
+    return load_graph(resolved)
+
+
+def save_default_graph(graph, path=None) -> str:
+    """Persist the graph to its default home. Returns the path."""
+    return save_graph(graph, path if path is not None
+                      else default_graph_path())

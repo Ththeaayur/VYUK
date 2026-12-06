@@ -122,17 +122,18 @@ class WavePacksMixin:
     def _register_triage2_tools(self):
         """Registers the Triage Wire Build 2 tools
         (core/creative_dev_social_t2.py): creative_rights_check,
-        creative_rights_add, creative_subtitle_edit,
+        creative_rights_add, creative_rights_list,
+        creative_rights_update, creative_subtitle_edit,
         creative_subtitle_export, creative_timeline,
         dev_codebase_qa, vcard_import, vcard_export — the
         triage Creative/Developer/Social candidates #4-#7
         (creative_rights_ledger / creative_subtitle_edit / developer_codebase_qa /
         social_vcard) as live tools. The module owns its
         catalogue via register_all; this method only wires it
-        in (same pattern as the Study pack). The three writers
-        (rights add, subtitle export, vCard export) are
+        in (same pattern as the Study pack). The four writers
+        (rights add, rights update, subtitle export, vCard export) are
         confirm-gated (write_file parity in core/funnel/tools_gate.py);
-        the five pure tools are read-only."""
+        the six pure tools are read-only."""
         _before = _tool_names(self)
         try:
             from . import creative_dev_social_t2 as _triage2

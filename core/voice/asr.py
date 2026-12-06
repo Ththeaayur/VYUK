@@ -435,6 +435,108 @@ def _segment_confidence(segment: Any, name: str) -> float | None:
         return None
 
 
+def transcribe_file_with_words(
+    path,
+    *,
+    model: str | None = None,
+    language: str | None = None,
+    beam_size: int = FASTER_WHISPER_BEAM_SIZE,
+    word_timestamps: bool = True,
+    initial_prompt: str | None = None,
+    no_speech_threshold: float | None = None,
+    log_prob_threshold: float | None = None,
+) -> dict[str, Any]:
+    """Transcribe the audio stream of a media file — video or
+    audio — with word timestamps (W-80, D-80 path (1) WON).
+
+    The D-80 evaluation, in order: (1) Whisper on audio via a
+    cleared path WINS — faster-whisper's own ``transcribe()``
+    takes a file path and decodes the audio stream itself
+    (its bundled ``av`` handles mp4/mkv/mov/webm), so there
+    is no new dependency, no ffmpeg binary, and no new ``av``
+    use beyond what faster-whisper (already declared, already
+    the session engine) already bundles — hence no new licence
+    footprint (A-1 GPL note: nothing new is bundled). (2)
+    Resolve-driven transcribe was NOT tried: Resolve Free has
+    no speech-to-text at all (Studio paid feature), and a
+    Deliver-page audio export would need Resolve installed and
+    scripted — strictly heavier than (1). (3) Re-scoping
+    silence-cut/captions to user-supplied transcripts was NOT
+    needed, since (1) works in code. Field-check caveat: MP4
+    decode itself cannot be verified on a Linux VM (no
+    ``av``/faster-whisper installed there) — the real-Windows
+    field check must prove it with a real MP4.
+
+    Returns the same shape as :func:`transcribe_with_words`
+    (``engine`` / ``text`` / ``segments`` with words and
+    confidences / ``language`` / ``model_arg`` /
+    ``elapsed_s`` / ``error``), plus ``source_path``. Never
+    raises — a missing file or a failed decode is an
+    ``unavailable`` result with the reason named.
+    """
+    started = time.monotonic()
+    model_arg = resolve_model_arg(model)
+    src = str(path or "").strip()
+
+    def _unavailable(error: str) -> dict[str, Any]:
+        return {
+            "engine": "unavailable",
+            "text": "",
+            "segments": [],
+            "language": language,
+            "model_arg": model_arg,
+            "elapsed_s": time.monotonic() - started,
+            "error": error,
+            "source_path": src,
+        }
+
+    if not src:
+        return _unavailable("no file path given")
+    if not Path(src).is_file():
+        return _unavailable(f"no file at {src!r}")
+    if not faster_whisper_available():
+        return _unavailable(
+            "faster-whisper is not installed — voice input disabled "
+            "(typed input still works)")
+    whisper = get_whisper_model(model)
+    if whisper is None:
+        return _unavailable(
+            "faster-whisper model failed to load — voice input "
+            "disabled (typed input still works)")
+    try:
+        # The file path goes straight to faster-whisper: it
+        # decodes the audio stream from the container itself.
+        segments, info = whisper.transcribe(
+            src,
+            language=language,
+            beam_size=int(beam_size),
+            word_timestamps=bool(word_timestamps),
+            initial_prompt=initial_prompt,
+            no_speech_threshold=(
+                FASTER_WHISPER_NO_SPEECH_THRESHOLD
+                if no_speech_threshold is None
+                else float(no_speech_threshold)),
+            log_prob_threshold=(
+                FASTER_WHISPER_LOG_PROB_THRESHOLD
+                if log_prob_threshold is None
+                else float(log_prob_threshold)),
+        )
+        seg_dicts = [_segment_to_dict(s) for s in segments]
+        text = " ".join(s["text"] for s in seg_dicts).strip()
+        return {
+            "engine": "faster-whisper",
+            "text": text,
+            "segments": seg_dicts,
+            "language": (getattr(info, "language", None) or language),
+            "model_arg": model_arg,
+            "elapsed_s": time.monotonic() - started,
+            "error": None,
+            "source_path": src,
+        }
+    except Exception as exc:  # noqa: BLE001 — decode/model errors are a result
+        return _unavailable(f"could not transcribe {src!r}: {exc}")
+
+
 def transcribe_with_words(
     pcm_bytes: bytes,
     *,

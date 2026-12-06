@@ -255,14 +255,18 @@ def _engine_unavailable_prose(reason: str, no_winget: str) -> str | None:
     Mac: winget has no macOS equivalent — the App Store and
     Homebrew are the Mac package sources, and VYUK does not
     manage either, so the refusal names that instead of the
-    generic 'not Windows' line."""
+    generic 'not Windows' line. Wave 4d (W-62, owner decision
+    D-62, wiring-decisions-batch.md): VYUK does not manage Mac
+    packages — no Homebrew path is built, and the spoken
+    refusal says the recorded phrase, not a vague equivalent.
+    """
     if not reason.startswith("engine_unavailable:"):
         return None
     if _is_macos():
         return ("winget is the Windows package manager — it has no "
                 "macOS equivalent. Mac apps come from the App Store "
-                "or Homebrew, which VYUK does not manage, so this "
-                "can't be done this way on a Mac.")
+                "or Homebrew, and VYUK does not manage Mac packages, "
+                "so this can't be done this way on a Mac.")
     if not _is_windows():
         return f"winget is the Windows package manager — {_NOT_WINDOWS}"
     return no_winget

@@ -66,6 +66,12 @@ TOOL_FRIENDLY_NAMES = {
     # Build Phase 3 — friendly names for the Ask-about-screen/files tools.
     "ask_screen": "Ask my screen",
     "ask_about_file": "Ask my files",
+    # Wave 4e (W-01/W-02/W-27, 2026-12-06) — friendly names for the study voice tools.
+    "use_my_notes": "Use my notes",
+    "ask_my_notes": "Ask my notes",
+    "quiz_me_on_notes": "Quiz me on my notes",
+    "make_flashcards_from_notes": "Make flashcards from notes",
+    "forget_handed_file": "Forget handed file",
     # Phase 17 (17.1 + 17.2) — friendly names for the vision + explore tools.
     "vision_status": "Vision status",
     "vision_download": "Download vision model",
@@ -146,6 +152,7 @@ TOOL_FRIENDLY_NAMES = {
     "remember_today": "Remember today",
     "web_search": "Web search",
     "get_weather": "Weather",
+    "get_news_headlines": "News headlines",
     "set_reminder": "Reminder",
     "read_clipboard": "Clipboard",
     "write_clipboard": "Clipboard",
@@ -181,6 +188,47 @@ TOOL_FRIENDLY_NAMES = {
     "close_application": "Close app",
     "media_control": "Media",
     "app_settings": "VYUK's settings",  # v5.52 (item 8)
+    # Wave 3c (W-16/W-18/W-19/W-20/W-21): the Phase 18 voice surfaces.
+    "get_spend_meter": "Spend meter",
+    "test_provider_key": "Test provider key",
+    "delete_api_key": "Delete API key",
+    "disconnect_google": "Disconnect Google",
+    # Wave 4a (W-70, 2026-12-06): "connect Google" — the voice
+    # entry to the Google sign-in.
+    "connect_google": "Connect Google",
+    "compare_providers": "Compare providers",
+    # Wave 4c (W-68/W-72): the commercial status reads.
+    "google_connection_status": "Google connection",
+    "check_for_updates": "Check for updates",
+    # Wave 4e (W-04/W-22/W-24/W-25/W-26, 2026-12-06) — friendly names for the app-surface voice tools.
+    "enter_hands_free": "Go hands-free",
+    "report_last_crash": "Last crash",
+    "what_can_i_say": "What can I say?",
+    "give_feedback": "Give feedback",
+    "join_early_updates": "Early updates",
+    # Wave 4f (2026-12-06): the long tail — one friendly name
+    # per new voice tool.
+    "run_day": "Run my day",
+    "daily_nudge": "Daily nudge",
+    "caption_photos": "Caption photos",
+    "find_photo_by_caption": "Find photo by caption",
+    "forget_photos": "Forget photos",
+    "set_autostart": "Auto-start",
+    "watch_folder": "Watch folder",
+    "check_watched_folders": "Watched folders",
+    "forget_fact": "Forget a fact",
+    "on_this_day": "On this day",
+    "review_learned": "Review what you learned",
+    "how_do_i_know": "How do I know",
+    "remember_connection": "Remember a connection",
+    "add_bookmark": "Add bookmark",
+    "grant_site": "Grant site",
+    "download_update": "Download update",
+    "rollback_update": "Roll back update",
+    "run_doctor": "Run the doctor",
+    "calibrate_microphone": "Calibrate microphone",
+    "my_itinerary": "My itinerary",
+    "what_changed_about_me": "What changed about me",
     "play_music": "Play music",  # v5.52 (item 4)
     "set_brightness": "Brightness",
     "power_control": "Power",
@@ -199,6 +247,7 @@ TOOL_FRIENDLY_NAMES = {
     "list_interrupted": "Interrupted",
     "resume_task": "Resume task",
     "resume_goal": "Resume goal",
+    "stop_goal": "Stop goal",
     "save_routine": "Routine",
     "list_routines": "Routines",
     "run_routine": "Routine",
@@ -249,6 +298,9 @@ TOOL_FRIENDLY_NAMES = {
     # Wave 3 load-bearing fix-up (2026-12-05): the Phase 14c
     # voice entry — "call mum" reaches the tool.
     "phone_link_call": "Call on my phone",
+    # Wave 4a (W-06, 2026-12-06): "am I on a call?" — the Phone
+    # Link call-state read.
+    "phone_link_status": "Call status",
     "create_calendar_event": "Create calendar event",
     # Stage 0 features batch 2 (Group E, 2026-11-22): the mail
     # and calendar actions.
@@ -584,6 +636,8 @@ TOOL_FRIENDLY_NAMES = {
     "decision_log": "Decision log",
     "reading_list": "Reading list",
     "whats_pending": "What's pending",
+    # Wave 4e (W-88, 2026-12-06) — the Missed-list read-back.
+    "missed_approvals": "Missed approvals",
     "meeting_cost": "Meeting cost",
     "lorem_text": "Placeholder text",
     "morse_translate": "Morse code translator",
@@ -603,6 +657,8 @@ TOOL_FRIENDLY_NAMES = {
     "warranty_log": "Warranty log",
     "expiry_radar": "Expiry radar",
     "contact_card": "Contact card",
+    # Wave 4a (W-47, 2026-12-06): list all contacts.
+    "list_contacts": "List contacts",
     "service_schedule": "Service schedule",
     "maintenance_due": "Maintenance due",
     "emergency_card": "Emergency card",
@@ -724,6 +780,8 @@ TOOL_FRIENDLY_NAMES = {
     "study_session": "Study session",
     "creative_rights_check": "Check creative rights",
     "creative_rights_add": "Add creative rights",
+    "creative_rights_list": "List creative rights",
+    "creative_rights_update": "Update creative rights",
     "creative_subtitle_edit": "Edit subtitles",
     "creative_subtitle_export": "Export subtitles",
     "creative_timeline": "Creative timeline",
@@ -896,6 +954,9 @@ TOOL_FRIENDLY_NAMES = {
     "teach_record_sequence": "Record taught sequence",
     "teach_list_sequences": "Taught sequences",
     "teach_replay_sequence": "Replay taught sequence",
+    # Wave 4e (W-03, 2026-12-06) — friendly names for the teach voice tools.
+    "teach_me": "Teach me",
+    "stop_teaching": "Stop teaching",
     "wallpaper_state": "Wallpaper state",
     # §7 consumers batches 1, 2, 8 — friendly names for the §7 consumer tools.
     "menu_action": "Menu action",

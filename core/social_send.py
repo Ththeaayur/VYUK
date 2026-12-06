@@ -1,8 +1,9 @@
-"""WhatsApp send via the official wa.me Click to Chat link, with
-the owner sending by voice (SOCIAL — Phase 1, approved design)
-— and, since Phase 14 (14b), with VYUK sending by its own Enter
-press when the owner chooses (the 2026-12-05 owner reversal
-removes the D-06 block below: the fallback the docstring already
+"""WhatsApp + Telegram send via the official Click to Chat links
+(wa.me / t.me), with the owner sending by voice (SOCIAL — Phase
+1, approved design; Telegram since Wave 4a, W-51, D-51) — and,
+since Phase 14 (14b), with VYUK sending by its own Enter press
+when the owner chooses (the 2026-12-05 owner reversal removes
+the D-06 block below: the fallback the docstring already
 named — wa.me + Enter, VYUK presses Enter — is now the primary
 path, and the Voice Access path is kept as the fallback).
 
@@ -36,12 +37,15 @@ fallback to the primary path by owner order (2026-12-05): the
 and Voice Access stays as the fallback for when VYUK's own press
 fails or the owner prefers to send by voice.
 
-Actions (one tool, one platform — WhatsApp first):
+Actions (one tool, two platforms — WhatsApp first, Telegram
+since Wave 4a (W-51, D-51): the same chain over the official
+t.me link; Messenger and Instagram stay deferred by owner
+decision):
   prepare — resolve the recipient + draft the exact text. Returns
     the draft (draft_id, recipient, number, link) for the confirm
     gate. A missing number or an ambiguous name refuses, plainly.
   open — re-validates the draft (the text must hash-match the
-    approved draft), opens the wa.me link, and runs the guard: the
+    approved draft), opens the chat link, and runs the guard: the
     conversation header and the pre-filled text are read back and
     compared to the resolved recipient and the approved text. Both
     match -> "Ready — say 'press Enter' to send". Either fails ->
@@ -62,17 +66,22 @@ Actions (one tool, one platform — WhatsApp first):
     pressed Enter itself, or the owner tapped send on the
     one-tap path). Anything less is `unverified` with the
     reason, never "sent" on a guess.
+  read — Wave 4a (W-50): opens a named person's thread (bare
+    chat link, no text) and returns the recent incoming messages
+    as read, newest at the end. Reading is not sending: no draft
+    state, no receipt, no confirm of its own.
   status / events — reads: the pending send (if any), the Voice
     Access state, and recent receipts.
 
 Receipts only (F-07): the ledger (the shared hash chain, via
-record_family.append_event) stores who, when, WhatsApp, and the
-outcome — NEVER the message text. The draft text exists only in
-the confirm dialog, transiently in the link URL, and transiently
-within one call; the pending-draft state file holds only a SHA-256
-of the text (so open/verify can prove the text matches the
-approved draft without storing it). The funnel's own audit log
-hashes any argument named "text" (audit.redact_args), so the
+record_family.append_event) stores who, when, the platform, and
+the outcome — NEVER the message text. The draft text exists only
+in the confirm dialog, transiently in the link URL, and
+transiently within one call; the pending-draft state file holds
+only a SHA-256 of the text (so open/verify can prove the text
+matches the approved draft without storing it). The funnel's
+own audit log hashes any argument named "text"
+(audit.redact_args), so the
 parameter is deliberately named `text`.
 
 Voice Access coordination: the tool reports whether Voice Access
@@ -119,7 +128,16 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 _PLATFORM = "whatsapp"
-_ACTIONS = ("prepare", "open", "send", "verify", "status", "events")
+# Wave 4a (W-51, D-51): Telegram next — Messenger and Instagram
+# stay deferred by owner decision. Every platform below is a
+# real, built platform; the tool refuses anything else by name.
+_PLATFORMS = ("whatsapp", "telegram")
+# Wave 4a (W-50): "read" lists recent incoming messages from a
+# named person's thread, read aloud — reading is not sending,
+# so the read action carries no confirm of its own (the funnel's
+# whole-tool confirm still covers the call, like status/events).
+_ACTIONS = ("prepare", "open", "send", "verify", "status", "events",
+            "read")
 
 _MAX_TEXT_CHARS = 4000
 _MAX_NAME_CHARS = 200
@@ -242,6 +260,39 @@ def build_wa_link(number_digits: str, text: str) -> str:
             % (number_digits, urllib.parse.quote(str(text), safe="")))
 
 
+def build_tg_link(number_digits: str, text: str) -> str:
+    """The Telegram equivalent (Wave 4a, W-51, D-51): the
+    official t.me link for a phone number, with the text
+    pre-filled — the same shape as wa.me, against Telegram Web
+    (web.telegram.org) instead of WhatsApp Web. The link
+    pre-fills the message and never sends it; the guard still
+    proves the conversation and the pre-filled text before
+    anything is pressed, and the field check on real Windows
+    proves the pre-fill lands (a missing pre-fill is a
+    box_mismatch refusal, never a silent send of nothing)."""
+    return ("https://t.me/+%s?text=%s"
+            % (number_digits, urllib.parse.quote(str(text), safe="")))
+
+
+def build_send_link(number_digits: str, text: str,
+                    platform: str) -> str:
+    """The pre-filled chat link for the platform: wa.me for
+    WhatsApp, t.me for Telegram."""
+    if str(platform or "").strip().lower() == "telegram":
+        return build_tg_link(number_digits, text)
+    return build_wa_link(number_digits, text)
+
+
+def build_chat_link(number_digits: str, platform: str) -> str:
+    """The bare chat link for the platform — no text parameter,
+    so opening it navigates to the thread and pre-fills nothing
+    (Wave 4a, W-50: the read action opens the thread to read it,
+    never to send)."""
+    if str(platform or "").strip().lower() == "telegram":
+        return "https://t.me/+%s" % number_digits
+    return "https://wa.me/%s" % number_digits
+
+
 def text_sha(text: str) -> str:
     """SHA-256 of the exact text — the pending draft stores this,
     never the text, so open/verify can prove the text matches the
@@ -261,6 +312,45 @@ def is_press_enter_phrase(text) -> bool:
     return _norm(text) in _PRESS_ENTER_PHRASES
 
 
+def _header_matches(screen_text, recipient_name, number_digits,
+                    exclude_text="") -> bool:
+    """The conversation-header half of the guard (factored out
+    of ``guard_check``, Wave 4a W-50, so the read action can
+    prove the open thread is the right person's without a
+    message to check): does the screen read-back show the
+    recipient's name (as whole words — a bare substring would
+    let "Al" match "Alice") OR the resolved number (which may
+    appear spaced, dashed or parenthesised)?
+
+    ``exclude_text`` is removed from the corpus first: the
+    header evidence must come from text that is NOT the message
+    itself, or a message mentioning the recipient ("hello Mum")
+    would satisfy the header check for a wrong conversation.
+    (Residual limit, stated honestly: the read-back is the whole
+    screen, so a name visible elsewhere on it — e.g. another row
+    in the chat list — could still satisfy the header check; the
+    box check must also pass for a send, and the field check's
+    deliberate wrong-conversation test must prove the guard
+    refuses in practice.) An empty read-back is False, never a
+    pass: no eyes means no proof.
+    """
+    if screen_text is None or not str(screen_text).strip():
+        return False
+    corpus = _norm(screen_text)
+    header_corpus = (corpus.replace(_norm(exclude_text), "")
+                     if str(exclude_text or "").strip() else corpus)
+    name_ok = False
+    if recipient_name:
+        name_ok = re.search(
+            r"\b" + re.escape(_norm(recipient_name)) + r"\b",
+            header_corpus) is not None
+    number_ok = False
+    if number_digits:
+        spaced = r"\D?".join(re.escape(d) for d in number_digits)
+        number_ok = re.search(spaced, header_corpus) is not None
+    return bool(name_ok or number_ok)
+
+
 def guard_check(screen_text, recipient_name, number_digits, text):
     """The conversation guard (pure): does the screen read-back
     prove the open conversation is the right person's AND the
@@ -276,35 +366,10 @@ def guard_check(screen_text, recipient_name, number_digits, text):
     """
     if screen_text is None or not str(screen_text).strip():
         return False, "could_not_read_screen"
-    corpus = _norm(screen_text)
-    # The header evidence must come from text that is NOT the
-    # message itself: the message is removed from the corpus
-    # before the header is checked, or the message text mentioning
-    # the recipient ("hello Mum") would satisfy the header check
-    # for a wrong conversation. (Residual limit, stated honestly:
-    # the read-back is the whole screen, so a name visible
-    # elsewhere on it — e.g. another row in the chat list —
-    # could still satisfy the header check; the box check must
-    # also pass, and the field check's deliberate
-    # wrong-conversation test must prove the guard refuses in
-    # practice.)
-    header_corpus = corpus.replace(_norm(text), "")
-    # The name must appear as whole words (a bare substring would
-    # let "Al" match "Alice"). The number may appear spaced, dashed
-    # or parenthesised in the header, so at most one non-digit is
-    # allowed between consecutive digits.
-    name_ok = False
-    if recipient_name:
-        name_ok = re.search(
-            r"\b" + re.escape(_norm(recipient_name)) + r"\b",
-            header_corpus) is not None
-    number_ok = False
-    if number_digits:
-        spaced = r"\D?".join(re.escape(d) for d in number_digits)
-        number_ok = re.search(spaced, header_corpus) is not None
-    if not (name_ok or number_ok):
+    if not _header_matches(screen_text, recipient_name, number_digits,
+                           exclude_text=text):
         return False, "header_mismatch"
-    if _norm(text) not in corpus:
+    if _norm(text) not in _norm(screen_text):
         return False, "box_mismatch"
     return True, "match"
 
@@ -616,8 +681,8 @@ def note_press_enter_heard() -> bool:
 # ---------------------------------------------------------------------------
 
 def _record_receipt(recipient, number, outcome, reason, draft_id,
-                    disclosure=None):
-    """Append one receipt: who, when, WhatsApp, the outcome.
+                    disclosure=None, platform=None):
+    """Append one receipt: who, when, platform, the outcome.
     NEVER the message text. Returns (recorded, error).
     Phase 19 item 4 (D4): the receipt records whether the AI
     disclosure was included (``disclosure`` is "included",
@@ -627,7 +692,7 @@ def _record_receipt(recipient, number, outcome, reason, draft_id,
         event_id = _rf.append_event(_RECEIPT_KIND, {
             "recipient": recipient,
             "number": number,
-            "platform": _PLATFORM,
+            "platform": platform or _PLATFORM,
             "outcome": outcome,
             "reason": reason,
             "draft_id": draft_id,
@@ -666,10 +731,14 @@ _TOOL_DESCRIPTION = (
     "confirmed (VYUK's own press, the owner's spoken 'press "
     "Enter' via Windows Voice Access, or a tap on the one-tap "
     "path). The owner may still send by voice instead — the choice "
-    "is per send. Confirm-gated; receipts only (who, when, "
-    "WhatsApp, done/unverified/failed — never the message text). "
-    "No calls, no groups, no automatic replies, no "
-    "Telegram/Messenger/Instagram yet."
+    "is per send. read (Wave 4a, W-50) opens a named person's "
+    "thread and returns the recent incoming messages as read, "
+    "newest at the end. Telegram (Wave 4a, W-51, D-51) sends the "
+    "same way over the official t.me link. Confirm-gated; receipts "
+    "only (who, when, platform, done/unverified/failed — never the "
+    "message text). No calls, no groups, no automatic replies, no "
+    "Messenger/Instagram yet (D-51: Telegram next, the others "
+    "deferred)."
 )
 
 
@@ -715,24 +784,50 @@ def _social_send_impl(action, recipient, text, platform, draft_id,
     if action not in _ACTIONS:
         return _fail("unknown action — actions are: "
                      + ", ".join(_ACTIONS))
-    if platform not in (None, "", _PLATFORM):
-        return _fail("only WhatsApp is available in Phase 1 — "
-                     "Telegram, Messenger and Instagram are not built")
+    platform = str(platform or "").strip().lower() or _PLATFORM
+    if platform not in _PLATFORMS:
+        return _fail("only %s are available — Messenger and "
+                     "Instagram are not built (owner decision D-51: "
+                     "Telegram next, the others deferred)"
+                     % " and ".join(_PLATFORMS))
+
+    if action in ("prepare", "send"):
+        # W-32 (15.5 separation, D4): a second person sends
+        # only what their manifest allows, and a consequential
+        # action after a restart re-asks for their PIN first —
+        # check_action_allowed enforces both. The owner is
+        # always allowed here; with no second profile the check
+        # is a no-op. The refusal lands before anything is
+        # opened or sent, so a limited action never reaches the
+        # confirm dialog.
+        from . import profiles as _profiles
+        from .config import DATA_DIR as _DATA_DIR
+
+        _check = _profiles.check_action_allowed(_DATA_DIR, "send")
+        if not _check["allowed"]:
+            return _fail(_check["reason"])
 
     if action == "status":
-        return _action_status(_va_reader=_va_reader)
+        return _action_status(platform=platform,
+                              _va_reader=_va_reader)
 
     if action == "events":
         return _ok({"action": "events",
-                    "platform": _PLATFORM,
+                    "platform": platform,
                     "receipts": _receipts(),
                     "receipt_note": "receipts store who, when and "
                                     "the outcome — never the message "
                                     "text"})
 
+    if action == "read":
+        return _action_read(
+            recipient, platform,
+            _reader=_reader, _opener=_opener,
+            _contacts_loader=_contacts_loader)
+
     if action == "prepare":
         return _action_prepare(
-            recipient, text,
+            recipient, text, platform,
             _contacts_loader=_contacts_loader)
 
     if action == "open":
@@ -753,13 +848,14 @@ def _social_send_impl(action, recipient, text, platform, draft_id,
     return _fail("unknown action")
 
 
-def _action_status(_va_reader=None):
+def _action_status(platform=None, _va_reader=None):
     state = _load_state()
     pending = None
     if state and not _draft_expired(state):
         pending = {"draft_id": state.get("draft_id"),
                    "recipient": state.get("recipient"),
                    "number": state.get("number"),
+                   "platform": state.get("platform") or _PLATFORM,
                    "state": state.get("state"),
                    "press_enter_heard": bool(
                        state.get("press_enter_heard")),
@@ -769,13 +865,15 @@ def _action_status(_va_reader=None):
                            "only its SHA-256"}
     va = voice_access_status(reader=_va_reader)
     return _ok({"action": "status",
-                "platform": _PLATFORM,
+                "platform": (pending or {}).get("platform")
+                or platform or _PLATFORM,
                 "pending": pending,
                 "voice_access": va,
                 "recent_receipts": len(_receipts(limit=5))})
 
 
-def _action_prepare(recipient, text, _contacts_loader=None,
+def _action_prepare(recipient, text, platform=_PLATFORM,
+                    _contacts_loader=None,
                     re_confirm_duplicate=False):
     given_text = str(text or "")
     if not given_text.strip():
@@ -809,6 +907,7 @@ def _action_prepare(recipient, text, _contacts_loader=None,
     state = {"draft_id": draft_id,
              "recipient": name,
              "number": number,
+             "platform": platform,
              "text_sha256": text_sha(given_text),
              "state": "prepared",
              "press_enter_heard": False,
@@ -818,11 +917,11 @@ def _action_prepare(recipient, text, _contacts_loader=None,
     if not ok:
         return _fail("could not save the draft: %s" % err)
     return _ok({"action": "prepare",
-                "platform": _PLATFORM,
+                "platform": platform,
                 "draft_id": draft_id,
                 "recipient": name,
                 "number": number,
-                "link": build_wa_link(number, given_text),
+                "link": build_send_link(number, given_text, platform),
                 "text": given_text,
                 "needs_reconfirm": bool(gate.get("needs_reconfirm")),
                 "reconfirm_note": gate.get("reconfirm_note", ""),
@@ -854,7 +953,10 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
                      "a new draft")
     number = state.get("number")
     name = state.get("recipient")
-    link = build_wa_link(number, given_text)
+    platform = state.get("platform") or _PLATFORM
+    platform_display = ("Telegram" if platform == "telegram"
+                        else "WhatsApp")
+    link = build_send_link(number, given_text, platform)
     opener = _opener if _opener is not None else url_opener
     try:
         opened = opener(link) if opener is not None \
@@ -866,12 +968,15 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
         open_error = ""
     if not opened:
         _record_receipt(name, number, "failed",
-                        "link_open_failed", state.get("draft_id"))
+                        "link_open_failed", state.get("draft_id"),
+                        platform=platform)
         _clear_state()
-        return _fail("could not open the WhatsApp chat — "
+        return _fail("could not open the %s chat — "
+                     % platform_display
                      + (open_error or "the browser reported the "
                                       "link did not open"),
-                     platform=_PLATFORM, draft_id=state.get("draft_id"))
+                     platform=platform,
+                     draft_id=state.get("draft_id"))
     # The guard: read the conversation back and prove it is the
     # right one BEFORE anyone sends anything.
     screen = read_screen_text(reader=_reader)
@@ -879,7 +984,8 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
         screen, name, number, given_text)
     if not guard_ok:
         _record_receipt(name, number, "failed",
-                        "guard_" + guard_reason, state.get("draft_id"))
+                        "guard_" + guard_reason, state.get("draft_id"),
+                        platform=platform)
         _clear_state()
         return _fail("the conversation could not be verified — "
                      "don't send. " + {
@@ -892,7 +998,7 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
                          "box_mismatch": "the pre-filled message "
                              "does not match the approved text",
                      }.get(guard_reason, guard_reason),
-                     platform=_PLATFORM,
+                     platform=platform,
                      draft_id=state.get("draft_id"),
                      guard=guard_reason)
     va = voice_access_status(reader=_va_reader)
@@ -903,22 +1009,24 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
     ok, err = _save_state(state)
     if not ok:
         _record_receipt(name, number, "failed",
-                        "state_save_failed", state.get("draft_id"))
+                        "state_save_failed", state.get("draft_id"),
+                        platform=platform)
         _clear_state()
         return _fail("the conversation was verified but the send "
                      "could not be armed: %s" % err)
     if mode == "voice":
         instruction = ("Ready — say 'press Enter' to send. "
                        "Windows Voice Access will press Enter and "
-                       "WhatsApp will send the message.")
+                       "%s will send the message." % platform_display)
     else:
         instruction = ("Ready — the conversation is verified. "
                        "Voice Access is %s (%s), so tap send "
-                       "yourself in WhatsApp. %s"
+                       "yourself in %s. %s"
                        % (va.get("state"), va.get("reason"),
+                          platform_display,
                           va.get("guidance") or ""))
     return _ok({"action": "open",
-                "platform": _PLATFORM,
+                "platform": platform,
                 "draft_id": state.get("draft_id"),
                 "recipient": name,
                 "number": number,
@@ -940,6 +1048,7 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
     claim. On a successful press the state becomes "sent" — the
     same draft can never be pressed twice."""
     state = _load_state()
+    platform = (state or {}).get("platform") or _PLATFORM
     if not state or state.get("state") != "opened":
         if state and state.get("state") == "sent":
             return _fail("that message was already sent by VYUK's "
@@ -951,7 +1060,7 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
     if _draft_expired(state):
         _record_receipt(state.get("recipient"), state.get("number"),
                         "unverified", "draft_expired",
-                        state.get("draft_id"))
+                        state.get("draft_id"), platform=platform)
         _clear_state()
         return _fail("that send has expired — prepare a new draft")
     given_text = str(text or "")
@@ -996,7 +1105,8 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
         screen, name, number, given_text)
     if not guard_ok:
         _record_receipt(name, number, "failed",
-                        "guard_" + guard_reason, state.get("draft_id"))
+                        "guard_" + guard_reason, state.get("draft_id"),
+                        platform=platform)
         _clear_state()
         return _fail("the conversation could not be verified — "
                      "don't send. " + {
@@ -1009,11 +1119,12 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
                          "box_mismatch": "the pre-filled message "
                              "does not match the approved text",
                      }.get(guard_reason, guard_reason),
-                     platform=_PLATFORM,
+                     platform=platform,
                      draft_id=state.get("draft_id"),
                      guard=guard_reason)
     _record_receipt(name, number, "send_attempted",
-                    "vyuk_press", state.get("draft_id"))
+                    "vyuk_press", state.get("draft_id"),
+                    platform=platform)
     presser = _presser if _presser is not None else key_presser
     try:
         pressed = presser() if presser is not None \
@@ -1022,12 +1133,13 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
         pressed = "Hotkey control unavailable: %s" % exc
     if not str(pressed or "").startswith("Pressed hotkey:"):
         _record_receipt(name, number, "failed",
-                        "press_failed", state.get("draft_id"))
+                        "press_failed", state.get("draft_id"),
+                        platform=platform)
         _clear_state()
         return _fail("VYUK could not press Enter — the message was "
                      "not sent (%s). Prepare a new draft to try "
                      "again." % (pressed or "no press result"),
-                     platform=_PLATFORM,
+                     platform=platform,
                      draft_id=state.get("draft_id"))
     state["state"] = "sent"
     state["vyuk_pressed"] = True
@@ -1036,13 +1148,14 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
     ok, err = _save_state(state)
     if not ok:
         _record_receipt(name, number, "failed",
-                        "state_save_failed", state.get("draft_id"))
+                        "state_save_failed", state.get("draft_id"),
+                        platform=platform)
         _clear_state()
         return _fail("Enter was pressed but the send could not be "
                      "armed for verification: %s — verify the "
                      "thread by hand" % err)
     return _ok({"action": "send",
-                "platform": _PLATFORM,
+                "platform": platform,
                 "draft_id": state.get("draft_id"),
                 "recipient": name,
                 "number": number,
@@ -1054,6 +1167,7 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
 
 def _action_verify(draft_id, text, _reader=None):
     state = _load_state()
+    platform = (state or {}).get("platform") or _PLATFORM
     if not state or state.get("state") not in ("opened", "sent"):
         return _fail("no send is open — call prepare, then open, "
                      "first")
@@ -1062,7 +1176,7 @@ def _action_verify(draft_id, text, _reader=None):
     if _draft_expired(state):
         _record_receipt(state.get("recipient"), state.get("number"),
                         "unverified", "draft_expired",
-                        state.get("draft_id"))
+                        state.get("draft_id"), platform=platform)
         _clear_state()
         return _fail("that send has expired — prepare a new draft")
     given_text = str(text or "")
@@ -1088,16 +1202,16 @@ def _action_verify(draft_id, text, _reader=None):
             # unverified, never "sent" on a guess.
             _record_receipt(name, number, "unverified",
                             "could_not_read_thread",
-                            state.get("draft_id"))
+                            state.get("draft_id"), platform=platform)
             _clear_state()
             return _fail("the message could not be seen in the "
                          "thread — the screen could not be read "
                          "back. Outcome: unverified",
                          outcome="unverified",
-                         platform=_PLATFORM,
+                         platform=platform,
                          draft_id=state.get("draft_id"))
         return _ok({"action": "verify",
-                    "platform": _PLATFORM,
+                    "platform": platform,
                     "draft_id": state.get("draft_id"),
                     "outcome": "pending",
                     "reason": "the thread could not be read yet "
@@ -1121,12 +1235,13 @@ def _action_verify(draft_id, text, _reader=None):
                 "done" if disclosure_ok
                 else "send_confirmed_but_disclosure_missing",
                 "observed_in_thread", state.get("draft_id"),
-                disclosure="included" if disclosure_ok else "missing")
+                disclosure="included" if disclosure_ok else "missing",
+                platform=platform)
             from .abuse_guard import record_outbound
             record_outbound("message", name, given_text)
             _clear_state()
             return _ok({"action": "verify",
-                        "platform": _PLATFORM,
+                        "platform": platform,
                         "draft_id": state.get("draft_id"),
                         "outcome": "done" if disclosure_ok else
                         "send_confirmed_but_disclosure_missing",
@@ -1134,13 +1249,14 @@ def _action_verify(draft_id, text, _reader=None):
                         else "missing",
                         "recipient": name})
         _record_receipt(name, number, "unverified",
-                        "message_not_in_thread", state.get("draft_id"))
+                        "message_not_in_thread", state.get("draft_id"),
+                        platform=platform)
         _clear_state()
         return _fail("the message was not seen in the thread — "
                      "the send did not land, or it has not been "
                      "tapped yet. Outcome: unverified",
                      outcome="unverified",
-                     platform=_PLATFORM,
+                     platform=platform,
                      draft_id=state.get("draft_id"))
     # The Voice Access / VYUK-press path: done needs BOTH the send
     # confirmation (the owner's spoken "press Enter" or VYUK's own
@@ -1154,12 +1270,13 @@ def _action_verify(draft_id, text, _reader=None):
             "done" if disclosure_ok
             else "send_confirmed_but_disclosure_missing",
             "observed_in_thread", state.get("draft_id"),
-            disclosure="included" if disclosure_ok else "missing")
+            disclosure="included" if disclosure_ok else "missing",
+            platform=platform)
         from .abuse_guard import record_outbound
         record_outbound("message", name, given_text)
         _clear_state()
         return _ok({"action": "verify",
-                    "platform": _PLATFORM,
+                    "platform": platform,
                     "draft_id": state.get("draft_id"),
                     "outcome": "done" if disclosure_ok else
                     "send_confirmed_but_disclosure_missing",
@@ -1169,7 +1286,7 @@ def _action_verify(draft_id, text, _reader=None):
     if confirmed and not in_thread:
         _record_receipt(name, number, "unverified",
                         "send_confirmed_but_not_observed",
-                        state.get("draft_id"))
+                        state.get("draft_id"), platform=platform)
         _clear_state()
         who = ("VYUK pressed Enter" if mode == "vyuk"
                else "you said 'press Enter'")
@@ -1177,18 +1294,18 @@ def _action_verify(draft_id, text, _reader=None):
                      "thread — the send did not land. Outcome: "
                      "unverified" % who,
                      outcome="unverified",
-                     platform=_PLATFORM,
+                     platform=platform,
                      draft_id=state.get("draft_id"))
     if not confirmed and in_thread:
         _record_receipt(name, number, "unverified",
                         "message_seen_but_no_send_confirmation",
-                        state.get("draft_id"))
+                        state.get("draft_id"), platform=platform)
         _clear_state()
         return _fail("the message is in the thread, but no send "
                      "was confirmed — it may be an earlier message. "
                      "Outcome: unverified",
                      outcome="unverified",
-                     platform=_PLATFORM,
+                     platform=platform,
                      draft_id=state.get("draft_id"))
     pending_reason = (
         "nothing sent yet — send it (VYUK presses Enter), then "
@@ -1196,10 +1313,85 @@ def _action_verify(draft_id, text, _reader=None):
         "nothing sent yet — say 'press Enter' "
         "to send, then verify again")
     return _ok({"action": "verify",
-                "platform": _PLATFORM,
+                "platform": platform,
                 "draft_id": state.get("draft_id"),
                 "outcome": "pending",
                 "reason": pending_reason})
+
+
+# Wave 4a (W-50): the read/inbox action.
+#
+# "What did Mum send me on WhatsApp?" — the thread is opened
+# (bare chat link, no text, so nothing is pre-filled or sent),
+# the screen is read back, and the header is proven to be the
+# right person's before anything is returned. The answer is the
+# read-back itself — the recent messages as read, newest at the
+# end, capped — never a summary from memory, and never an
+# invented message when the read-back shows nothing readable.
+# The field check on real Windows proves how clean the read is
+# (UI chrome may ride along in the read-back; the note says so).
+# Reading is not sending: no confirm of its own, no draft state,
+# no receipt (a read leaves the machine nowhere).
+# ---------------------------------------------------------------------------
+
+_READ_MAX_CHARS = 3000
+
+
+def _action_read(recipient, platform, _reader=None, _opener=None,
+                 _contacts_loader=None):
+    """Read the recent incoming messages from one person's thread
+    on the platform. Returns {"action": "read", "platform",
+    "recipient", "thread_text", "truncated", "note"} — the thread
+    read-back verbatim, newest at the end. A thread that cannot
+    be opened, read back, or proven to be the right person's
+    refuses plainly; the answer never claims messages it did not
+    read."""
+    name, number_or_reason = resolve_recipient(
+        recipient, contacts_loader=_contacts_loader)
+    if name is None:
+        return _fail(number_or_reason)
+    number = number_or_reason
+    platform_display = ("Telegram" if platform == "telegram"
+                        else "WhatsApp")
+    link = build_chat_link(number, platform)
+    opener = _opener if _opener is not None else url_opener
+    try:
+        opened = opener(link) if opener is not None \
+            else webbrowser.open(link)
+    except Exception as exc:  # noqa: BLE001 — the opener never raises
+        opened = False
+        open_error = str(exc)
+    else:
+        open_error = ""
+    if not opened:
+        return _fail("could not open the %s chat for %s — "
+                     % (platform_display, name)
+                     + (open_error or "the browser reported the "
+                                      "link did not open"))
+    screen = read_screen_text(reader=_reader)
+    if screen is None or not str(screen).strip():
+        return _fail("the thread could not be read — the screen "
+                     "could not be read back, so nothing is claimed "
+                     "about %s's messages" % name)
+    if not _header_matches(screen, name, number):
+        return _fail("the open conversation does not show %s — "
+                     "the thread was not proven to be theirs, so "
+                     "nothing is read aloud" % name)
+    text = str(screen).strip()
+    truncated = len(text) > _READ_MAX_CHARS
+    if truncated:
+        text = text[-_READ_MAX_CHARS:]
+    return _ok({"action": "read",
+                "platform": platform,
+                "recipient": name,
+                "number": number,
+                "thread_text": text,
+                "truncated": truncated,
+                "note": ("the thread read back from the screen, "
+                         "newest messages at the end — speak the "
+                         "recent messages from it, and say so "
+                         "plainly if no messages are readable in "
+                         "it rather than inventing any")})
 
 
 # ---------------------------------------------------------------------------
@@ -1222,11 +1414,14 @@ def register_all(registry):
                     "enum": list(_ACTIONS),
                     "description": ("prepare: resolve the recipient "
                                     "and draft the exact text. open: "
-                                    "open the wa.me link and verify "
+                                    "open the chat link and verify "
                                     "the conversation. send: re-run "
                                     "the guard and press Enter "
                                     "(VYUK's own press). verify: read "
                                     "the thread back after the send. "
+                                    "read: open a named person's "
+                                    "thread and return the recent "
+                                    "incoming messages as read. "
                                     "status / events: reads."),
                 },
                 "recipient": {
@@ -1248,8 +1443,12 @@ def register_all(registry):
                 },
                 "platform": {
                     "type": "string",
-                    "enum": [_PLATFORM],
-                    "description": ("WhatsApp only in Phase 1."),
+                    "enum": list(_PLATFORMS),
+                    "description": ("WhatsApp or Telegram — the "
+                                    "wa.me link for WhatsApp, the "
+                                    "t.me link for Telegram. "
+                                    "Messenger and Instagram are not "
+                                    "built."),
                 },
                 "draft_id": {
                     "type": "string",

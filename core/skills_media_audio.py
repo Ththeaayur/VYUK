@@ -190,6 +190,20 @@ def set_microphone_mute(state: str = "toggle") -> str:
     if wanted not in ("toggle", "on", "mute", "off", "unmute"):
         return (f"Unknown microphone state: '{state}'. "
                 "Use 'toggle', 'on'/'mute' or 'off'/'unmute'.")
+    if _is_darwin():
+        # Wave 4d (W-60): the darwin leg is mic_control's
+        # osascript path (core/skills_system_tuning.py
+        # _mic_control_mac) — mute is input volume 0, unmute
+        # restores the level VYUK last saw, or 50%; the set is
+        # read back, so a change that did not take is reported,
+        # never claimed. Reused, not re-implemented: the two
+        # tools must never disagree about what "muted" means on
+        # a Mac. UNVERIFIED on a real Mac (U-MAC-1).
+        from .skills_system_tuning import _mic_control_mac
+
+        act = {"toggle": "toggle", "on": "mute", "mute": "mute",
+               "off": "unmute", "unmute": "unmute"}[wanted]
+        return _mic_control_mac(act, None)
     if not _is_windows():
         return f"Microphone mute uses Windows audio endpoints — {_NOT_WINDOWS}"
     volume, err = _microphone_volume()

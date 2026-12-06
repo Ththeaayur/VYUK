@@ -257,12 +257,42 @@ def _validate_value(key: str, value: str):
 
     value = (value or "").strip()
     if key in ("earcons", "suggestions", "tts_loudness",
-               "voice_auto_switch", "calendar_quiet"):
+               "voice_auto_switch", "calendar_quiet",
+               "briefing_enabled", "show_boot"):
         wanted = _as._parse_bool(value)
         if wanted is None:
             return None, (f"'{value}' isn't on or off — tell me "
                           "'on' or 'off' to change it.")
         return ("on" if wanted else "off"), None
+    if key == "briefing_time":
+        # Wave 4b (W-54): "Move my briefing to 8 am" — the
+        # canonical form is the _parse_briefing_time spelling
+        # ("08:00"), the same string set_setting writes back
+        # through _confirm_set, so the proposal, the confirm
+        # read-back and the read-back verify can never disagree.
+        wanted = _as._parse_briefing_time(value)
+        if wanted is None:
+            return None, (f"'{value}' isn't a time I can set the "
+                          "briefing to — tell me a time like 8 am "
+                          "or 07:30.")
+        return wanted, None
+    if key in _as.CAP_KEYS:
+        # Wave 3c (W-15): a cap value is a dollar amount —
+        # digits ("$10") or words ("ten dollars"). The canonical
+        # form is the _cap_text spelling ("$10"), the same string
+        # set_setting writes back through _confirm_set, so the
+        # proposal, the confirm read-back and the read-back
+        # verify can never disagree. "no cap" clears it.
+        low = value.strip().lower()
+        if low in ("no cap", "none", "remove", "remove it",
+                   "remove the cap", "clear", "clear it", "unset"):
+            return "no cap set", None
+        amount = _as.parse_dollars(value)
+        if amount is None or amount <= 0 or amount != amount \
+                or amount == float("inf"):
+            return None, (f"'{value}' isn't a dollar amount — "
+                          "tell me a cap like $10.")
+        return _as._cap_text(amount), None
     if key == "theme":
         wanted = _as._match_name(_as.migrate_theme_name(value),
                                  _as._themes())
@@ -619,7 +649,11 @@ def route_voice_settings_request(setting: str, value: str) -> dict:
                 "message": _aa.ALWAYS_ALLOW_VOICE_REFUSAL}
     pid = permission_named(raw) or permission_named(val)
     pid = permission_named(raw) or permission_named(val)
-    if pid is not None:
+    # Wave 4e (W-89): a known setting name wins over the
+    # permission-word guard — "boot screen" contains "screen"
+    # but it is a setting, not the screen permission. A bare
+    # permission word still routes to the Permissions screen.
+    if pid is not None and not _as_route._canonical_key(raw):
         direction = _direction(val) or _direction(raw)
         if direction == "grant":
             return {"kind": "class_a",

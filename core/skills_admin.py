@@ -78,6 +78,7 @@ from .skills_admin_schedules import (
     _CONTACT_CATEGORY,
     _load_contacts,
     contact_card,
+    list_contacts_voice,
     _SERVICE_CATEGORY,
     _load_services,
     service_schedule,
@@ -228,6 +229,16 @@ def _register_all_into(registry) -> None:
             "required": ["action"],
         },
         handler=contact_card,
+    )
+    registry.register(
+        name="list_contacts",
+        description="List every stored contact, grouped by person with their labelled details, alphabetically by name. Read-only: it reads the contact cards contact_card saves, nothing else. The spoken list is capped at 20 people (a longer list says how many more there are — ask for one person by name to hear their details). Use when the user asks to list their contacts, or who they have saved.",
+        parameters={
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+        handler=list_contacts_voice,
     )
     registry.register(
         name="service_schedule",

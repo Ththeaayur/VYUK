@@ -734,3 +734,55 @@ class AttemptLedger:
         belong to."""
         return {"attempts": self.entries(),
                 "summary": self.summary()}
+
+    @classmethod
+    def from_dict(cls, data) -> "AttemptLedger":
+        """Replay a persisted ledger (W-86): rebuild the entries
+        from a ``to_dict`` shape, so a review survives a
+        restart. Entries are re-recorded through record_attempt
+        (bad outcomes degrade to "unverified", as ever) and
+        their verification state is restored from the stored
+        outcome — a stored hit/late/early/miss is a verified
+        verdict, not a fresh guess. Never raises."""
+        ledger = cls()
+        try:
+            attempts = (data or {}).get("attempts") or []
+        except AttributeError:
+            attempts = []
+        for entry in attempts:
+            if not isinstance(entry, dict):
+                continue
+            ledger.record_attempt(
+                attempt_id=entry.get("attempt_id"),
+                round_id=entry.get("round_id"),
+                rule_id=entry.get("rule_id"),
+                tell_id=entry.get("tell_id"),
+                table_version=entry.get("table_version"),
+                t_stimulus_ms=entry.get("t_stimulus_ms"),
+                t_dispatch_ms=entry.get("t_dispatch_ms"),
+                reaction_ms=entry.get("reaction_ms"),
+                outcome=str(entry.get("outcome") or "unverified"),
+                rule_version=entry.get("rule_version"))
+            # Restore the verification state the entry had when
+            # it was written: record_attempt stores the outcome
+            # verbatim, so a stored hit/late/early/miss already
+            # stands; only the effect stamp and verdict reason
+            # need restoring, on the stored entry itself.
+            for stored in ledger._entries:
+                if stored.get("attempt_id") != entry.get("attempt_id"):
+                    continue
+                if entry.get("t_effect_ms") is not None:
+                    try:
+                        stored["t_effect_ms"] = float(
+                            entry.get("t_effect_ms"))
+                        if stored.get("t_dispatch_ms") is not None:
+                            stored["effect_ms"] = (
+                                stored["t_effect_ms"]
+                                - float(stored["t_dispatch_ms"]))
+                    except (TypeError, ValueError):
+                        pass
+                if entry.get("verdict_reason"):
+                    stored["verdict_reason"] = str(
+                        entry.get("verdict_reason"))
+                break
+        return ledger

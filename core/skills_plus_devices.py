@@ -8,8 +8,9 @@ import subprocess
 from .skills_plus_helpers import _NOT_WINDOWS, _is_windows
 # Mac Phase 6 Group D: the darwin branches route through the shared
 # Mac seam (core/skills_mac.py) — diskutil for eject, system_profiler
-# for the display list. Moving a window between displays has no
-# backend action on macOS yet, so move_window refuses honestly.
+# for the display list. Moving a window between displays goes through
+# the Mac platform backend (Wave 4d, W-61: Accessibility position
+# set, verified by read-back) — never a synthetic drag.
 from .skills_mac import (
     _is_macos,
     _mac_refusal,
@@ -124,11 +125,31 @@ def _monitor_control_mac(act: str, title_substring: str,
                          monitor_index: int) -> str:
     """The macOS side of monitor_control (see its docstring)."""
     if act == "move_window":
+        # Wave 4d (W-61): the move exists now — Accessibility
+        # position set via the Mac platform backend
+        # (MacNative.move_window_to_display: resolve by title,
+        # set kAXPositionAttribute, read the position back and
+        # check the window's centre against the target display).
+        # A synthetic drag was never a move, so it stays refused
+        # by construction: this leg never drags. UNVERIFIED on a
+        # real Mac (U-MAC-1).
+        from .platform import get_backend
+
+        try:
+            backend = get_backend()
+            handled, result = backend._os_windows(
+                "move_window", title_substring, monitor_index)
+        except Exception:  # noqa: BLE001 — an unreachable
+            # backend is the honest unavailable sentence, never
+            # a crash on a voice turn
+            handled, result = False, None
+        if handled:
+            return result
         return _mac_refusal(
             "Moving a window to another display",
-            "the Mac platform backend exposes no move-a-window-to-a-"
-            "display action, and a synthetic drag would place the "
-            "window by guesswork, not by a real move. Listing the "
+            "the Mac platform backend could not be reached "
+            "(its Accessibility / Quartz frameworks are "
+            "unavailable), so no move was attempted. Listing the "
             "displays works — use action='list' to see them.")
     data = system_profiler_json("SPDisplaysDataType")
     if data is None:
@@ -197,10 +218,11 @@ def monitor_control(action: str, title_substring: str = "", monitor_index: int =
 
     Mac: ``list`` reads the displays from system_profiler (UI
     resolution — Retina backing pixels are not shown, and the
-    result says so). ``move_window`` refuses: the Mac platform
-    backend exposes no move-a-window-to-a-display action, and
-    moving a window by synthetic drag would be a guess, not a
-    move."""
+    result says so). ``move_window`` moves through the Mac
+    platform backend (Accessibility position set, verified by
+    reading the position back — Wave 4d, W-61); a synthetic
+    drag is never used, because it would place the window by
+    guesswork, not by a real move."""
     act = (action or "").strip().lower()
     if act not in ("list", "move_window"):
         return f"Unknown monitor action: '{action}'. Use one of: list, move_window."

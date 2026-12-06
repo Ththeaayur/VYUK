@@ -240,7 +240,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="set_microphone_mute",
-        description="Mute or unmute the PC's microphone itself (the input device — use app_volume for one app's sound, set_volume_level for the speakers). state: 'toggle' (default), 'on'/'mute' or 'off'/'unmute'.",
+        description="Mute or unmute the PC's microphone itself (the input device — use app_volume for one app's sound, set_volume_level for the speakers). state: 'toggle' (default), 'on'/'mute' or 'off'/'unmute'. On macOS, mute is input volume 0 (osascript) and unmute restores the last level.",
         parameters={
             "type": "object",
             "properties": {

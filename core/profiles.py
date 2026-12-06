@@ -339,6 +339,59 @@ def who_is_listening(base) -> str:
     return line
 
 
+def resolve_slug(base, name):
+    """A spoken name (or a slug) to its profile slug, or None.
+
+    "Priya" resolves to the guest slug; "owner" / "Owner" to the
+    owner slug. The funnel tools use this so "Remove Priya" and
+    "Switch to Priya" name the person, never the slug.
+    """
+    wanted = str(name or "").strip().lower()
+    if not wanted:
+        return None
+    registry = _load_registry(base)
+    for slug, profile in registry.get("profiles", {}).items():
+        if slug == wanted:
+            return slug
+        if str(profile.get("name") or "").strip().lower() == wanted:
+            return slug
+    return None
+
+
+def guard_person_read(base, person):
+    """May the active profile read ``person``'s data?
+
+    The voice-path guard for "Show me Priya's calendar" (W-31):
+    no person named, or the active profile named, is allowed;
+    another registered profile is refused through
+    check_cross_boundary (the reason names the boundary, never
+    the data inside); an unknown name is refused as unknown, so
+    the handler never silently answers from the wrong person's
+    data. Returns {"allowed": bool, "reason": str}.
+    """
+    wanted = str(person or "").strip()
+    if not wanted:
+        return {"allowed": True, "reason": ""}
+    slug = resolve_slug(base, wanted)
+    if slug is None:
+        return {"allowed": False,
+                "reason": "there is no profile called %s" % wanted}
+    if slug == active_profile(base):
+        return {"allowed": True, "reason": ""}
+    return check_cross_boundary(base, str(profile_dir(base, slug)))
+
+
+def note_switch_in_run(slug):
+    """Record a switch in this process run (R15-5 session record).
+
+    switch_profile does this itself; the funnel switch handler
+    calls it again after re-pointing the live path, because
+    apply_active_profile() clears the in-run record (a fresh
+    process starts with no session default).
+    """
+    _SWITCHED_THIS_RUN.add(str(slug))
+
+
 # ---------------------------------------------------------------------------
 # Enrolment (D3) — owner-led, four steps, limits summarised first.
 # ---------------------------------------------------------------------------
@@ -628,7 +681,17 @@ def check_cross_boundary(base, path, *, actor=None):
     Returns {"allowed": bool, "reason": str}. A path under another
     profile's data root is refused with the boundary named — and
     the reason never names what is inside the owner's data (no
-    "the owner has 3 unread emails" inside a refusal).
+    "the owner has 3 unread emails" inside a refusal). The owner
+    may touch anything except another profile's root (W-31: the
+    owner asking for the second person's calendar is refused
+    here, not silently answered from their own).
+
+    A second person may touch only their own root, the folders
+    the owner listed for them at enrolment, and folders shared
+    with them (D1/D3/D5) — before migration the owner's loose
+    files sit at the base data dir, not under profiles/owner/,
+    so "under another profile's root" alone would leave them
+    open to a guest scan; the allowlist closes that hole.
     """
     slug = actor or active_profile(base)
     path = str(path or "")
@@ -649,7 +712,31 @@ def check_cross_boundary(base, path, *, actor=None):
             return {"allowed": False,
                     "reason": "that's %s's data — I can't read it as %s"
                               % (owner_name, slug)}
-    return {"allowed": True, "reason": ""}
+    if slug == OWNER_SLUG:
+        return {"allowed": True, "reason": ""}
+    # A second person: own root, enrolment folders, shared
+    # folders — nothing else, including the owner's loose files
+    # at the base data dir before migration.
+    own_root = str(profile_dir(base, slug).resolve())
+    if resolved == own_root or resolved.startswith(own_root + os.sep):
+        return {"allowed": True, "reason": ""}
+    if is_shared_path(base, resolved, slug):
+        return {"allowed": True, "reason": ""}
+    profile = registry.get("profiles", {}).get(slug) or {}
+    manifest = profile.get("manifest") or {}
+    for folder in (manifest.get("folders") or []):
+        try:
+            allowed_root = str(Path(folder).resolve())
+        except Exception:  # noqa: BLE001
+            continue
+        if resolved == allowed_root or resolved.startswith(
+                allowed_root + os.sep):
+            return {"allowed": True, "reason": ""}
+    name = str(profile.get("name") or slug)
+    return {"allowed": False,
+            "reason": ("that's outside what the owner allowed %s to "
+                       "read — ask the owner to share that folder "
+                       "first." % name)}
 
 
 def check_action_allowed(base, action, *, actor=None):
@@ -672,6 +759,25 @@ def check_action_allowed(base, action, *, actor=None):
         return {"allowed": False,
                 "reason": "unknown action %r" % action}
     if manifest.get(key):
+        # The manifest allows it — but a consequential action in a
+        # non-owner profile still re-asks for the PIN when the
+        # switch was not made in this run (R15-5, per-session
+        # default; W-32). The owner never re-asks. The caller that
+        # enforces this in production is the send path
+        # (core/social_send.py: the prepare/send actions consult
+        # this check before anything is opened or sent). The
+        # re-auth rule is evaluated for the active profile only:
+        # an explicit actor other than the active profile is not
+        # a live session, so it keeps the manifest answer.
+        if ((actor is None or str(actor) == active_profile(base))
+                and needs_reauth_for_consequential(base, action)):
+            name = str(profile.get("name") or slug)
+            _audit(base, "action_refused_reauth", slug,
+                   "%s refused for %s (re-auth needed)" % (action, name))
+            return {"allowed": False,
+                    "reason": ("as %s, I need your PIN again before "
+                               "that — say 'switch to %s' with your PIN "
+                               "first, then ask again." % (name, name))}
         return {"allowed": True, "reason": ""}
     name = str(profile.get("name") or slug)
     _audit(base, "action_refused", slug,
@@ -806,6 +912,66 @@ def is_shared_path(base, path, slug):
         if resolved == root or resolved.startswith(root + os.sep):
             return True
     return False
+
+
+def _guest_index_folder(base, folder):
+    """Index one shared folder into the guest's disk index (D5).
+
+    The share record alone does not make the folder findable:
+    the guest's index lives under the guest root, so the grant
+    indexes the folder there (photos + files) and the revocation
+    drops those rows again (see _guest_drop_folder). Runs with
+    the index pointed at the guest root, then restores whatever
+    data dir the index had. Returns a one-line spoken report;
+    never raises — a failed index is reported, not hidden, and
+    the share itself still stands.
+    """
+    from . import disk_index as _di
+
+    guest_root = profile_dir(base, GUEST_SLUG)
+    previous = getattr(_di, "_DATA_DIR_OVERRIDE", None)
+    try:
+        _di.set_data_dir(guest_root)
+        reports = []
+        try:
+            reports.append(str(_di.index_photos(str(folder))))
+        except Exception as exc:  # noqa: BLE001
+            reports.append("photos could not be indexed (%s)" % exc)
+        try:
+            reports.append(str(_di.index_files(str(folder))))
+        except Exception as exc:  # noqa: BLE001
+            reports.append("files could not be indexed (%s)" % exc)
+        return " ".join(reports)
+    finally:
+        _di.set_data_dir(previous)
+
+
+def _guest_drop_folder(base, slug, folder):
+    """Drop one folder's rows from ``slug``'s disk index (D5).
+
+    The drop function revoke_share calls at revocation: files
+    and photos, plus the remembered root, so the next refresh
+    cannot re-index it. Returns True when anything was dropped.
+    Never raises — a failed drop reports False and the
+    revocation still stands (the rows fall away on next
+    re-index, and the report says so).
+    """
+    from . import disk_index as _di
+
+    root = profile_dir(base, slug)
+    previous = getattr(_di, "_DATA_DIR_OVERRIDE", None)
+    try:
+        _di.set_data_dir(root)
+        dropped_files = bool(_di.remove_root(str(folder)))
+        try:
+            dropped_photos = int(_di.remove_photo_root(str(folder))) > 0
+        except Exception:  # noqa: BLE001 — photos are best-effort here
+            dropped_photos = False
+        return bool(dropped_files or dropped_photos)
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        _di.set_data_dir(previous)
 
 
 # ---------------------------------------------------------------------------
@@ -956,7 +1122,9 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
     except OSError as exc:
         return {"ok": False, "reason": "removal failed: %s" % exc}
     del profiles[slug]
-    _save_registry(base, registry)
+    if not _save_registry(base, registry):
+        return {"ok": False,
+                "reason": "the profile store could not be written"}
     if active_profile(base) == slug:
         _set_active(base, OWNER_SLUG)
     _SWITCHED_THIS_RUN.discard(slug)
@@ -967,3 +1135,261 @@ def remove_profile(base, slug, *, owner_pin, delete_data=True):
                        "immediately. Their Chrome profile is still in "
                        "Chrome — remove it in Chrome's profile settings "
                        "if you want it gone." % (name, disposition))}
+
+
+# ---------------------------------------------------------------------------
+# Funnel tools (Wave 3b, W-30–W-34) — the voice entry for the
+# second person. Boot wiring already exists (main.py calls
+# apply_active_profile); these are the enrol/switch/share/remove
+# half. Every handler resolves the data root at call time from
+# config.DATA_DIR, so tests patching DATA_DIR steer them, and a
+# live switch re-points the disk index through
+# apply_active_profile. PINs are never echoed in any result, and
+# the confirm gate masks pin/owner_pin/pin_confirm args (the
+# scrubber's sensitive-key list covers the compound names).
+# ---------------------------------------------------------------------------
+
+def _base():
+    from .config import DATA_DIR
+    return DATA_DIR
+
+
+def _guest_name(base):
+    registry = _load_registry(base)
+    profile = registry.get("profiles", {}).get(GUEST_SLUG) or {}
+    return str(profile.get("name") or "the second person")
+
+
+def _tool_add_second_person(name="", owner_pin="", pin="",
+                            pin_confirm="", folders="", can_send=False,
+                            can_call=False, can_spend=False,
+                            google="none"):
+    """add_second_person (W-30): owner-led enrolment (D3)."""
+    folder_list = [f.strip() for f in str(folders or "").split(",")
+                   if f.strip()]
+    result = create_profile(
+        _base(), name=name, pin=pin, pin_confirm=pin_confirm,
+        owner_pin=owner_pin, folders=folder_list, can_send=can_send,
+        can_call=can_call, can_spend=can_spend, google=google)
+    if not result.get("ok"):
+        return "I couldn't add them: %s." % result.get(
+            "reason", "unknown reason")
+    return "Added %s as a second person. %s" % (
+        str(name or "").strip(), result.get("summary", ""))
+
+
+def _tool_switch_profile(person="", pin="", also=""):
+    """switch_profile (W-32): explicit + PIN switch (D2).
+
+    A switch followed by an instruction in the same breath is
+    refused — switch first, then ask. The trailing instruction
+    arrives as ``also`` (or inside ``person``); either way
+    nothing runs as the new profile.
+    """
+    target, has_instruction = parse_switch_request(str(person or ""))
+    if has_instruction:
+        return ("Switch first, then ask — I won't run that as %s "
+                "yet. Say the switch on its own, then ask once "
+                "I've said hello as them."
+                % (target or str(person or "").strip()))
+    if str(also or "").strip():
+        return ("Switch first, then ask — I won't run \"%s\" as %s "
+                "yet. Say the switch on its own, then ask once "
+                "I've said hello as them."
+                % (str(also).strip(), str(person or "").strip()))
+    base = _base()
+    result = switch_profile(base, target or person, pin)
+    if not result.get("ok"):
+        return "I couldn't switch: %s." % result.get(
+            "reason", "unknown reason")
+    apply_active_profile(base)
+    note_switch_in_run(result["profile"])
+    return result.get("greeting", "")
+
+
+def _tool_who_is_listening():
+    """who_is_listening (W-32): who VYUK is listening as."""
+    return who_is_listening(_base())
+
+
+def _tool_share_with_second_person(folder="", owner_pin="",
+                                   access="read"):
+    """share_with_second_person (W-33): owner-granted share (D5).
+
+    The share is recorded and the folder is indexed into the
+    guest's index, so the second person can actually find it —
+    a share nobody can search is not a share.
+    """
+    base = _base()
+    result = grant_share(base, folder, owner_pin=owner_pin,
+                         access=access)
+    if not result.get("ok"):
+        return "I couldn't share that: %s." % result.get(
+            "reason", "unknown reason")
+    indexed = _guest_index_folder(base, folder)
+    return ("Shared %s with %s (%s). %s"
+            % (str(folder or "").strip(), _guest_name(base),
+               access, indexed))
+
+
+def _tool_stop_sharing_with_second_person(folder="", owner_pin=""):
+    """stop_sharing_with_second_person (W-33): revoke (D5).
+
+    The revocation drops the folder's rows from the guest's
+    index at revocation time, not at next re-index — search
+    stops finding them immediately.
+    """
+    base = _base()
+    result = revoke_share(
+        base, folder, owner_pin=owner_pin,
+        drop_index_rows_fn=lambda slug, path: _guest_drop_folder(
+            base, slug, path))
+    if not result.get("ok"):
+        return "I couldn't stop sharing that: %s." % result.get(
+            "reason", "unknown reason")
+    if result.get("index_rows_dropped"):
+        return ("Stopped sharing %s with %s — it's gone from "
+                "their search too."
+                % (str(folder or "").strip(), _guest_name(base)))
+    return ("Stopped sharing %s with %s. It wasn't in their "
+            "search index."
+            % (str(folder or "").strip(), _guest_name(base)))
+
+
+def _tool_list_shared_with_second_person():
+    """list_shared_with_second_person (W-33): what is shared."""
+    base = _base()
+    registry = _load_registry(base)
+    if GUEST_SLUG not in registry.get("profiles", {}):
+        return "There is no second person yet — add one first."
+    paths = shared_paths_for(base, GUEST_SLUG)
+    if not paths:
+        return "Nothing is shared with %s yet." % _guest_name(base)
+    return "Shared with %s: %s." % (
+        _guest_name(base), ", ".join(paths))
+
+
+def _tool_remove_second_person(person="", owner_pin="",
+                               delete_data=True):
+    """remove_second_person (W-34): owner-PIN removal (D7)."""
+    base = _base()
+    slug = resolve_slug(base, person)
+    if slug is None:
+        return "There is no profile called %s." % (
+            str(person or "").strip())
+    if slug == OWNER_SLUG:
+        return "The owner profile cannot be removed."
+    result = remove_profile(base, slug, owner_pin=owner_pin,
+                            delete_data=delete_data)
+    if not result.get("ok"):
+        return "I couldn't remove them: %s." % result.get(
+            "reason", "unknown reason")
+    apply_active_profile(base)
+    return result.get("reason", "")
+
+
+def _tool_list_profile_audit(person=""):
+    """list_profile_audit (W-34): the profile audit log (D4).
+
+    The owner reads every profile's events (or one profile's,
+    when named); a second person reads only their own events,
+    whatever they ask for.
+    """
+    base = _base()
+    slug = active_profile(base)
+    if slug == OWNER_SLUG:
+        wanted = str(person or "").strip()
+        if wanted:
+            target = resolve_slug(base, wanted)
+            if target is None:
+                return "There is no profile called %s." % wanted
+            events = list_audit_events(base, profile=target)
+        else:
+            events = list_audit_events(base)
+    else:
+        events = list_audit_events(base, profile=slug)
+    if not events:
+        return "No profile events recorded yet."
+    lines = ["%s — %s: %s" % (
+        str(e.get("ts") or ""), str(e.get("kind") or ""),
+        str(e.get("detail") or "")) for e in events[:10]]
+    return "Recent profile activity:\n" + "\n".join(lines)
+
+
+def register_all(registry) -> None:
+    """Register the 15.5 second-person tools (Wave 3b, W-30–W-34)."""
+    registry.register(
+        name="add_second_person",
+        description="Add a second person to this VYUK (owner-led enrolment): name, the owner's PIN, and the new person's PIN spoken twice, which folders they may search, whether they may send messages, make calls or spend money (all default no), and whether they use their own Google account or local-only. The limits are summarised aloud before the profile is created. Only the owner can add a second person, and only one second person is supported. PINs are never echoed back. Use when the owner asks to add someone — 'add Priya as a second person'.",
+        parameters={"type": "object", "properties": {
+            "name": {"type": "string", "description": "The second person's name, e.g. 'Priya'"},
+            "owner_pin": {"type": "string", "description": "The owner's PIN — only the owner can add a second person"},
+            "pin": {"type": "string", "description": "The second person's new PIN, 4 to 8 digits"},
+            "pin_confirm": {"type": "string", "description": "The second person's PIN again, the same both times"},
+            "folders": {"type": "string", "description": "Comma-separated folders they may search (optional)"},
+            "can_send": {"type": "boolean", "description": "Whether they may send messages (default false)"},
+            "can_call": {"type": "boolean", "description": "Whether they may make calls (default false)"},
+            "can_spend": {"type": "boolean", "description": "Whether they may spend money (default false)"},
+            "google": {"type": "string", "enum": ["none", "own"], "description": "'none' for local-only (default) or 'own' for their own Google account"},
+        }, "required": ["name", "owner_pin", "pin", "pin_confirm"]},
+        handler=_tool_add_second_person,
+    )
+    registry.register(
+        name="switch_profile",
+        description="Switch who VYUK is listening as: the person's name and their PIN. Wrong PIN refuses with no hint; three wrong PINs lock switching for 10 minutes. Call this ONLY for a bare switch request — 'switch to Priya'. If the user asked to switch AND do something in the same breath ('switch to Priya and send mum a message'), pass the something as 'also': the switch is refused and nothing runs as the new profile — switch first, then ask. PINs are never echoed back.",
+        parameters={"type": "object", "properties": {
+            "person": {"type": "string", "description": "The profile to switch to, by name ('Priya') or slug ('guest', 'owner')"},
+            "pin": {"type": "string", "description": "That profile's PIN, 4 to 8 digits"},
+            "also": {"type": "string", "description": "Anything the user asked to do after the switch in the same breath — when present the switch is refused"},
+        }, "required": ["person", "pin"]},
+        handler=_tool_switch_profile,
+    )
+    registry.register(
+        name="who_is_listening",
+        description="Who VYUK is listening as right now — the active profile's name and when it switched. Read-only. Use when the user asks who you are listening as.",
+        parameters={"type": "object", "properties": {}},
+        handler=_tool_who_is_listening,
+    )
+    registry.register(
+        name="share_with_second_person",
+        description="Share one folder with the second person (owner only, owner PIN required): the folder is recorded as shared and indexed into their search, so they can find it. Access is 'read' or 'read+write'. Use when the owner asks to share something — 'share my photos with Priya'.",
+        parameters={"type": "object", "properties": {
+            "folder": {"type": "string", "description": "The folder to share, e.g. the photos folder"},
+            "owner_pin": {"type": "string", "description": "The owner's PIN — only the owner can share"},
+            "access": {"type": "string", "enum": ["read", "read+write"], "description": "Access level (default 'read')"},
+        }, "required": ["folder", "owner_pin"]},
+        handler=_tool_share_with_second_person,
+    )
+    registry.register(
+        name="stop_sharing_with_second_person",
+        description="Stop sharing a folder with the second person (owner only, owner PIN required): the share is revoked immediately and the folder's rows drop out of their search at once, so search stops finding it. Use when the owner asks to stop sharing — 'stop sharing my photos with Priya'.",
+        parameters={"type": "object", "properties": {
+            "folder": {"type": "string", "description": "The folder to stop sharing"},
+            "owner_pin": {"type": "string", "description": "The owner's PIN — only the owner can revoke a share"},
+        }, "required": ["folder", "owner_pin"]},
+        handler=_tool_stop_sharing_with_second_person,
+    )
+    registry.register(
+        name="list_shared_with_second_person",
+        description="What folders are shared with the second person right now. Read-only. Use when the owner asks what is shared with them.",
+        parameters={"type": "object", "properties": {}},
+        handler=_tool_list_shared_with_second_person,
+    )
+    registry.register(
+        name="remove_second_person",
+        description="Remove the second person (owner only, owner PIN required): their PIN stops working immediately, their profile data is deleted (or archived under the owner's control when delete_data is false), and the removal is written to the audit log. Their Chrome profile is left in place — Chrome owns it. Use when the owner asks to remove them — 'remove Priya'.",
+        parameters={"type": "object", "properties": {
+            "person": {"type": "string", "description": "The second person to remove, by name ('Priya')"},
+            "owner_pin": {"type": "string", "description": "The owner's PIN — only the owner can remove a profile"},
+            "delete_data": {"type": "boolean", "description": "Delete their profile data (default true); false archives it instead"},
+        }, "required": ["person", "owner_pin"]},
+        handler=_tool_remove_second_person,
+    )
+    registry.register(
+        name="list_profile_audit",
+        description="The profile audit log: switches, refusals, shares, removals, newest first. The owner reads every profile's events, or one profile's when named; a second person reads only their own events. Read-only. Use when the owner asks what someone did — 'what did Priya do today?' or 'show the profile audit'.",
+        parameters={"type": "object", "properties": {
+            "person": {"type": "string", "description": "Optional: one profile's events only, by name"},
+        }, "required": []},
+        handler=_tool_list_profile_audit,
+    )
