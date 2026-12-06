@@ -548,16 +548,20 @@ class CoordinatorCancelTests(unittest.TestCase):
             self.assertEqual(task.receipt().failed, 0)
             self.assertEqual(len(calls), 2)
 
-    def test_mission_rail_is_not_a_live_stop_path(self):
-        # CORRECTION (proved from the tree, 2026-11-07): the
-        # brief named three stop paths, but the mission rail
-        # is NOT one — MissionRail is defined
-        # (gui/design_system/mission.py) but NEVER instantiated
-        # anywhere, so its stop_requested signal is connected
-        # to nothing. This pins that: only cancel_task (typed
-        # "stop" / GUI cancel) and the failsafe trip (goal
-        # pill) thread a stop into a step. If the rail is ever
-        # wired, this pin must be updated with its path.
+    def test_mission_rail_is_a_live_stop_path(self):
+        # CORRECTION (proved from the tree, 2026-12-05, 10b P2
+        # leftover): the 2026-11-07 pin said the rail was NEVER
+        # instantiated — Phase 1 (§3) wired it afterwards, so
+        # the pin went stale. The rail IS a live stop path now:
+        # exactly one instantiation
+        # (gui/window_pages_activity.py, in the In-progress
+        # page), stop_requested connected to
+        # _on_mission_rail_stop (gui/window_memory_activity.py),
+        # which threads the stop into the step via the
+        # coordinator's cancel_task (ledger abandon as
+        # fallback); pause_requested likewise to pause_task.
+        # This pins the wired path — a second instantiation, or
+        # a handler that stops calling cancel_task, fails here.
         hits = []
         # Live product code only: tests/ mention the rail in
         # their own scaffolding, and old GUI backups inside
@@ -572,7 +576,25 @@ class CoordinatorCancelTests(unittest.TestCase):
                     continue
                 if "MissionRail(" in text:
                     hits.append(str(path))
-        self.assertEqual(hits, [])
+        self.assertEqual(
+            [h for h in hits if h.endswith(
+                "gui/window_pages_activity.py")],
+            hits,
+            "MissionRail must be instantiated exactly once, on "
+            "the Activity page")
+        self.assertEqual(len(hits), 1)
+        page = (ROOT / "gui" / "window_pages_activity.py"
+                ).read_text(encoding="utf-8")
+        self.assertIn(
+            "self._mission_rail.stop_requested.connect(\n"
+            "            self._on_mission_rail_stop)", page)
+        self.assertIn(
+            "self._mission_rail.pause_requested.connect(\n"
+            "            self._on_mission_rail_pause)", page)
+        handler = (ROOT / "gui" / "window_memory_activity.py"
+                   ).read_text(encoding="utf-8")
+        self.assertIn("coord.cancel_task(task_id)", handler)
+        self.assertIn("coord.pause_task(task_id)", handler)
 
 
 # ---------------------------------------------------------------------------

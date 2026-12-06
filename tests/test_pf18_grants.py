@@ -509,7 +509,13 @@ class CameraBindingTests(unittest.TestCase):
         # belong to their own ids' batches (or, for the site
         # report, are read-only reporting, not device capture).
         for tool in ("webcam_snapshot", "describe_camera_view",
-                     "screen_brightness_auto"):
+                     "screen_brightness_auto",
+                     # INTENTIONAL (Phase 10 item 10b, #13 trace):
+                     # ip_camera streams an IP/ONVIF camera — a
+                     # camera device like the webcam. The module's
+                     # own scope note already listed it as covered;
+                     # the map never bound it. Bound now.
+                     "ip_camera"):
             self.assertEqual(self.pg.permission_for_tool(tool),
                              "camera")
         for tool in ("site_permissions_review",
@@ -522,9 +528,11 @@ class CameraBindingTests(unittest.TestCase):
         # remaining unbound ids are two, not three.
         # INTENTIONAL (PF-18 batch 7): files is now bound, so the
         # only remaining unbound id is home_devices.
-        for pid in ("home_devices",):
-            self.assertEqual(self.pg.PERMISSION_TOOL_MAP[pid],
-                             frozenset())
+        # INTENTIONAL (Phase 10 item 10b, #13 trace): home_devices
+        # binds stage_lighting now — D10 honest-empty ended, the
+        # first device tool exists. No id is unbound any more.
+        self.assertEqual(self.pg.PERMISSION_TOOL_MAP["home_devices"],
+                         frozenset({"stage_lighting", "home_control"}))
 
     def test_guard_refuses_when_denied(self):
         # PF-18 batch 2: a durable camera denial refuses at the
@@ -900,9 +908,11 @@ class ScreenBindingTests(unittest.TestCase):
         # other two ids stay unbound — no behaviour change.
         # INTENTIONAL (PF-18 batch 7): files is now bound, so the
         # only remaining unbound id is home_devices.
-        for pid in ("home_devices",):
-            self.assertEqual(self.pg.PERMISSION_TOOL_MAP[pid],
-                             frozenset())
+        # INTENTIONAL (Phase 10 item 10b, #13 trace): home_devices
+        # binds stage_lighting now — D10 honest-empty ended.
+        self.assertEqual(
+            self.pg.PERMISSION_TOOL_MAP["home_devices"],
+            frozenset({"stage_lighting", "home_control"}))
 
     def test_guard_refuses_save_when_denied(self):
         # PF-18 batch 4: a durable screen denial refuses the save
@@ -1181,9 +1191,11 @@ class BrowserBindingTests(unittest.TestCase):
             self.assertIsNone(self.pg.permission_for_tool(tool))
         # INTENTIONAL (PF-18 batch 7): files is now bound, so the
         # only remaining unbound id is home_devices.
-        for pid in ("home_devices",):
-            self.assertEqual(self.pg.PERMISSION_TOOL_MAP[pid],
-                             frozenset())
+        # INTENTIONAL (Phase 10 item 10b, #13 trace): home_devices
+        # binds stage_lighting now — D10 honest-empty ended.
+        self.assertEqual(
+            self.pg.PERMISSION_TOOL_MAP["home_devices"],
+            frozenset({"stage_lighting", "home_control"}))
 
     def test_browser_not_fail_closed(self):
         # INTENTIONAL (PF-18 batch 5): the fail-closed boundary is
@@ -1724,9 +1736,11 @@ class FilesBindingTests(unittest.TestCase):
                          "screen")
         self.assertEqual(self.pg.permission_for_tool("browser_control"),
                          "browser")
-        # Only home_devices stays unbound.
+        # INTENTIONAL (Phase 10 item 10b, #13 trace): home_devices
+        # binds stage_lighting now — D10 honest-empty ended, so no
+        # id stays unbound.
         self.assertEqual(self.pg.PERMISSION_TOOL_MAP["home_devices"],
-                         frozenset())
+                         frozenset({"stage_lighting", "home_control"}))
 
     def test_files_not_fail_closed(self):
         # INTENTIONAL (PF-18 batch 7): the fail-closed boundary is
@@ -1822,9 +1836,28 @@ class FolderListTests(unittest.TestCase):
         self.assertFalse(self.pg.add_folder("", via="settings"))
         self.assertFalse(self.pg.add_folder("   ", via="settings"))
 
-    def test_corrupt_folder_file_reads_defaults(self):
+    def test_corrupt_folder_file_reads_empty(self):
+        # 10b ruling #12 (2026-12-05, owner override: decide it):
+        # a CORRUPT folder file fails CLOSED — no folders allowed
+        # until repaired — never widens to the defaults. The old
+        # behaviour (corrupt → defaults) is reversed by this ruling:
+        # the stored scope is unknowable when the file is corrupt,
+        # so widening would silently grant folders the user never
+        # approved. Missing still reads the defaults (see
+        # test_defaults_are_downloads_and_documents). Fail-before:
+        # this test asserted the defaults on a corrupt file.
         self._folder_file.write_text("{not json", encoding="utf-8")
-        self.assertEqual(self.pg.list_folders(), self._defaults())
+        self.assertEqual(self.pg.list_folders(), [])
+        # Wrong-shape is corrupt too, not defaults.
+        self._folder_file.write_text(
+            json.dumps({"folders": "not-a-list"}), encoding="utf-8")
+        self.assertEqual(self.pg.list_folders(), [])
+        # And the repair path still works: adding a folder in
+        # Settings rewrites the file cleanly.
+        self.assertTrue(self.pg.add_folder("/tmp/xyz", via="settings"))
+        self.assertIn(
+            self.pg._normalise_path_for_scope("/tmp/xyz"),
+            self.pg.list_folders())
 
     def test_folder_list_independent_of_grants_file(self):
         # A corrupt GRANTS file does not affect the folder list
@@ -2214,15 +2247,24 @@ class WriterBindingTests(unittest.TestCase):
         # already had scope entries but were never bound to files,
         # so a denied Files grant let them write and the scope
         # stage never judged their paths. Bound now.
+        # Phase 10 item 10b (#13 trace): 122 -> 129 — seven more
+        # file-domain tools were unbound (backup_files, index_files,
+        # search_indexed_files, ask_about_file, audio_localise,
+        # palette_image, preview_photo_organisation); a denied Files
+        # grant let them read/write user files. Bound now, with
+        # scope entries for each (index_files splits its
+        # comma-separated folders in _folder_scope_hit).
         from core.funnel.tools_gate_paths import _FOLDER_SCOPE_PATH_ARGS
         files = set(self.pg.PERMISSION_TOOL_MAP["files"])
-        self.assertEqual(len(files), 122)
+        self.assertEqual(len(files), 129)
         self.assertEqual(set(_FOLDER_SCOPE_PATH_ARGS), files)
         # Fail-closed boundary NOT moved.
         self.assertEqual(set(self.pg.FAIL_CLOSED_IDS),
                          {"microphone", "camera"})
+        # INTENTIONAL (Phase 10 item 10b, #13 trace): home_devices
+        # binds stage_lighting now — D10 honest-empty ended.
         self.assertEqual(self.pg.PERMISSION_TOOL_MAP["home_devices"],
-                         frozenset())
+                         frozenset({"stage_lighting", "home_control"}))
 
     def test_writer_scope_args(self):
         # INTENTIONAL (PF-18 batch 8): per-tool scope arguments —
@@ -2491,19 +2533,31 @@ class HomeDevicesBindingTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_map_pin(self):
-        # INTENTIONAL (PF-18 batch 9): home_devices maps to an empty
-        # set still — no device tool exists yet (D10 honest-empty) —
-        # but the id is present in the map machinery and the hook
-        # below is real plumbing, not a comment. Other maps pin
-        # their batch-8 state so a silent drift fails loudly.
+        # INTENTIONAL (PF-18 batch 9): home_devices mapped to an
+        # empty set then — no device tool existed yet (D10
+        # honest-empty) — but the id was present in the map
+        # machinery and the hook below is real plumbing, not a
+        # comment. Other maps pin their batch-8 state so a silent
+        # drift fails loudly.
+        # INTENTIONAL (Phase 10 item 10b, #13 trace): D10
+        # honest-empty ended — stage_lighting (Art-Net/sACN
+        # lighting nodes) is a home-device funnel tool, so
+        # home_devices binds it now. Camera 3 -> 4 (ip_camera),
+        # screen 7 -> 9 (ask_screen, get_pixel_color), browser
+        # 7 -> 13 (console/network/performance/history/bookmarks/
+        # tab_census), files 122 -> 129 (seven file-domain tools).
+        # INTENTIONAL (Phase 16, 16a): home_control joins the map —
+        # the voice way to drive allowlisted hub devices, gated by
+        # the same home_devices permission. The same pin appears in
+        # the browser/camera/files/screen map tests, all updated.
         self.assertIn("home_devices", self.pg.PERMISSION_TOOL_MAP)
         self.assertEqual(self.pg.PERMISSION_TOOL_MAP["home_devices"],
-                         frozenset())
+                         frozenset({"stage_lighting", "home_control"}))
         self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["microphone"]), 7)
-        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["camera"]), 3)
-        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["screen"]), 7)
-        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["browser"]), 7)
-        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["files"]), 122)
+        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["camera"]), 4)
+        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["screen"]), 9)
+        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["browser"]), 13)
+        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["files"]), 129)
         # INTENTIONAL (PF-18 batch 9): device-flavoured tools that
         # reach/control NOTHING stay unbound — binding them would
         # over-refuse pure text transforms and listings, the batch-6

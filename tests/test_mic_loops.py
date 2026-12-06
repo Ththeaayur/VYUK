@@ -18,6 +18,7 @@ import numpy as np
 
 from core.config import config
 from core.voice import mic_loop
+from core.brain.turn_machine_state import TurnStateMachine
 from core.voice.asr import (
     faster_whisper_available,
     get_whisper_model,
@@ -90,7 +91,8 @@ class _FakeSession:
 
 
 def _drive(chunks, session, estimator=None, pre_roll=None,
-           should_stop=None, on_take=None, settle_s=0.3):
+           should_stop=None, on_take=None, settle_s=0.3,
+           turn_machine=None):
     async def _run():
         task = asyncio.create_task(mic_loop.run_mic_loop(
             _FakeMic(chunks, on_take=on_take),
@@ -100,7 +102,7 @@ def _drive(chunks, session, estimator=None, pre_roll=None,
             interrupt_playback=session.interrupt,
             on_utterance=session.on_utterance,
             estimator=estimator, pre_roll=pre_roll,
-            should_stop=should_stop))
+            should_stop=should_stop, turn_machine=turn_machine))
         await asyncio.sleep(settle_s)
         session.stop()
         await asyncio.wait_for(task, timeout=5.0)
@@ -366,6 +368,99 @@ class WrapperTests(unittest.TestCase):
         self.assertGreaterEqual(silences[0], VAD_TRAILING_SILENCE_S)
         self.assertLess(silences[0],
                         VAD_TRAILING_SILENCE_S + COUNTS.chunk_s)
+
+
+class TurnMachineLoopTests(unittest.TestCase):
+    """Phase 14 (14e, C-14e-1): the TurnStateMachine wired into
+    the live loop (run_mic_loop) — proven on the loop's event
+    path, not on the machine in isolation. The machine is fed
+    a frozen clock unless a test drives time via on_take."""
+
+    def test_sustained_barge_in_cuts_and_counts_a_cut_off(self):
+        fake = _FakeSession(speaking=True)
+        machine = TurnStateMachine(now_fn=lambda: 0.0)
+        _drive([LOUD] * COUNTS.n_sustain + [LOUD] * COUNTS.n_speech
+               + [QUIET] * COUNTS.n_silence, fake,
+               turn_machine=machine)
+        self.assertEqual(fake.interrupts, 1)
+        self.assertEqual(len(fake.utterances), 1)
+        stats = machine.stats()
+        self.assertEqual(stats["cut_off_count"], 1)
+        self.assertEqual(stats["false_barge_count"], 0)
+        self.assertEqual(stats["state"], "idle")
+
+    def test_fizzled_candidate_counts_false_and_raises_the_floor(self):
+        fake = _FakeSession(speaking=True)
+        machine = TurnStateMachine(now_fn=lambda: 0.0)
+        script = ([LOUD] + [QUIET] * 3) * 3 \
+            + [QUIET] * (COUNTS.n_guard + 10)
+        _drive(script, fake, turn_machine=machine)
+        self.assertEqual(fake.interrupts, 0)
+        self.assertEqual(fake.utterances, [])
+        stats = machine.stats()
+        self.assertEqual(stats["false_barge_count"], 3)
+        # Three recent false barge-ins: 0.008 x (1 + 3 x 0.25).
+        self.assertAlmostEqual(stats["interruption_floor_rms"], 0.014)
+        self.assertEqual(stats["state"], "paused_false_interruption")
+
+    def test_below_floor_sustained_barge_in_is_vetoed(self):
+        # D-A57: with the DEFAULT base (0.008) the machine's
+        # floor caps at 0.016 normalised (524 raw) — below the
+        # VAD barge-in bar (640 raw) — so the veto never fires
+        # in production; the machine is an observer + tally
+        # there. The veto branch itself is proven here with a
+        # raised base (0.04 → floor 0.04 = 1310 raw): a
+        # sustained 1000-RMS barge-in clears the VAD bar but
+        # not the machine's floor, so no cut, no utterance —
+        # and the false-barge tally still records it.
+        fake = _FakeSession(speaking=True)
+        machine = TurnStateMachine(base_interruption_rms=0.04,
+                                   now_fn=lambda: 0.0)
+        _drive([LOUD] * COUNTS.n_sustain + [LOUD] * COUNTS.n_speech
+               + [QUIET] * COUNTS.n_silence, fake,
+               turn_machine=machine)
+        self.assertEqual(fake.interrupts, 0)
+        self.assertEqual(fake.utterances, [])
+        # Nine loud chunks while speaking = three sustain
+        # episodes, each vetoed in turn (the floor only rises
+        # with each false barge-in, so it stays above the
+        # candidate's level throughout).
+        self.assertEqual(machine.stats()["false_barge_count"], 3)
+        self.assertEqual(machine.stats()["cut_off_count"], 0)
+
+    def test_tick_resolves_the_pause_window(self):
+        fake = _FakeSession(speaking=True)
+        clock = [0.0]
+        machine = TurnStateMachine(now_fn=lambda: clock[0])
+
+        def _advance(_i):
+            clock[0] += 0.5
+
+        _drive([LOUD] + [QUIET] * 20, fake, turn_machine=machine,
+               on_take=_advance)
+        stats = machine.stats()
+        self.assertEqual(stats["false_barge_count"], 1)
+        self.assertEqual(stats["resumed_count"], 1)
+        self.assertEqual(stats["state"], "assistant_speaking")
+
+    def test_speech_edges_reach_the_machine(self):
+        # Onset + flush: user-speaking opens and closes.
+        fake = _FakeSession(speaking=False)
+        machine = TurnStateMachine(now_fn=lambda: 0.0)
+        _drive([LOUD] * COUNTS.n_speech + [QUIET] * COUNTS.n_silence,
+               fake, turn_machine=machine)
+        self.assertEqual(len(fake.utterances), 1)
+        self.assertEqual(machine.stats()["state"], "idle")
+        # Rising + falling playback edge: assistant-speaking
+        # opens and closes.
+        fake2 = _FakeSession(speaking=True)
+        machine2 = TurnStateMachine(now_fn=lambda: 0.0)
+        _drive([QUIET] + [QUIET] * (COUNTS.n_guard + 5), fake2,
+               turn_machine=machine2,
+               on_take=lambda i: setattr(fake2, "speaking", False)
+               if i >= 1 else None)
+        self.assertEqual(machine2.stats()["state"], "idle")
+        self.assertEqual(fake2.interrupts, 0)
 
 
 class SttFactoryTests(unittest.TestCase):

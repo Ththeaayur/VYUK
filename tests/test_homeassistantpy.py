@@ -7,6 +7,11 @@ http.server, WebSocket via a minimal stdlib frame server in this file)
 The batch's hard boundaries, pinned here:
 - D10 honest-empty: no home-device funnel tools (registry stays 677,
   PERMISSION_TOOL_MAP["home_devices"] stays empty).
+  SUPERSEDED (Phase 10 item 10b, #13 trace): the D10 premise is
+  stale — stage_lighting (Art-Net/sACN lighting nodes) IS a
+  home-device funnel tool, so PERMISSION_TOOL_MAP["home_devices"]
+  now binds it; see test_home_devices_scope_binds_stage_lighting
+  below. The dormant / HM-1 / no-mutation boundaries still hold.
 - Dormant: no network call on import or on construction.
 - HM-1 gate first: a service call the gate refuses makes NO HTTP
   request at all; the default (empty-allowlist) scope authorizes
@@ -455,9 +460,16 @@ class TestGate(_FakeRestMixin, unittest.TestCase):
         for name in ("set_state", "delete_state", "fire_event"):
             self.assertFalse(hasattr(client, name), name)
 
-    def test_home_devices_scope_still_empty(self):
-        # D10 honest-empty: no home-device funnel tools exist.
-        self.assertEqual(PERMISSION_TOOL_MAP["home_devices"], frozenset())
+    def test_home_devices_scope_binds_stage_lighting(self):
+        # Phase 10 item 10b (#13 trace): D10 honest-empty ENDED —
+        # stage_lighting drives the owner's own Art-Net/sACN
+        # lighting nodes, so it IS a home-device funnel tool and
+        # the map binds it. (Was test_home_devices_scope_still_empty
+        # when no device tool existed.) Phase 16 (16a) adds
+        # home_control: the voice way to drive allowlisted hub
+        # devices, gated by the same home_devices permission.
+        self.assertEqual(PERMISSION_TOOL_MAP["home_devices"],
+                         frozenset({"stage_lighting", "home_control"}))
 
 
 class TestWebSocket(unittest.TestCase):
