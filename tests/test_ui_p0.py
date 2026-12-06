@@ -339,13 +339,17 @@ class UiP0WindowTests(WindowBase):
         resolved = _resolve_theme(STYLE_THEMES["Light"])
         sw = HudSwitch(text="seam")
         sw.set_theme(resolved)
-        self.assertEqual(sw._track, resolved["surface_2"])
+        # P1 (master plan 3.1, 2026-12-05): L1 replaces
+        # SURFACE_2, so the switch track is surface_l1 now.
+        self.assertEqual(sw._track, resolved["surface_l1"])
         tabs = HudTabs()
         tabs.set_theme(resolved)
         self.assertIn(resolved["accent"], tabs.styleSheet())
         toast = HudToast(self.window, "seam", animate=False)
         toast.set_theme(resolved)
-        self.assertIn(resolved["surface_1"], toast.styleSheet())
+        # P1 (master plan 3.1): L2 replaces SURFACE_1 for
+        # floating surfaces — a toast floats, so surface_l2.
+        self.assertIn(resolved["surface_l2"], toast.styleSheet())
         pill = StatusPill(text="seam", severity="success")
         pill.set_theme(resolved)
         self.assertIn(resolved["text"], pill._label.styleSheet())
@@ -398,7 +402,9 @@ class UiP0WindowTests(WindowBase):
             self.window.show_toast("Forgot this fact.")
             toast = self.window._active_toast
             self.assertIsNotNone(toast)
-            self.assertIn(resolved["surface_1"],
+            # P1 (master plan 3.1): toast floats at L2 (see
+            # test_theme_seams_resolve_light above).
+            self.assertIn(resolved["surface_l2"],
                           toast.styleSheet())
             self.assertIn(resolved["text"], toast.styleSheet())
         finally:

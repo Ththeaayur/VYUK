@@ -183,7 +183,10 @@ class TestUiP1Core(unittest.TestCase):
         self.assertEqual(bar._bar._rest, light["surface_2"])
         bar.set_theme(cyan)
         self.assertIn(cyan["text"], bar._label.styleSheet())
-        self.assertEqual(bar._bar._rest, "#122636")
+        # P1 (§3.1, 2026-12-05): the SegmentBar resting track was
+        # SURFACE_3 (#122636); the v2 migration maps SURFACE_3 to
+        # L2 (#132C3E), so Cyan's resting track is L2 now.
+        self.assertEqual(bar._bar._rest, "#132C3E")
         # 3. The checked HudSwitch knob is white on Light (it
         # sits on the accent fill) and the theme text on Cyan
         # (finding 11).
@@ -360,6 +363,47 @@ class TestUiP1Gui(WindowBase):
                 "homeScreenMini", "homeGreeting"):
             found = page.findChild(QWidget, name)
             self.assertIsNotNone(found, f"Home addition missing: {name}")
+
+    def test_routine_scheduler_stops_on_close(self):
+        # Phase 10b #26d: the RoutineScheduler thread is tied to
+        # the window lifetime — started once in __init__
+        # (_init_presence -> _start_routine_scheduler) and stopped
+        # in closeEvent (routine_scheduler.stop(), which sets the
+        # stop event and joins). Measured live on this branch: 1
+        # thread after boot, 0 after close, still 0 a full 20 s
+        # tick later. The Tier 8 Group C record inferred
+        # "scheduler threads outlive their windows" from 8
+        # Reminder confirms across an 8-test run — but the firings
+        # happen while each window is alive (20 s tick, due
+        # routines), and the accumulation is in shared
+        # fired-reminder state, not leaked threads. This test pins
+        # the lifetime tie so a future move of the stop out of
+        # closeEvent fails loudly instead of silently reopening
+        # the overflow this test's neighbour measures.
+        import threading
+        import time
+        _show(self.window, 0)
+        self.window.show()
+        self.window.resize(1280, 800)
+        self.app.processEvents()
+        sched = getattr(self.window, "_routine_scheduler", None)
+        self.assertIsNotNone(sched, "no routine scheduler on the window")
+        live = [t for t in threading.enumerate()
+                if t.name == "RoutineScheduler" and t.is_alive()]
+        self.assertEqual(len(live), 1,
+                         "expected exactly one scheduler thread per window")
+        self.assertIs(live[0], sched._thread)
+        self.window.close()
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.05)
+        live = [t for t in threading.enumerate()
+                if t.name == "RoutineScheduler" and t.is_alive()]
+        self.assertEqual(live, [],
+                         "scheduler thread outlived the window close")
+        self.assertIsNone(sched._thread,
+                          "stop() must drop the thread reference")
 
     def test_home_greeting_and_mute_pill(self):
         from PySide6.QtWidgets import QLabel, QPushButton

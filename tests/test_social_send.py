@@ -19,6 +19,14 @@ no network, no credentials — every screen, opener and contact
 here is a fake that records its calls. The one real-chain test
 writes a real receipt to the shared hash chain; the batch
 restores data/ afterwards, as every batch does.
+
+Phase 14 (14b) promotes the fallback to the primary path by
+owner order (2026-12-05): the `send` action re-runs the guard
+and presses Enter through the desktop input ladder itself, and
+Voice Access stays as the fallback. SendTests proves the press
+rung: guard re-run, failed press never claims a send, one press
+per draft, the minute throttle, and verify-done on the thread
+read-back after VYUK's own press.
 """
 
 import json
@@ -26,6 +34,8 @@ import pathlib
 import tempfile
 import unittest
 
+from core import abuse_guard
+from core import privacy_copy
 from core import record_family as rf
 from core import social_send as ss
 from core.catalogue_snapshot import GROUP_MEMBERS
@@ -45,11 +55,20 @@ def _loader():
     return list(CONTACTS)
 
 
+# Phase 19 item 4: prepare composes the AI disclosure into the
+# approved text, so every open/verify in this suite uses the
+# DISCLOSED text — the exact text the owner approved.
+DISCLOSED = privacy_copy.message_with_disclosure("hello Mum, test")
+
+
 class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="ss_test_"))
         self._orig_state_path = ss.state_path
         ss.state_path = lambda: str(self.tmp / "state.json")
+        self._orig_counters_path = abuse_guard.counters_path
+        abuse_guard.counters_path = lambda: self.tmp / "counters.json"
+        self.approved_text = DISCLOSED
         self.captured = []
         self._orig_append = rf.append_event
         self._orig_read = rf.read_events
@@ -60,6 +79,7 @@ class _Base(unittest.TestCase):
         rf.append_event = self._orig_append
         rf.read_events = self._orig_read
         ss.state_path = self._orig_state_path
+        abuse_guard.counters_path = self._orig_counters_path
 
     def _fake_append(self, kind, data):
         self.captured.append((kind, dict(data)))
@@ -75,20 +95,46 @@ class _Base(unittest.TestCase):
         out = ss.social_send("prepare", recipient=recipient, text=text,
                              _contacts_loader=_loader)
         self.assertTrue(out.get("ok"), str(out))
+        self.approved_text = out["text"]
         return out["draft_id"]
 
-    def _open(self, draft_id, text="hello Mum, test",
-              screen="Mum +91 98765 43210 hello Mum, test", va=3):
+    def _open(self, draft_id, text=None, screen=None, va=3):
+        text = self.approved_text if text is None else text
+        if screen is None:
+            screen = "Mum +91 98765 43210 " + text
         return ss.social_send(
             "open", text=text, draft_id=draft_id,
             _reader=lambda: screen,
             _opener=lambda url: True,
             _va_reader=lambda _k, _v: va)
 
-    def _verify(self, draft_id, text="hello Mum, test",
-                screen="Mum hello Mum, test"):
+    def _verify(self, draft_id, text=None, screen=None):
+        text = self.approved_text if text is None else text
+        if screen is None:
+            screen = "Mum " + text
         return ss.social_send("verify", text=text, draft_id=draft_id,
                               _reader=lambda: screen)
+
+    def _send(self, draft_id, text=None,
+              screen=None,
+              press="Pressed hotkey: enter"):
+        # Merged tree (Phase 19 D4): prepare composes the disclosure
+        # into the approved text, so send — like open/verify — must
+        # pass the APPROVED (disclosed) text, not the raw dictation;
+        # the draft hash covers the disclosed text. The screen
+        # defaults to the same approved text.
+        text = self.approved_text if text is None else text
+        if screen is None:
+            screen = "Mum +91 98765 43210 " + text
+        calls = []
+
+        def _presser():
+            calls.append(1)
+            return press
+        out = ss.social_send(
+            "send", text=text, draft_id=draft_id,
+            _reader=lambda: screen, _presser=_presser)
+        return out, calls
 
 
 class LinkTests(_Base):
@@ -218,15 +264,14 @@ class PrepareTests(_Base):
         self.assertEqual(out["recipient"], "Mum")
         self.assertEqual(out["number"], "919876543210")
         self.assertEqual(
-            out["link"],
-            "https://wa.me/919876543210?text=hello%20Mum%2C%20test")
-        self.assertEqual(out["text"], "hello Mum, test")
+            out["link"], ss.build_wa_link("919876543210", DISCLOSED))
+        self.assertEqual(out["text"], DISCLOSED)
 
     def test_prepare_stores_no_message_text(self):
         self._prepare()
         raw = (self.tmp / "state.json").read_text(encoding="utf-8")
         self.assertNotIn("hello Mum, test", raw)
-        self.assertIn(ss.text_sha("hello Mum, test"), raw)
+        self.assertIn(ss.text_sha(DISCLOSED), raw)
 
     def test_prepare_refuses_an_empty_message(self):
         out = ss.social_send("prepare", recipient="Mum", text=" ",
@@ -248,9 +293,9 @@ class PrepareTests(_Base):
 class OpenTests(_Base):
     def test_open_refuses_a_wrong_draft_id(self):
         draft = self._prepare()
-        out = ss.social_send("open", text="hello Mum, test",
+        out = ss.social_send("open", text=DISCLOSED,
                              draft_id="ss-wrong",
-                             _reader=lambda: "Mum hello Mum, test")
+                             _reader=lambda: "Mum " + DISCLOSED)
         self.assertFalse(out.get("ok"))
         # The real draft is still prepared.
         self.assertEqual(ss._load_state().get("draft_id"), draft)
@@ -272,7 +317,7 @@ class OpenTests(_Base):
     def test_guard_failure_is_failed_and_clears_the_draft(self):
         draft = self._prepare()
         out = self._open(draft, screen="Alice +91 11111 11111 "
-                                       "hello Mum, test")
+                                       + DISCLOSED)
         self.assertFalse(out.get("ok"))
         self.assertEqual(out.get("guard"), "header_mismatch")
         self.assertEqual(ss._load_state(), {})
@@ -297,8 +342,8 @@ class OpenTests(_Base):
     def test_open_reports_a_link_that_did_not_open(self):
         draft = self._prepare()
         out = ss.social_send(
-            "open", text="hello Mum, test", draft_id=draft,
-            _reader=lambda: "Mum hello Mum, test",
+            "open", text=DISCLOSED, draft_id=draft,
+            _reader=lambda: "Mum " + DISCLOSED,
             _opener=lambda url: False,
             _va_reader=lambda _k, _v: 3)
         self.assertFalse(out.get("ok"))
@@ -311,7 +356,7 @@ class VerifyTests(_Base):
         self.assertTrue(self._open(draft).get("ok"))
         # Nothing sent yet and the thread does not show the
         # message: pending, not done.
-        out = ss.social_send("verify", text="hello Mum, test",
+        out = ss.social_send("verify", text=DISCLOSED,
                              draft_id=draft,
                              _reader=lambda: "Mum +91 98765 43210")
         self.assertEqual(out.get("outcome"), "pending")
@@ -328,9 +373,9 @@ class VerifyTests(_Base):
         # The message is in the thread but no send was confirmed:
         # it may be an earlier message, so it is unverified, never
         # done.
-        out = ss.social_send("verify", text="hello Mum, test",
+        out = ss.social_send("verify", text=DISCLOSED,
                              draft_id=draft,
-                             _reader=lambda: "Mum hello Mum, test")
+                             _reader=lambda: "Mum " + DISCLOSED)
         self.assertFalse(out.get("ok"))
         self.assertEqual(out.get("outcome"), "unverified")
 
@@ -346,7 +391,7 @@ class VerifyTests(_Base):
         draft = self._prepare()
         self.assertTrue(self._open(draft).get("ok"))
         self.assertTrue(ss.note_press_enter_heard())
-        out = ss.social_send("verify", text="hello Mum, test",
+        out = ss.social_send("verify", text=DISCLOSED,
                              draft_id=draft, _reader=lambda: None)
         self.assertFalse(out.get("ok"))
         self.assertEqual(out.get("outcome"), "unverified")
@@ -371,6 +416,203 @@ class VerifyTests(_Base):
                              draft_id=draft,
                              _reader=lambda: "Mum a different message")
         self.assertFalse(out.get("ok"))
+
+
+class SendTests(_Base):
+    """Phase 14 (14b): VYUK's own Enter press. The guard re-runs
+    before the press; a failed press never claims a send; the
+    same draft can never be pressed twice."""
+
+    def test_send_presses_then_verifies_done(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        self.assertEqual(out.get("outcome"), "pressed")
+        self.assertEqual(calls, [1])
+        state = ss._load_state()
+        self.assertEqual(state.get("state"), "sent")
+        self.assertEqual(state.get("send_mode"), "vyuk")
+        self.assertTrue(state.get("vyuk_pressed"))
+        # The send_attempted receipt landed before the press.
+        attempted = [d for _k, d in self.captured
+                     if d.get("outcome") == "send_attempted"]
+        self.assertEqual(len(attempted), 1)
+        self.assertNotIn("hello Mum, test", json.dumps(attempted))
+        out = self._verify(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        self.assertEqual(out.get("outcome"), "done")
+        self.assertEqual(self.captured[-1][1]["outcome"], "done")
+        self.assertEqual(ss._load_state(), {})
+
+    def test_send_without_open_refuses(self):
+        draft = self._prepare()
+        out, calls = self._send(draft)
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(calls, [])
+        self.assertEqual(ss._load_state().get("draft_id"), draft)
+
+    def test_send_without_prepare_refuses(self):
+        out, calls = self._send("ss-none")
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(calls, [])
+
+    def test_send_refuses_a_wrong_draft_id(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, calls = self._send("ss-wrong")
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(calls, [])
+        self.assertEqual(ss._load_state().get("state"), "opened")
+
+    def test_send_refuses_a_non_approved_text(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, calls = self._send(draft, text="a different message",
+                                screen="Mum a different message")
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(calls, [])
+        self.assertEqual(ss._load_state().get("state"), "opened")
+
+    def test_guard_failure_at_send_presses_nothing(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, calls = self._send(
+            draft,
+            screen="Alice +91 11111 11111 " + DISCLOSED)
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(out.get("guard"), "header_mismatch")
+        self.assertEqual(calls, [])
+        self.assertEqual(ss._load_state(), {})
+        self.assertEqual(self.captured[-1][1]["outcome"], "failed")
+
+    def test_failed_press_is_failed_not_sent(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, calls = self._send(
+            draft, press="Hotkey control unavailable: not Windows")
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(calls, [1])
+        self.assertEqual(ss._load_state(), {})
+        self.assertEqual(self.captured[-1][1]["outcome"], "failed")
+        self.assertEqual(self.captured[-1][1]["reason"],
+                         "press_failed")
+
+    def test_second_press_of_the_same_draft_refuses(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, _calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        out, calls = self._send(draft)
+        self.assertFalse(out.get("ok"))
+        self.assertIn("already sent", out.get("reason", ""))
+        self.assertEqual(calls, [])
+
+    def test_verify_after_vyuk_press_without_thread_is_unverified(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, _calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        out = self._verify(draft, screen="Mum something else")
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(out.get("outcome"), "unverified")
+        self.assertIn("VYUK pressed Enter",
+                      out.get("reason", "") + str(out))
+
+    def test_tap_mode_draft_can_be_sent_by_vyuk_press(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft, va=1).get("ok"))
+        out, _calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        self.assertEqual(ss._load_state().get("send_mode"), "vyuk")
+        out = self._verify(draft)
+        self.assertEqual(out.get("outcome"), "done")
+
+    def test_expired_draft_refuses_at_send(self):
+        import time as _time
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        state = ss._load_state()
+        state["created_ts"] = _time.time() - 31 * 60
+        self.assertTrue(ss._save_state(state)[0])
+        out, calls = self._send(draft)
+        self.assertFalse(out.get("ok"))
+        self.assertIn("expired", out.get("reason", ""))
+        self.assertEqual(calls, [])
+        self.assertEqual(ss._load_state(), {})
+
+    def test_throttle_refuses_a_replayed_draft_after_a_done_send(self):
+        import time as _time
+        # One full send, verified done — the receipt is now.
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, _calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        out = self._verify(draft)
+        self.assertEqual(out.get("outcome"), "done")
+        # A replayed chain: an "opened" draft prepared BEFORE
+        # that done receipt (same text, old draft_id).
+        old = {"draft_id": "ss-old",
+               "recipient": "Mum",
+               "number": "919876543210",
+               "text_sha256": ss.text_sha(DISCLOSED),
+               "state": "opened",
+               "press_enter_heard": False,
+               "send_mode": "voice",
+               "created_ts": _time.time() - 120}
+        self.assertTrue(ss._save_state(old)[0])
+        out, calls = self._send("ss-old")
+        self.assertFalse(out.get("ok"))
+        self.assertIn("just sent", out.get("reason", ""))
+        self.assertEqual(calls, [])
+
+    def test_throttle_allows_a_fresh_draft_after_a_done_send(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, _calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        out = self._verify(draft)
+        self.assertEqual(out.get("outcome"), "done")
+        # A fresh prepare (new draft, created after the receipt)
+        # is a new message with a new confirm — it sends.
+        draft2 = self._prepare()
+        self.assertTrue(self._open(draft2).get("ok"))
+        out, calls = self._send(draft2)
+        self.assertTrue(out.get("ok"), str(out))
+        self.assertEqual(calls, [1])
+
+    def test_failed_press_does_not_throttle_a_retry(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, _calls = self._send(
+            draft, press="Hotkey control unavailable: not Windows")
+        self.assertFalse(out.get("ok"))
+        # The failed attempt left a send_attempted receipt, but
+        # the same draft is gone (state cleared) — a fresh chain
+        # for the same text retries without hitting the throttle.
+        draft2 = self._prepare()
+        self.assertTrue(self._open(draft2).get("ok"))
+        out, calls = self._send(draft2)
+        self.assertTrue(out.get("ok"), str(out))
+        self.assertEqual(calls, [1])
+
+    def test_press_enter_is_not_ignored_after_vyuk_press(self):
+        # After VYUK pressed, there is nothing pending for Voice
+        # Access — the phrase no longer belongs to the send.
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        self.assertTrue(ss.should_ignore_utterance("press Enter"))
+        out, _calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        self.assertFalse(ss.should_ignore_utterance("press Enter"))
+
+    def test_send_stores_no_message_text(self):
+        draft = self._prepare()
+        self.assertTrue(self._open(draft).get("ok"))
+        out, _calls = self._send(draft)
+        self.assertTrue(out.get("ok"), str(out))
+        raw = (self.tmp / "state.json").read_text(encoding="utf-8")
+        self.assertNotIn("hello Mum, test", raw)
 
 
 class VoiceAccessTests(_Base):
@@ -518,9 +760,12 @@ class RealChainReceiptTests(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="ss_real_"))
         self._orig_state_path = ss.state_path
         ss.state_path = lambda: str(self.tmp / "state.json")
+        self._orig_counters_path = abuse_guard.counters_path
+        abuse_guard.counters_path = lambda: self.tmp / "counters.json"
 
     def tearDown(self):
         ss.state_path = self._orig_state_path
+        abuse_guard.counters_path = self._orig_counters_path
 
     def test_a_done_send_records_a_real_receipt_without_text(self):
         out = ss.social_send("prepare", recipient="Mum",
@@ -528,16 +773,17 @@ class RealChainReceiptTests(unittest.TestCase):
                              _contacts_loader=_loader)
         self.assertTrue(out.get("ok"), str(out))
         draft = out["draft_id"]
+        disclosed = out["text"]
         opened = ss.social_send(
-            "open", text="hello Mum, test", draft_id=draft,
-            _reader=lambda: "Mum +91 98765 43210 hello Mum, test",
+            "open", text=disclosed, draft_id=draft,
+            _reader=lambda: "Mum +91 98765 43210 " + disclosed,
             _opener=lambda url: True,
             _va_reader=lambda _k, _v: 3)
         self.assertTrue(opened.get("ok"), str(opened))
         self.assertTrue(ss.note_press_enter_heard())
         verified = ss.social_send(
-            "verify", text="hello Mum, test", draft_id=draft,
-            _reader=lambda: "Mum hello Mum, test")
+            "verify", text=disclosed, draft_id=draft,
+            _reader=lambda: "Mum " + disclosed)
         self.assertEqual(verified.get("outcome"), "done", str(verified))
         receipts = rf.read_events("social_send_receipt", limit=5)
         self.assertTrue(receipts)

@@ -136,7 +136,14 @@ class RankTests(unittest.TestCase):
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class RankWindowTests(WindowBase):
-    """The real Settings page, ranked in the viewport."""
+    """The real Settings page, ranked in the viewport.
+
+    INTENTIONAL UPDATE (UI P6, 2026-12-06): search is a dedicated
+    results view now — ranked rows grouped by section, cards
+    never re-parented, hidden, or rebuilt on a keystroke. These
+    tests pin the results view (row order + set) and the
+    restore-on-clear, not the old move-results behaviour.
+    """
 
     def _show_settings(self):
         try:
@@ -147,7 +154,8 @@ class RankWindowTests(WindowBase):
         self.app.processEvents()
 
     def _viewport_titles(self):
-        """Visible card titles in visual order (top first)."""
+        """Visible card titles in visual order (top first) — the
+        section on screen."""
         from PySide6.QtCore import QPoint, QRect
         from PySide6.QtWidgets import QLabel
         scroll = getattr(self.window, "settings_scroll", None)
@@ -173,16 +181,32 @@ class RankWindowTests(WindowBase):
         found.sort(key=lambda item: item[0])
         return [t for _y, t in found]
 
-    def _visible_set(self):
-        from PySide6.QtWidgets import QLabel
-        out = set()
-        for card in getattr(self.window, "_settings_card_texts", {}):
-            if not card.isVisibleTo(self.window):
-                continue
-            for lbl in card.findChildren(QLabel, "sectionTitle"):
-                out.add(lbl.text())
-                break
-        return out
+    def _result_rows(self):
+        """(section headers, result titles) in the results view,
+        in display order."""
+        from PySide6.QtWidgets import QLabel, QPushButton
+        layout = getattr(self.window, "_settings_search_rows_layout",
+                         None)
+        headers, titles = [], []
+        if layout is None:
+            return headers, titles
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            widget = item.widget() if item is not None else None
+            if isinstance(widget, QLabel):
+                headers.append(widget.text())
+            elif isinstance(widget, QPushButton):
+                titles.append(widget.text())
+        return headers, titles
+
+    def _result_set(self):
+        _headers, titles = self._result_rows()
+        return set(titles)
+
+    def _card_parents(self):
+        return {card: card.parentWidget()
+                for card in getattr(self.window, "_settings_card_texts",
+                                   {})}
 
     def _search(self, query):
         self.window.settings_search.setText(query)
@@ -192,18 +216,20 @@ class RankWindowTests(WindowBase):
     def test_search_battery_top_is_power_and_network(self):
         self._show_settings()
         self._search("battery")
-        self.assertEqual(self._viewport_titles()[0], "Power & network")
+        _headers, titles = self._result_rows()
+        self.assertEqual(titles[0], "Power & network")
 
     def test_search_keyboard_top_is_keyboard_shortcuts(self):
         self._show_settings()
         self._search("keyboard")
-        self.assertEqual(self._viewport_titles()[0],
-                         "Keyboard shortcuts")
+        _headers, titles = self._result_rows()
+        self.assertEqual(titles[0], "Keyboard shortcuts")
 
     def test_search_connect_top_is_how_vyuk_thinks(self):
         self._show_settings()
         self._search("connect")
-        self.assertEqual(self._viewport_titles()[0], "How VYUK thinks")
+        _headers, titles = self._result_rows()
+        self.assertEqual(titles[0], "How VYUK thinks")
 
     def test_search_theme_mic_voice_tops_unchanged(self):
         self._show_settings()
@@ -211,20 +237,22 @@ class RankWindowTests(WindowBase):
                             ("mic", "Microphone"),
                             ("voice", "Voice")):
             self._search(query)
-            self.assertEqual(self._viewport_titles()[0], want,
-                             f"query {query!r}")
+            _headers, titles = self._result_rows()
+            self.assertEqual(titles[0], want, f"query {query!r}")
             self._search("")
 
     def test_search_keeps_the_visible_set(self):
-        # Ranking moves cards; the matched set for each query is
-        # the pre-fix set (measured in the field-check repro).
+        # Ranking orders the rows; the matched set for each query
+        # is the pre-fix set (measured in the field-check repro).
+        # The results view shows exactly that set, grouped by
+        # section in rail order.
         self._show_settings()
         self._search("battery")
-        self.assertEqual(self._visible_set(),
+        self.assertEqual(self._result_set(),
                          {"Notices", "Suggestions", "Presence",
                           "Power & network"})
         self._search("keyboard")
-        self.assertEqual(self._visible_set(),
+        self.assertEqual(self._result_set(),
                          {"How VYUK thinks", "Keyboard shortcuts"})
         self._search("connect")
         # UI Phase 4 (D-P4-31): the Voice card carries the effect
@@ -233,36 +261,70 @@ class RankWindowTests(WindowBase):
         # UI Phase 5 (2026-11-27): the Home hub card's text
         # ("Connect a Home Assistant instance…") matches
         # "connect" the same way.
-        self.assertEqual(self._visible_set(),
+        self.assertEqual(self._result_set(),
                          {"Sounds", "Permissions", "Screen watching",
                           "Browser control", "Notices",
                           "How VYUK thinks", "Your world", "Presence",
                           "Local brain", "Help", "Power & network",
                           "Voice", "Home hub"})
 
-    def test_search_hides_group_headers_while_ranked(self):
+    def test_search_never_moves_a_card(self):
+        # UI P6: the results view is labels + buttons only — no
+        # card is re-parented, hidden, or rebuilt on any
+        # keystroke, so every card's parent is identical before,
+        # during, and after a search.
         self._show_settings()
+        before = self._card_parents()
+        self.assertFalse(hasattr(self.window, "_settings_card_homes"),
+                         "the old homes map survives")
         self._search("battery")
-        for hdr in self.window._settings_group_headers:
-            self.assertFalse(hdr.isVisible(),
-                             f"header {hdr.text()!r} shows over ranked "
-                             "results")
-
-    def test_clear_restores_page_and_card_homes(self):
-        self._show_settings()
-        initial = self._viewport_titles()
-        self._search("battery")
-        self.assertNotEqual(self._viewport_titles(), initial)
+        self.assertEqual(self._card_parents(), before)
+        self._search("keyboard")
+        self.assertEqual(self._card_parents(), before)
         self._search("")
-        self.assertEqual(self._viewport_titles(), initial)
-        for hdr in self.window._settings_group_headers:
-            self.assertTrue(hdr.isVisible(),
-                            f"header {hdr.text()!r} stays hidden after "
-                            "clearing the search")
-        # Every card is back in its recorded home layout.
-        for card, (lay, _idx) in (
-                self.window._settings_card_homes.items()):
-            self.assertIs(card.parentWidget().layout(), lay)
+        self.assertEqual(self._card_parents(), before)
+
+    def test_search_rows_are_in_ranked_order(self):
+        # UI P6: rows are the ranked list, flat — relevance order
+        # is the established behaviour (a "battery" search puts
+        # Power & network first, not whichever section comes
+        # first in the rail). The section each row jumps to rides
+        # in its accessible description.
+        self._show_settings()
+        self._search("battery")
+        _headers, titles = self._result_rows()
+        self.assertEqual(titles[0], "Power & network")
+        self.assertEqual(set(titles),
+                         {"Notices", "Suggestions", "Presence",
+                          "Power & network"})
+        from PySide6.QtWidgets import QPushButton
+        layout = self.window._settings_search_rows_layout
+        first = next(layout.itemAt(i).widget()
+                     for i in range(layout.count())
+                     if isinstance(layout.itemAt(i).widget(),
+                                   QPushButton))
+        self.assertIn("Usage & cost",
+                      first.accessibleDescription())
+
+    def test_clear_restores_section(self):
+        self._show_settings()
+        self.assertEqual(
+            getattr(self.window, "_settings_current_section", None),
+            "Voice & language")
+        self._search("battery")
+        self.assertIs(
+            self.window._settings_stack.currentWidget(),
+            self.window._settings_search_results)
+        self._search("")
+        self.assertEqual(
+            getattr(self.window, "_settings_current_section", None),
+            "Voice & language")
+        self.assertIs(
+            self.window._settings_stack.currentWidget(),
+            self.window._settings_sections["Voice & language"]
+            ["content"])
+        _headers, titles = self._result_rows()
+        self.assertEqual(titles, [])
 
     def test_top_task_language_lands_local_brain_in_view(self):
         self._show_settings()
@@ -270,8 +332,13 @@ class RankWindowTests(WindowBase):
         from PySide6.QtTest import QTest
         QTest.qWait(1200)
         self.app.processEvents()
-        self.assertTrue(self.window._more_expanded,
-                        "Advanced drawer did not expand")
+        # UI P6: Language opens the Advanced section (the drawer
+        # is gone); Local brain is its first card.
+        self.assertEqual(
+            getattr(self.window, "_settings_current_section", None),
+            "Advanced")
+        self.assertTrue(
+            self.window._settings_rail_buttons["Advanced"].isChecked())
         self.assertIn("Local brain", self._viewport_titles())
 
     def test_top_tasks_mic_voice_connect_theme_still_land(self):

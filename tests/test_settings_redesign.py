@@ -771,8 +771,10 @@ class FunnelDispatchTests(_StoreMixin):
 # ------------------------------------------------------------------ §4a dialog
 @unittest.skipUnless(_QT, "Qt unavailable")
 class ConnectDialogTests(unittest.TestCase):
-    """The Connect screen: test before trust, save only what
-    was pasted, repair in one tap."""
+    """The Connect screen: one meaning — the free Google
+    sign-in. No key box, no provider picker (P5 / §6.4): keys
+    live only in Settings → Advanced, and this dialog carries
+    only the one-line signpost to them."""
 
     @classmethod
     def setUpClass(cls):
@@ -783,30 +785,41 @@ class ConnectDialogTests(unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         return dlg
 
-    def test_builds_with_test_disabled_for_an_empty_key(self):
+    def test_builds_as_a_signin_dialog_with_no_key_box(self):
         dlg = self._dialog()
-        self.assertFalse(dlg.btn_test_key.isEnabled())
-        self.assertEqual(dlg.combo_provider.count(), 2)
-        self.assertEqual(dlg.btn_get_key.text(), "Get a free key")
-        self.assertTrue(dlg.input_key.echoMode()
-                        == dlg.input_key.EchoMode.Password)
+        self.assertEqual(dlg.btn_signin.text(), "Sign in with Google")
+        self.assertIsNotNone(dlg.btn_test_signin)
+        self.assertEqual(dlg.btn_test_signin.text(), "Test sign-in")
+        self.assertIsNotNone(dlg.btn_signout)
+        self.assertEqual(dlg.btn_signout.text(), "Sign out")
+        # P5: the key-entry form is gone — no paste box, no
+        # provider picker, no save/test-key buttons.
+        for attr in ("input_key", "combo_provider", "btn_save_key",
+                     "btn_test_key", "btn_get_key", "key_status",
+                     "key_hint"):
+            self.assertFalse(hasattr(dlg, attr), attr)
+        self.assertIsNotNone(dlg.signin_status)
 
-    def test_typing_a_key_enables_test(self):
-        dlg = self._dialog()
-        dlg.input_key.setText("AIzaFakeKeyForTest")
-        self.assertTrue(dlg.btn_test_key.isEnabled())
+    def test_signpost_points_at_advanced_keys(self):
+        from PySide6.QtWidgets import QLabel
 
-    def test_save_with_no_key_says_so(self):
         dlg = self._dialog()
-        dlg.btn_save_key.click()
-        self.assertIn("Paste a key first", dlg.key_status.text())
+        texts = [w.text() for w in dlg.findChildren(QLabel)]
+        self.assertTrue(any(
+            "Settings → Advanced → Your own model keys" in t
+            for t in texts))
 
-    def test_verdict_slot_writes_plain_words(self):
+    def test_test_and_signout_hidden_while_signed_out(self):
         dlg = self._dialog()
-        dlg._on_key_test_completed("auth", "")
-        self.assertIn("rejected by Google", dlg.key_status.text())
-        dlg._on_key_test_completed("network", "")
-        self.assertIn("Couldn't reach Google", dlg.key_status.text())
+        self.assertFalse(dlg.btn_test_signin.isVisible())
+        self.assertFalse(dlg.btn_signout.isVisible())
+
+    def test_verdict_slots_write_plain_words(self):
+        dlg = self._dialog()
+        dlg._on_signin_test_completed("ok", "Signed in as a@example.com.")
+        self.assertIn("a@example.com", dlg.signin_test_label.text())
+        dlg._on_signin_completed("auth", "Couldn't sign in — try again.")
+        self.assertIn("Couldn't sign in", dlg.signin_status.text())
 
     def test_open_settings_button_emits(self):
         dlg = self._dialog()
@@ -814,12 +827,6 @@ class ConnectDialogTests(unittest.TestCase):
         dlg.open_settings_requested.connect(lambda: seen.append(True))
         dlg.btn_open_settings.click()
         self.assertEqual(seen, [True])
-
-    def test_groq_provider_changes_the_link_label(self):
-        dlg = self._dialog()
-        dlg.combo_provider.setCurrentIndex(1)
-        self.assertEqual(dlg.combo_provider.currentData(), "groq")
-        self.assertIn("Groq", dlg.btn_get_key.text())
 
 
 # ------------------------------------------------------------------ §4a wizard
@@ -960,13 +967,16 @@ class SettingsCardTests(unittest.TestCase):
             SettingsMixin._settings_card_value(obj, "Doctor"))
 
     def test_plain_words_search_on_the_bare_mixin(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): search is a
+        # dedicated results view — cards never hide. The bare
+        # mixin gets the title -> haystack map and a minimal
+        # results view; the test pins the ranked rows (same
+        # matched set as before) and that no card's visibility
+        # changes on any keystroke.
         from PySide6.QtWidgets import (
             QLabel, QScrollArea, QVBoxLayout, QWidget)
 
         obj = self._bare()
-        obj.more_container = QWidget()
-        obj._more_expanded = False
-        obj._settings_group_headers = {}
         scroll = QScrollArea()
         scroll.setWidget(QWidget())
         obj.settings_scroll = scroll
@@ -986,19 +996,67 @@ class SettingsCardTests(unittest.TestCase):
             lay.addWidget(lbl)
             cards[card] = hay
         obj._settings_card_texts = cards
+        obj._settings_card_titles = {
+            card.findChild(QLabel, "sectionTitle").text(): hay
+            for card, hay in cards.items()}
+        obj._settings_card_sections = {
+            title: "Voice & language"
+            for title in obj._settings_card_titles}
+        obj._settings_sections = {
+            "Voice & language": {"content": QWidget(),
+                                 "description": ""}}
+        obj._settings_rail_buttons = {}
+        obj._settings_current_section = "Voice & language"
+        obj._settings_searching = False
+        obj._settings_section_before_search = None
+        obj._settings_search_results = QWidget()
+        obj._settings_search_rows = QWidget()
+        obj._settings_search_rows_layout = QVBoxLayout(
+            obj._settings_search_rows)
+        obj._settings_search_count = QLabel("")
+        obj._settings_section_title = QLabel("")
+        obj._settings_section_desc = QLabel("")
+        obj.settings_search_empty = QWidget()
+        obj.settings_search_empty_line = QLabel("")
+        obj.settings_search_empty_rows = QVBoxLayout()
+        obj.settings_search_empty_next = QLabel("")
+        from PySide6.QtWidgets import QPushButton
+
+        def _rows():
+            layout = obj._settings_search_rows_layout
+            return [layout.itemAt(i).widget().text()
+                    for i in range(layout.count())
+                    if isinstance(layout.itemAt(i).widget(),
+                                  QPushButton)]
+
+        # No card moved, hid, or rebuilt: every card keeps the
+        # parent and the hidden flag it had before the search
+        # (a bare-mixin card starts hidden — never shown — and
+        # the search must not touch it either way; the old
+        # search called setVisible on the cards, so the old
+        # "not hidden" check cannot apply here).
+        parents_before = {c: c.parentWidget() for c in cards}
+        hidden_before = {c: c.isHidden() for c in cards}
+
         SettingsMixin._on_settings_search(obj, "make her quieter")
-        visible = {c.findChild(QLabel, "sectionTitle").text()
-                   for c in cards if not c.isHidden()}
         # The registry maps "quieter" to the volume cards, not
         # to Voice or Microphone (see SearchTests).
         self.assertEqual(
-            visible, {"Sounds", "Whisper hours", "Briefing voice"})
-        SettingsMixin._on_settings_search(obj, "")
+            set(_rows()),
+            {"Sounds", "Whisper hours", "Briefing voice"})
         self.assertEqual(
-            {c.findChild(QLabel, "sectionTitle").text()
-             for c in cards if not c.isHidden()},
-            {"Voice", "Sounds", "Whisper hours", "Briefing voice",
-             "Microphone"})
+            {c: c.parentWidget() for c in cards}, parents_before)
+        self.assertEqual(
+            {c: c.isHidden() for c in cards}, hidden_before)
+        SettingsMixin._on_settings_search(obj, "")
+        self.assertEqual(_rows(), [])
+        self.assertEqual(
+            {c: c.parentWidget() for c in cards}, parents_before)
+        self.assertEqual(
+            {c: c.isHidden() for c in cards}, hidden_before)
+        self.assertEqual(
+            getattr(obj, "_settings_current_section", None),
+            "Voice & language")
 
 
 # ------------------------------------------------------------------ §4c strip

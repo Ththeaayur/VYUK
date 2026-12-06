@@ -178,6 +178,12 @@ class TestViewsWiringAST(unittest.TestCase):
         self.assertIn("PagesViewsMixin", bases)
 
     def test_sidebar_maps_views_to_stack_8_to_11(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the views are
+        # no longer sidebar buttons — they live grouped under
+        # the primaries (Calendar / Inbox / Calls under Activity,
+        # Contacts under Memory) and in Ctrl+K. The stack map
+        # still holds: the palette rows open 8–11, and
+        # _NAV_PRIMARY_FOR_PAGE owns each of them.
         tree = ast.parse(_gui_source("window_shell_sidebar.py"))
         func = next(
             node for node in ast.walk(tree)
@@ -192,21 +198,21 @@ class TestViewsWiringAST(unittest.TestCase):
                     elif isinstance(target, ast.Attribute):
                         # self._nav_page_indices / self._nav_icon_names
                         assigns[target.attr] = node.value
-        defs = ast.literal_eval(assigns["_nav_defs"])
-        labels = [label for label, _, _ in defs]
-        for label in ("Calendar", "Inbox", "Contacts", "Calls"):
-            self.assertIn(label, labels)
-        pages = {label: page for label, _, page in defs}
-        self.assertEqual(
-            (pages["Calendar"], pages["Inbox"],
-             pages["Contacts"], pages["Calls"]),
-            (8, 9, 10, 11))
         indices = [e.value for e in assigns["_nav_page_indices"].elts
                    if isinstance(e, ast.Constant)]
-        # UI Phase 5 (2026-11-27): Notes / Finance / Devices take
-        # stack 12–14, before the footer Settings (stack 4).
-        self.assertEqual(indices, [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11,
-                                   12, 13, 14, 4])
+        # UI P6: six primaries — Home and Chat share stack 0.
+        self.assertEqual(indices, [0, 0, 1, 2, 3, 4])
+        mapping = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) \
+                            and target.id == "_NAV_PRIMARY_FOR_PAGE":
+                        mapping = ast.literal_eval(node.value)
+        self.assertIsNotNone(mapping, "_NAV_PRIMARY_FOR_PAGE missing")
+        self.assertEqual(
+            (mapping[8], mapping[9], mapping[10], mapping[11]),
+            (2, 2, 3, 2))
 
     def test_show_page_refreshes_each_view(self):
         src = _gui_source("window_chat_nav.py")
@@ -228,9 +234,9 @@ class TestViewsWiringAST(unittest.TestCase):
             if isinstance(node, ast.Call) \
                     and isinstance(node.func, ast.Name) \
                     and node.func.id == "go" \
-                    and len(node.args) == 2 \
+                    and len(node.args) >= 2 \
                     and all(isinstance(a, ast.Constant)
-                            for a in node.args):
+                            for a in node.args[:2]):
                 rows.add((node.args[0].value, node.args[1].value))
         for expected in ((8, "Go to Calendar"), (9, "Go to Inbox"),
                          (10, "Go to Contacts"), (11, "Go to Calls")):
@@ -239,7 +245,7 @@ class TestViewsWiringAST(unittest.TestCase):
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class TestViewsWindow(WindowBase):
-    def test_stack_has_fifteen_pages_and_fifteen_nav_buttons(self):
+    def test_stack_has_fifteen_pages_and_six_nav_buttons(self):
         # Stage 0 features batch 5: the labels are a comfort-width
         # property — offscreen the window opens at 760 (compact),
         # where the sidebar is the 64 px icon rail and the labels
@@ -248,36 +254,37 @@ class TestViewsWindow(WindowBase):
         # pages and fifteen nav buttons — Notes, Finance and
         # Devices join as first-class workspaces (stack 12/13/14)
         # before Settings under the WORKSPACES section.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): fifteen pages
+        # and SIX nav buttons — the other nine pages live grouped
+        # under the primaries or in Ctrl+K.
         self.window.resize(1280, 800)
         self.app.processEvents()
         self.window._fix_chat_width()
         self.app.processEvents()
         self.assertEqual(self.window.pages.count(), 15)
         labels = [btn.text() for btn in self.window.nav_buttons]
-        self.assertEqual(labels, ["Home", "Activity", "Memory",
-                                  "Skills", "System Pulse", "Senses",
-                                  "Doctor", "Calendar", "Inbox",
-                                  "Contacts", "Calls", "Notes",
-                                  "Finance", "Devices", "Settings"])
+        self.assertEqual(labels, ["Home", "Chat", "Activity", "Memory",
+                                  "Skills", "Settings"])
 
     def test_show_each_view_checks_its_button(self):
         # Stage 0 features batch 5: the checked button's label
         # reads only at comfort width (hidden on the compact
         # rail) — establish 1280 first, as above.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the grouped
+        # views check their owning primary — Calendar / Inbox /
+        # Calls check Activity, Contacts checks Memory (People).
         self.window.resize(1280, 800)
         self.app.processEvents()
         self.window._fix_chat_width()
         self.app.processEvents()
-        for index in (8, 9, 10, 11):
+        for index, primary in ((8, "Activity"), (9, "Activity"),
+                               (10, "Memory"), (11, "Activity")):
             self.window._show_page(index)
             self.app.processEvents()
             self.assertEqual(self.window.pages.currentIndex(), index)
             checked = [btn.text() for btn in self.window.nav_buttons
                        if btn.isChecked()]
-            self.assertEqual(len(checked), 1)
-            self.assertEqual(
-                checked[0],
-                ["Calendar", "Inbox", "Contacts", "Calls"][index - 8])
+            self.assertEqual(checked, [primary])
 
     def test_calendar_weekday_header_is_dark(self):
         # INTENTIONAL UPDATE (UI Phase 3, 2026-11-25): the
