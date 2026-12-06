@@ -50,6 +50,28 @@ VYUK's own code is **proprietary**, licensed to end users under `EULA.txt` (see 
 - YouTube: https://www.youtube.com/@VYUKAssistant
 - LinkedIn: https://www.linkedin.com/company/vyuk/
 
+## For contributors — where the decision history lives
+
+The plans that record *why* decisions were taken live outside the
+repo, in `~/workspace/` (Phase 19 item 1, D5 — R-19-1 default: they
+stay there, linked from here, not moved without a reason):
+
+- `~/workspace/VYUK-code-gaps-plan.md` — the master plan (Phases
+  10–21, waves, the Phase 10 merge record in §15).
+- `~/workspace/VYUK-code-gaps/` — the per-phase plans, including
+  `phase13-plan.md` (four complex-task proofs) and
+  `phase19-plan.md` (product survival, safety & the file flow).
+- `~/workspace/VYUK-installer-plan.md` — the installer plan
+  (slim installer, first-run-is-the-wow, the 15-item field checklist
+  in §5, the capability matrix in §3).
+- `~/workspace/VYUK-debug/` — the debug sweep records
+  (`VYUK_DEBUG_SWEEP_FINAL_REPORT.md`, `TIER{1..8}_FINDINGS.md` /
+  `FIXES.md`).
+
+Start with `CONTRIBUTING.md` (clean-machine build → run → test, the
+hard rule, the branch/worktree rules) and `SURVIVABILITY.md` (what
+happens if the owner stops).
+
 ---
 
 <details>

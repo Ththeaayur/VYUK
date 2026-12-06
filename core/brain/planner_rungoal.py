@@ -461,20 +461,73 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
     if not _resuming and playbook is not None and hasattr(playbook, "reuse"):
         lookup = None
         matched_name = None
+        matched_tier = ""
         try:
-            lookup = playbook.reuse(goal_text)
-            if lookup.get("ok"):
-                matched_name = goal_text
-            elif hasattr(playbook, "names"):
-                for name in playbook.names():
-                    if str(name).lower() == goal_text.lower():
-                        lookup = playbook.reuse(name)
-                        matched_name = name
-                        break
+            # 10e (R4): recall is exact -> case-insensitive ->
+            # keyword -> semantic, proven-only at every tier.
+            # A playbook without recall() (older fakes, typed
+            # paths) keeps the old exact/case-insensitive lookup.
+            recall = getattr(playbook, "recall", None)
+            if callable(recall):
+                def _embedder_factory():
+                    try:
+                        from ..funnel import toolbox_embeddings as _te
+
+                        return _te.get_embedder()
+                    except Exception:  # noqa: BLE001 — no embedder then
+                        return None
+
+                lookup = recall(goal_text,
+                                embedder_factory=_embedder_factory)
+                if lookup.get("ok"):
+                    matched_name = lookup.get("matched_name") or goal_text
+                    matched_tier = str(lookup.get("tier") or "")
+            else:
+                lookup = playbook.reuse(goal_text)
+                if lookup.get("ok"):
+                    matched_name = goal_text
+                    matched_tier = "exact"
+                elif hasattr(playbook, "names"):
+                    for name in playbook.names():
+                        if str(name).lower() == goal_text.lower():
+                            lookup = playbook.reuse(name)
+                            matched_name = name
+                            matched_tier = "case_insensitive"
+                            break
         except Exception:  # noqa: BLE001 — a playbook failure never breaks a goal
             lookup = None
             matched_name = None
+            matched_tier = ""
         if lookup and lookup.get("ok") and lookup.get("steps"):
+            # 17.3 (D1/D5): a trusted preference covering this
+            # goal steers which proven lesson runs — or announces
+            # that the recalled lesson already uses the preferred
+            # option, or surfaces the conflict when it uses the
+            # rejected one. Best effort: a steering failure
+            # leaves the lookup exactly as recall returned it,
+            # and the goal runs as today.
+            try:
+                from .task_learning import (
+                    steer_recall_with_preference as _steer)
+
+                _steered = _steer(playbook, query=goal_text,
+                                  lookup=lookup)
+                if _steered.get("applied") or _steered.get("steered") \
+                        or _steered.get("conflict") \
+                        or _steered.get("announcement"):
+                    lookup = _steered.get("lookup") or lookup
+                    matched_name = _steered.get("matched_name") \
+                        or matched_name
+                    if _steered.get("announcement"):
+                        _say(_steered["announcement"])
+                    history.append(
+                        {"event": "taste-steer",
+                         "steered": bool(_steered.get("steered")),
+                         "applied": bool(_steered.get("applied")),
+                         "matched_name": matched_name,
+                         "conflict": _steered.get("conflict")})
+            except Exception:  # noqa: BLE001 — steering never
+                pass  # breaks a goal; the lookup stands
             lesson_name = matched_name
             lesson_proof = str(lookup.get("proof_job_id") or "")
             playbook_queue = list(lookup["steps"])
@@ -498,12 +551,27 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
             except Exception:  # noqa: BLE001 — a filter failure
                 # never breaks a goal; the queue runs as matched.
                 pass
+            # 10e: a recalled lesson is announced by voice, with
+            # the match named — learning is never silent. A fuzzy
+            # match names its tier ("reworded match" / "similar
+            # wording") so the user can hear that the recall was
+            # approximate and say otherwise; no override mechanism
+            # is promised here that does not exist.
+            _tier_note = ""
+            if matched_tier in ("keyword", "semantic"):
+                _tier_note = (" (matched by reworded ask — "
+                              f"lesson {matched_name!r})")
+            elif matched_tier == "case_insensitive":
+                _tier_note = f" (lesson {matched_name!r})"
             _say(f"Playbook matched for this goal: "
                  f"{len(playbook_queue)} proven step(s) will run first "
                  f"through the normal gate stack "
-                 f"(proof job {lookup.get('proof_job_id') or 'unrecorded'}).")
+                 f"(proof job {lookup.get('proof_job_id') or 'unrecorded'})"
+                 f"{_tier_note}.")
             history.append({"event": "playbook", "steps": len(playbook_queue),
-                            "proof_job_id": lookup.get("proof_job_id")})
+                            "proof_job_id": lookup.get("proof_job_id"),
+                            "matched_name": matched_name,
+                            "tier": matched_tier})
 
     # Wiring Build 2 — J7: the interruption state machine for
     # this run. Created only when a check is supplied; with no
@@ -552,22 +620,22 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
 
         A caller-supplied callable wins; otherwise the shared
         gate is consulted, so the Doctor page's trip and this
-        loop's halt are the same signal. A broken probe never
-        un-trips: it reports False only when no trip source
-        answers at all, and the failsafe check above still
-        applies independently.
+        loop's halt are the same signal. A broken probe fails
+        CLOSED (10b F9, Tier 4 trip-probe precedent): an
+        exception means "cannot prove the gate is clear", so
+        the loop halts instead of running as if untripped.
         """
         if resilience_tripped is not None:
             try:
                 return bool(resilience_tripped())
-            except Exception:  # noqa: BLE001 — a broken probe is not a trip
-                return False
+            except Exception:  # noqa: BLE001 — a broken probe is a trip
+                return True
         try:
             from ..resilience import resilience_gate as _gate  # Phase 3 R1: moved to core/resilience/ (relative: the absolute voice_assistant form does not resolve under the PYTHONPATH=. test layout and the except below would silently read the gate as untripped)
 
             return bool(_gate.is_tripped())
-        except Exception:  # noqa: BLE001 — no gate module, no trip state
-            return False
+        except Exception:  # noqa: BLE001 — no gate module: fail closed
+            return True
 
     def _stop_checks() -> str | None:
         """Halt reason when a hard stop fired, else None. Checked
@@ -891,6 +959,44 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
                 _say(f"Goal halted at step {step_no}: '{tool}' is not a "
                      f"registered tool. {_progress_summary()}")
                 return _end("failed", None, f"unknown tool: {tool}")
+            # Phase 18 §2 (D-PROV-2): the provenance screen — a
+            # step the planner derived from tainted content is
+            # refused when it is PROVEN to carry that content
+            # (an envelope marker in the step, or a >=20-char
+            # sentence of the step in a retained tainted
+            # passage). A step the user dictated with the same
+            # words is NOT refused: the screen takes the goal
+            # text as the user-provenance check. On refusal the
+            # loop re-plans (continue); the refusal consumes a
+            # budget step (window_steps) so max_steps bounds
+            # repeated refusals — a refused step executes
+            # nothing, so steps_used does not grow. The
+            # executor's hard-taint gate still applies to any
+            # step that does run.
+            _prov_flag = None
+            try:
+                from .. import injection as _inj2
+
+                if _inj2.tainted():
+                    _prov_flag = _inj2.step_from_tainted_content(
+                        tool, args, user_text=goal_text)
+            except Exception:  # noqa: BLE001 — a broken screen refuses nothing
+                _prov_flag = None
+            if _prov_flag is not None:
+                try:
+                    _flag_sentence = _inj2.provenance_flag_sentence(
+                        _prov_flag)
+                except Exception:  # noqa: BLE001 — the refusal still speaks
+                    _flag_sentence = ("That step came from untrusted "
+                                     "content — I'm ignoring it.")
+                _say(_flag_sentence)
+                history.append({"event": "provenance-refused",
+                                "step": step_no,
+                                "tool": tool,
+                                "source": _prov_flag.get("source"),
+                                "gloss": _prov_flag.get("gloss")})
+                window_steps += 1
+                continue
             _say(f"Goal step {step_no}: {words or tool} [{tool}]")
             cur_action, cur_tool, cur_args, cur_expect = action, tool, args, expect_text
             before_obs = observation
@@ -1246,10 +1352,12 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
                                  f"{_progress_summary()}")
                             return _end("failed", (verdict, greason),
                                         "goal check not-met")
+                        # 10c (Tier 1 C-B1): M-25 (strict
+                        # completion), same as the main loop: an
+                        # unverifiable check never completes the
+                        # goal — the retry path must not bypass
+                        # the strict bar the first pick honours.
                         if verdict == "unverifiable" and strict_completion:
-                            # M-25 (strict completion), same as the
-                            # main loop: an unverifiable check never
-                            # completes the goal.
                             _say(f"Goal NOT complete: the goal "
                                  f"{goal_text!r} could not be verified "
                                  f"({greason or 'no check available'}); "
@@ -1264,6 +1372,13 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
                              f"completed in {steps_used} executed action(s).")
                         return _end("completed", (verdict, greason), "")
                     r_tool, r_args, r_expect, _r_words = _parse_goal_action(retry_action)
+                    # 10c (Tier 1 C-B2): M-25 (Batch 1), same as
+                    # the main loop: a retry-picked click_anywhere
+                    # step latches strict completion +
+                    # pause-on-denial for the rest of this goal run.
+                    if r_tool == "click_anywhere":
+                        strict_completion = True
+                        pause_on_denial = True
                     if not r_tool or r_tool in ("run_routine", "run_plan", "run_goal") \
                             or (known_tools is not None and r_tool not in known_tools):
                         _say(f"Goal halted at step {step_no}: the retry "
@@ -1283,13 +1398,6 @@ async def run_goal(goal_text, *, pick_action, observe=None, emit=None,
                             retry_action = r_action
                             r_tool, r_args, r_expect, _r_words = \
                                 _parse_goal_action(retry_action)
-                    # M-25 (Batch 1), same as the main loop: a
-                    # retry-picked click_anywhere step latches
-                    # strict completion + pause-on-denial for the
-                    # rest of this goal run.
-                    if r_tool == "click_anywhere":
-                        strict_completion = True
-                        pause_on_denial = True
                     cur_action, cur_tool, cur_args, cur_expect = \
                         retry_action, r_tool, r_args, r_expect
                     # B17: the retry is a picked action, not the
@@ -1675,6 +1783,17 @@ async def resume_goal(goal_id, *, ledger=None, pick_action, observe=None,
     if record is None:
         raise ValueError(f"no goal record {goal_id!r} in the task ledger")
     state = _ledger.rebuild_goal(record)
+    # 10c: the goal preflight IS the _observe_now() the
+    # re-verify takes before the effect check — it already
+    # runs at resume entry for the in-flight settle, so
+    # there is no second observation to add here. (An entry
+    # goal check that completed an already-met goal on
+    # resume was tried and reverted: it broke the resume
+    # contract the existing tests encode — a resumed goal
+    # re-picks and runs its remaining steps even when the
+    # goal check would say "met" — and the plan specifies
+    # the observation only, not a completion. The in-flight
+    # settle below is the goal resume entry's observation.)
     state, _blocked = await _resume_verify_in_flight(
         state, observe=observe)
     if _blocked is not None:

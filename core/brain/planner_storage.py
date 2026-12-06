@@ -11,6 +11,10 @@ _DATA_DIR derivation follows core/config.py's DATA_DIR (Mac
 Phase 1: frozen builds use the platform app-data dir, never the
 bundle); the tree-relative path below is only the fallback when
 config cannot be imported (bare script / alternate package name).
+Phase 10 item 10b (#19): the derivation is the shared
+core.config.DATA_DIR seam — one source of truth, so the
+frozen-path fix (Tier 3/6: LOCALAPPDATA) flows here instead of
+stranding this writer in the install tree.
 """
 
 import datetime

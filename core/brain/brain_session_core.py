@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 from ..config import config  # Phase 3 B2h: brain hub moved to core/brain/brain.py
-from ..provider_identity import Engine  # GAPS-22 (B-V3): engine identity
+from ..provider_identity import Engine, TEXT_PROVIDERS  # GAPS-22 (B-V3): engine identity
 from .brain_helpers import _bump_epoch  # INTENTIONAL (brain split B5): helper moved out, imported where used
 from .engine_health import can_serve_configured  # GAPS-22 (B-V10): can_serve
 from .engine_session import check_session_conforms  # GAPS-22 (B-V4): _bind check
@@ -39,6 +39,60 @@ QUOTA_FALLBACK_MESSAGE = (
     "the free cloud allowance is used up; on-device brain "
     "until it resets at midnight Pacific")
 
+# Phase 18 §5b (N-1): the single-OAuth-client SPOF, as a
+# fallback sentence. The free cloud brain signs in through
+# VYUK's one Google app (project vyuk-515320); when that
+# sign-in is dead — the client disabled, the token revoked —
+# the cloud brain stops for everyone at once, and there is no
+# $0 second client. The mitigation is the tiered fallback
+# (local -> Gemini free -> BYOK): one plain sentence, no
+# retry loop, no silent degradation. It is the SAME sentence
+# in the FALLBACK status, the GUI's friendly fallback line,
+# and the _fallback_reason the Settings truth line reads —
+# one sentence, never three paraphrases that can drift (the
+# QUOTA_FALLBACK_MESSAGE rule). The full disclosure is
+# privacy_copy.FREE_CLOUD_NOT_GUARANTEED; this is the
+# in-the-moment sentence when it happens.
+AUTH_FALLBACK_MESSAGE = (
+    "Google sign-in isn't available right now — using the "
+    "local brain")
+
+# Status-text markers for an auth refusal (a dead sign-in,
+# not a missing one). Mirrors the classifier in
+# core/voice/live_client_error_cost._classify_key_error
+# (model, then quota, then network, then auth — order is
+# load-bearing) and the GUI's fatal list
+# (gui/window_widgets_helpers._is_fatal_error), so the proxy,
+# the GUI, and the diagnostic can never disagree about what
+# counts as auth. Checked AFTER _is_quota_status: a quota
+# body can contain the word "invalid", which an auth check
+# would misread as a key problem. Deliberately NOT matched:
+# bare "api key" (MISSING_API_KEY is no key configured, not
+# a dead one — its fix is "add a key", not this sentence)
+# and bare "invalid" (quota bodies contain it). A bare 401 /
+# 403 with no wording is not matched either — the code alone
+# in a status string is too weak; the tree's real auth
+# statuses always carry wording (the Groq 401 names the key,
+# the SDK names the grant).
+_AUTH_STATUS_MARKERS = (
+    "invalid_grant", "unauthenticated", "unauthorized",
+)
+
+
+def _is_auth_status(status: str) -> bool:
+    """True when a status string is an auth refusal — the
+    sign-in is dead (see _AUTH_STATUS_MARKERS). Pure string
+    match — the proxy never sees the exception behind the
+    status. Callers check quota FIRST (see above)."""
+    low = (status or "").lower()
+    if any(marker in low for marker in _AUTH_STATUS_MARKERS):
+        return True
+    if ("401" in low or "403" in low) and any(
+            marker in low for marker in (
+                "api key", "api_key", "invalid", "permission")):
+        return True
+    return False
+
 # Status-text markers for a quota / rate-limit refusal. This
 # mirrors the markers the GUI already keys on
 # (gui/window_widgets_helpers._is_fatal_error /
@@ -58,10 +112,37 @@ _QUOTA_STATUS_MARKERS = (
 # File holding the Pacific date the cloud quota last ran out
 # on, so a restart the same day does not retry the cloud
 # only to hit the same 429 again. One JSON object:
-# {"day": "YYYY-MM-DD"}. A stale date is inert (the start()
-# gate compares it to today); a missing or corrupt file reads
-# as "never blocked". Never leaves the machine.
+# {"day": "YYYY-MM-DD", "providers": {"gemini": "YYYY-MM-DD",
+# "groq": "YYYY-MM-DD"}}. The top-level "day" is the legacy
+# shape (kept so old files still read); "providers" is the
+# per-provider map (Phase 11). A stale date is inert (the
+# start() gate compares it to today); a missing or corrupt
+# file reads as "never blocked". Never leaves the machine.
+# Wave 2 Track A (Phase 11): BYOK providers are deliberately
+# NOT day-blocked — their 429 is a transient rate limit (minutes),
+# not a free-tier day boundary, so a whole-day block would
+# wrongly shelve a paid provider the user is paying for. The
+# in-memory _quota_exhausted flag still stops retry loops
+# within the session; only Gemini/Groq get a day block.
 QUOTA_STATE_FILENAME = "cloud_quota_blocked.json"
+
+
+def quota_fallback_message(provider=None) -> str:
+    """The plain-words quota sentence for a provider. Gemini
+    and Groq keep the pinned Commercial Phase 4 sentence (the
+    free cloud allowance, midnight-Pacific reset — one sentence
+    shared by the FALLBACK status, the GUI line, and the
+    Settings truth line). A BYOK provider names itself and its
+    transient rate limit instead: no day boundary is promised,
+    because there isn't one."""
+    from ..voice.cloud_text_helpers import (  # lazy: avoids a
+        _provider_display, _provider_id)  # brain↔voice import cycle
+
+    pid = _provider_id(provider) if provider else None
+    if pid in (None, "gemini", "groq"):
+        return QUOTA_FALLBACK_MESSAGE
+    return (f"the {_provider_display(pid)} rate limit was hit; "
+            "on-device brain for now — try again shortly")
 
 
 def _pacific_today(now: datetime | None = None) -> str:
@@ -105,19 +186,35 @@ def _quota_state_path() -> Path | None:
 
 
 def _read_quota_blocked_day(
-        state_path: str | Path | None = None) -> str | None:
+        state_path: str | Path | None = None,
+        provider: str | None = None) -> str | None:
     """The Pacific date the cloud quota last ran out on, or
     None when no block is recorded. A missing file, a corrupt
     file, or a wrong-shaped value all read as None — a block
     must never be inferred from unreadable state. Never
     raises. ``state_path`` None means the default path;
-    tests pass a tmp path."""
+    tests pass a tmp path. ``provider`` None reads the legacy
+    top-level day; a provider reads its entry in the
+    "providers" map, falling back to the legacy day for
+    gemini/groq (old files recorded one day for both)."""
     try:
         path = Path(state_path) if state_path is not None \
             else _quota_state_path()
         if path is None or not path.exists():
             return None
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        if provider is not None:
+            providers = raw.get("providers")
+            if isinstance(providers, dict):
+                day = providers.get(provider)
+                if isinstance(day, str):
+                    return day
+            if provider in ("gemini", "groq"):
+                day = raw.get("day")
+                return day if isinstance(day, str) else None
+            return None
         day = raw.get("day") if isinstance(raw, dict) else None
         if isinstance(day, str) and len(day) == 10 \
                 and day[4] == "-" and day[7] == "-":
@@ -128,17 +225,38 @@ def _read_quota_blocked_day(
 
 
 def _write_quota_blocked_day(
-        day: str, state_path: str | Path | None = None) -> bool:
+        day: str, state_path: str | Path | None = None,
+        provider: str | None = None) -> bool:
     """Persist a quota-blocked Pacific date. Returns False
     when the write failed (the in-memory flag still covers
-    this process). Never raises."""
+    this process). Never raises. ``provider`` None writes the
+    legacy {"day": day} shape; a provider merges into the
+    "providers" map (keeping "day" as the latest day across
+    providers, so legacy readers still see a block)."""
     try:
         path = Path(state_path) if state_path is not None \
             else _quota_state_path()
         if path is None:
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"day": day}), encoding="utf-8")
+        if provider is None:
+            path.write_text(json.dumps({"day": day}), encoding="utf-8")
+            return True
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 — corrupt file: start fresh
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+        providers = raw.get("providers")
+        if not isinstance(providers, dict):
+            providers = {}
+        providers[provider] = day
+        raw["providers"] = providers
+        old_day = raw.get("day")
+        if not isinstance(old_day, str) or day > old_day:
+            raw["day"] = day
+        path.write_text(json.dumps(raw), encoding="utf-8")
         return True
     except Exception:  # noqa: BLE001 — persistence is best-effort
         return False
@@ -199,21 +317,41 @@ class BrainSessionCoreMixin:
         # Commercial Phase 4 (2026-12-03): mid-session quota
         # state. _quota_exhausted is set the moment a cloud
         # inner emits a quota-classified status; _quota_exhausted_day
-        # is the Pacific date it happened on (the reset boundary);
-        # _quota_fallback_done latches so one quota drop falls
-        # back exactly once per start; _quota_blocked_start marks
-        # a start that skipped the cloud entirely because the
-        # quota already ran out today. _quota_state_path is None
-        # for the default file, or an injected path (tests).
-        # _quota_exhausted / _quota_fallback_done reset on every
-        # start(); _quota_exhausted_day deliberately does NOT —
-        # it is the cross-start memory that makes "retry cloud
-        # on the next day's first turn" true.
+        # is the Pacific date it happened on (the reset boundary)
+        # and _quota_exhausted_provider which provider it happened
+        # to (Phase 11: a Groq 429 must never block a Gemini
+        # start, or vice versa); _quota_fallback_done latches so
+        # one quota drop falls back exactly once per start;
+        # _quota_blocked_start marks a start that skipped the
+        # cloud entirely because the quota already ran out today.
+        # _quota_state_path is None for the default file, or an
+        # injected path (tests). _quota_exhausted /
+        # _quota_fallback_done reset on every start();
+        # _quota_exhausted_day deliberately does NOT — it is the
+        # cross-start memory that makes "retry cloud on the next
+        # day's first turn" true.
         self._quota_exhausted: bool = False
         self._quota_exhausted_day: str | None = None
+        self._quota_exhausted_provider: str | None = None
         self._quota_fallback_done: bool = False
         self._quota_blocked_start: bool = False
         self._quota_state_path: str | Path | None = None
+
+        # Phase 18 §5b (N-1): mid-session auth state, the
+        # mirror of the quota state above. _auth_failed is set
+        # the moment a cloud inner emits an auth-classified
+        # status (a dead sign-in — invalid_grant, unauthenticated,
+        # a 401/403 with auth wording); _auth_fallback_done
+        # latches so one auth drop falls back exactly once per
+        # start. Unlike quota there is NO day-blocked file: an
+        # auth failure is a sign-in problem the user must fix
+        # (re-sign-in), not a time-boxed limit — and the
+        # invalid_grant path already deletes the dead token
+        # (google_services_token._is_unrecoverable_refresh_error),
+        # so a dead token cannot loop silently. Both reset on
+        # every start(), like the quota flags.
+        self._auth_failed: bool = False
+        self._auth_fallback_done: bool = False
 
     @property
     def is_connected(self) -> bool:
@@ -287,12 +425,14 @@ class BrainSessionCoreMixin:
                 return getattr(response, "text", "") or ""
 
             return _gemini_summarise
-        if self._engine is Engine.GROQ:
+        if self._engine in TEXT_PROVIDERS:
+            # Phase 11: any text provider summarises through the
+            # session's own _chat_completion seam (parameterized).
             chat = getattr(inner, "_chat_completion", None)
             if not callable(chat):
                 return None
 
-            def _groq_summarise(prompt: str) -> str:
+            def _cloud_summarise(prompt: str) -> str:
                 status, parsed = chat(
                     [{"role": "user", "content": prompt}])
                 if status == 200 and isinstance(parsed, dict):
@@ -302,7 +442,7 @@ class BrainSessionCoreMixin:
                         return str(msg.get("content") or "")
                 return ""
 
-            return _groq_summarise
+            return _cloud_summarise
         # Local engine. B5: on the Lite tier the local model
         # never summarises (session_summary's skip) — say so here
         # by offering no summariser at all.
@@ -355,29 +495,46 @@ class BrainSessionCoreMixin:
 
         Commercial Phase 4: a quota-classified status from a
         CLOUD inner is also recorded as quota exhaustion
-        (the Pacific date, in memory and on disk). The old
-        rule still stands for every other drop — a cloud
-        session that connected and later drops on a network
-        error or an auth error is the GUI's auto-reconnect
-        problem, never a fallback case — but a quota drop is
-        the exception: retrying a server-side limit burns the
-        auto-reconnect episode against it, so it falls back
-        to local instead (see _quota_fallback_warranted).
-        A quota-looking status from the LOCAL inner (after a
+        (the Pacific date, in memory and on disk). A
+        quota-looking status from the LOCAL inner (after a
         fallback) is not exhaustion — the local brain has no
-        cloud allowance to run out of."""
+        cloud allowance to run out of. Phase 18 §5b: an
+        auth-classified status from a CLOUD inner is likewise
+        recorded as a dead sign-in (_auth_failed) — the auth
+        exception to the old rule, mirroring quota: retrying
+        a dead client burns the auto-reconnect episode
+        against it, so it falls back to local instead (see
+        _auth_fallback_warranted). Quota is checked first —
+        a quota body can contain the word "invalid". An
+        auth-looking status from the LOCAL inner (after a
+        fallback) is not a dead sign-in — the local brain has
+        no cloud sign-in to lose. The old rule still stands
+        for every other drop — a cloud session that connected
+        and later drops on a network error is the GUI's
+        auto-reconnect problem, never a fallback case."""
         self._last_status = status
         inner = self._inner
         if inner is not None and bool(getattr(inner, "is_connected", False)):
             self._saw_connected = True
-        if self._engine in (Engine.GEMINI, Engine.GROQ) \
+        if self._engine in (Engine.GEMINI, *TEXT_PROVIDERS) \
                 and _is_quota_status(status) \
                 and not self._quota_exhausted:
             self._quota_exhausted = True
             self._quota_exhausted_day = _pacific_today()
-            _write_quota_blocked_day(
-                self._quota_exhausted_day, self._quota_state_path)
-        self._emit_status(status)
+            self._quota_exhausted_provider = self._engine.value
+            if self._engine in (Engine.GEMINI, Engine.GROQ):
+                # Only the free-tier day boundary is persisted:
+                # a BYOK 429 is transient (minutes), never a day.
+                _write_quota_blocked_day(
+                    self._quota_exhausted_day, self._quota_state_path,
+                    provider=self._engine.value)
+        if self._engine in (Engine.GEMINI, Engine.GROQ) \
+                and not _is_quota_status(status) \
+                and _is_auth_status(status) \
+                and not self._auth_failed:
+            self._auth_failed = True
+        if self.on_status_change is not None:
+            self.on_status_change(status)
 
     def _bind(self, inner):
         """Applies the proxy's callbacks to an inner session: the
@@ -516,17 +673,71 @@ class BrainSessionCoreMixin:
             return False
         return True
 
-    def _cloud_quota_blocked_today(self) -> bool:
+    def _auth_fallback_warranted(self) -> bool:
+        """Phase 18 §5b (N-1): the auth exception to the
+        v5.17 rule, mirroring _quota_fallback_warranted line
+        for line. A mid-session auth drop IS fallback-eligible
+        even though the cloud DID connect during this start —
+        the _saw_connected bar is deliberately not consulted
+        here. Everything else still gates it: no stop
+        requested, this start has not already fallen back on
+        auth, a dead sign-in was actually recorded (an
+        auth-classified status from the cloud inner — see
+        _forward_status), the proxy is still on a cloud
+        engine, and the inner no longer reports connected (an
+        auth refusal on a single turn while the session stays
+        live is not a drop — the session keeps running). A
+        missing key is NOT auth for this predicate (see
+        _is_auth_status): MISSING_API_KEY means no key was
+        ever configured, and its fix is "add a key", not this
+        fallback's sentence."""
+        if self._stop_requested:
+            return False
+        if self._auth_fallback_done:
+            return False
+        if not self._auth_failed:
+            return False
+        if self._engine is Engine.LOCAL:
+            return False
+        inner = self._inner
+        if inner is not None and bool(getattr(inner, "is_connected", False)):
+            return False
+        return True
+
+    def _cloud_quota_blocked_today(self, provider=None) -> bool:
         """True when the cloud quota already ran out today
         (Pacific date) — so this start must not attempt the
         cloud at all, and must retry it on the next day's
         first turn instead. The persisted file wins over the
         in-memory date (it survives a restart); the in-memory
-        date covers a write that failed. Never raises."""
+        date covers a write that failed. Never raises.
+        ``provider`` None reads the legacy shared day (the
+        pinned behaviour); a provider reads its own entry.
+        BYOK providers never day-block (their 429 is
+        transient), so this reads False for them."""
         try:
-            blocked = _read_quota_blocked_day(self._quota_state_path)
+            if provider is None:
+                # The provider that actually exhausted wins over
+                # the current engine: after a quota fallback the
+                # engine is LOCAL, but the block belongs to the
+                # cloud provider that ran out.
+                provider = self._quota_exhausted_provider
+            if provider is None and self._engine is not None \
+                    and self._engine is not Engine.LOCAL:
+                provider = self._engine.value
+            if provider is not None and provider not in ("gemini", "groq"):
+                # BYOK providers never day-block (their 429 is
+                # transient) — no file entry can block them.
+                return False
+            blocked = _read_quota_blocked_day(self._quota_state_path,
+                                              provider=provider)
             if blocked is None:
-                blocked = self._quota_exhausted_day
+                # The in-memory day covers only the provider it
+                # happened to (or a legacy unset provider, which
+                # old tests set directly without one).
+                if self._quota_exhausted_provider is None \
+                        or self._quota_exhausted_provider == provider:
+                    blocked = self._quota_exhausted_day
             if blocked is None:
                 return False
             return blocked == _pacific_today()
@@ -638,31 +849,60 @@ class BrainSessionCoreMixin:
         not retry the cloud until the next day's first turn
         (the blocked-day gate in start()).
 
+        Phase 18 §5b: the auth exception, mirroring quota —
+        an auth-classified mid-session drop (a dead sign-in)
+        fires this too (see _auth_fallback_warranted), with
+        the plain-words auth sentence, latching once per
+        start. An auth drop never auto-reconnects either:
+        the GUI treats the OAuth auth markers as fatal
+        (_is_fatal_error), and this is the brain side of the
+        same rule — switch to local, say so plainly, and do
+        not retry the dead client. A start-time auth failure
+        (the cloud never connected) fires through the plain
+        v5.17 branch, but its reason is the same plain
+        sentence, never the raw error.
+
         v5.44 (B2): `prepared` is the warm-standby session when
         one was pre-loaded during the cloud connect — it is
         started as-is (model already resident, so the switch is
         instant); without one, the session is built fresh, the
         pre-B2 behaviour."""
         quota = self._quota_fallback_warranted()
-        if not quota and not self._fallback_warranted():
+        auth = self._auth_fallback_warranted()
+        if not quota and not auth and not self._fallback_warranted():
             return
         if quota:
-            reason = QUOTA_FALLBACK_MESSAGE
+            reason = quota_fallback_message(
+                self._engine.value if self._engine else None)
             self._quota_fallback_done = True
             # The blocked day is normally recorded already by
             # _forward_status when the quota status arrived;
             # make sure it is persisted even when the flag was
             # set by a caller that bypassed the trampoline.
-            if self._quota_exhausted_day is not None:
-                _write_quota_blocked_day(
-                    self._quota_exhausted_day, self._quota_state_path)
-            else:
-                self._quota_exhausted_day = _pacific_today()
-                _write_quota_blocked_day(
-                    self._quota_exhausted_day, self._quota_state_path)
+            # Only Gemini/Groq persist a day block (Phase 11).
+            if self._engine in (Engine.GEMINI, Engine.GROQ):
+                if self._quota_exhausted_day is not None:
+                    _write_quota_blocked_day(
+                        self._quota_exhausted_day, self._quota_state_path,
+                        provider=self._engine.value)
+                else:
+                    self._quota_exhausted_day = _pacific_today()
+                    self._quota_exhausted_provider = self._engine.value
+                    _write_quota_blocked_day(
+                        self._quota_exhausted_day, self._quota_state_path,
+                        provider=self._engine.value)
+        elif auth:
+            reason = AUTH_FALLBACK_MESSAGE
+            self._auth_fallback_done = True
         else:
             last = self._last_status or ""
-            if last.startswith("ERROR:"):
+            if _is_auth_status(last):
+                # A dead sign-in that failed the cloud start:
+                # the plain sentence, never the raw error —
+                # the raw text names SDK internals (a grant, a
+                # code) the user cannot act on.
+                reason = AUTH_FALLBACK_MESSAGE
+            elif last.startswith("ERROR:"):
                 reason = last[len("ERROR:"):].strip()[:200]
             elif last == "MISSING_API_KEY":
                 reason = last
@@ -726,6 +966,11 @@ class BrainSessionCoreMixin:
         self._quota_exhausted = False
         self._quota_fallback_done = False
         self._quota_blocked_start = False
+        # Phase 18 §5b: per-start auth state resets here too
+        # (same rule as the quota flags — one dead sign-in falls
+        # back exactly once per start).
+        self._auth_failed = False
+        self._auth_fallback_done = False
         # Phase 1 (C03/C09): provider identity comes from the one
         # explicit resolver now, and the request is recorded BEFORE
         # any override below can change it — so provider_status()
@@ -794,27 +1039,31 @@ class BrainSessionCoreMixin:
         # "not blocked" and the cloud is attempted.
         if engine is not Engine.LOCAL:
             try:
-                _blocked = self._cloud_quota_blocked_today()
+                _blocked = self._cloud_quota_blocked_today(
+                    _resolution["provider"].value)
             except Exception:  # noqa: BLE001 — gate is advisory
                 _blocked = False
             if _blocked:
                 self._quota_blocked_start = True
-                self._fallback_reason = QUOTA_FALLBACK_MESSAGE
+                self._fallback_reason = quota_fallback_message(
+                    _resolution["provider"].value)
                 engine = Engine.LOCAL
         if engine is Engine.LOCAL:
             inner = self._build_local_inner()
             self._engine = Engine.LOCAL
         else:
             provider = _resolution["provider"]
-            if provider is Engine.GROQ:
-                # v5.15 text-chat cloud (Groq / Llama 3.3 70B): a
-                # fresh session per start, local/lite style — the
-                # provider's key and model are re-read by the
-                # session itself at start.
+            if provider in TEXT_PROVIDERS:
+                # Wave 2 Track A (Phase 11, BYOK): one text-chat
+                # cloud session, parameterized by provider — a fresh
+                # session per start, local/lite style; the provider's
+                # key and model are re-read by the session itself at
+                # start, so a key saved mid-session applies at the
+                # next Connect without a restart.
                 from ..voice.cloud_text_client import GroqSession  # Phase 3 V1b: moved to core/voice/
 
-                inner = GroqSession()
-                self._engine = Engine.GROQ
+                inner = GroqSession(provider=provider.value)
+                self._engine = provider
             else:
                 from ..voice.live_client import live_session as gemini_session  # Phase 3 V1b: moved to core/voice/
 
@@ -834,10 +1083,11 @@ class BrainSessionCoreMixin:
             # status, before the local session starts, so the
             # GUI posts the plain-words notice and the Settings
             # truth line reads fallback-active), then run local.
-            self._emit_status(
-                f"FALLBACK: {QUOTA_FALLBACK_MESSAGE}")
+            if self.on_status_change is not None:
+                self.on_status_change(
+                    f"FALLBACK: {quota_fallback_message(_resolution['provider'].value)}")
             await inner.start(audio_manager)
-        elif self._engine in (Engine.GEMINI, Engine.GROQ):
+        elif self._engine in (Engine.GEMINI, *TEXT_PROVIDERS):
             # v5.44 (B2): the cloud start runs with the warm
             # standby alongside; the fallback decision (and the
             # prepared session, if any) is handled inside.

@@ -55,6 +55,7 @@ from pathlib import Path
 
 import numpy as np
 from core.funnel.tools_registry_core import _funnel_only_fn
+from core.skills_files2_helpers import _non_clobbering
 
 
 # ---------------------------------------------------------------------------
@@ -546,17 +547,6 @@ def model_output_to_notes(output, onset_thresh=DEFAULT_ONSET_THRESHOLD,
 # ---------------------------------------------------------------------------
 # Transcription driver + MIDI writing.
 # ---------------------------------------------------------------------------
-def _non_clobbering(path: Path) -> Path:
-    """An existing file is never overwritten: ' (2)', ' (3)', …"""
-    if not path.exists():
-        return path
-    stem, suffix = path.stem, path.suffix
-    n = 2
-    while True:
-        candidate = path.with_name(f"{stem} ({n}){suffix}")
-        if not candidate.exists():
-            return candidate
-        n += 1
 
 
 def transcribe(audio_path: str | os.PathLike, session=None,

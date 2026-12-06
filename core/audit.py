@@ -153,6 +153,14 @@ it; reset_configuration() restores the defaults (including the
 chain's data dir). set_foreground_probe(fn) replaces the
 foreground probe (fn may return a string, an (app, title) pair,
 a dict with process/title keys, or None).
+
+SELF-SCAN (Phase 18 §4c, D-KEY-3): scan_logs_for_secrets() walks
+the log files for key-shaped strings, masks the hit in place,
+and reports (file, line) — never the matched string. The hash
+chain (records.jsonl) is report-only: rewriting a chained line
+would break verification. Secret stores (.env, the token files)
+are never scanned: their contents are protected envelopes by
+design, and masking one would destroy a live secret.
 """
 
 import datetime
@@ -605,3 +613,121 @@ def export_to(path) -> int:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         f.flush()
     return len(records)
+
+
+# ---------------------------------------------------------------------------
+# Self-scan (Phase 18 §4c, D-KEY-3)
+# ---------------------------------------------------------------------------
+
+# Basenames the scan NEVER touches: secret stores, whose contents
+# are protected envelopes by design — a "hit" there would be the
+# envelope itself, and masking it would destroy a live secret.
+_SECRET_STORE_NAMES = frozenset({
+    ".env", "google_token.json", "gemini_token.json",
+})
+
+# The hash chain's file: report-only, never rewritten — a masked
+# line would break chain verification (see verify_chain()).
+_CHAIN_FILENAME = "records.jsonl"
+
+
+def _scan_default_paths() -> list[pathlib.Path]:
+    """The files the self-scan covers with no paths given: every
+    *.log beside the audit chain, plus the chain itself."""
+    try:
+        from . import audit_chain
+
+        directory = audit_chain.store_dir()
+        chain = audit_chain.store_path()
+    except Exception:  # noqa: BLE001 — no chain dir readable
+        return []
+    paths = sorted(directory.glob("*.log"))
+    if chain.exists():
+        paths.append(chain)
+    return paths
+
+
+def scan_logs_for_secrets(paths=None, *, mask=True) -> dict:
+    """Scan log files for key-shaped strings (Phase 18 §4c,
+    D-KEY-3) and mask each hit in place.
+
+    Detection and masking reuse the tree's canonical text
+    scrubber (core/distribution_hardening._scrub_text — the same
+    shapes the receipts store already masks), so the scan and the
+    write-time redaction can never disagree about what a secret
+    looks like. A hit is a line the scrubber changes.
+
+    Returns {"files_scanned": n, "skipped": [{"file", "reason"}],
+    "hits": [{"file", "line"}], "masked": m} — file names are
+    basenames only, and the matched string is NEVER included: a
+    scan that echoes the key it found is a leak with extra steps.
+
+    Rules that keep the scan from doing harm:
+    * secret stores (.env, the token files) are never scanned —
+      their contents are envelopes by design, and masking one
+      would destroy a live secret. They are reported as skipped.
+    * the hash chain (records.jsonl) is report-only: a hit there
+      is listed but the line is never rewritten, because a masked
+      line would break chain verification. The chain's own
+      retention prunes it; the finding names the line.
+    * a single unreadable file is skipped, never fatal; the scan
+      never raises for file trouble, only for a programming error
+      (paths not iterable).
+    * a long random-looking run that is NOT a secret (a git SHA
+      in a log line) masks the same way — the scan is a security
+      pass, and a masked SHA costs less than a leaked key. The
+      (file, line) report lets the user look.
+    """
+    from .distribution_hardening import _scrub_text as _scrub
+
+    wanted = (list(paths) if paths is not None
+              else _scan_default_paths())
+    scanned = 0
+    skipped: list[dict] = []
+    hits: list[dict] = []
+    masked = 0
+    for raw_path in wanted:
+        path = pathlib.Path(raw_path)
+        name = path.name
+        if name in _SECRET_STORE_NAMES:
+            skipped.append({"file": name, "reason": "secret-store"})
+            continue
+        if not path.exists():
+            skipped.append({"file": name, "reason": "missing"})
+            continue
+        is_chain = name == _CHAIN_FILENAME
+        try:
+            with open(path, "r", encoding="utf-8",
+                      errors="replace") as f:
+                lines = f.readlines()
+        except Exception:  # noqa: BLE001 — unreadable: skip, not fatal
+            skipped.append({"file": name, "reason": "unreadable"})
+            continue
+        scanned += 1
+        changed: list[str] = []
+        dirty = False
+        for lineno, line in enumerate(lines, start=1):
+            scrubbed = _scrub(line)
+            if scrubbed != line:
+                hits.append({"file": name, "line": lineno})
+                dirty = True
+                if mask and not is_chain:
+                    masked += 1
+            changed.append(scrubbed if (mask and not is_chain
+                                        and scrubbed != line)
+                           else line)
+        if dirty and mask and not is_chain:
+            tmp = path.with_name(path.name + ".tmp")
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(changed)
+                    f.flush()
+                tmp.replace(path)
+            except Exception:  # noqa: BLE001 — a failed mask
+                try:  # leaves the original lines untouched; the
+                    tmp.unlink(missing_ok=True)
+                except Exception:  # noqa: BLE001 — best effort
+                    pass
+                # hit stays reported; the file is unchanged.
+    return {"files_scanned": scanned, "skipped": skipped,
+            "hits": hits, "masked": masked}

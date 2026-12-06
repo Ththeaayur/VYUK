@@ -55,6 +55,7 @@ restores defaults. Importing this module creates no files.
 Stdlib only. No new dependency.
 """
 
+import atexit
 import hashlib
 import json
 import logging
@@ -87,6 +88,110 @@ _max_age_days_override: float | None = None
 # Tail cache under _lock: (path_str, size, mtime_ns, next_seq, prev_hash)
 _tail_cache: tuple[str, int, int, int, str] | None = None
 
+# Deferred fsync (Phase 10, 10g F1 — R-FSYNC). Every append used to
+# pay a synchronous os.fsync before returning: two per tool
+# execute(), ~79% of dispatch (~31 ms/call MEASURED on this box's
+# overlayfs; ~11 ms per fsync). The records are still WRITTEN on
+# every append — the file write + Python flush below are
+# unchanged, so a process crash loses nothing (the bytes are in
+# the OS page cache) and every read sees them immediately. Only
+# the fsync — the power-loss durability — moves, to the named
+# durability points: flush() at every turn end, a background
+# thread every _FSYNC_INTERVAL_S, and clean exit (atexit). The
+# named cost: a hard crash (power loss / OS crash) can lose up
+# to the last _FSYNC_INTERVAL_S of audit trail — in practice far
+# less, since turn-end flushes land within a turn. Receipts
+# (core/tool_receipts_store.py, the correctness-critical record)
+# are untouched by this change, and verify steps /
+# halt-on-failure are untouched either way.
+_FSYNC_INTERVAL_S = 5.0
+_pending_fsync = False
+_pending_gen = 0
+_fsync_thread: threading.Thread | None = None
+_fsync_stop = threading.Event()
+
+
+def _mark_dirty() -> None:
+    """Mark the live store as needing an fsync, and make sure the
+    background fsync thread exists. Re-entrant: append() calls
+    this with _lock held (RLock). Never raises. The loop below
+    wakes on its own 5 s grid — no wake event is needed, since
+    the durability bound is the grid itself (an append is
+    flushed at most _FSYNC_INTERVAL_S after it lands)."""
+    global _pending_fsync, _pending_gen, _fsync_thread
+    try:
+        with _lock:
+            _pending_fsync = True
+            _pending_gen += 1
+            if _fsync_thread is None or not _fsync_thread.is_alive():
+                _fsync_stop.clear()
+                _fsync_thread = threading.Thread(
+                    target=_fsync_loop, name="vyuk-audit-fsync",
+                    daemon=True)
+                _fsync_thread.start()
+    except Exception:  # noqa: BLE001 — dirty-marking never breaks a call
+        pass
+
+
+def _fsync_loop() -> None:
+    """Background fsync: every _FSYNC_INTERVAL_S, flush whatever
+    appends are pending. Daemon; never raises."""
+    while not _fsync_stop.wait(timeout=_FSYNC_INTERVAL_S):
+        try:
+            flush()
+        except Exception:  # noqa: BLE001 — the loop never dies loudly
+            pass
+    try:
+        flush()
+    except Exception:  # noqa: BLE001 — final attempt, best effort
+        pass
+
+
+def flush(*, force: bool = False) -> bool:
+    """fsync the live store file when audit appends are pending
+    since the last fsync (or always, with force=True), so the
+    records written since survive a power loss. Returns True when
+    an fsync was issued, False when there was nothing to sync or
+    the file is gone. Never raises. A generation counter keeps a
+    concurrent append from being wrongly marked clean: only the
+    generation present at fsync time is cleared."""
+    global _pending_fsync
+    try:
+        with _lock:
+            if not _pending_fsync and not force:
+                return False
+            gen = _pending_gen
+            path = store_path()
+        if not path.exists():
+            with _lock:
+                if _pending_gen == gen:
+                    _pending_fsync = False
+            return False
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError:
+            return False
+        with _lock:
+            if _pending_gen == gen:
+                _pending_fsync = False
+        return True
+    except Exception:  # noqa: BLE001 — flushing never breaks a call
+        return False
+
+
+def _flush_at_exit() -> None:
+    """Clean-exit durability point (atexit): one last flush so a
+    normal shutdown leaves nothing pending. Best effort."""
+    try:
+        flush()
+    except Exception:  # noqa: BLE001 — exit-time flush never raises
+        pass
+
+
+atexit.register(_flush_at_exit)
+
 
 _DEFAULT_DIR = Path(__file__).resolve().parent.parent / "data"
 
@@ -115,6 +220,12 @@ def configure(data_dir=None, max_bytes=None, max_age_days=None) -> None:
     """
     global _dir_override, _max_bytes_override, _max_age_days_override, _tail_cache
     with _lock:
+        # Deferred fsync (10g F1): a redirect must not strand
+        # pending durability on the old store — flush it first.
+        try:
+            flush()
+        except Exception:  # noqa: BLE001 — redirect never breaks
+            pass
         if data_dir is not None:
             _dir_override = Path(data_dir)
         if max_bytes is not None:
@@ -128,6 +239,10 @@ def reset_configuration() -> None:
     """Restore the default store dir and rotation bounds."""
     global _dir_override, _max_bytes_override, _max_age_days_override, _tail_cache
     with _lock:
+        try:
+            flush()
+        except Exception:  # noqa: BLE001 — reset never breaks
+            pass
         _dir_override = None
         _max_bytes_override = None
         _max_age_days_override = None
@@ -338,7 +453,10 @@ def append(kind: str, data: dict) -> str:
                     f.write("\n")
                 f.write(_canonical(record) + "\n")
                 f.flush()
-                os.fsync(f.fileno())
+            # Deferred fsync (10g F1): the record is written and
+            # visible now; the power-loss fsync lands at the next
+            # durability point (turn end / 5 s thread / clean exit).
+            _mark_dirty()
             try:
                 st_after = path.stat()
                 _tail_cache = (path_str, st_after.st_size,
@@ -620,6 +738,18 @@ def _rotate(force: bool) -> str:
         file_hash = _file_sha256(path)
         last_hash = entries[-1]["hash"]
         count = len(entries)
+        # Deferred fsync (10g F1): the background thread and
+        # turn-end flushes only ever sync the LIVE path — once
+        # this segment moves to the archive, nothing would sync
+        # it again. Flush it before the move, so the archived
+        # segment is durable; the checkpoint entry below is
+        # fsynced in place (its own write keeps its fsync — a
+        # rotation is rare, and the checkpoint is the chain's
+        # continuity anchor).
+        try:
+            flush()
+        except Exception:  # noqa: BLE001 — rotation never breaks
+            pass
         # Move the segment aside, then open the new live file
         # with the checkpoint as its first entry.
         os.replace(path, dest)

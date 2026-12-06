@@ -83,6 +83,93 @@ cloud is a best-effort bonus; Phase 4 adds the
 quota-exhaustion → local fallback. No code in Phase 0 changes
 the quota behaviour.
 
+## Quota attribution test — protocol (Phase 18 §5c, design only — do not run it)
+
+This protocol supersedes the sketch above (steps 1–4): the
+setup is decided — the test runs against the real `vyuk-515320`
+project with test users A and B (owner decision, 2026-12-03;
+B enrolled, 2 test users / 100 cap). The sketch's caution
+stands for REAL users: no public users until verification
+passes — a shared pool can be drained by one heavy user. This
+plan designs the test; no agent runs it, and no agent signs
+in as the owner (D-QUOTA-5).
+
+### D-QUOTA-1 — the hypothesis, written down before the run
+
+- **H0 (shared):** 10 turns as A + 10 turns as B consume ONE
+  pool — the project's Generative Language API counter rises
+  by ~20 turns' worth regardless of who signed in.
+- **H1 (per-user):** each account's usage is counted
+  separately — the counter distinguishes the accounts.
+- **The distinguishing counter:** Cloud Console → APIs &
+  Services → Dashboard → Generative Language API → Quotas,
+  the project's request counter (before/after, below). Honest
+  limit, stated in advance: if Console shows only a project
+  counter with no per-account split, H1 is unfalsifiable from
+  that counter alone and the result reads as H0-by-instrument —
+  the test then proves "one pool is all we can see", which is
+  enough to run the product as local-first.
+
+### D-QUOTA-2 — the controlled run
+
+- Same scripted turns for A and B (same prompts, same model),
+  same Pacific day, no other usage of the project during the
+  run (no other test user, no demo, no background turn).
+- **Model (pinned):** the default live model, `gemini-3.8-live`
+  (config `model_name`). Live and text models have separate
+  quotas — the script uses one model family only.
+- **Script (10 turns, identical for A and B):** short spoken
+  turns, one per line — "What is two plus two?", "What is the
+  capital of France?", "Say hello in three languages.",
+  "What day is it today?", "Count from one to five.",
+  "What is the largest planet?", "Translate 'thank you' to
+  Hindi.", "What is five times six?", "Name one colour of the
+  rainbow.", "What is water made of?"
+- **Instrument:** the app's own cost ledger (Phase 18 §4a) —
+  per-turn token counts from `data/cost_ledger.sqlite3`, or
+  record token counts by hand if the ledger is unavailable.
+  Record before/after counters from the Cloud Console for the
+  project. 10 turns each is enough to see a pool move, small
+  enough not to burn the day's allowance.
+
+### D-QUOTA-3 — the confounds, named in advance
+
+- Token counts differ per turn (a long answer costs more than
+  a short one) — the script fixes the prompts.
+- Live vs text quotas differ — the script uses one model
+  family (`gemini-3.8-live` only).
+- The free tier resets at midnight Pacific — the run stays
+  inside one Pacific day.
+- Testing-mode refresh tokens die after 7 days
+  (`invalid_grant`, `core/google_services_token.py`) —
+  re-sign-in before the run if needed, and record it.
+
+### D-QUOTA-4 — the decision the result drives
+
+- **If shared (H0):** mitigation is local-first + rate
+  limits + the BYOK escape hatch (§4a–§4b) — and the
+  first-run copy must never promise "your own free allowance".
+- **If per-user (H1):** the copy can say so, and the cap
+  design (§4a) still stands (BYOK users need caps regardless).
+- Either way the result is written into this file and the
+  privacy screen (§4f) with the date and the counters — a
+  measurement, not a claim.
+
+### D-QUOTA-5 — who runs it
+
+The owner, on their Windows PC, with accounts A
+(phoenixaayu05@gmail.com) and B (knowledgep2008@gmail.com).
+
+### Results (fill in after the run)
+
+| | Before | After | Delta |
+|---|---|---|---|
+| Project request counter (Generative Language API) | — | — | — |
+| Ledger tokens, A (10 turns) | — | — | — |
+| Ledger tokens, B (10 turns) | — | — | — |
+| Pacific date of run | — | | |
+| Verdict (H0 shared / H1 per-user) | — | | |
+
 ## Decisive unknown 2 — scope tier tags
 
 Read these off Cloud Console (APIs & Services → OAuth consent

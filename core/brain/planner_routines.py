@@ -382,6 +382,11 @@ def save_routine(name: str, actions=None, schedule=None) -> str:
         record["schedule"] = schedule_dict
         record["schedule_text"] = str(schedule).strip()
     elif existing is not None:
+        # 10e (R5): a re-save preserves the verified-replay streak
+        # (like the schedule below) — re-saving a routine must not
+        # silently un-graduate it or reset its progress to 2.
+        if existing.get("verified_replays"):
+            record["verified_replays"] = existing.get("verified_replays")
         if existing.get("schedule"):
             record["schedule"] = existing["schedule"]
         if existing.get("schedule_text"):
@@ -582,6 +587,18 @@ def run_routine_as_task(name: str, verify_expect=None) -> str:
     # (tests/test_second_opinion_plumbing_blocker.py) allows
     # exactly one production site supplying
     # second_opinion_brains, in the tail.
+    # 10e (R5): the proof BEFORE this run, so the graduation
+    # announcement below can tell "graduated just now" from
+    # "already proven long ago". A missing entry reads as "".
+    _proof_before = ""
+    try:
+        from ..memory.playbook_store import load_playbook as _load_pb0
+
+        _w0, _pb0 = _load_pb0()
+        _before = _pb0.reuse(name)
+        _proof_before = str(_before.get("proof_job_id") or "")
+    except Exception:  # noqa: BLE001 — no before-proof, no announcement
+        _proof_before = ""
     coord = _default_coordinator()
     result = coord.handle_turn(
         f"run routine {name}",
@@ -597,7 +614,133 @@ def run_routine_as_task(name: str, verify_expect=None) -> str:
     lines = [f"Running routine '{routine.get('name')}' "
              f"({len(actions)} action(s)) as a task:"]
     lines.append(format_receipt(receipt))
+    # 10e (R5): the graduation announcement belongs to THIS run,
+    # not to every later replay. The receipt path already counted
+    # this replay (note_routine_replay, below); the proof it wrote
+    # names this run's task id when the routine graduated just
+    # now, so a changed proof containing this receipt's id is the
+    # signal — a steady proven entry says nothing new.
+    try:
+        from ..memory.playbook_store import load_playbook as _load_pb
+
+        _w, _pb = _load_pb()
+        _after = _pb.reuse(name)
+        _proof = str(_after.get("proof_job_id") or "")
+        if (_after.get("ok") and _proof.startswith(f"routine:{name}:")
+                and receipt.task_id in _proof
+                and _proof != _proof_before):
+            lines.append("That's the second time that's worked — "
+                         "I'll remember this way of doing it.")
+    except Exception:  # noqa: BLE001 — the announcement never breaks a run
+        pass
     return "\n".join(lines)
+
+
+# 10e (R5) — routine graduation: the bridge between the routines
+# store and the playbook, not a merge of the two. A taught routine
+# is observed *input*; a playbook lesson is *tool calls*; the
+# stores stay separate (different granularities, different trust)
+# and this function is the only crossing: after exactly 2 verified
+# replays IN A ROW, record_task_lesson writes a proven playbook
+# entry for the routine's task, its proof carrying BOTH replay
+# receipt ids ("routine:<name>:<id1>+<id2>"). Before that the
+# routine has no lesson and is never presented as learned — one
+# lucky replay proves nothing (the BKT MASTERY_TRANSFERS = 2 bar,
+# applied to routines instead of study skills; the numbers are
+# not fitted, the shape is reused).
+#
+# What counts as "verified" here, and why not the B10 goal
+# verdict: the goal check judges the task TITLE ("run routine
+# morning notes") against a fresh snapshot, and a routine title
+# names no desktop state — the verdict is near-always
+# "unverifiable" for routines, which would make graduation
+# unreachable, not honest. The verifiable evidence for a routine
+# replay is the receipt itself: state "completed", zero failed
+# steps, and no "not-met" verification verdict — every step ran
+# through the funnel and landed. The caller computes that from
+# the receipt and passes verified=True/False; this function only
+# counts. A failed (or unverified) replay clears the streak: the
+# bar is two IN A ROW, so an intervening failure restarts it.
+# The legacy loop (nested routines, replay_taught_routine) has no
+# receipt and no goal verdict — its replays never count, per
+# record_task_lesson's own rule that unverified success writes
+# nothing. Never raises; a graduation failure never breaks a run.
+_ROUTINE_GRADUATION_REPLAYS = 2
+
+
+def note_routine_replay(name, *, task_id, verified, playbook=None,
+                        actions=None) -> dict:
+    """Count one routine replay toward graduation. Returns
+    {"graduated", "replays", "proof", "reason"}."""
+    try:
+        name = str(name or "").strip()
+        if not name:
+            return {"graduated": False, "replays": 0,
+                    "proof": "", "reason": "no routine name"}
+        routines, _damaged = _load_routines()
+        routine = _find_routine(routines, name)
+        if routine is None:
+            return {"graduated": False, "replays": 0,
+                    "proof": "", "reason": f"no routine named {name!r}"}
+        streak = [str(x) for x in (routine.get("verified_replays") or [])
+                  if str(x)]
+        if verified:
+            if task_id and (not streak or streak[-1] != str(task_id)):
+                streak.append(str(task_id))
+            streak = streak[-_ROUTINE_GRADUATION_REPLAYS:]
+        else:
+            streak = []
+        routine["verified_replays"] = streak
+        if not _save_list(_ROUTINES_PATH, routines):
+            return {"graduated": False, "replays": len(streak),
+                    "proof": "",
+                    "reason": "could not save data/routines.json"}
+        if not verified or len(streak) < _ROUTINE_GRADUATION_REPLAYS:
+            return {"graduated": False, "replays": len(streak),
+                    "proof": "",
+                    "reason": (f"{len(streak)} of "
+                               f"{_ROUTINE_GRADUATION_REPLAYS} verified "
+                               f"replays" if verified else
+                               "replay was not verified — streak reset")}
+        proof = (f"routine:{name}:{streak[-2]}+{streak[-1]}")
+        steps = []
+        for action in (actions if actions is not None
+                       else routine.get("actions", []) or []):
+            if isinstance(action, dict) and action.get("tool"):
+                steps.append({
+                    "tool": str(action.get("tool")),
+                    "args": dict(action.get("args") or {}),
+                    "description": str(action.get("tool")),
+                })
+        if playbook is None:
+            try:
+                from ..memory.playbook_store import load_playbook
+
+                _warnings, playbook = load_playbook()
+            except Exception:  # noqa: BLE001 — no playbook, no lesson
+                playbook = None
+        if playbook is None:
+            return {"graduated": False, "replays": len(streak),
+                    "proof": proof,
+                    "reason": "no playbook available to graduate into"}
+        from .task_learning import record_task_lesson
+
+        result = record_task_lesson(
+            playbook, name=name, steps=steps, outcome="completed",
+            goal_verdict={"verdict": "met",
+                          "reason": ("routine verified twice: "
+                                     f"{streak[-2]}, {streak[-1]}")},
+            proof_job_id=proof)
+        if not result.get("written"):
+            return {"graduated": False, "replays": len(streak),
+                    "proof": proof,
+                    "reason": (f"lesson write refused: "
+                               f"{result.get('reason', '')}")}
+        return {"graduated": True, "replays": len(streak),
+                "proof": proof, "reason": ""}
+    except Exception as exc:  # noqa: BLE001 — graduation never breaks a run
+        return {"graduated": False, "replays": 0, "proof": "",
+                "reason": f"graduation failed: {exc}"}
 
 
 def run_routine(name: str, verify_expect=None, cancel_token=None,

@@ -550,6 +550,40 @@ def _read_cost(data_dir, limit: int) -> list[dict]:
     return entries
 
 
+def _read_egress(limit: int) -> list[dict]:
+    """Phase 18 §1 (D-LED-5): the privacy ledger as a unified-feed
+    source ("egress"). Opt-in via read_unified(include=(...,
+    "egress")) — NOT in the default include, so the existing
+    feed surfaces (and their pinned tests) are unchanged. A
+    missing chain is healthy (no entries); a broken chain
+    contributes one "unavailable" marker row, like the other
+    sources. Never raises, never writes."""
+    entries: list[dict] = []
+    try:
+        from . import record_family as _rf
+
+        for entry in _rf.ledger_entries(limit=limit):
+            sentence = _rf.ledger_entry_sentence(entry)
+            if not sentence:
+                continue
+            data = entry.get("data") or {}
+            entries.append({
+                "source": "egress",
+                "ts": _iso_from_text(
+                    str(data.get("when") or entry.get("ts") or "")),
+                "title": sentence,
+                "kind": "egress",
+                "detail": sentence,
+            })
+    except Exception:  # noqa: BLE001 — a broken ledger read
+        return [_unavailable_marker(
+            "egress",
+            "Privacy ledger is unavailable — the egress entries "
+            "couldn't be read, so some sends may be missing "
+            "from this feed.")]
+    return entries
+
+
 def _read_log(data_dir, limit: int) -> list[dict]:
     path = data_dir / "activity.log"
     entries: list[dict] = []
@@ -599,7 +633,9 @@ def read_unified(limit=50, data_dir=None, include=("activity",
 
     `include` selects sources by name ("activity" = the chain's
     human lines, "ledger" = the per-tool events tables, "cost" =
-    the cost ledger's turns, "log" = data/activity.log). A
+    the cost ledger's turns, "log" = data/activity.log, "egress"
+    = the Phase 18 privacy ledger — what left the machine, in
+    plain sentences; opt-in, not in the default include). A
     missing source contributes nothing; an unreadable one
     contributes one "unavailable" marker row. The read never
     raises and never writes. Undated rows (ts "") sort
@@ -635,6 +671,8 @@ def read_unified(limit=50, data_dir=None, include=("activity",
         entries.extend(_read_cost(base, count))
     if "log" in wanted:
         entries.extend(_read_log(base, count))
+    if "egress" in wanted:
+        entries.extend(_read_egress(count))
     # Newest first; undated ("") last — "" is smaller than any
     # ISO timestamp, so a descending sort drops it to the end.
     # The sort is stable, so same-second entries keep their
