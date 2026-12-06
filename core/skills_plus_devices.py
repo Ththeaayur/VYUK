@@ -106,6 +106,10 @@ def _monitor_rects() -> list[dict]:
             monitors.append({
                 "left": r.left, "top": r.top,
                 "width": r.right - r.left, "height": r.bottom - r.top,
+                # D-02: the landing check in monitor_control reads
+                # right/bottom — store the edges here instead of
+                # making every reader re-derive them.
+                "right": r.right, "bottom": r.bottom,
                 "primary": bool(info.dwFlags & 1),
                 "device": info.szDevice,
             })

@@ -36,6 +36,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from .skills_files2_helpers import _non_clobbering
 
 # ---------------------------------------------------------------------------
 # Helpers (each pack carries its own copies — the house convention)
@@ -88,17 +89,6 @@ def _run(args: list[str], timeout: int = 60) -> tuple[int, str, str]:
         return -1, "", str(e)
 
 
-def _non_clobbering(dest: Path) -> Path:
-    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the house rule: a created file never silently overwrites."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
 
 
 def _suffix_note(dest: Path, final: Path) -> str:
@@ -192,7 +182,17 @@ def startup_impact() -> str:
 # ENVIRONMENT BACKUP — the environment, secrets redacted (writes a file)
 # ---------------------------------------------------------------------------
 
-_SECRET_KEY_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|AUTH")
+# B-03: the secret-name set is shared with env_var
+# (core/skills_system_env_disk.py::_SECRET_NAME_PARTS) — the old
+# local list (KEY|TOKEN|SECRET|PASSWORD|AUTH) missed CREDENTIAL
+# (and PRIVATE), so a variable like DB_CREDENTIAL was written in
+# cleartext into a file described as "safe to share". One set,
+# two readers; a name added in one place is redacted in both.
+from .skills_system_env_disk import (
+    _SECRET_NAME_PARTS as _ENV_SECRET_NAME_PARTS,
+)
+
+_SECRET_KEY_RE = re.compile("|".join(_ENV_SECRET_NAME_PARTS))
 _REDACTED = "•••"
 
 
@@ -232,7 +232,7 @@ def env_backup(folder: str = "") -> str:
             final.write_text(json.dumps(payload, indent=2, sort_keys=True),
                              encoding="utf-8")
         except OSError as e:
-            return f"Couldn't write the environment backup to {dest}: {e}"
+            return f"Couldn't write the environment backup to {final}: {e}"
         lines = [
             f"Environment backed up to {final} — "
             f"{len(snapshot)} variable(s)."
@@ -241,7 +241,7 @@ def env_backup(folder: str = "") -> str:
         if redacted:
             lines.append(
                 f"{redacted} value(s) whose names look like secrets "
-                "(matching KEY, TOKEN, SECRET, PASSWORD or AUTH) "
+                f"(matching {', '.join(_ENV_SECRET_NAME_PARTS)}) "
                 f"were redacted to '{_REDACTED}' — the backup is "
                 "safe to share for troubleshooting.")
         else:
@@ -538,7 +538,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="env_backup",
-        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD or AUTH — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else.",
+        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD, AUTH, CREDENTIAL or PRIVATE — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else.",
         parameters={
             "type": "object",
             "properties": {

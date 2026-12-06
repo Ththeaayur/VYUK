@@ -67,7 +67,11 @@ class WavePacksMixin:
                             "skills_money", "skills_dev",
                             "skills_travel", "skills_music",
                             "skills_habits", "skills_outdoors",
-                            "skills_admin", "skills_words"):
+                            "skills_admin", "skills_words",
+                            # Wave 3 load-bearing fix-up (2026-12-05):
+                            # phone_link_call — the Phase 14c voice
+                            # entry for calling a real person.
+                            "phone_link"):
             try:
                 module = __import__(f"{__package__}.{module_name}",
                                     fromlist=["register_all"])

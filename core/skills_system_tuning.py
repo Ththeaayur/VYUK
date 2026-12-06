@@ -60,14 +60,22 @@ def _mic_state(volume) -> tuple[bool, int]:
     return muted, level
 
 
-def mic_control(action: str = "status", level=None) -> str:
+def mic_control(action: str = "status", level=None,
+                confirm: bool = False) -> str:
     """Read or change the default microphone's mute state, or
     (action='set_level' with the level parameter) set its input
-    level to an exact percentage, confirmed by reading it back."""
+    level to an exact percentage, confirmed by reading it back.
+    B-01: changing the mic (mute / unmute / toggle / set_level)
+    needs confirm=true — unmuting a live microphone is a
+    privacy change, not a read. action='status' stays free."""
     act = (action or "status").strip().lower()
     if act not in ("status", "mute", "unmute", "toggle", "set_level"):
         return (f"Unknown microphone action: '{action}'. "
                 "Use one of: status, mute, unmute, toggle, set_level.")
+    if act != "status" and not confirm:
+        return ("Changing the microphone needs confirm=true — "
+                "unmuting it (or changing its level) makes it live, "
+                "so ask again with confirmation.")
     if not _is_windows():
         return ("Microphone control needs Windows audio endpoints "
                 "(pycaw) — this system is not Windows, so the "
@@ -107,6 +115,15 @@ def mic_control(action: str = "status", level=None) -> str:
             return (f"Told the microphone to set its input level to "
                     f"{clamped}%, but couldn't read its level back to "
                     "confirm the change took.")
+        if now_level != clamped:
+            # B-07: the old verdict claimed "confirmed by reading it
+            # back" from now_level alone, without comparing it to
+            # the request — pycaw scalar quantisation can land on a
+            # different percent. A mismatch is reported, like the
+            # mute branch already does for now_muted != target.
+            return (f"Asked the microphone for input level "
+                    f"{clamped}%, but it now reads {now_level}% — "
+                    "the change didn't take as asked.")
         verdict = (f"Microphone input level: {level}% → {now_level}% "
                    "(confirmed by reading it back).")
         if clamped != wanted:
@@ -179,14 +196,27 @@ def _priority_label_text(label: str) -> str:
     return label.replace("_", " ")
 
 
-def set_process_priority(target: str, priority: str) -> str:
-    """Set one process's CPU priority class, verified by read-back."""
+def set_process_priority(target: str, priority: str,
+                         confirm: bool = False) -> str:
+    """Set one process's CPU priority class, verified by read-back.
+    B-17: Windows-only (on Linux it used to silently apply POSIX
+    nice values, including -20 for "high"), and confirm-gated
+    in-handler like the other process tools — reprioritising
+    another process (or VYUK's own) is a state change, not a read."""
     label = (priority or "").strip().lower()
     if label not in _PRIORITY_LABELS:
         return (f"Unknown priority: '{priority}'. Use one of: "
                 "idle, below_normal, normal, above_normal, high. "
                 "(Realtime is deliberately not offered — it can "
                 "starve Windows itself and freeze the PC.)")
+    if not confirm:
+        return ("Changing a process's priority needs confirm=true — "
+                "it changes how Windows schedules that process, so "
+                "ask again with confirmation.")
+    if not _is_windows():
+        return ("Setting a process priority needs Windows priority "
+                "classes — this system is not Windows, so the "
+                "priority was not changed.")
     text = (target or "").strip()
     if not text:
         return ("Which process? Give a PID (e.g. '4321') or an exact "
@@ -449,7 +479,7 @@ def register_all(registry) -> None:
     """Register every System IV pack tool on a ToolRegistry-like object."""
     registry.register(
         name="mic_control",
-        description="Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Changes are confirmed by reading the state back. It can also set the input level to an exact percentage: action='set_level' with level 0-100, likewise read back. Use when the user asks if their mic is muted, wants it muted/unmuted for a call, or wants the mic louder or quieter.",
+        description="Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Changes are confirmed by reading the state back. It can also set the input level to an exact percentage: action='set_level' with level 0-100, likewise read back. Changing the microphone (mute, unmute, toggle, set_level) needs confirm=true — unmuting makes the mic live. Use when the user asks if their mic is muted, wants it muted/unmuted for a call, or wants the mic louder or quieter.",
         parameters={
             "type": "object",
             "properties": {
@@ -458,6 +488,8 @@ def register_all(registry) -> None:
                            "description": "What to do (default status)"},
                 "level": {"type": "integer",
                           "description": "For set_level: the input level to set, 0-100 percent"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to change the microphone (mute, unmute, toggle, set_level); status needs no confirmation"},
             },
             "required": [],
         },
@@ -474,6 +506,8 @@ def register_all(registry) -> None:
                              "enum": ["idle", "below_normal", "normal",
                                       "above_normal", "high"],
                              "description": "The priority class to set"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to change a process's priority"},
             },
             "required": ["target", "priority"],
         },

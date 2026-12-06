@@ -54,6 +54,8 @@ TOOL_FRIENDLY_NAMES = {
     "lock_screen": "Lock screen",
     "remember_user_fact": "Memory",
     "recall_memories": "Memory",
+    "list_lessons": "Lessons",
+    "forget_lesson": "Forget lesson",
     # v5.64.1 conversion — friendly names for the newly registered tools
     "knowledge_search": "Knowledge search",
     "research": "Research",
@@ -61,6 +63,68 @@ TOOL_FRIENDLY_NAMES = {
     "search_documents": "Search my documents",
     "list_documents": "My documents",
     "forget_documents": "Forget documents",
+    # Build Phase 3 — friendly names for the Ask-about-screen/files tools.
+    "ask_screen": "Ask my screen",
+    "ask_about_file": "Ask my files",
+    # Phase 17 (17.1 + 17.2) — friendly names for the vision + explore tools.
+    "vision_status": "Vision status",
+    "vision_download": "Download vision model",
+    "explore_app": "Explore app",
+    # Phase 17 (17.4) — friendly name for the offline-brain race tool.
+    "offline_brain_race": "Offline brain race",
+    # Phase 17 (17.5) — friendly name for the turn-timings tool.
+    "turn_timings": "Turn timings",
+    # Phase 17 (17.3) — friendly names for the taste tools.
+    "ask_preference": "Ask preference",
+    "preference_status": "Preference status",
+    # Phase 20 — friendly names for the video / photo / YouTube tools.
+    "video_probe": "Video probe",
+    "video_silence_cut": "Cut silences",
+    "video_cut_timeline": "Cut timeline",
+    "video_captions": "Video captions",
+    "enhance_photo": "Enhance photo",
+    "red_eye_fix": "Fix red-eye",
+    "remove_object": "Remove object",
+    "crop_to_subject": "Crop to subject",
+    "straighten_photo": "Straighten photo",
+    "youtube_upload_status": "YouTube upload status",
+    "upload_youtube_video": "Upload to YouTube",
+    # Phase 21 — friendly names for the small-everyday-gaps tools.
+    "print_this": "Print this",
+    "printer_status": "Printer status",
+    "scan_page": "Scan page",
+    "read_signin_code": "Read sign-in code",
+    "share_screen": "Share screen",
+    "stop_sharing": "Stop sharing",
+    "present_file": "Present file",
+    "next_slide": "Next slide",
+    "open_shared_doc": "Open shared doc",
+    "meeting_question": "Meeting question",
+    "set_timer": "Set timer",
+    "list_timers": "List timers",
+    "snooze_alarm": "Snooze alarm",
+    "dismiss_alarm": "Dismiss alarm",
+    "cancel_timer": "Cancel timer",
+    "dev_workflow": "Developer workflow",
+    "start_focus": "Start focus",
+    "end_focus": "End focus",
+    "set_distractions": "Set distractions",
+    "focus_status": "Focus status",
+    "connect_other_pc": "Connect to other PC",
+    "remote_control": "Remote control",
+    "disconnect_other_pc": "Disconnect other PC",
+    "eyes_on": "Eyes on",
+    "eyes_off": "Eyes off",
+    "eyes_status": "Eyes status",
+    "eyes_set_verbosity": "Eyes verbosity",
+    "eyes_pause": "Pause eyes",
+    "eyes_kinds": "Eyes kinds",
+    "legacy_record": "Legacy record",
+    "legacy_status": "Legacy status",
+    # Phase 16 (16c) — friendly names for the timeline tools.
+    "ask_timeline": "Ask my timeline",
+    "forget_timeline_day": "Forget a timeline day",
+    "timeline_recording": "Timeline recording",
     # Research wiring batch — friendly name for the deep-research tool.
     "deep_research": "Deep research",
     "remember_person": "Remember person",
@@ -98,9 +162,13 @@ TOOL_FRIENDLY_NAMES = {
     "backup_status": "Backup status",  # R9-2 rustic adoption
     "type_text": "Typing",
     "press_hotkey": "Keyboard shortcut",
+    "hold_key": "Hold key down",
+    "release_key": "Release held key",
+    "input_attempt": "Input ladder",
     "mouse_control": "Mouse",
     "cursor_control": "Mouse",
     "drag_mouse": "Mouse",
+    "modifier_drag": "Drag with keys held",
     "run_command": "Command",
     "window_control": "Window",
     "get_window_controls": "Window controls",
@@ -128,6 +196,9 @@ TOOL_FRIENDLY_NAMES = {
     "update_plan_step": "Plan",
     "delete_plan": "Plan",
     "run_plan": "Plan",
+    "list_interrupted": "Interrupted",
+    "resume_task": "Resume task",
+    "resume_goal": "Resume goal",
     "save_routine": "Routine",
     "list_routines": "Routines",
     "run_routine": "Routine",
@@ -172,7 +243,12 @@ TOOL_FRIENDLY_NAMES = {
     "get_upcoming_events": "Upcoming events",
     "get_unread_email": "Unread email",
     "search_email": "Search email",
+    "get_email_triage": "Triage email",
+    "save_email_draft": "Save email draft",
     "send_email": "Send email",
+    # Wave 3 load-bearing fix-up (2026-12-05): the Phase 14c
+    # voice entry — "call mum" reaches the tool.
+    "phone_link_call": "Call on my phone",
     "create_calendar_event": "Create calendar event",
     # Stage 0 features batch 2 (Group E, 2026-11-22): the mail
     # and calendar actions.
@@ -191,6 +267,7 @@ TOOL_FRIENDLY_NAMES = {
     "top_processes": "Top processes",
     "search_file_contents": "Search inside files",
     "index_files": "Index folders for search",
+    "index_photos": "Index photos",
     "search_indexed_files": "Search indexed files",
     "disk_index_status": "Disk index status",
     "system_event_log": "Event log",
@@ -293,6 +370,18 @@ TOOL_FRIENDLY_NAMES = {
     "number_guess": "Number guessing",
     "trivia_quiz": "Trivia quiz",
     "word_game": "Word game",
+    # Phase 9b: the on-screen game session tool.
+    "play_game": "Play a game",
+    # Phase 12 (Wave 3 load-bearing fix-up, 2026-12-05): the
+    # real-time reflex entry for Dino / the clicker.
+    "reflex_game": "Play Dino",
+    # Phase 22 (Wave 3, 2026-12-06): real-time mastery — the
+    # reflex loop's practice / review / report surface.
+    "mastery_practice": "Practise an opponent",
+    "mastery_review": "Review the last round",
+    "mastery_ledger": "Attempt ledger",
+    "mastery_report": "Distribution report",
+    "mastery_table": "Moveset table",
     # v5.13 creative (core/skills_creative.py)
     "ascii_art": "ASCII art",
     "generate_palette": "Colour palette",
@@ -336,6 +425,18 @@ TOOL_FRIENDLY_NAMES = {
     "registry_read": "Windows settings lookup",
     "disk_health": "Disk health",
     "clean_temp_files": "Clean up space",
+    "fix_pc": "Fix PC",
+    "backup_run_status": "Backup status",
+    "backup_loss_check": "Did I lose anything?",
+    "restore_deleted_file": "Restore deleted file",
+    "home_list": "Smart devices",
+    "home_state": "Device state",
+    "home_control": "Control home device",
+    # Phase 16 (16e) — friendly names for the PC+phone tools.
+    "find_my_phone": "Find my phone",
+    "ring_my_phone": "Ring my phone",
+    "phone_notifications": "Phone notifications",
+    "notify_my_phone": "Tell my phone",
     "largest_files": "Largest files",
     "find_duplicates": "Find duplicate files",
     # v2.8 mega skills: files & media (core/skills_media.py)
@@ -351,6 +452,8 @@ TOOL_FRIENDLY_NAMES = {
     "folder_size": "Folder size",
     "record_audio": "Voice recording",
     "list_audio_devices": "Audio devices",
+    # Phase 16 (16d) — friendly name for the live-translation tool.
+    "translate_meeting": "Translate the meeting",
     "set_microphone_mute": "Microphone mute",
     "app_volume": "App volume",
     # v2.8 mega skills: network, power & input (core/skills_network.py)
@@ -430,6 +533,8 @@ TOOL_FRIENDLY_NAMES = {
     "listen_for_sound": "Listen for a sound",
     "focus_timer_report": "Focus report",
     "meeting_prep_card": "Meeting prep card",
+    "summarise_meeting_recording": "Summarise meeting recording",
+    "summarise_youtube_video": "Summarise YouTube video",
     "deadline_radar": "Most urgent deadline",
     "habit_checkin": "Habit check-in",
     "water_break": "Water break reminder",
@@ -441,6 +546,8 @@ TOOL_FRIENDLY_NAMES = {
     "packing_list": "Packing list",
     "birthday_radar": "Birthdays coming up",
     "price_watch": "Price watch",
+    # Phase 16 (16b) — friendly name for the watch tool.
+    "watch": "Watch for changes",
     "page_change_summary": "What changed on a page",
     "read_page_aloud": "Read a page aloud",
     "link_health_check": "Check links",

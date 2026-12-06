@@ -13,6 +13,9 @@ import uuid
 from typing import Any
 
 from ..groq_action_journal import GroqActionJournal  # Phase 3 V1b: moved to core/voice/
+from ..brain.context import (
+    last_completed_chain, note_session_turn, resolve_referent,
+    session_turns)
 from ..memory.memory import memory_store  # Phase 3 V1b: moved to core/voice/
 from ..funnel.tools_registry import tools  # Phase 3 V1b: moved to core/voice/; Phase 4 S1b INTENTIONAL: registry split to funnel
 
@@ -20,29 +23,31 @@ from ..funnel.tools_registry import tools  # Phase 3 V1b: moved to core/voice/; 
 # from cloud_text_client.py resolve helper names
 # through cloud_text_helpers (part 1's module).
 from .cloud_text_helpers import (
-    GROQ_CHAT_URL,
     HISTORY_CAP,
     HISTORY_WINDOW,
     LOOP_FALLBACK,
-    NETWORK_ERROR_STATUS,
     _DeliberationBudget,
     _GroqTurnError,
     _call_signature,
     _classify_http_error,
+    _claude_headers,
     _cost_preflight_or_raise,
     _cost_prompt_text,
     _cost_record,
-    _groq_api_key,
-    _groq_model,
     _groq_temperature,
+    _ledger_egress,
     _log_line,
     _max_tool_rounds,
     _post_json,
     _result_text,
     _state_guard_for,
     _validate_tool_exchanges,
+    anthropic_to_openai,
+    anthropic_tools,
     groq_offered_declarations,
+    openai_to_anthropic,
     openai_tools,
+    provider_network_status,
 )
 
 
@@ -50,14 +55,21 @@ class GroqSessionTurnMixin:
 
     def _chat_completion(self, messages: list[dict[str, Any]]) -> tuple[int, Any]:
         """One blocking chat completion (executor only) — the whole
-        request goes through the _post_json seam."""
+        request goes through the _post_json seam. Phase 11: the
+        model, URL, key, and extra payload come from the session's
+        provider; Claude goes through the Messages translator
+        (_claude_completion) and comes back in the OpenAI shape
+        the turn loop already consumes."""
+        provider = self._provider_id()
+        model = self._provider_model()
         payload: dict[str, Any] = {
-            "model": _groq_model(),
+            "model": model,
             "messages": messages,
             "tool_choice": "auto",
             "temperature": _groq_temperature(),
             "stream": False,
         }
+        payload.update(self._provider_extra_payload())
         # Stage 0 features batch 5, item 11: concise caps the
         # reply at 256 tokens; balanced and detailed set no cap
         # (the key stays absent, so their requests are unchanged).
@@ -75,11 +87,53 @@ class GroqSessionTurnMixin:
             payload["tools"] = openai_tools(declarations)
         # MN-2.8: cap gate first, ledger row after a 200 reply.
         prompt_text = _cost_prompt_text(messages)
-        _cost_preflight_or_raise(_groq_model(), prompt_text)
-        status, parsed = _post_json(GROQ_CHAT_URL, _groq_api_key(), payload)
+        _cost_preflight_or_raise(model, prompt_text, provider=provider)
+        if self._provider_shape() == "messages":
+            status, parsed = self._claude_completion(payload)
+        else:
+            status, parsed = _post_json(self._provider_chat_url(),
+                                        self._provider_key(), payload)
+        # Phase 18 §1 (D-LED-1): the request left the machine the
+        # moment a response came back (any status) — one ledger
+        # entry, beside the cost row, in the same turn. The
+        # destination names the actual provider (groq-cloud by
+        # default — the Phase 18 literal — or the BYOK provider).
+        _ledger_egress(f"{provider}-cloud", "words+memory-context",
+                       purpose="to answer your turn",
+                       n_chars=len(prompt_text))
         if status == 200:
-            _cost_record(parsed, _groq_model(), prompt_text)
+            _cost_record(parsed, model, prompt_text, provider=provider)
         return status, parsed
+
+    def _claude_completion(self, payload: dict[str, Any]
+                           ) -> tuple[int, Any]:
+        """One Claude Messages call, translated at the boundary:
+        OpenAI payload → Messages request → POST with x-api-key →
+        response translated back to the OpenAI shape. A tool the
+        translator cannot carry raises loudly here (never silently
+        dropped); a non-200 answer returns as-is for the caller's
+        classifier. The key goes ONLY to api.anthropic.com."""
+        system, messages, tools = openai_to_anthropic(
+            payload.get("messages") or [],
+            payload.get("tools") or [])
+        request: dict[str, Any] = {
+            "model": payload["model"],
+            "messages": messages,
+            "max_tokens": payload.get("max_tokens") or 4096,
+        }
+        if system:
+            request["system"] = system
+        if tools:
+            request["tools"] = tools
+        status, parsed = _post_json(
+            self._provider_chat_url(), self._provider_key(), request,
+            headers=_claude_headers(self._provider_key()))
+        if status != 200:
+            return status, parsed
+        translated = anthropic_to_openai(parsed)
+        if translated is None:
+            return 200, None
+        return 200, translated
 
     def _mark_groq_turn_failed(self) -> None:
         """Mark this turn's journal events as failed-turn events.
@@ -430,6 +484,25 @@ class GroqSessionTurnMixin:
         Callers own the transcript/log echo of the user's line; this
         method owns history, the assistant transcript, and speech —
         the same division as local_client's brain turns."""
+        # Phase 14 (14e, C-14e-3/D-A60): resolve referents from the
+        # session's turn list BEFORE the timer or the history
+        # append, so an ask returns before any turn state exists
+        # (same rule as the local session: a resolved referent
+        # substitutes; an unresolvable one is asked about, never
+        # guessed).
+        _resolution = resolve_referent(
+            session_turns(self), user_text,
+            last_chain=last_completed_chain)
+        if _resolution["kind"] == "unresolved":
+            _ask = _resolution["ask"]
+            if self.on_transcript:
+                self.on_transcript("assistant", _ask)
+            memory_store.log_message("assistant", _ask)
+            note_session_turn(self, "assistant", _ask)
+            await self._speak(_ask)
+            return
+        if _resolution["kind"] in ("person", "list_item", "repeat"):
+            user_text = _resolution["resolved_text"]
         # v5.52 (item 7): publish the turn's instruction for the
         # executor's echo guard (core/brain/turn_context).
         try:
@@ -437,6 +510,78 @@ class GroqSessionTurnMixin:
 
             _tc.set_current_instruction(user_text)
         except Exception:  # noqa: BLE001 — never break a turn
+            pass
+        # 10g turn timing: mark this turn's stages on the
+        # utterance owner's timer when one is stashed (voice
+        # turns), else own a timer for this brain turn (typed /
+        # vision / goal turns) and finalize it on every exit
+        # below — never raise, never gate the turn.
+        from .live_latency import TurnStageTimer, finish_turn_timer
+
+        _timer = getattr(self, "_turn_timer", None)
+        try:
+            _stale = _timer is not None and bool(_timer.finished)
+        except Exception:  # noqa: BLE001 — a foreign timer reads as stale
+            _stale = True
+        if _stale:
+            _timer = None
+        _own_timer = _timer is None
+        if _own_timer:
+            _timer = TurnStageTimer()
+            self._turn_timer = _timer
+        # Phase 14 (14c, C-14c-2 — Wave 3 load-bearing fix-up): a
+        # spoken "call mum" is the Phone Link chain, not a model
+        # turn — the deterministic matcher runs the funnel tool
+        # (confirm-gated there) and the turn ends with the tool's
+        # message, before any history is appended. Typed turns
+        # never match (the matcher requires a voice turn), and a
+        # non-call turn falls through unchanged. The place runs
+        # in the executor: dialling takes seconds and must not
+        # stall the event loop. Best-effort, never turn-breaking.
+        try:
+            from ..phone_link import (
+                try_live_phone_link_turn as _try_phone_link_turn,
+            )
+            _loop = asyncio.get_running_loop()
+            _consumed, _message = await _loop.run_in_executor(
+                None, _try_phone_link_turn, user_text)
+            if _consumed:
+                if self.on_transcript:
+                    self.on_transcript("assistant", _message)
+                memory_store.log_message("assistant", _message)
+                note_session_turn(self, "assistant", _message)
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "cloud-text")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
+        # 10e (Wave 3 load-bearing fix-up): a mid-task correction
+        # ("no, open it in Word, not Notepad") is captured against
+        # the live run before the model sees it — the correction
+        # is recorded (playbook note + preference fact) and the
+        # live run's remaining steps are re-planned by verbatim
+        # substitution. No live task means no correction: the turn
+        # falls through unchanged. The check is sync and fast
+        # (ledger + playbook reads, no dialling), so it runs
+        # inline — never turn-breaking.
+        try:
+            from ..brain.task_coordinator_tail import (
+                check_mid_task_correction as _check_correction,
+                live_coordinator as _live_coordinator,
+            )
+            _consumed, _message = _check_correction(
+                _live_coordinator(), user_text)
+            if _consumed:
+                if self.on_transcript:
+                    self.on_transcript("assistant", _message)
+                memory_store.log_message("assistant", _message)
+                note_session_turn(self, "assistant", _message)
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "cloud-text")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
             pass
         turn_start = len(self._history)
         # Phase 0 (C02): this turn's journal identity. _run_tool_call
@@ -460,7 +605,9 @@ class GroqSessionTurnMixin:
         # changed memory block appends a provenance-headed
         # refresh section to THIS turn's system message only;
         # an unchanged block leaves system_content untouched.
+        _mem_t0 = time.monotonic()
         _refresh = self._refresh_turn_memory(user_text)
+        _timer.add("memory_ms", (time.monotonic() - _mem_t0) * 1000.0)
         if _refresh:
             system_content += _refresh
         messages = ([{"role": "system", "content": system_content}]
@@ -494,11 +641,16 @@ class GroqSessionTurnMixin:
             # for...else had it.
             tool_rounds = 0
             while tool_rounds < _max_tool_rounds():
+                _chat_t0 = time.monotonic()
                 status, parsed = await loop.run_in_executor(
                     None, self._chat_completion, messages)
+                _timer.add("chat_ms",
+                           (time.monotonic() - _chat_t0) * 1000.0)
+                _timer.count("chat_rounds")
                 if status != 200:
                     raise _GroqTurnError(
-                        _classify_http_error(status, parsed))
+                        _classify_http_error(status, parsed,
+                                             self._provider_id()))
                 choice = None
                 if isinstance(parsed, dict):
                     choices = parsed.get("choices") or []
@@ -506,7 +658,9 @@ class GroqSessionTurnMixin:
                         choice = choices[0]
                 msg = choice.get("message") if isinstance(choice, dict) else None
                 if not isinstance(msg, dict):
-                    raise _GroqTurnError(_classify_http_error(200, None))
+                    raise _GroqTurnError(
+                        _classify_http_error(200, None,
+                                             self._provider_id()))
 
                 tool_calls = msg.get("tool_calls") or []
                 content = (msg.get("content") or "").strip()
@@ -588,6 +742,7 @@ class GroqSessionTurnMixin:
                         CancellationToken)
 
                     cancel_token = CancellationToken()
+                    _tool_t0 = time.monotonic()
                     try:
                         tool_msg = await run_blocking(
                             self._run_tool_call, call,
@@ -595,6 +750,9 @@ class GroqSessionTurnMixin:
                     except asyncio.CancelledError:
                         cancel_token.cancel("stop")
                         raise
+                    _timer.add("tools_ms",
+                               (time.monotonic() - _tool_t0) * 1000.0)
+                    _timer.count("tool_calls")
                     # 6th-B06: _run_tool_call stashes this call's
                     # success verdict on the session.
                     if getattr(self, "_last_tool_success", False):
@@ -624,13 +782,18 @@ class GroqSessionTurnMixin:
             del self._history[turn_start:]
             self._notify_status(e.status_line)
             self._notify_status("LISTENING")
+            if _own_timer:
+                finish_turn_timer(self, _timer, "cloud-text")
             return
         except (urllib.error.URLError, OSError) as e:
             _log_line(f"Turn failed (network): {str(e)[:300]}")
             self._mark_groq_turn_failed()
             del self._history[turn_start:]
-            self._notify_status(NETWORK_ERROR_STATUS)
+            self._notify_status(
+                provider_network_status(self._provider_id()))
             self._notify_status("LISTENING")
+            if _own_timer:
+                finish_turn_timer(self, _timer, "cloud-text")
             return
         except Exception as e:  # noqa: BLE001 — a dead turn must not kill the session
             _log_line(f"Turn failed: {str(e)[:300]}")
@@ -638,6 +801,8 @@ class GroqSessionTurnMixin:
             del self._history[turn_start:]
             self._notify_status(f"ERROR: {str(e)[:300]}")
             self._notify_status("LISTENING")
+            if _own_timer:
+                finish_turn_timer(self, _timer, "cloud-text")
             return
 
         # Brain guard (v5.3's teatime lesson; widened v5.43 B11):
@@ -662,11 +827,17 @@ class GroqSessionTurnMixin:
                 final_text = "Done."
         self._history.append({"role": "assistant", "content": final_text})
         self._cap_history()
+        # Phase 14 (14e, D-A58): the assistant reply joins the
+        # session's turn list (the resolver's evidence).
+        note_session_turn(self, "assistant", final_text)
         if self.on_transcript:
             self.on_transcript("assistant", final_text)
         memory_store.log_message("assistant", final_text)
+        _timer.mark("reply_ready")
         await self._speak(final_text)
         await self._maybe_auto_summarize()
+        if _own_timer:
+            finish_turn_timer(self, _timer, "cloud-text")
 
     async def _maybe_auto_summarize(self):
         """Turn-count summary trigger (v5.45, B5): every N turns

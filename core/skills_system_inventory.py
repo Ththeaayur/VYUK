@@ -135,13 +135,15 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="firewall_control",
-        description="Read or change the Windows firewall across all profiles (Domain, Private, Public). action='status' just reports the states. 'enable'/'disable' set every profile and then re-read them, reporting the states actually found; changing the firewall needs an administrator context and the result says plainly when Windows refuses.",
+        description="Read or change the Windows firewall across all profiles (Domain, Private, Public). action='status' just reports the states. 'enable'/'disable' set every profile and then re-read them, reporting the states actually found; changing the firewall needs an administrator context and the result says plainly when Windows refuses. Changing the firewall (enable/disable) needs confirm=true — disabling it leaves the PC unprotected.",
         parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string",
                            "enum": ["status", "enable", "disable"],
                            "description": "What to do (default status)"},
+                "confirm": {"type": "boolean",
+                            "description": "Must be true to change the firewall profiles"},
             },
             "required": [],
         },

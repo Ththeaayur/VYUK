@@ -321,9 +321,11 @@ def _count_word(count: int) -> str:
     return f"{count} thing{'s' if count != 1 else ''}"
 
 
-def grocery_list(action: str = "", item: str = "") -> str:
+def grocery_list(action: str = "", item: str = "",
+                 confirm: bool = False) -> str:
     """A grocery list kept as memory facts: add an item, show
-    the list, remove an item, or clear it."""
+    the list, remove an item, or clear it. Clearing the whole
+    list is destructive, so it needs confirm=true."""
     action = str(action or "").strip().lower()
     if action not in ("add", "show", "remove", "clear"):
         return ("Grocery list actions are 'add', 'show', "
@@ -344,10 +346,25 @@ def grocery_list(action: str = "", item: str = "") -> str:
             facts = _grocery_facts()
             if not facts:
                 return "The grocery list was already empty."
+            # C-H3: bulk-destructive — refuse without confirmation,
+            # and never claim a count the deletes didn't earn.
+            if not confirm:
+                return (f"Clearing the grocery list would remove "
+                        f"{_count_word(len(facts))} — ask again with "
+                        f"confirm=true if that's really what you want.")
+            removed = 0
             for fact in facts:
-                _store().delete_fact(fact["id"])
+                if _store().delete_fact(fact["id"]):
+                    removed += 1
+            remaining = _grocery_facts()
+            if remaining:
+                return (f"I tried to clear the grocery list but "
+                        f"{_count_word(len(remaining))} "
+                        f"{'is' if len(remaining) == 1 else 'are'} "
+                        f"still on it — {removed} removed, the rest "
+                        f"wouldn't delete.")
             return (f"Cleared the grocery list — "
-                    f"{_count_word(len(facts))} removed.")
+                    f"{_count_word(removed)} removed.")
         clean = " ".join(str(item or "").split())
         if not clean:
             return (f"That needs the item — grocery_list, action "
@@ -358,7 +375,13 @@ def grocery_list(action: str = "", item: str = "") -> str:
                                  key) is not None:
                 return (f"'{clean}' is already on your grocery "
                         "list — I didn't add it twice.")
-            _store().save_fact(_GROCERY_CATEGORY, key, clean)
+            # C-M1: check the write landed before claiming the add.
+            if not _store().save_fact(_GROCERY_CATEGORY, key, clean):
+                return (f"I tried to add '{clean}' but couldn't "
+                        "confirm it stuck — nothing was claimed.")
+            if _store().get_fact(_GROCERY_CATEGORY, key) is None:
+                return (f"I tried to add '{clean}' but couldn't "
+                        "confirm it stuck — nothing was claimed.")
             count = len(_grocery_facts())
             return (f"Added '{clean}' to your grocery list — "
                     f"{_count_word(count)} on it now.")
@@ -377,9 +400,20 @@ def grocery_list(action: str = "", item: str = "") -> str:
                         f"list. On it now: {on_it}.")
             return (f"'{clean}' isn't on your grocery list — "
                     "the list is empty.")
-        _store().delete_fact(target["id"])
-        remaining = len(_grocery_facts())
+        # C-M1: check the delete landed — and re-read, so a failed
+        # delete never reports a count that still includes the item.
+        if not _store().delete_fact(target["id"]):
+            return (f"I tried to remove "
+                    f"'{target.get('value') or clean}' but it "
+                    f"wouldn't delete — it's still on the list.")
+        remaining_facts = _grocery_facts()
+        if any(_same_item(str(f.get("key", "")), key)
+               for f in remaining_facts):
+            return (f"I tried to remove "
+                    f"'{target.get('value') or clean}' but it's "
+                    f"still on the list — nothing was claimed.")
         return (f"Removed '{target.get('value') or clean}' — "
-                f"{_count_word(remaining)} left on the list.")
+                f"{_count_word(len(remaining_facts))} left on the "
+                f"list.")
     except Exception as e:  # noqa: BLE001
         return f"Couldn't update the grocery list: {e}"

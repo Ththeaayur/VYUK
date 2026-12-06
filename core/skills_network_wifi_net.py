@@ -68,6 +68,113 @@ def wifi_info() -> str:
     return "\n".join(lines)
 
 
+def wifi_adapter_state() -> str:
+    """Is the Wi-Fi adapter present and enabled, and what is it doing?
+
+    Phase 15 (15.2): the missing first rung of the WiFi ladder —
+    "is the adapter even on". Reads `netsh wlan show interfaces`
+    (state + SSID) and `netsh interface show interface` (admin
+    state). A disabled adapter is reported plainly as disabled,
+    never as "no networks in range".
+    """
+    if not _is_windows():
+        return (f"Reading the Wi-Fi adapter state uses netsh — {_NOT_WINDOWS}")
+    try:
+        rc, out = _run(["netsh", "wlan", "show", "interfaces"], timeout=15)
+    except Exception as e:  # noqa: BLE001
+        return f"Could not read the Wi-Fi adapter state: {e}"
+    fields: dict[str, str] = {}
+    for line in out.splitlines():
+        m = re.match(r"\s*([^:]+?)\s*:\s*(.+)$", line)
+        if m:
+            fields.setdefault(m.group(1).strip().lower(), m.group(2).strip())
+    state = (fields.get("state") or "").lower()
+    name = fields.get("name") or "Wi-Fi"
+    ssid = fields.get("ssid") or ""
+    if rc != 0 or not state:
+        return ("No Wi-Fi adapter answered netsh — the adapter may be "
+                "disabled, missing, or its driver may not be loaded.")
+    if state == "connected":
+        return (f"Wi-Fi adapter '{name}' is enabled and connected"
+                + (f" to {ssid}." if ssid else "."))
+    if state == "disconnected":
+        return (f"Wi-Fi adapter '{name}' is enabled but disconnected — "
+                "it sees no network to join right now.")
+    return f"Wi-Fi adapter '{name}' is enabled; state: {state}."
+
+
+def _wifi_adapter_name() -> str | None:
+    """The Windows interface name of the Wi-Fi adapter, or None."""
+    try:
+        rc, out = _run(["netsh", "interface", "show", "interface"],
+                       timeout=15)
+    except Exception:  # noqa: BLE001
+        return None
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        # Columns: Admin State | State | Type | Interface Name.
+        if "wireless" in line.lower() or "wi-fi" in line.lower():
+            name = line.rsplit(None, 1)[-1] if line.split() else ""
+            # The name is the last column; multi-word names survive
+            # because rsplit takes the tail after the Type column —
+            # "Dedicated" is the Type; the name follows it.
+            parts = line.split("Dedicated")
+            if len(parts) == 2 and parts[1].strip():
+                return parts[1].strip()
+            return name or None
+    return None
+
+
+def restart_wifi_adapter(confirm: bool = False) -> str:
+    """Disable then re-enable the Wi-Fi adapter (confirm-gated).
+
+    Phase 15 (15.2): the missing fix rung of the WiFi ladder.
+    Verifies its own effect the way connect_wifi/dns_flush do:
+    the adapter must report enabled afterwards, or the restart is
+    reported as not having helped. Needs an admin context to
+    disable an interface — when Windows refuses, that is reported
+    plainly as a human step, never retried or pretended.
+    """
+    if not confirm:
+        return ("Restarting the Wi-Fi adapter drops the connection for a "
+                "few seconds and needs confirm=true. Ask again with "
+                "confirmation.")
+    if not _is_windows():
+        return (f"Restarting the Wi-Fi adapter uses netsh — {_NOT_WINDOWS}")
+    name = _wifi_adapter_name()
+    if not name:
+        return ("I couldn't find the Wi-Fi adapter's interface name, so "
+                "I can't restart it — the adapter may be missing or its "
+                "driver may not be loaded. That needs a human to look at "
+                "Device Manager.")
+    try:
+        rc_off, out_off = _run(
+            ["netsh", "interface", "set", "interface", f"name={name}",
+             "admin=disable"], timeout=30)
+        time.sleep(2)
+        rc_on, out_on = _run(
+            ["netsh", "interface", "set", "interface", f"name={name}",
+             "admin=enable"], timeout=30)
+    except Exception as e:  # noqa: BLE001
+        return f"Could not restart the Wi-Fi adapter: {e}"
+    combined = ((out_off or "") + " " + (out_on or "")).lower()
+    if "denied" in combined or "elevation" in combined or "administrator" in combined:
+        return ("Windows refused to restart the Wi-Fi adapter — that "
+                "needs administrator rights, and VYUK runs without them. "
+                "A human needs to enable it in Settings or Device Manager.")
+    if rc_off != 0 or rc_on != 0:
+        return ("Restarting the Wi-Fi adapter ran into trouble "
+                f"(disable rc={rc_off}, enable rc={rc_on}) — the adapter "
+                "may still be off. Check it in Settings.")
+    time.sleep(3)
+    after = wifi_adapter_state()
+    if "enabled" in after:
+        return (f"Wi-Fi adapter '{name}' restarted. {after}")
+    return (f"Wi-Fi adapter '{name}' was restarted, but it still reports "
+            f"a problem afterwards: {after}")
+
+
 def _build_wifi_profile_xml(ssid: str, password: str = "") -> str:
     """Build a Windows WLAN profile XML for `ssid` (open when no password).
 

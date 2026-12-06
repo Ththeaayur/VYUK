@@ -112,13 +112,33 @@ def budget_envelope(action: str = "", name: str = "", amount=0,
                 "number more than zero.")
     existing = _find_envelope(entries, clean)
     if action == "set":
+        # 10b: C-M7 (Tier 7) NOT applied here — the "set resets
+        # spent" confirm gate needs a registered `confirm`
+        # parameter + census-pin updates (Tier 7 merge scope),
+        # not a bare signature change the funnel cannot pass.
+        # The write below is still verified before claiming.
         try:
-            _store().save_fact(
+            saved = _store().save_fact(
                 _ENVELOPES_CATEGORY,
                 existing["key"] if existing else clean,
                 json.dumps({"budget": value, "spent": 0.0}))
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the envelope: {e}"
+        if not saved:
+            return (f"I tried to save the '{clean}' envelope but "
+                    "couldn't confirm it stuck — nothing was "
+                    "claimed.")
+        # C-H1: re-read before claiming, like portfolio_tracker.
+        try:
+            after, _b = _load_envelopes()
+            check = _find_envelope(after, clean)
+        except Exception:  # noqa: BLE001
+            check = None
+        if (check is None or check["budget"] != value
+                or check["spent"] != 0.0):
+            return (f"I tried to save the '{clean}' envelope but "
+                    "couldn't confirm it stuck — nothing was "
+                    "claimed.")
         verb = "Reset" if existing else "Set"
         return (f"{verb} the '{clean}' envelope: budget "
                 f"{_money(value, cur)}, spent back to "
@@ -134,12 +154,26 @@ def budget_envelope(action: str = "", name: str = "", amount=0,
                 f"{extra}")
     new_spent = existing["spent"] + value
     try:
-        _store().save_fact(
+        saved = _store().save_fact(
             _ENVELOPES_CATEGORY, existing["key"],
             json.dumps({"budget": existing["budget"],
                         "spent": new_spent}))
     except Exception as e:  # noqa: BLE001
         return f"Couldn't update the envelope: {e}"
+    if not saved:
+        return (f"I tried to add {_money(value, cur)} to "
+                f"'{existing['key']}' but couldn't confirm it "
+                "stuck — nothing was claimed.")
+    # C-H1: re-read before claiming, like portfolio_tracker.
+    try:
+        after, _b = _load_envelopes()
+        check = _find_envelope(after, existing["key"])
+    except Exception:  # noqa: BLE001
+        check = None
+    if check is None or check["spent"] != new_spent:
+        return (f"I tried to add {_money(value, cur)} to "
+                f"'{existing['key']}' but couldn't confirm it "
+                "stuck — nothing was claimed.")
     budget = existing["budget"]
     pct = (new_spent / budget * 100.0) if budget > 0 else 0.0
     result = (f"Added {_money(value, cur)} to "
@@ -306,12 +340,24 @@ def subscription_audit(action: str = "", name: str = "",
                               "renewal_day": day})
                   if day is not None else _plain_num(value))
         try:
-            _store().save_fact(
+            saved = _store().save_fact(
                 _SUBSCRIPTIONS_CATEGORY,
                 existing["key"] if existing else clean,
                 stored)
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the subscription: {e}"
+        if not saved:
+            return (f"I tried to save '{clean}' but couldn't "
+                    "confirm it stuck — nothing was claimed.")
+        # C-H2: re-read before claiming, like portfolio_tracker.
+        try:
+            after, _b = _load_subscriptions()
+            check = _find_subscription(after, clean)
+        except Exception:  # noqa: BLE001
+            check = None
+        if check is None or check["monthly"] != value:
+            return (f"I tried to save '{clean}' but couldn't "
+                    "confirm it stuck — nothing was claimed.")
         verb = "Updated" if existing else "Added"
         result = (f"{verb} '{clean}' at "
                   f"{_money(value, cur)} a month — "
@@ -330,9 +376,21 @@ def subscription_audit(action: str = "", name: str = "",
         return (f"There's no subscription called '{clean}'."
                 f"{extra}")
     try:
-        _store().delete_fact(existing["id"])
+        removed = _store().delete_fact(existing["id"])
     except Exception as e:  # noqa: BLE001
         return f"Couldn't remove the subscription: {e}"
+    if not removed:
+        return (f"I tried to remove '{existing['key']}' but it "
+                "didn't come off the list — nothing was claimed.")
+    # C-H2: re-read to confirm it is really gone before claiming.
+    try:
+        after, _b = _load_subscriptions()
+        gone = _find_subscription(after, clean) is None
+    except Exception:  # noqa: BLE001
+        gone = False
+    if not gone:
+        return (f"I tried to remove '{existing['key']}' but it's "
+                "still there — nothing was claimed.")
     rest = sum(e["monthly"] for e in entries
                if e is not existing)
     result = (f"Removed '{existing['key']}' "

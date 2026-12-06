@@ -145,9 +145,14 @@ def _load_plants() -> tuple[list, int]:
     return entries, broken
 
 
-def _save_plant(entry: dict) -> None:
-    _store().save_fact(_PLANTS_CATEGORY, entry["name"].lower(),
-                       json.dumps(entry))
+def _save_plant(entry: dict) -> bool:
+    """Persist one plant entry; True only when the write landed."""
+    try:
+        return bool(_store().save_fact(
+            _PLANTS_CATEGORY, entry["name"].lower(),
+            json.dumps(entry)))
+    except Exception:  # noqa: BLE001 — a failed save reads as False
+        return False
 
 
 def plant_care_log(action: str, plant: str = "",
@@ -217,7 +222,9 @@ def plant_care_log(action: str, plant: str = "",
             entry = {"name": name,
                      "last_watered": today.isoformat(),
                      "note": clean_note}
-            _save_plant(entry)
+            if not _save_plant(entry):
+                return ("I tried to add that plant but couldn't "
+                        "confirm it stuck — nothing was claimed.")
             result = (f"Added '{name}' to the plant log, "
                       "marked as watered today.")
             if clean_note:
@@ -234,7 +241,10 @@ def plant_care_log(action: str, plant: str = "",
         existing["last_watered"] = today.isoformat()
         if clean_note:
             existing["note"] = clean_note
-        _save_plant(existing)
+        if not _save_plant(existing):
+            return ("I tried to mark that plant as watered but "
+                    "couldn't confirm it stuck — nothing was "
+                    "claimed.")
         return (f"Marked '{existing['name']}' as watered "
                 "today.")
     except Exception as e:  # noqa: BLE001
@@ -303,8 +313,12 @@ def pet_feeding_log(action: str, pet: str = "", food: str = "",
                                     candidate) is not None:
                 suffix += 1
                 candidate = f"{key} ({suffix})"
-            _store().save_fact(_PET_CATEGORY, candidate,
-                               json.dumps(payload))
+            saved = bool(_store().save_fact(
+                _PET_CATEGORY, candidate,
+                json.dumps(payload)))
+            if not saved:
+                return ("I tried to log that feeding but couldn't "
+                        "confirm it stuck — nothing was claimed.")
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the feeding: {e}"
         what = f" of {clean_food}" if clean_food else ""

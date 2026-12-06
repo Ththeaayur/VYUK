@@ -162,18 +162,48 @@ def guard_spoken_text(text: str) -> str:
     never spoken verbatim and never quoted as the assistant's
     own answer. Pure (no I/O, no state writes) and never raises
     — a broken guard returns the marker-stripped text, so a
-    guard failure can never silence a reply."""
+    guard failure can never silence a reply.
+
+    Phase 18 §2 (D-PROV-1): pending provenance flags are
+    drained and PREPENDED to the reply, so the user hears what
+    the page tried before they hear the answer — the flag is
+    the product, not the popup. A flag is spoken once (drain
+    clears it); a flag that fires again later is a new flag.
+    The prepend is capped at the two newest flags, so a page
+    that fired repeatedly cannot make the reply a list of
+    warnings. This is the LOCAL-brain voice path: the Live /
+    Gemini audio path has no local text seam, so a flag there
+    is carried by the prompt rule (PROMPT_RULE) and the
+    activity line only — recorded as the honest limit in the
+    Phase 18 record."""
     try:
         stripped = strip_envelope_markers(text)
         if not stripped:
             return ""
+        flag_prefix = ""
+        try:
+            from .injection_taint import (
+                drain_provenance_flags,
+                provenance_flag_sentence,
+            )
+
+            pending = drain_provenance_flags()
+            if pending:
+                sentences = [
+                    provenance_flag_sentence(f)
+                    for f in pending[-2:]
+                ]
+                flag_prefix = " ".join(
+                    s for s in sentences if s) + " "
+        except Exception:  # noqa: BLE001 — no flags: reply as-is
+            flag_prefix = ""
         try:
             from .injection_taint import tainted_passages
             passages = tainted_passages()
         except Exception:  # noqa: BLE001 — no passages: verbatim
             passages = []
         if not passages:
-            return stripped
+            return flag_prefix + stripped
         out: list[str] = []
         attributed_sources: set[str] = set()
         for sentence in _sentences(stripped):
@@ -193,7 +223,7 @@ def guard_spoken_text(text: str) -> str:
                 out.append(f"The {source} says: {sentence}")
             else:
                 out.append(sentence)
-        return " ".join(out)
+        return flag_prefix + " ".join(out)
     except Exception:  # noqa: BLE001 — the guard never silences
         try:
             return strip_envelope_markers(text)

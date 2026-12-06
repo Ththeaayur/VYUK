@@ -602,20 +602,26 @@ def _write_clipboard(text: str) -> bool:
     for exe, argv in candidates:
         if shutil.which(exe):
             try:
-                subprocess.run(argv, input=payload,
-                               stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=5)
-                return True
+                result = subprocess.run(
+                    argv, input=payload,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=5)
+                # C-H4: a failing clipboard tool (e.g. xclip with no
+                # X display) exits non-zero — never report that as
+                # a successful copy.
+                if result.returncode == 0:
+                    return True
             except Exception:  # noqa: BLE001 — try the next tool
                 continue
     if sys.platform.startswith("win") and shutil.which("powershell"):
         try:
-            subprocess.run(
+            result = subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
                  "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
                 input=payload, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, timeout=10)
-            return True
+            # C-H4: same exit-code check as the tools above.
+            return result.returncode == 0
         except Exception:  # noqa: BLE001
             pass
     return False

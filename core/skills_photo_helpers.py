@@ -3,6 +3,7 @@
 
 import math
 from pathlib import Path
+from .skills_files2_helpers import _non_clobbering
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -29,17 +30,6 @@ def _existing_file(path: str, what: str = "file") -> Path | None | str:
     return target
 
 
-def _non_clobbering(dest: Path) -> Path:
-    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the first variant that doesn't exist yet. Never the taken name."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
 
 
 def _load_pil():
@@ -68,13 +58,9 @@ def _load_oriented(path):
     Image, err = _load_pil()
     if err:
         return None, None, err
-    try:
-        image = Image.open(target)
-        image.load()
-    except Exception as e:  # noqa: BLE001
-        return None, None, (f"Could not read '{target.name}' as an image: {e}. "
-                            "The file may be corrupt or in a format Pillow "
-                            "doesn't support.")
+    image, err = _try_open_image(Image, target)
+    if err:
+        return None, None, err
     try:
         from PIL import ImageOps
 
@@ -82,6 +68,51 @@ def _load_oriented(path):
     except Exception:  # noqa: BLE001 — no usable EXIF: work with stored pixels
         pass
     return image, target, None
+
+
+_HEIC_SUFFIXES = (".heic", ".heif")
+_RAW_SUFFIXES = (".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf",
+                 ".rw2", ".raf")
+
+
+def _try_open_image(Image, target):
+    """Open + fully load one image, with a lazy HEIC retry (P-6).
+
+    Returns (image, None) or (None, error string). A HEIC photo is
+    retried once after registering the optional pillow-heif opener
+    (BSD-3-Clause, lazy import — absent means an honest refusal
+    naming the format and the fix, never a silent failure). A RAW
+    photo is refused naming the format — VYUK has no RAW reader.
+    """
+    try:
+        image = Image.open(target)
+        image.load()
+        return image, None
+    except Exception as first_err:  # noqa: BLE001 — the retry/refusal below
+        suffix = target.suffix.lower()
+        if suffix in _HEIC_SUFFIXES:
+            try:
+                from pillow_heif import register_heif_opener
+            except ImportError:
+                return None, ("Could not read '%s': it is a HEIC photo "
+                              "and the optional pillow-heif reader isn't "
+                              "installed — convert it in Photos first."
+                              % target.name)
+            try:
+                register_heif_opener()
+                image = Image.open(target)
+                image.load()
+                return image, None
+            except Exception as e:  # noqa: BLE001
+                return None, ("Could not read '%s' as a HEIC photo: %s. "
+                              "The file may be corrupt." % (target.name, e))
+        if suffix in _RAW_SUFFIXES:
+            return None, ("Could not read '%s': it is a RAW photo (%s) "
+                          "and VYUK has no RAW reader — convert it in "
+                          "Photos first." % (target.name, suffix))
+        return None, (f"Could not read '{target.name}' as an image: "
+                      f"{first_err}. The file may be corrupt or in a "
+                      "format Pillow doesn't support.")
 
 
 def _has_alpha(image) -> bool:
@@ -107,13 +138,40 @@ def _resolve_output(target: Path, output: str, default_name: str) -> Path:
     return target.with_name(default_name)
 
 
+def _carry_exif(image):
+    """EXIF bytes to carry into the saved file, or None (P-7).
+
+    _load_oriented already baked the orientation into the pixels, so
+    the Orientation tag is reset to 1 — carrying the original tag
+    would transpose the picture AGAIN on the next load. DateTimeOriginal
+    / GPS / DateTime survive, so the organiser keeps filing the edited
+    photo under its taken date instead of today. Never raises.
+    """
+    raw = (getattr(image, "info", None) or {}).get("exif")
+    if not raw:
+        return None
+    try:
+        from PIL import Image as _PILImage
+
+        exif = _PILImage.Exif()
+        exif.load(raw)
+        exif[274] = 1  # Orientation: pixels are already oriented
+        return exif.tobytes()
+    except Exception:  # noqa: BLE001 — unparseable EXIF: save without it
+        return None
+
+
 def _save_result(Image, image, dest: Path, fallback_format: str | None):
     """Save `image` to `dest` without ever overwriting.
 
     JPEG/BMP can't hold transparency: an image with alpha is
     flattened onto WHITE first and the returned notes say so (the
     convert_image behaviour). A name that is taken gets a
-    " (2)"-style suffix, also noted. Returns (final_path, notes)
+    " (2)"-style suffix, also noted. The source photo's EXIF
+    (DateTimeOriginal, GPS, DateTime) is carried into the saved file
+    with Orientation reset to 1 (P-7 — the pixels are already
+    oriented); a format that cannot carry EXIF saves without it and
+    the notes say so. Returns (final_path, notes)
     or (None, error string); a half-written file is removed.
     """
     notes: list[str] = []
@@ -136,9 +194,21 @@ def _save_result(Image, image, dest: Path, fallback_format: str | None):
                          "image was flattened onto white.")
         elif to_save.mode not in ("RGB", "L", "CMYK"):
             to_save = to_save.convert("RGB")
+    exif_bytes = _carry_exif(image)
     try:
         if final.suffix:
-            to_save.save(final)
+            if exif_bytes is not None:
+                try:
+                    to_save.save(final, exif=exif_bytes)
+                except (TypeError, ValueError):
+                    # This format cannot carry EXIF: save without it
+                    # and say so (the edit still lands).
+                    to_save.save(final)
+                    notes.append("The photo's date/location details "
+                                 "(EXIF) could not be carried into this "
+                                 "format, so the edited copy has none.")
+            else:
+                to_save.save(final)
         else:  # no extension to infer from — keep the source format
             to_save.save(final, format=pil_format or "PNG")
     except Exception as e:  # noqa: BLE001

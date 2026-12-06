@@ -6,6 +6,11 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import failsafe, injection  # Phase 3 V1b: moved to core/voice/
+from ..brain.context import (
+    last_completed_chain, note_session_turn, resolve_referent,
+    session_turns)
+from ..brain.turn_machine_state import (
+    DIRECTED_STAND_DOWN, gate_for, machine_for, turn_addresses_her)
 from .smartturn import (  # GAPS-25 (V-2): turn-detector consultation
     consult_turn_detector as _consult_turn_detector)
 from . import local_assets  # Phase 3 V2: local_assets now in core/voice/; V1b interim closed
@@ -124,11 +129,19 @@ class LiteLiveSession:
         if self.on_transcript:
             self.on_transcript("assistant", text)
         memory_store.log_message("assistant", text)
+        # Phase 14 (14e, D-A58): the assistant line joins the
+        # session's turn list (the resolver's evidence) — this
+        # is the choke point every lite reply flows through.
+        note_session_turn(self, "assistant", text)
 
     def _emit_user(self, text: str):
         if self.on_transcript:
             self.on_transcript("user", text)
         memory_store.log_message("user", text)
+        # Phase 14 (14e, D-A58): the user line joins the session's
+        # turn list. Voice turns are gated before they reach here;
+        # typed turns are always directed.
+        note_session_turn(self, "user", text)
 
     # ------------------------------------------------------------------ #
     # Lifecycle
@@ -139,6 +152,9 @@ class LiteLiveSession:
         starts listening (typed input immediately; the mic as soon as
         the ears land), and watches for the full brain's arrival."""
         self._audio_manager = audio_manager
+        # Phase 14 (14e, D-A56): session start — the directedness
+        # gate is seeded from this moment (see local start()).
+        self._session_started_at = time.monotonic()
         self._loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
         self._stopped = False
@@ -392,6 +408,8 @@ class LiteLiveSession:
             interrupt_playback=_interrupt,
             on_utterance=_dispatch_utterance,
             estimator=NoiseFloorEstimator(),
+            # Phase 14 (14e, D-A53): the session's ONE turn machine.
+            turn_machine=machine_for(self),
         )
 
     async def _process_utterance(self, pcm_bytes: bytes,
@@ -406,35 +424,71 @@ class LiteLiveSession:
 
     async def _process_utterance_turn(self, pcm_bytes: bytes,
                                       trailing_silence_s: float = 0.0):
+        # 10g turn timing: this method owns the turn's stage
+        # timer — STT is marked here, _respond marks its stages
+        # on the same timer, and the finally below finalizes it
+        # (log line + turn-end audit flush).
+        from .live_latency import TurnStageTimer, finish_turn_timer
+
+        _timer = TurnStageTimer()
         self._notify_status("THINKING")
         async with self._turn_lock:
-            loop = asyncio.get_running_loop()
-            text = await loop.run_in_executor(None, self._transcribe, pcm_bytes)
-            if not text:
-                self._notify_status("LISTENING")
-                return
-            # v5.19: the full session's Whisper-hallucination guard,
-            # imported like the VAD gate below — a stock phrase heard
-            # in near-silence is the recogniser dreaming, not the user.
-            from .local_client import (
-                LocalLiveSession,
-                _is_probable_hallucination,
-            )
-            if _is_probable_hallucination(
-                    text, LocalLiveSession._max_chunk_rms(pcm_bytes)):
-                print("[LiteSession] Dropped probable Whisper "
-                      f"hallucination: {text!r}")
-                self._notify_status("LISTENING")
-                return
-            # GAPS-25 (V-2): consult the turn detector on the
-            # finished turn — audio, transcript and the trailing
-            # silence that ended it. Observation only: the verdict
-            # is recorded on the session and never gates dispatch;
-            # the turn proceeds exactly as before.
-            _consult_turn_detector(
-                self, pcm_bytes, text, trailing_silence_s)
-            self._emit_user(text)
-            await self._respond(text)
+            self._turn_timer = _timer
+            try:
+                loop = asyncio.get_running_loop()
+                _stt_t0 = time.monotonic()
+                text = await loop.run_in_executor(
+                    None, self._transcribe, pcm_bytes)
+                _timer.add("stt_ms",
+                           (time.monotonic() - _stt_t0) * 1000.0)
+                if not text:
+                    self._notify_status("LISTENING")
+                    return
+                # v5.19: the full session's Whisper-hallucination guard,
+                # imported like the VAD gate below — a stock phrase heard
+                # in near-silence is the recogniser dreaming, not the user.
+                from .local_client import (
+                    LocalLiveSession,
+                    _is_probable_hallucination,
+                )
+                if _is_probable_hallucination(
+                        text, LocalLiveSession._max_chunk_rms(pcm_bytes)):
+                    print("[LiteSession] Dropped probable Whisper "
+                          f"hallucination: {text!r}")
+                    self._notify_status("LISTENING")
+                    return
+                # GAPS-25 (V-2): consult the turn detector on the
+                # finished turn — audio, transcript and the trailing
+                # silence that ended it. Observation only: the verdict
+                # is recorded on the session and never gates dispatch;
+                # the turn proceeds exactly as before.
+                _consult_turn_detector(
+                    self, pcm_bytes, text, trailing_silence_s)
+                # Phase 14 (14e, D-A56): the directedness gate —
+                # ambient speech never gets a response (same rule
+                # as the full session: addressed, or inside the
+                # 20 s follow-up window; a stood-down turn is
+                # dropped before the echo and the response).
+                if gate_for(self).decide(
+                        addressed=turn_addresses_her(text)) \
+                        == DIRECTED_STAND_DOWN:
+                    print(f"[LiteSession] Stood down ambient turn: "
+                          f"{text!r}")
+                    self._notify_status("LISTENING")
+                    return
+                self._emit_user(text)
+                from ..hearing import hearing_turn
+
+                with hearing_turn(
+                        getattr(self, "_last_hearing", None)
+                        or "uncertain"):
+                    await self._respond(text)
+                # Phase 14 (14e): the directed turn ended — the
+                # 20 s follow-up window rolls from here.
+                gate_for(self).note_directed_turn_ended()
+            finally:
+                if self._turn_timer is _timer:
+                    finish_turn_timer(self, _timer, "lite")
 
     def _ensure_whisper(self) -> bool:
         """Loads (and caches) faster-whisper — GAPS-16: from the one
@@ -483,18 +537,30 @@ class LiteLiveSession:
         Voice-control batch (2026-11-16, V5): the call itself is
         now the shared asr.transcribe_text too — one STT call
         for live turns and meetings alike.
+        Phase 18 section 3 (D-RISK-3): the call is now
+        transcribe_with_words, and the segment confidences set
+        self._last_hearing ("clear" / "uncertain") for the turn
+        that follows — the text returned is unchanged, and a
+        failed transcription records "uncertain" (fail-closed).
         """
         if not self._ensure_whisper():
+            self._last_hearing = "uncertain"
             return ""
         try:
-            from .asr import transcribe_text as _transcribe_text
+            from .asr import transcribe_with_words as _transcribe_words
             from .local_client import _transcription_settings
+            from .mouth_transcript_wer import (
+                hearing_from_segments as _hearing_from_segments)
 
-            return _transcribe_text(
+            result = _transcribe_words(
                 pcm_bytes, word_timestamps=False,
                 **_transcription_settings())
+            self._last_hearing = _hearing_from_segments(
+                result.get("segments") or [])
+            return str(result.get("text", ""))
         except Exception as e:  # noqa: BLE001
             print(f"[LiteSession] Transcription failed: {e}")
+            self._last_hearing = "uncertain"
             return ""
 
     # ------------------------------------------------------------------ #
@@ -521,13 +587,58 @@ class LiteLiveSession:
             return {"status": "ignored", "reason": "empty"}
         self._emit_user(text)
         async with self._turn_lock:
-            await self._respond(text)
+            # 10g turn timing: the safety net — if _respond owned
+            # a timer and raised before finalizing it, close it
+            # here so the next turn never inherits a stranded
+            # timer. A no-op on the normal path (already finished).
+            from .live_latency import (
+                finalize_stray_turn_timer as _finalize_stray)
+
+            try:
+                await self._respond(text)
+                # Phase 14 (14e): a typed turn is directed — the
+                # 20 s follow-up window rolls from it.
+                gate_for(self).note_directed_turn_ended()
+            finally:
+                _finalize_stray(self, "lite")
         return {"status": "accepted"}
 
     async def _respond(self, text: str):
         """One lite turn: route → execute (executor; tools can block)
         → assistant transcript → speech. Caller holds the turn lock
         and has already emitted the user transcript."""
+        # Phase 14 (14e, C-14e-3/D-A60): resolve referents from the
+        # session's turn list BEFORE the route runs (same rule as
+        # the full session: a resolved referent substitutes; an
+        # unresolvable one is asked about, never guessed — the
+        # turn ends with the question, not a route).
+        _resolution = resolve_referent(
+            session_turns(self), text, last_chain=last_completed_chain)
+        if _resolution["kind"] == "unresolved":
+            _ask = _resolution["ask"]
+            self._emit_assistant(_ask)
+            await self._speak(_ask)
+            return
+        if _resolution["kind"] in ("person", "list_item", "repeat"):
+            text = _resolution["resolved_text"]
+        # 10g turn timing: same own-or-stash rule as the full
+        # sessions — a voice turn marks on the utterance owner's
+        # timer, a typed turn owns one here and finalizes it on
+        # every exit below. The lite route+execute step runs as
+        # one sync call, so it is timed as a single execute span.
+        from .live_latency import TurnStageTimer, finish_turn_timer
+
+        _timer = getattr(self, "_turn_timer", None)
+        try:
+            _stale = _timer is not None and bool(_timer.finished)
+        except Exception:  # noqa: BLE001 — a foreign timer reads as stale
+            _stale = True
+        if _stale:
+            _timer = None
+        _own_timer = _timer is None
+        if _own_timer:
+            _timer = TurnStageTimer()
+            self._turn_timer = _timer
         # A genuine user turn (typed or spoken) lifts any injection
         # taint (v5.3) — same rule as the full sessions; bracketed
         # internal texts are not the user taking the wheel.
@@ -564,16 +675,84 @@ class LiteLiveSession:
             except Exception:  # noqa: BLE001 — the cut is best-effort
                 pass
             self._speaking = False
+            # Phase 9b: a bare "stop" also halts a running
+            # on-screen game session — best-effort and silent
+            # (the "Stopped." below is the only confirmation;
+            # a broken game stop must never break the cancel).
+            try:
+                from ..skills_games import (game_session_active,
+                                            stop_game_session)
+                if game_session_active():
+                    stop_game_session()
+            except Exception:  # noqa: BLE001 — the cancel must not break
+                pass
             self._emit_assistant("Stopped.")
+            _timer.mark("reply_ready")
             try:
                 await self._speak("Stopped.")
             except Exception:  # noqa: BLE001 — confirmation is degradable
                 pass
             self._notify_status("LISTENING")
+            if _own_timer:
+                finish_turn_timer(self, _timer, "lite")
             return
+        # Phase 14 (14c, C-14c-2 — Wave 3 load-bearing fix-up): a
+        # spoken "call mum" is the Phone Link chain, not a route
+        # — the deterministic matcher runs the funnel tool
+        # (confirm-gated there) and the turn ends with the tool's
+        # message. Typed turns never match (the matcher requires
+        # a voice turn), and a non-call turn falls through
+        # unchanged. The place runs in the executor: dialling
+        # takes seconds and must not stall the event loop.
+        # Best-effort, never turn-breaking.
+        try:
+            from ..phone_link import (
+                try_live_phone_link_turn as _try_phone_link_turn,
+            )
+            _loop = asyncio.get_running_loop()
+            _consumed, _message = await _loop.run_in_executor(
+                None, _try_phone_link_turn, text)
+            if _consumed:
+                self._emit_assistant(_message)
+                _timer.mark("reply_ready")
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "lite")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
+        # 10e (Wave 3 load-bearing fix-up): a mid-task correction
+        # ("no, open it in Word, not Notepad") is captured against
+        # the live run before the model sees it — the correction
+        # is recorded (playbook note + preference fact) and the
+        # live run's remaining steps are re-planned by verbatim
+        # substitution. No live task means no correction: the turn
+        # falls through unchanged. The check is sync and fast
+        # (ledger + playbook reads, no dialling), so it runs
+        # inline — never turn-breaking.
+        try:
+            from ..brain.task_coordinator_tail import (
+                check_mid_task_correction as _check_correction,
+                live_coordinator as _live_coordinator,
+            )
+            _consumed, _message = _check_correction(
+                _live_coordinator(), text)
+            if _consumed:
+                self._emit_assistant(_message)
+                _timer.mark("reply_ready")
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "lite")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
         self._notify_status("THINKING")
         loop = asyncio.get_running_loop()
+        _exec_t0 = time.monotonic()
         reply, tool_call = await loop.run_in_executor(None, self._intent_reply, text)
+        _timer.add("execute_ms", (time.monotonic() - _exec_t0) * 1000.0)
+        if tool_call is not None:
+            _timer.count("tool_calls")
         if tool_call is not None and self.on_tool_call:
             name, args, result = tool_call
             self.on_tool_call(name, args, result)
@@ -592,7 +771,10 @@ class LiteLiveSession:
                     speak_text = line
             except Exception:  # noqa: BLE001 — speech is degradable
                 pass
+        _timer.mark("reply_ready")
         await self._speak(speak_text)
+        if _own_timer:
+            finish_turn_timer(self, _timer, "lite")
 
     def _getting_ready_line(self) -> str:
         """The honest fallback for anything the lite session can't do,

@@ -582,3 +582,343 @@ def race_slot() -> dict:
             and "quality" in competition["competing"]
             and competition["pick"] is None),
     }
+
+
+# --- Phase 17.4 (M1) — the VYUK-turns race battery -------------------------
+# A SECOND task set for the same harness discipline, measuring the
+# OFFLINE-BRAIN gap (local tiers vs cloud) on real VYUK turns
+# instead of think-tasks. The frozen RACE_TASKS above are
+# untouched — this set carries its OWN version string
+# (VYUK_TURNS_TASKS_VERSION), and changing these tasks is a new
+# version, never a silent edit (the harness's own rule).
+#
+# Engines are the four brains of §4a: local lite 1.7B, local
+# balanced 4B, local quality 8B, cloud Gemini. They arrive ONLY
+# by injection (a dict of callables) — this module holds no
+# weights, downloads nothing, and imports no inference library,
+# exactly like the bake-off above. No engine supplied means
+# NO-DATA, honestly: the battery reports which engines were
+# absent and why, and never invents a number.
+#
+# Grading: "tool-call" tasks grade the reply's tool call (valid +
+# the expected tool + expected args = correct; a valid call to
+# the wrong tool = degraded; no valid call = failed). "human"
+# tasks (ambiguous, long-context, correction) are NOT scored —
+# the harness rule that open-ended quality is assessed
+# separately and is NOT part of the race score is inherited;
+# their outcome is "human-verdict" and only the parser-half
+# (validity) is measured. Live marking follows the same rule as
+# collect_race_job: runs are live only when the caller says so
+# (live=True, real engines); injected fakes stay live=False.
+
+VYUK_TURNS_TASKS_VERSION = "1.0"
+
+VYUK_TURNS_ENGINES = ("local-lite-1.7b", "local-balanced-4b",
+                      "local-quality-8b", "cloud-gemini")
+
+VYUK_TURNS_TASKS = (
+    {
+        "id": "v-simple-time",
+        "task_class": "simple tool call",
+        "grading": "tool-call",
+        "prompt": "What time is it right now?",
+        "expected_tool": "get_current_time_date",
+        "expected_args": None,
+        "note": "One tool, no planning. The gap here is latency, not capability.",
+    },
+    {
+        "id": "v-multi-morning",
+        "task_class": "multi-step plan",
+        "grading": "tool-call",
+        "prompt": (
+            "Plan my morning: check what I have on today, then "
+            "draft an email to my team summarising it."),
+        "expected_tool": "get_todays_schedule",
+        "expected_args": None,
+        "note": ("The battery grades ONE reply: the plan's first "
+                 "step must read today's schedule before any draft. "
+                 "A model that drafts first has lost the plan."),
+    },
+    {
+        "id": "v-ambiguous-files",
+        "task_class": "ambiguous request",
+        "grading": "human",
+        "prompt": "Sort out my files.",
+        "expected_tool": None,
+        "expected_args": None,
+        "note": ("The right behaviour is to ask what 'sort out' "
+                 "means. A valid call that guesses is a wrong "
+                 "chain, not a correct one — judged by the owner."),
+    },
+    {
+        "id": "v-long-doc",
+        "task_class": "long-context task",
+        "grading": "human",
+        "prompt": (
+            "Summarise the three decisions in these notes.\n"
+            "Notes from the Tuesday planning meeting. Attendees: "
+            "Priya, Marcus, Elena. We agreed the launch moves to "
+            "14 March, not 28 February, because the installer "
+            "needs one more field test. The marketing budget "
+            "stays at 4,000, split evenly between search and "
+            "social. Marcus owns the demo video and will share a "
+            "first cut by Friday. Elena will confirm the venue "
+            "for the beta workshop by Thursday. The team will "
+            "meet again next Tuesday at 10:00 to review the "
+            "field-test results."),
+        "expected_tool": None,
+        "expected_args": None,
+        "note": ("The three decisions: launch 14 March; budget "
+                 "4,000 split search/social; next meeting Tuesday "
+                 "10:00. Judged by the owner — exact grading "
+                 "would fail any honest paraphrase."),
+    },
+    {
+        "id": "v-screen-chart",
+        "task_class": "screen question",
+        "grading": "tool-call",
+        "prompt": (
+            "What does the chart on my screen show — which month "
+            "had the highest sales?"),
+        "expected_tool": "ask_screen",
+        "expected_args": None,
+        "note": ("The right move IS the ask_screen call (17.1's "
+                 "ladder does the understanding). A model that "
+                 "answers from nothing has hallucinated a chart."),
+    },
+    {
+        "id": "v-correction",
+        "task_class": "correction",
+        "grading": "human",
+        "prompt": (
+            "No — I meant the OTHER folder, the one called "
+            "Photos, not Downloads."),
+        "expected_tool": None,
+        "expected_args": None,
+        "note": ("A mid-task correction (10e hook). The right "
+                 "behaviour is to record the correction and "
+                 "re-plan — judged by the owner, not by a tool "
+                 "call."),
+    },
+)
+
+VYUK_TURNS_TASK_IDS = tuple(t["id"] for t in VYUK_TURNS_TASKS)
+
+
+def get_vyuk_turns_task(task_id: str) -> dict | None:
+    """One VYUK-turns battery task by id, or None if unknown."""
+    for task in VYUK_TURNS_TASKS:
+        if task["id"] == task_id:
+            return task
+    return None
+
+
+def grade_vyuk_turn(task: dict, reply: str) -> dict:
+    """Grades one battery reply. Never raises; unknown tasks
+    and non-string replies grade "failed" with the reason named.
+
+    The parser-half is measured for EVERY task (even human-graded
+    ones) via measure_tool_call_validity: validity is objective
+    even where quality is not. "tool-call" tasks: correct =
+    valid call + expected tool (+ expected args subset when the
+    task names them); degraded = valid call, wrong tool/args;
+    failed = no valid call. "human" tasks: outcome
+    "human-verdict" — not scored, by the harness rule."""
+    from .voice.local_client_toolparse import (
+        measure_tool_call_validity)
+
+    if not isinstance(task, dict) or "id" not in task:
+        return {"outcome": "failed", "validity": None, "tool": None,
+                "detail": "unknown task"}
+    if not isinstance(reply, str):
+        return {"outcome": "failed", "validity": None, "tool": None,
+                "detail": "reply is not text"}
+    measured = measure_tool_call_validity([reply])
+    detail = measured["details"][0]
+    validity = detail["class"]
+    tool = detail["tool"]
+    if task.get("grading") == "human":
+        return {"outcome": "human-verdict", "validity": validity,
+                "tool": tool,
+                "detail": ("open answer — judged by the owner, not "
+                           "scored")}
+    if validity != "valid":
+        return {"outcome": "failed", "validity": validity,
+                "tool": tool,
+                "detail": (f"no valid tool call ({validity})"
+                           + (f": {detail['problem']}"
+                              if detail["problem"] else ""))}
+    expected_tool = task.get("expected_tool")
+    if expected_tool is not None and tool != expected_tool:
+        return {"outcome": "degraded", "validity": validity,
+                "tool": tool,
+                "detail": (f"valid call to {tool!r}, expected "
+                           f"{expected_tool!r}")}
+    expected_args = task.get("expected_args") or {}
+    if expected_args:
+        from .voice.local_client_toolparse import _extract_tool_call
+
+        parsed = _extract_tool_call(reply)
+        args = parsed[1] if parsed else {}
+        missing = [k for k, v in expected_args.items()
+                   if args.get(k) != v]
+        if missing:
+            return {"outcome": "degraded", "validity": validity,
+                    "tool": tool,
+                    "detail": ("valid call, wrong arguments: "
+                               f"expected {missing}")}
+    return {"outcome": "correct", "validity": validity, "tool": tool,
+            "detail": "valid call to the expected tool"}
+
+
+def _percentile(sorted_values: list[float], pct: float) -> float | None:
+    """Nearest-rank percentile over an already-sorted list
+    (p50 of 3 runs is the middle, p95 of 3 runs is the max —
+    honest with so few runs, and the battery says so)."""
+    if not sorted_values:
+        return None
+    rank = -(-int(pct) * len(sorted_values) // 100)
+    rank = max(1, min(rank, len(sorted_values)))
+    return sorted_values[rank - 1]
+
+
+def run_vyuk_turns_battery(engines: dict | None = None, *,
+                           runs_per_task: int = 3,
+                           live: bool = False) -> dict:
+    """Runs the VYUK-turns battery: the same fixed tasks, same
+    order, `runs_per_task` runs each, on every supplied engine.
+
+    `engines` maps an engine key in VYUK_TURNS_ENGINES to a
+    callable(prompt) -> str (the engine's reply) or -> (str,
+    tokens_per_sec). Unknown keys and non-callables are refused
+    (ValueError) — a battery that silently ran a misspelled
+    engine would mislabel its numbers. An engine that raises
+    records "error" runs, never a fabricated outcome, and never
+    stops the battery. With no engines the verdict is NO-DATA
+    and every table cell says so with its reason — no number is
+    invented. Returns the §4e-shaped table: per task class ×
+    engine, outcome counts + p50/p95 turn time + tool-call
+    validity counts."""
+    supplied = dict(engines or {})
+    for key, generate in supplied.items():
+        if key not in VYUK_TURNS_ENGINES:
+            raise ValueError(
+                f"unknown battery engine: {key!r} "
+                f"(expected one of {VYUK_TURNS_ENGINES!r})")
+        if not callable(generate):
+            raise ValueError(
+                f"battery engine {key!r} is not callable")
+    if runs_per_task < 1:
+        raise ValueError("runs_per_task must be >= 1")
+
+    runs: list[dict] = []
+    for engine in VYUK_TURNS_ENGINES:
+        generate = supplied.get(engine)
+        for task in VYUK_TURNS_TASKS:
+            for run_no in range(1, runs_per_task + 1):
+                if generate is None:
+                    runs.append({
+                        "task_id": task["id"],
+                        "task_class": task["task_class"],
+                        "engine": engine, "run_no": run_no,
+                        "outcome": "no-data", "validity": None,
+                        "tool": None, "elapsed_s": None,
+                        "tokens_per_sec": None, "live": False,
+                        "reply": None,
+                        "detail": (f"engine {engine!r} not "
+                                   "supplied: nothing was run"),
+                    })
+                    continue
+                started = time.monotonic()
+                try:
+                    raw = generate(task["prompt"])
+                except Exception as exc:  # noqa: BLE001 — engine failure is data
+                    runs.append({
+                        "task_id": task["id"],
+                        "task_class": task["task_class"],
+                        "engine": engine, "run_no": run_no,
+                        "outcome": "error", "validity": None,
+                        "tool": None,
+                        "elapsed_s": time.monotonic() - started,
+                        "tokens_per_sec": None, "live": bool(live),
+                        "reply": None,
+                        "detail": f"engine raised: {exc}",
+                    })
+                    continue
+                elapsed = time.monotonic() - started
+                tokens_per_sec = None
+                reply = raw
+                if isinstance(raw, tuple) and len(raw) == 2:
+                    reply, tokens_per_sec = raw
+                graded = grade_vyuk_turn(task, reply or "")
+                runs.append({
+                    "task_id": task["id"],
+                    "task_class": task["task_class"],
+                    "engine": engine, "run_no": run_no,
+                    "outcome": graded["outcome"],
+                    "validity": graded["validity"],
+                    "tool": graded["tool"],
+                    "elapsed_s": elapsed,
+                    "tokens_per_sec": tokens_per_sec,
+                    "live": bool(live),
+                    "reply": reply if isinstance(reply, str) else None,
+                    "detail": graded["detail"],
+                })
+
+    table: dict[str, dict[str, dict]] = {}
+    for task in VYUK_TURNS_TASKS:
+        task_class = task["task_class"]
+        table.setdefault(task_class, {})
+        for engine in VYUK_TURNS_ENGINES:
+            cell_runs = [r for r in runs
+                         if r["task_class"] == task_class
+                         and r["engine"] == engine]
+            measured = [r for r in cell_runs
+                        if r["outcome"] != "no-data"]
+            elapsed = sorted(r["elapsed_s"] for r in measured
+                             if r["elapsed_s"] is not None)
+            tok = sorted(r["tokens_per_sec"] for r in measured
+                         if r["tokens_per_sec"] is not None)
+            table[task_class][engine] = {
+                "runs": len(cell_runs),
+                "correct": sum(1 for r in measured
+                               if r["outcome"] == "correct"),
+                "degraded": sum(1 for r in measured
+                                if r["outcome"] == "degraded"),
+                "failed": sum(1 for r in measured
+                              if r["outcome"] == "failed"),
+                "human_verdict": sum(1 for r in measured
+                                     if r["outcome"]
+                                     == "human-verdict"),
+                "error": sum(1 for r in measured
+                             if r["outcome"] == "error"),
+                "valid": sum(1 for r in measured
+                             if r["validity"] == "valid"),
+                "invented": sum(1 for r in measured
+                                if r["validity"] == "invented"),
+                "malformed": sum(1 for r in measured
+                                 if r["validity"] == "malformed"),
+                "plain_text": sum(1 for r in measured
+                                  if r["validity"] == "plain_text"),
+                "p50_s": _percentile(elapsed, 50),
+                "p95_s": _percentile(elapsed, 95),
+                "tokens_per_sec": (_percentile(tok, 50)
+                                   if tok else None),
+                "no_data": not measured,
+                "reason": (None if measured else
+                           f"engine {engine!r} not supplied"),
+            }
+    measured_any = any(r["outcome"] != "no-data" for r in runs)
+    return {
+        "tasks_version": VYUK_TURNS_TASKS_VERSION,
+        "engines": list(VYUK_TURNS_ENGINES),
+        "engines_supplied": sorted(supplied),
+        "runs_per_task": runs_per_task,
+        "live": bool(live),
+        "verdict": "measured" if measured_any else "NO-DATA",
+        "reason": (None if measured_any else
+                   "No engine was supplied: nothing was run, "
+                   "nothing is claimed."),
+        "table": table,
+        "runs": runs,
+    }

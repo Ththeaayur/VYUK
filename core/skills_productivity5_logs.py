@@ -187,18 +187,24 @@ def expense_log(action: str, amount=0, note: str = "",
         slug = clean_note.lower() or "expense"
         key = f"{today} {slug}"
         try:
+            # D-17: a high-resolution timestamp in the key, so two
+            # concurrent adds can never both pass the existence
+            # check and land on the same key.
             suffix = 1
-            candidate = key
+            candidate = f"{key}|{time.time_ns()}"
             while _store().get_fact(_EXPENSES_CATEGORY,
                                     candidate) is not None:
                 suffix += 1
-                candidate = f"{key} ({suffix})"
-            _store().save_fact(
+                candidate = f"{key}|{time.time_ns()} ({suffix})"
+            saved = bool(_store().save_fact(
                 _EXPENSES_CATEGORY, candidate,
                 json.dumps({"amount": value, "note": clean_note,
-                            "date": today}))
+                            "date": today})))
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the expense: {e}"
+        if not saved:
+            return ("Couldn't save the expense — the write "
+                    "didn't land, so nothing was logged.")
         label = f" '{clean_note}'" if clean_note else ""
         return (f"Logged an expense of {_fmt_amount(value)}"
                 f"{label} for today ({today}).")
@@ -315,10 +321,13 @@ def decision_log(action: str, text: str = "",
         try:
             existed = _store().get_fact(
                 _DECISIONS_CATEGORY, key) is not None
-            _store().save_fact(_DECISIONS_CATEGORY, key,
-                               json.dumps(payload))
+            saved = bool(_store().save_fact(
+                _DECISIONS_CATEGORY, key, json.dumps(payload)))
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the decision: {e}"
+        if not saved:
+            return ("Couldn't save the decision — the write "
+                    "didn't land, so nothing was recorded.")
         result = (f"{'Updated' if existed else 'Recorded'} the "
                   f"decision: '{clean}'.")
         if revisit_day:
@@ -486,9 +495,13 @@ def reading_list(action: str = "list", title: str = "",
                        "status": "read",
                        "added": existing["added"],
                        "finished": datetime.date.today().isoformat()}
-            _store().save_fact(_READING_CATEGORY,
-                               existing["title"].lower(),
-                               json.dumps(payload))
+            saved = bool(_store().save_fact(
+                _READING_CATEGORY, existing["title"].lower(),
+                json.dumps(payload)))
+            if not saved:
+                return ("Couldn't update the reading list — the "
+                        "write didn't land, so the book isn't "
+                        "marked as finished.")
             return (f"Marked '{existing['title']}' as finished. "
                     "Nice one.")
         # action == "add"
@@ -503,8 +516,11 @@ def reading_list(action: str = "list", title: str = "",
                    "status": "to_read",
                    "added": datetime.date.today().isoformat(),
                    "finished": ""}
-        _store().save_fact(_READING_CATEGORY, key,
-                           json.dumps(payload))
+        saved = bool(_store().save_fact(_READING_CATEGORY, key,
+                                        json.dumps(payload)))
+        if not saved:
+            return ("Couldn't update the reading list — the write "
+                    "didn't land, so the book wasn't added.")
     except Exception as e:  # noqa: BLE001
         return f"Couldn't update the reading list: {e}"
     by = f" by {payload['author']}" if payload["author"] else ""

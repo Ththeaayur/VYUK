@@ -241,9 +241,13 @@ def _load_shopping() -> list:
                 and v.strip()]
     return []
 
-def _save_shopping(items: list) -> None:
-    memory_store.save_fact(_LISTS_CATEGORY, _SHOPPING_KEY,
-                           json.dumps(items))
+def _save_shopping(items: list) -> bool:
+    """Persist the list; True only when the write landed."""
+    try:
+        return bool(memory_store.save_fact(
+            _LISTS_CATEGORY, _SHOPPING_KEY, json.dumps(items)))
+    except Exception:  # noqa: BLE001
+        return False
 
 # ---------------------------------------------------------------------------
 # BIRTHDAY RADAR — stored birthdays falling in the next 14 days
@@ -424,9 +428,14 @@ def bill_calendar(action: str, name: str = "", amount: float = 0,
                      else " No bills are stored.")
             return f"There's no bill called '{clean}'.{extra}"
         try:
-            memory_store.delete_fact(int(fact["id"]))
+            deleted = bool(memory_store.delete_fact(
+                int(fact["id"])))
         except Exception as e:  # noqa: BLE001
             return f"Couldn't remove bill '{clean}': {e}"
+        if not deleted:
+            return (f"Couldn't remove bill '{clean}' — the "
+                    "delete didn't land, so the bill is still "
+                    "stored.")
         return f"Removed the recurring bill '{clean}'."
     # action == "add"
     try:
@@ -442,11 +451,14 @@ def bill_calendar(action: str, name: str = "", amount: float = 0,
     try:
         existed = memory_store.get_fact(_BILLS_CATEGORY,
                                         key) is not None
-        memory_store.save_fact(
+        saved = bool(memory_store.save_fact(
             _BILLS_CATEGORY, key,
-            json.dumps({"amount": value, "day": day}))
+            json.dumps({"amount": value, "day": day})))
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the bill: {e}"
+    if not saved:
+        return ("Couldn't save the bill — the write didn't land, "
+                "so nothing was stored.")
     result = (f"{'Updated' if existed else 'Added'} bill "
               f"'{clean}': {value:,.2f} on the {_ordinal(day)} "
               "of each month.")
@@ -478,10 +490,16 @@ def shopping_list(action: str = "read", item: str = "") -> str:
         try:
             fact = memory_store.get_fact(_LISTS_CATEGORY,
                                          _SHOPPING_KEY)
+            deleted = True
             if fact:
-                memory_store.delete_fact(int(fact["id"]))
+                deleted = bool(memory_store.delete_fact(
+                    int(fact["id"])))
         except Exception as e:  # noqa: BLE001
             return f"Couldn't clear the shopping list: {e}"
+        if not deleted:
+            return ("Couldn't clear the shopping list — the "
+                    "delete didn't land, so the items are still "
+                    "stored.")
         return (f"Cleared the shopping list — {count} item"
                 f"{'s' if count != 1 else ''} removed.")
     clean = str(item or "").strip()
@@ -499,9 +517,12 @@ def shopping_list(action: str = "read", item: str = "") -> str:
                     "items — clear some off before adding more.")
         items.append(clean)
         try:
-            _save_shopping(items)
+            saved = _save_shopping(items)
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the shopping list: {e}"
+        if not saved:
+            return ("Couldn't save the shopping list — the write "
+                    "didn't land, so the item isn't on the list.")
         return (f"Added '{clean}' — the list now has "
                 f"{len(items)} item"
                 f"{'s' if len(items) != 1 else ''}.")
@@ -510,9 +531,13 @@ def shopping_list(action: str = "read", item: str = "") -> str:
         if existing.lower() == clean.lower():
             del items[index]
             try:
-                _save_shopping(items)
+                saved = _save_shopping(items)
             except Exception as e:  # noqa: BLE001
                 return f"Couldn't save the shopping list: {e}"
+            if not saved:
+                return ("Couldn't save the shopping list — the "
+                        "write didn't land, so the item is still "
+                        "on the list.")
             return (f"Removed '{existing}' — {len(items)} item"
                     f"{'s' if len(items) != 1 else ''} left.")
     if items:

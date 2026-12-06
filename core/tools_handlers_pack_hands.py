@@ -40,7 +40,8 @@ class HandsPacksMixin:
     def _register_meeting_tools(self):
         """Registers the meeting pack (core/meeting.py, R7-4 meetily
         pattern): start_meeting / stop_meeting / meeting_status /
-        transcribe_audio — live mic capture, on-device transcription
+        transcribe_audio / summarise_meeting_recording (Phase 15,
+        15.3) — live mic capture, on-device transcription
         via asr.py, notes via produce_meeting_notes. The module owns
         its catalogue via register_all (same pattern as the other
         packs)."""
@@ -58,6 +59,26 @@ class HandsPacksMixin:
         from . import summary
 
         summary.register_all(self)
+
+    def _register_youtube_captions_tools(self):
+        """Registers the YouTube-captions pack (core/youtube_captions.py,
+        Phase 15, 15.3): summarise_youtube_video — captions -> summary,
+        captions only (the audio leg is gated by the Phase 20 FFmpeg
+        audit). The module owns its catalogue via register_all (same
+        pattern as the other packs)."""
+        from . import youtube_captions
+
+        youtube_captions.register_all(self)
+
+    def _register_pc_fixer_tools(self):
+        """Registers the PC-fixer pack (core/pc_fixer.py, Phase 15,
+        15.2): fix_pc — diagnose -> fix what is safe -> say plainly
+        what needs a human, one rung at a time. The module owns its
+        catalogue via register_all (same pattern as the other
+        packs)."""
+        from . import pc_fixer
+
+        pc_fixer.register_all(self)
 
     def _register_browser_cdp_inspect_tools(self):
         """Registers the CDP inspection pack
@@ -281,6 +302,58 @@ class HandsPacksMixin:
         from . import rustic_backup
 
         rustic_backup.register_all(self)
+
+    def _register_my_data_tools(self):
+        """Registers the my_data pack (core/backup.py, Phase 18
+        §5e): my_data — "Export my data" / "Import my data" by
+        voice, the no-account promise made runnable. One
+        encrypted bundle (VYUKBK1, passphrase-required) holds
+        settings, memories, milestones and the assistant DB —
+        never a token, never a key. Import verifies before it
+        replaces and keeps the pre-restore folder as a dated
+        backup. The module owns its catalogue via register_all
+        (same pattern as the other packs)."""
+        from . import backup
+
+        backup.register_all(self)
+
+    def _register_homeassistant_tools(self):
+        """Registers the smart-home pack (core/homeassistant.py,
+        Phase 16, 16a): home_list / home_state (reads) +
+        home_control (T2, HM-1 gate + read-back verify) — the
+        dormant hub client woken through the existing gate.
+        Dormancy intact: no client without a configured hub, no
+        network on boot. The module owns its catalogue via
+        register_all (same pattern as the other packs)."""
+        from . import homeassistant
+
+        homeassistant.register_all(self)
+
+    def _register_timeline_tools(self):
+        """Registers the timeline pack (core/senses_log.py, Phase
+        16, 16c): ask_timeline (read) + forget_timeline_day /
+        timeline_recording (T2; timeline_recording's status read
+        is free per-call, like scheduled_agents' list). The
+        timeline is opt-in (R-16-3): app sessions (name only)
+        and meetings, never keystrokes or window titles, 90-day
+        retention, local-only. The module owns its catalogue via
+        register_all (same pattern as the other packs)."""
+        from . import senses_log
+
+        senses_log.register_all(self)
+
+    def _register_phone_link_tools(self):
+        """Registers the phone-link pack (core/phone_link.py,
+        Phase 16, 16e): find_my_phone / phone_notifications
+        (reads) + ring_my_phone (T2 — the funnel's gate is the
+        one confirm per ring; the library call receives it).
+        phone_link_call itself stays unregistered — it is the
+        14c load-bearing gap, owned by the fix-up. The module
+        owns its catalogue via register_all (same pattern as the
+        other packs)."""
+        from . import phone_link
+
+        phone_link.register_all(self)
 
     def _register_status_strip_tools(self):
         """Registers the status-strip pack (core/status_strip.py,

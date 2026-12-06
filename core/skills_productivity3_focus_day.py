@@ -523,10 +523,13 @@ def habit_checkin(habit: str, done: bool = True) -> str:
         if iso not in data["missed"]:
             data["missed"] = sorted(data["missed"] + [iso])
     try:
-        memory_store.save_fact(_HABITS_CATEGORY, key,
-                               json.dumps(data))
+        saved = bool(memory_store.save_fact(
+            _HABITS_CATEGORY, key, json.dumps(data)))
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the habit log: {e}"
+    if not saved:
+        return ("Couldn't save the habit log — the write didn't "
+                "land, so nothing was logged.")
     if did:
         streak = _streak_ending(done_set, today)
         total = len(done_set)

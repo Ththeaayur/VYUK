@@ -83,6 +83,28 @@ def create_shortcut(target_path: str, location: str = "desktop", name: str = "")
         evidence)
 
 
+def _capture_allowed() -> str | None:
+    """None when a screenshot save may proceed, else the refusal.
+
+    Tier 7 A-H1: this pack's capture runs the capture guard FIRST —
+    the sensitive-window denylist refuses first, then the
+    per-session screenshot opt-in (capture_policy) is checked —
+    mirroring record_audio's microphone guard in
+    skills_media_audio. A guard that cannot run refuses (fail
+    closed), never opens.
+    """
+    try:
+        from . import capture_guard
+
+        _allowed, _why = capture_guard.ensure_capture_allowed(
+            "screenshot_save")
+    except Exception as e:  # noqa: BLE001 — a broken guard refuses
+        return f"Capture refused: the capture guard could not run ({e})."
+    if not _allowed:
+        return f"Capture refused: {_why}"
+    return None
+
+
 def screenshot_region(x: int, y: int, width: int, height: int) -> str:
     """Capture a rectangular region of the screen to data/screenshots/.
 
@@ -93,6 +115,9 @@ def screenshot_region(x: int, y: int, width: int, height: int) -> str:
     primary monitor only and grabbed primary-relative pixels).
     The grab goes through the capture owner (DXcam or its ImageGrab
     fallback)."""
+    refused = _capture_allowed()
+    if refused:
+        return refused
     try:
         x, y, width, height = int(x), int(y), int(width), int(height)
     except (TypeError, ValueError):

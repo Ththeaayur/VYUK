@@ -35,6 +35,10 @@ CANNOT_UNDO = (
     "file deleted with no backup and no trash copy",
     "message or post published externally",
     "system change that already restarted the machine",
+    # Phase 14f: a placed call cannot be un-placed — the other
+    # end already rang (or answered). Recorded by the funnel
+    # undo hook (send_email) and by place_phone_link_call (14c).
+    "call placed",
 )
 
 _STORE_LOCK = threading.RLock()
@@ -157,6 +161,14 @@ class UndoStore:
                 return {"undone": ok,
                         "reason": "" if ok else "restorer did not verify restoration"}
             return {"undone": False, "reason": "no such change record"}
+
+    def records(self) -> list:
+        """Every record, full entries (including before/after),
+        oldest first. The join in undo_completion's last-action
+        resolution and "what did you just do?" render reads
+        through here, never through the private loader."""
+        with self._lock:
+            return [dict(entry) for entry in self._load()]
 
     def summary(self) -> list:
         """Every record, in plain words, for the GUI to show."""

@@ -566,8 +566,13 @@ def practice_log(action: str, instrument: str = "",
                                     candidate) is not None:
                 suffix += 1
                 candidate = f"{key} ({suffix})"
-            _store().save_fact(_PRACTICE_CATEGORY, candidate,
-                               json.dumps(payload))
+            saved = bool(_store().save_fact(
+                _PRACTICE_CATEGORY, candidate,
+                json.dumps(payload)))
+            if not saved:
+                return ("I tried to log that practice session but "
+                        "couldn't confirm it stuck — nothing was "
+                        "claimed.")
             sessions, _broken = _load_sessions()
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the session: {e}"

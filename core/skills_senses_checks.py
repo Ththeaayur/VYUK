@@ -98,7 +98,16 @@ def _play_samples(samples, rate: int = _RATE_OUT) -> None:
 # ---------------------------------------------------------------------------
 
 _MEMO_LOCK = threading.Lock()
-_MEMO = {"stop": None, "thread": None, "label": None, "started": None}
+_MEMO = {"stop": None, "thread": None, "label": None, "started": None,
+         # D-04: the player thread records a dead-device failure
+         # here instead of dying silently — play waits briefly for
+         # it, and list reports it.
+         "error": None}
+
+# D-04: how long the play action waits for the player thread's
+# error signal before it answers (a dead device fails at the
+# first play call, inside this window).
+_MEMO_START_WAIT_S = 0.5
 
 
 def _memo_folder() -> Path:
@@ -201,10 +210,16 @@ def _audio_library_available() -> bool:
 
 
 def _memo_player_main(samples, rate: int, stop_event) -> None:
-    """Play one memo until it ends (runs in a thread)."""
+    """Play one memo until it ends (runs in a thread).
+
+    A failure is recorded in _MEMO["error"] instead of dying
+    silently — the play action waits briefly for it, and list
+    reports it."""
     try:
         _play_samples(samples, rate)
-    except Exception:  # noqa: BLE001 — a dead thread = silence
+    except Exception as e:  # noqa: BLE001 — a dead device is recorded, not silent
+        with _MEMO_LOCK:
+            _MEMO["error"] = str(e)
         return
 
 
@@ -233,7 +248,8 @@ def _stop_memo_locked() -> str | None:
         return None
     label = _MEMO["label"]
     _MEMO["stop"].set()
-    _MEMO.update(stop=None, thread=None, label=None, started=None)
+    _MEMO.update(stop=None, thread=None, label=None, started=None,
+                 error=None)
     _halt_memo_playback()
     return label
 
@@ -298,8 +314,32 @@ def _transcribe(samples, rate: int) -> str | None:
         return None
 
 
+def _camera_allowed() -> str | None:
+    """Refusal string when the capture guard says no to the
+    camera, else None. 10b #16: the camera tools in this pack
+    open the camera only behind ensure_capture_allowed — a
+    durable denial, a denylisted foreground, or a declined
+    per-session ask refuses before the camera is touched (same
+    shape as webcam_snapshot and the F8 screen tools). A broken
+    guard refuses (fail closed), never opens the camera."""
+    try:
+        from . import capture_guard as _cg
+
+        _allowed, _why = _cg.ensure_capture_allowed("camera")
+    except Exception as e:  # noqa: BLE001 — a broken guard refuses
+        return (f"Camera refused: the capture guard could not run "
+                f"({e}).")
+    if not _allowed:
+        return f"Camera refused: {_why}"
+    return None
+
+
 def _capture_camera():
-    """One webcam frame as (image_bytes, mime), or None."""
+    """One webcam frame as (image_bytes, mime), or None.
+
+    Raw grab only — the callers (describe_camera_view,
+    screen_brightness_auto) run _camera_allowed() first, so this
+    never opens the camera without the guard's say-so."""
     from .desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/
 
     return vision_manager.capture_webcam()
@@ -613,7 +653,16 @@ def voice_memos(action: str = "list", index=0) -> str:
             lines.append(line)
         with _MEMO_LOCK:
             playing = _MEMO["label"]
-        if playing:
+            error = _MEMO.get("error")
+        if error and playing:
+            # The player died after play was claimed; report the
+            # failure once and clear the stale entry (the
+            # ambient_scene status backstop, same shape).
+            with _MEMO_LOCK:
+                _stop_memo_locked()
+            lines.append(f"Playback of '{playing}' failed "
+                         f"({error}). Nothing is playing now.")
+        elif playing:
             lines.append(f"Now playing: '{playing}'.")
         return "\n".join(lines)
     # action == "play"
@@ -647,9 +696,27 @@ def voice_memos(action: str = "list", index=0) -> str:
     stop_event = threading.Event()
     with _MEMO_LOCK:
         _MEMO.update(stop=stop_event, label=memo["title"],
-                     started=time.time())
+                     started=time.time(), error=None)
         _MEMO["thread"] = _start_memo_player(samples, rate,
                                              stop_event)
+    # D-04: don't claim "Playing" before the player has shown it
+    # can start — a dead device fails at the first play call,
+    # inside this window. (The ambient_scene precedent: the
+    # error signal and the 0.5 s wait were added in 10b, but the
+    # memo play branch never read them — a failed memo still
+    # claimed "Playing". Fixed here.)
+    deadline = time.time() + _MEMO_START_WAIT_S
+    while time.time() < deadline:
+        with _MEMO_LOCK:
+            error = _MEMO.get("error")
+        if error:
+            break
+        time.sleep(0.05)
+    if error:
+        with _MEMO_LOCK:
+            _stop_memo_locked()
+        return (f"I couldn't play that memo — playback failed "
+                f"({error}).")
     secs = len(samples) / rate if rate else 0
     return (f"Playing memo {n} — '{memo['title']}' (about "
             f"{secs:.0f} seconds).")
@@ -690,6 +757,9 @@ def read_selection_aloud() -> str:
 def describe_camera_view() -> str:
     """One webcam frame, summarised on-device — basic facts,
     honestly labelled as basic."""
+    refusal = _camera_allowed()
+    if refusal is not None:
+        return f"I couldn't look through the camera: {refusal}"
     try:
         frame = _capture_camera()
         if not frame:
@@ -718,6 +788,9 @@ def describe_camera_view() -> str:
 def screen_brightness_auto() -> str:
     """Match the screen to the room's light, via one camera
     frame and the verified brightness seam."""
+    refusal = _camera_allowed()
+    if refusal is not None:
+        return f"I couldn't measure the room's light: {refusal}"
     try:
         frame = _capture_camera()
         if not frame:
@@ -733,9 +806,20 @@ def screen_brightness_auto() -> str:
         room = (f"The room reads {light['label']} — average "
                 f"brightness {round(light['brightness'] * 100)}% "
                 "from one camera frame.")
-        if result.startswith("Brightness set to"):
-            return (f"{room} I set the screen to {target}% to "
-                    f"match. ({result})")
+        # D-14: success is the seam's Outcome verdict, not a
+        # match on its wording. An unverified outcome (WMI said
+        # ok, no read-back) is neither claimed nor called a
+        # failure — it says exactly that.
+        from . import tool_outcome as _outcome_mod
+        if isinstance(result, _outcome_mod.Outcome):
+            if result.verified:
+                return (f"{room} I set the screen to {target}% to "
+                        f"match. ({result})")
+            if result.kind == "unverified":
+                return (f"{room} I asked for {target}% and the "
+                        f"system said it applied, but the level "
+                        f"couldn't be read back to confirm — "
+                        f"check the screen. ({result})")
         return (f"{room} The matching screen level would be "
                 f"about {target}%, but I couldn't set it: {result}")
     except Exception as e:  # noqa: BLE001

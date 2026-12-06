@@ -167,6 +167,32 @@ from .cloud_text_helpers import (
     _result_text,
     _state_guard_for,
     validate_groq_key,
+    _provider_id,
+    _provider_row,
+    _provider_display,
+    _provider_shape,
+    _provider_chat_url,
+    _provider_models_url,
+    _provider_key,
+    _provider_key_source,
+    _provider_model,
+    _provider_fast_model,
+    _provider_vision_model,
+    _provider_vision_enabled,
+    _provider_extra_payload,
+    provider_no_key_status,
+    provider_display_name,
+    TEXT_PROVIDER_TABLE,
+    _claude_headers,
+    ANTHROPIC_VERSION,
+    anthropic_tools,
+    openai_to_anthropic,
+    anthropic_to_openai,
+    anthropic_vision_payload,
+    validate_provider_key,
+    _byok_monthly_cap_usd,
+    _byok_cap_preflight_or_raise,
+    byok_spend_meter,
     _parse_groq_goal_reply,
     _validate_tool_exchanges,
 )
@@ -220,6 +246,32 @@ from .cloud_text_helpers import (
     _result_text,
     _state_guard_for,
     validate_groq_key,
+    _provider_id,
+    _provider_row,
+    _provider_display,
+    _provider_shape,
+    _provider_chat_url,
+    _provider_models_url,
+    _provider_key,
+    _provider_key_source,
+    _provider_model,
+    _provider_fast_model,
+    _provider_vision_model,
+    _provider_vision_enabled,
+    _provider_extra_payload,
+    provider_no_key_status,
+    provider_display_name,
+    TEXT_PROVIDER_TABLE,
+    _claude_headers,
+    ANTHROPIC_VERSION,
+    anthropic_tools,
+    openai_to_anthropic,
+    anthropic_to_openai,
+    anthropic_vision_payload,
+    validate_provider_key,
+    _byok_monthly_cap_usd,
+    _byok_cap_preflight_or_raise,
+    byok_spend_meter,
     _parse_groq_goal_reply,
     _validate_tool_exchanges,
 )
@@ -250,7 +302,19 @@ class GroqSession(GroqSessionLifecycleMixin, GroqSessionTurnMixin,
     """Text-chat cloud session with the exact public surface of
     GeminiLiveSession / LocalLiveSession (callbacks, is_connected,
     client → None, start / send_text / send_image_frame / stop) —
-    core/brain/brain.py and the window cannot tell the difference."""
+    core/brain/brain.py and the window cannot tell the difference.
+
+    Wave 2 Track A (Phase 11, BYOK): the class name stays
+    GroqSession (pinned by tests, dispatch, and companion
+    code) and the class attribute ``engine`` stays GROQ — but
+    the session is PARAMETERIZED by provider:
+    ``GroqSession(provider="openai")`` serves OpenAI, and so
+    on for every text provider in core/provider_identity.
+    An instance for another provider carries its own
+    ``engine`` (shadowing the class attribute) and resolves
+    its key, model, URL, and shape through the lifecycle
+    mixin's provider helpers. The default is groq, so every
+    existing construction site is unchanged."""
 
     #: v5.49 (programme item 36): mirrors
     #: LocalLiveSession.LITE_PLAN_WARNING for surface parity —

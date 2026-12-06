@@ -1,6 +1,7 @@
 # Photo Effects house helpers (shared by all four tools).
 # Split out of core/skills_photo_effects.py (skills split Phase A batch A6).
 from pathlib import Path
+from .skills_files2_helpers import _non_clobbering
 
 
 # ---------------------------------------------------------------------------
@@ -30,17 +31,6 @@ def _existing_file(path: str, what: str = "file") -> Path | None | str:
     return target
 
 
-def _non_clobbering(dest: Path) -> Path:
-    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the first variant that doesn't exist yet. Never the taken name."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
 
 
 def _load_pil():

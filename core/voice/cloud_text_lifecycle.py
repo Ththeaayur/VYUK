@@ -6,12 +6,16 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import time
 
 from ..groq_action_journal import GroqActionJournal  # Phase 3 V1b: moved to core/voice/
 from ..taskwake import cancel_waking  # Phase 3 V1b: moved to core/voice/
 from ..config import DATA_DIR, config  # Phase 3 V1b: moved to core/voice/
 from ..memory import episodes  # Phase 3 V1b: moved to core/voice/
 from .. import injection  # Phase 3 V1b: moved to core/voice/
+from ..brain.context import note_session_turn
+from ..brain.turn_machine_state import (
+    DIRECTED_STAND_DOWN, gate_for, machine_for, turn_addresses_her)
 from .smartturn import (  # GAPS-25 (V-2): turn-detector consultation
     consult_turn_detector as _consult_turn_detector)
 from ..memory.memory import memory_store  # Phase 3 V1b: moved to core/voice/
@@ -22,21 +26,72 @@ from ..languages import reply_language_directive  # Phase 3 V1b: moved to core/v
 # through cloud_text_helpers (part 1's module).
 from .cloud_text_helpers import (
     HISTORY_CAP,
-    NO_KEY_STATUS,
     _ambient_packet_text,
     _bump_epoch,
-    _groq_api_key,
-    _groq_model,
     _groq_tool_router_enabled,
-    _groq_vision_enabled,
     _log_line,
     groq_offered_declarations,
+    # Wave 2 Track A (Phase 11, BYOK): the session is parameterized
+    # by provider — one session, not one class per provider.
+    _provider_id as _resolve_provider_id,
+    _provider_key as _resolve_provider_key,
+    _provider_model as _resolve_provider_model,
+    _provider_display as _resolve_provider_display,
+    _provider_chat_url as _resolve_provider_chat_url,
+    _provider_shape as _resolve_provider_shape,
+    _provider_vision_model as _resolve_provider_vision_model,
+    _provider_vision_enabled as _resolve_provider_vision_enabled,
+    _provider_extra_payload as _resolve_provider_extra_payload,
+    provider_no_key_status,
 )
 
 
 class GroqSessionLifecycleMixin:
 
-    def __init__(self):
+    # -- provider parameterization (Phase 11) --------------------- #
+    # The composed session is ONE class parameterized by provider.
+    # Every mixin reads the provider through these methods, which
+    # default to groq when _provider was never set (notably
+    # object.__new__(GroqSession) in tests, which skips __init__).
+    def _provider_id(self) -> str:
+        return _resolve_provider_id(getattr(self, "_provider", "groq"))
+
+    def _provider_key(self) -> str:
+        return _resolve_provider_key(self._provider_id())
+
+    def _provider_model(self) -> str:
+        return _resolve_provider_model(self._provider_id())
+
+    def _provider_display(self) -> str:
+        return _resolve_provider_display(self._provider_id())
+
+    def _provider_chat_url(self) -> str:
+        return _resolve_provider_chat_url(self._provider_id())
+
+    def _provider_shape(self) -> str:
+        return _resolve_provider_shape(self._provider_id())
+
+    def _provider_vision_model(self):
+        return _resolve_provider_vision_model(self._provider_id())
+
+    def _provider_vision_enabled(self) -> bool:
+        return _resolve_provider_vision_enabled(self._provider_id())
+
+    def _provider_extra_payload(self) -> dict:
+        return _resolve_provider_extra_payload(self._provider_id())
+
+    def __init__(self, provider: str = "groq"):
+        # Wave 2 Track A (Phase 11): the provider this session
+        # serves. Default groq — every existing construction site
+        # (dispatch, companion sessions, tests) is unchanged.
+        # The class attribute `engine` stays GROQ (pinned by
+        # test_gaps22); an instance for another provider carries
+        # its own engine, shadowing the class attribute.
+        self._provider = _resolve_provider_id(provider)
+        if self._provider != "groq":
+            from ..provider_identity import Engine as _Engine
+
+            self.engine = _Engine(self._provider)
         self.is_connected = False
         self._running = False
         self._session_tasks: list[asyncio.Task] = []
@@ -80,8 +135,12 @@ class GroqSessionLifecycleMixin:
         window's frame-sink delivery reads this — gui/main_window's
         _deliver_tool_frame) whenever vision is enabled and a key
         exists. When it reads False the sink keeps the OCR-text
-        delivery, and send_image_frame's own degrade agrees."""
-        return _groq_vision_enabled() and bool(_groq_api_key())
+        delivery, and send_image_frame's own degrade agrees.
+        Phase 11: provider-aware — a provider with no vision model
+        configured reads False (OCR fallback), exactly like Groq
+        with vision disabled."""
+        return (self._provider_vision_enabled()
+                and bool(self._provider_key()))
 
     @property
     def voice_ready(self) -> bool:
@@ -195,11 +254,16 @@ class GroqSessionLifecycleMixin:
         here — the ERROR line, a log trace, zero HTTP — mirroring
         live_client's MISSING_API_KEY early return."""
         injection.clear_taint()  # fresh session, fresh trust state (v5.3)
-        _bump_epoch("groq start")  # v5.48 (programme item 20)
+        # Phase 14 (14e, D-A56): session start — the directedness
+        # gate is seeded from this moment (see local start()).
+        self._session_started_at = time.monotonic()
+        _bump_epoch(f"{self._provider_id()} start")  # v5.48 (item 20)
         self._notify_status("CONNECTING")
-        if not _groq_api_key():
-            _log_line("Start refused: no Groq API key configured.")
-            self._notify_status(NO_KEY_STATUS)
+        if not self._provider_key():
+            _log_line(f"Start refused: no "
+                      f"{self._provider_display()} API key configured.")
+            self._notify_status(
+                provider_no_key_status(self._provider_id()))
             return
 
         # S13: diagnosability parity with the Gemini path,
@@ -230,9 +294,9 @@ class GroqSessionLifecycleMixin:
         self._audio_manager = audio_manager
         self._running = True
         self.is_connected = True
-        # GAPS-22 (B-V5): the model actually serving — the Groq
-        # model the start resolved (env GROQ_MODEL or the default).
-        self.connected_model = _groq_model()
+        # GAPS-22 (B-V5): the model actually serving — the provider
+        # model the start resolved (Phase 11: per-provider model).
+        self.connected_model = self._provider_model()
         self._notify_status("LISTENING")
 
         mic_task = asyncio.create_task(self._mic_loop(audio_manager))
@@ -247,7 +311,7 @@ class GroqSessionLifecycleMixin:
         finally:
             self.is_connected = False
             self._running = False
-            _bump_epoch("groq session end")  # v5.48 (programme item 20)
+            _bump_epoch(f"{self._provider_id()} session end")  # v5.48 (programme item 20)
             self._notify_status("DISCONNECTED")
 
     def set_ambient_context(self, packet: str):
@@ -297,7 +361,7 @@ class GroqSessionLifecycleMixin:
 
     def stop(self):
         self._running = False
-        _bump_epoch("groq stop")  # v5.48 (programme item 20)
+        _bump_epoch(f"{self._provider_id()} stop")  # v5.48 (programme item 20)
         if self._speech_helper is not None:
             self._speech_helper._running = False
             self._speech_helper._speaking = False
@@ -328,9 +392,18 @@ class GroqSessionLifecycleMixin:
     def _transcribe(self, pcm_bytes: bytes) -> str:
         """Sync transcription (executor only) — the helper's real
         faster-whisper path, bundled-model aware, identical to the
-        local session's ears. "" when the ears can't load."""
+        local session's ears. "" when the ears can't load.
+        Phase 18 section 3 (D-RISK-3): the helper's
+        _transcribe sets helper._last_hearing from the segment
+        confidences; this method copies it onto
+        self._last_hearing, so the turn that follows reads the
+        same hearing as a local turn. A helper that never
+        recorded one reads as "uncertain" (fail-closed)."""
         helper = self._ensure_speech_helper()
-        return helper._transcribe(pcm_bytes)
+        text = helper._transcribe(pcm_bytes)
+        self._last_hearing = getattr(
+            helper, "_last_hearing", "uncertain") or "uncertain"
+        return text
 
     async def _speak(self, text: str):
         if not text:
@@ -395,6 +468,8 @@ class GroqSessionLifecycleMixin:
             interrupt_playback=_interrupt,
             on_utterance=self._dispatch_utterance,
             estimator=NoiseFloorEstimator(),
+            # Phase 14 (14e, D-A53): the session's ONE turn machine.
+            turn_machine=machine_for(self),
         )
 
     async def _dispatch_utterance(self, pcm: bytes,
@@ -422,24 +497,64 @@ class GroqSessionLifecycleMixin:
 
     async def _process_utterance_turn(self, pcm_bytes: bytes,
                                       trailing_silence_s: float = 0.0):
+        # 10g turn timing: this method owns the turn's stage
+        # timer — STT is marked here, _brain_turn marks its
+        # stages on the same timer, and the finally below
+        # finalizes it (log line + turn-end audit flush).
+        from .live_latency import TurnStageTimer, finish_turn_timer
+
+        _timer = TurnStageTimer()
         self._notify_status("THINKING")
         async with self._turn_lock:
-            loop = asyncio.get_running_loop()
-            text = await loop.run_in_executor(None, self._transcribe, pcm_bytes)
-            if not text:
-                self._notify_status("LISTENING")
-                return
-            # GAPS-25 (V-2): consult the turn detector on the
-            # finished turn — audio, transcript and the trailing
-            # silence that ended it. Observation only: the verdict
-            # is recorded on the session and never gates dispatch;
-            # the turn proceeds exactly as before.
-            _consult_turn_detector(
-                self, pcm_bytes, text, trailing_silence_s)
-            # Genuine speech: the user is driving again, so any
-            # injection taint lifts (v5.3 — same rule as local).
-            injection.clear_taint()
-            if self.on_transcript:
-                self.on_transcript("user", text)
-            memory_store.log_message("user", text)
-            await self._brain_turn(text)
+            self._turn_timer = _timer
+            try:
+                loop = asyncio.get_running_loop()
+                _stt_t0 = time.monotonic()
+                text = await loop.run_in_executor(
+                    None, self._transcribe, pcm_bytes)
+                _timer.add("stt_ms",
+                           (time.monotonic() - _stt_t0) * 1000.0)
+                if not text:
+                    self._notify_status("LISTENING")
+                    return
+                # GAPS-25 (V-2): consult the turn detector on the
+                # finished turn — audio, transcript and the trailing
+                # silence that ended it. Observation only: the verdict
+                # is recorded on the session and never gates dispatch;
+                # the turn proceeds exactly as before.
+                _consult_turn_detector(
+                    self, pcm_bytes, text, trailing_silence_s)
+                # Phase 14 (14e, D-A56): the directedness gate —
+                # ambient speech never gets a response (same rule
+                # as the local session: addressed, or inside the
+                # 20 s follow-up window; a stood-down turn is
+                # dropped before the echo and the brain turn).
+                if gate_for(self).decide(
+                        addressed=turn_addresses_her(text)) \
+                        == DIRECTED_STAND_DOWN:
+                    print(f"[GroqSession] Stood down ambient turn: "
+                          f"{text!r}")
+                    self._notify_status("LISTENING")
+                    return
+                # Genuine speech: the user is driving again, so any
+                # injection taint lifts (v5.3 — same rule as local).
+                injection.clear_taint()
+                # Phase 14 (14e, D-A58): the voice turn joins the
+                # session's turn list — after the gate, so a
+                # stood-down turn never lands in it.
+                note_session_turn(self, "user", text)
+                if self.on_transcript:
+                    self.on_transcript("user", text)
+                memory_store.log_message("user", text)
+                from ..hearing import hearing_turn
+
+                with hearing_turn(
+                        getattr(self, "_last_hearing", None)
+                        or "uncertain"):
+                    await self._brain_turn(text)
+                # Phase 14 (14e): the directed turn ended — the
+                # 20 s follow-up window rolls from here.
+                gate_for(self).note_directed_turn_ended()
+            finally:
+                if self._turn_timer is _timer:
+                    finish_turn_timer(self, _timer, "cloud-text")

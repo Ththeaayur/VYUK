@@ -197,6 +197,19 @@ def _log_light_reading(pct: int) -> None:
 def room_brightness() -> str:
     """One webcam frame → how lit the room is. On demand only —
     the camera is never opened by anything but this call."""
+    # 10b #16: the camera opens only behind the capture guard —
+    # a durable denial, a denylisted foreground, or a declined
+    # per-session ask refuses before the camera is touched (same
+    # shape as webcam_snapshot and the F8 screen tools).
+    try:
+        from . import capture_guard as _cg
+
+        _allowed, _why = _cg.ensure_capture_allowed("camera")
+    except Exception as e:  # noqa: BLE001 — a broken guard refuses
+        return (f"I couldn't check the room's brightness: the "
+                f"capture guard could not run ({e}).")
+    if not _allowed:
+        return f"I couldn't check the room's brightness: {_why}"
     try:
         from .desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/
 
