@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..config import DB_PATH  # Phase 3 M2h: config stays flat in core/
 from ..sqlite_utils import sqlite_file_uri
 
 
@@ -163,8 +162,28 @@ class MemoryCountUnavailableError(RuntimeError):
     """The DB+file memory union could not be counted completely."""
 
 
+# Phase 15 fix-up (15.5): an explicit DB path override, mirroring
+# disk_index._DATA_DIR_OVERRIDE — the boot path never needs it
+# (the resolver below is the default), but tests and the profile
+# switcher can point a store at a profile root directly.
+_DB_PATH_OVERRIDE = None
+
+
+def _default_db_path() -> Path:
+    """The default memory DB: the active profile's root (the
+    resolver), or the override when one is set. With no profiles
+    registry this is exactly config.DB_PATH — the single data
+    dir, unchanged (config stays flat in core/, Phase 3 M2h)."""
+    if _DB_PATH_OVERRIDE is not None:
+        return Path(_DB_PATH_OVERRIDE)
+    from core.profiles import effective_data_dir
+    return Path(effective_data_dir()) / "assistant.db"
+
+
 class MemoryStore:
-    def __init__(self, db_path=DB_PATH):
+    def __init__(self, db_path=None):
+        if db_path is None:
+            db_path = _default_db_path()
         self.db_path = str(db_path)
         self._lock = threading.Lock()
         # Round-3 C3-F2: a corrupt DB must never kill the import.

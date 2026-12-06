@@ -12,17 +12,59 @@ import json
 import os
 from functools import partial
 from pathlib import Path
-from .google_services_helpers import _short  # INTENTIONAL (B25): shared shortener
-from .google_services_helpers import CALENDAR_EVENTS_SCOPE, GMAIL_SEND_SCOPE, _LIBS_MISSING  # INTENTIONAL (B25): SCOPES is built from the scope constants; connect() returns _LIBS_MISSING
+from .google_services_helpers import _auth_detail  # Phase 0: full auth errors, not 120-char cuts
+from .google_services_helpers import CALENDAR_EVENTS_READONLY_SCOPE, CALENDAR_EVENTS_SCOPE, GMAIL_COMPOSE_SCOPE, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE, _LIBS_MISSING  # INTENTIONAL (B25): SCOPES is built from the scope constants; connect() returns _LIBS_MISSING
 from .privacy_copy import CONNECTED_OK as _CONNECTED_OK  # L-32 (batch 8): the verdict sentence lives in privacy_copy.py
 
 
+# Phase 14 (14a, 2026-12-05): the default scope set, after the
+# owner reversed the gmail.readonly exclusion. gmail.readonly
+# is RESTRICTED (paid annual CASA assessment for public
+# release) and gmail.compose is RESTRICTED too (drafts.create
+# needs it; gmail.send alone does not reach drafts — D-A42).
+# Both are in the default because the app IS in Testing today,
+# where requesting them for listed test users is lawful; the
+# public gate is the release checklist (verification + CASA, or
+# a written on-device exemption), not the request. A token
+# granted with an older set has no mail-read scope; the gmail
+# read tools surface that honestly (see _read_scope_failure /
+# _is_scope_error) instead of pretending to be connected.
+# calendar.readonly is replaced by the narrower
+# calendar.events.readonly. What the default grants:
+# read/search mail, save drafts, read/create/reschedule/cancel
+# calendar events, send mail.
 SCOPES = [
+    GMAIL_READONLY_SCOPE,
+    GMAIL_COMPOSE_SCOPE,
+    GMAIL_SEND_SCOPE,
+    CALENDAR_EVENTS_READONLY_SCOPE,
+    CALENDAR_EVENTS_SCOPE,
+]
+
+# The pre-Phase-1 scope set, kept ONLY for the Advanced BYOK
+# path (Settings → Your world → Advanced): a user who connects
+# with their OWN Google Cloud project can still grant mail
+# reading, at the cost of the Cloud Console chore. Never the
+# default, never on the first-run path. Phase 14 (14a) adds
+# gmail.compose so BYOK users can save drafts too.
+BYOK_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
     "https://www.googleapis.com/auth/calendar.readonly",
     GMAIL_SEND_SCOPE,
     CALENDAR_EVENTS_SCOPE,
 ]
+
+# Phase 18 §5d (D-TOK-2): least privilege, enforced in code.
+# A connect call may request ONLY scopes from these two known
+# sets — the $0 default, or the Advanced own-project set. A
+# scope outside both is refused before any browser opens: a
+# sign-in must never silently gain a scope the product did not
+# name (least privilege is a code rule, not a Console habit).
+# The Advanced path names itself by passing BYOK_SCOPES
+# explicitly (gui/window_brain_services.py); nothing else may
+# pass scopes at all.
+_KNOWN_SCOPES = frozenset(SCOPES) | frozenset(BYOK_SCOPES)
 
 GOOGLE_AUTH_REFRESH_TIMEOUT_S = 30
 
@@ -39,9 +81,6 @@ GOOGLE_AUTH_REFRESH_TIMEOUT_S = 30
 # approve what comes after it.
 
 
-_DISCONNECTED_OK = "Disconnected — VYUK no longer has access to your Google account."
-
-
 _NO_CODES = (
     "Add your Google client codes first — open Settings → Your world, "
     "paste the client ID and secret from your Google Cloud project, "
@@ -49,23 +88,211 @@ _NO_CODES = (
 )
 
 
+def has_client_codes() -> bool:
+    """True when the user's own Google OAuth client codes are
+    configured (Settings → Your world → Advanced). Commercial
+    Phase 0 (2026-12-02): the onboarding page and the world
+    card use this to decide whether a Connect button can work
+    at all — a button that can only return _NO_CODES is a dead
+    button, and dead buttons are hidden until the one-tap
+    VYUK sign-in (Phase 1) lands."""
+    from .config import config
+
+    client_id = (getattr(config, "google_client_id", "") or "").strip()
+    client_secret = (
+        getattr(config, "google_client_secret", "") or "").strip()
+    return bool(client_id and client_secret)
+
+
 def _token_path(token_name="google_token.json") -> Path:
-    """Where the OAuth token lives: the project data dir, next to the
-    memory DB (see core/config.py DATA_DIR). token_name selects the
+    """Where the OAuth token lives: the active profile's data dir,
+    next to the memory DB (with no profiles registry, the project
+    data dir — see core/config.py DATA_DIR). token_name selects the
     file — "google_token.json" for Calendar/Gmail, "gemini_token.json"
     for the Gemini sign-in (same envelope, separate token)."""
-    from .config import DATA_DIR
+    from core.profiles import effective_data_dir
 
-    return DATA_DIR / token_name
+    return Path(effective_data_dir()) / token_name
+
+
+# Phase 18 §5d (D-TOK-1): the token's one store is the OS
+# keyring — service "VYUK", one username per token file. The
+# username is the SLOT, not the account email: VYUK holds
+# exactly one Google account per token file (core/google_signin:
+# no multi-account support — a second sign-in replaces the
+# first), so the slot IS the account, and the email is a UI
+# display value (current_account_email()), not part of the key
+# name. Deriving the name from the email would need a network
+# call at every save/load — including the refresh re-save, which
+# has no account context — and the save, load and delete paths
+# would disagree about the name. The slot never disagrees.
+_KEYRING_SERVICE = "VYUK"
+_TOKEN_KEYRING_USERS = {
+    "google_token.json": "google:default",
+    "gemini_token.json": "gemini:default",
+}
+
+
+def _token_keyring_username(token_name="google_token.json") -> str:
+    """The keyring username for a token file (the slot)."""
+    known = _TOKEN_KEYRING_USERS.get(token_name)
+    if known is not None:
+        return known
+    return f"{Path(token_name).stem}:default"
+
+
+def _keyring_store():
+    """The keyring driver surface: core.desktop.keyring_store's
+    module-level set/get/delete — the DEFAULT engine, so the
+    frozen build uses the real OS store and tests can inject a
+    backend via set_backend(). A fresh KeyringStore() would
+    bypass that override (it builds the real backend directly).
+    None when the module cannot load at all. Engine
+    unavailability is NOT None here — it is a per-call answer
+    from the store ("engine_unavailable"), so the callers below
+    treat it as "no keyring", never as a crash.
+    """
+    try:
+        from .desktop import keyring_store as _ks
+
+        return _ks
+    except Exception:  # noqa: BLE001 — no store, no keyring
+        return None
+
+
+def _keyring_token_read(token_name="google_token.json") -> str | None:
+    """The token JSON from the keyring, or None when there is no
+    entry (or no usable engine). Never raises."""
+    store = _keyring_store()
+    if store is None:
+        return None
+    try:
+        res = store.get_secret(
+            _KEYRING_SERVICE, _token_keyring_username(token_name))
+    except Exception:  # noqa: BLE001 — a broken store reads as empty
+        return None
+    if isinstance(res, dict) and res.get("ok"):
+        value = res.get("secret")
+        return value if isinstance(value, str) else None
+    return None
+
+
+def _keyring_token_write(token_name="google_token.json",
+                        text: str = "") -> bool:
+    """Store the token JSON in the keyring. False when the engine
+    is unavailable or the write did not read back — the caller
+    falls back to the envelope file, so a failed write NEVER
+    loses the token."""
+    store = _keyring_store()
+    if store is None:
+        return False
+    try:
+        res = store.set_secret(
+            _KEYRING_SERVICE, _token_keyring_username(token_name),
+            text)
+    except Exception:  # noqa: BLE001 — a broken store is a failed write
+        return False
+    return bool(isinstance(res, dict) and res.get("ok"))
+
+
+def _keyring_token_delete(token_name="google_token.json"
+                          ) -> tuple[bool, str | None]:
+    """Delete the keyring entry, verified by read-back (the
+    store's own guarantee). Returns (gone, detail): a missing
+    entry is already gone (True, None) — disconnect must not
+    fail on an entry that was never there. engine_unavailable
+    is (False, reason) — the caller reports it, never hides it.
+    """
+    store = _keyring_store()
+    if store is None:
+        return False, "the keyring module could not be loaded"
+    try:
+        res = store.delete_secret(
+            _KEYRING_SERVICE, _token_keyring_username(token_name))
+    except Exception as e:  # noqa: BLE001 — a broken store
+        return False, f"the keyring delete failed ({e})"
+    if isinstance(res, dict) and res.get("ok"):
+        return True, None
+    reason = str(res.get("reason", "")) if isinstance(res, dict) else ""
+    if "no secret is stored" in reason:
+        return True, None
+    if reason == "engine_unavailable":
+        # No usable engine means nothing could ever have been
+        # stored through it on this machine — there is nothing
+        # to delete, and the verification read below agrees.
+        return True, None
+    return False, reason or "the keyring delete failed"
+
+
+def token_store_location(token_name="google_token.json") -> str:
+    """Where a token lives right now: "keyring", "envelope-file",
+    or "none". Doctor reports this verbatim (Phase 18 §5d,
+    D-TOK-1 — the fallback must be visible, never silent)."""
+    if _keyring_token_read(token_name) is not None:
+        return "keyring"
+    if _token_path(token_name).exists():
+        return "envelope-file"
+    return "none"
+
+
+def _overwrite_then_unlink(path: Path) -> bool:
+    """Overwrite a file's bytes with random bytes of the same
+    length, then unlink it (Phase 18 §4d, D-DEL-1). An unlinked
+    file's bytes survive on disk until overwritten — a delete
+    that only unlinks leaves the secret readable. Best-effort
+    and never raising: a failed overwrite still attempts the
+    unlink, and a failed unlink still reports False. Returns
+    True only when the path is absent afterwards."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return not path.exists()
+    try:
+        with open(path, "r+b") as f:
+            f.write(os.urandom(size))
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass  # fsync is a durability nicety, never a failure
+    except OSError:
+        pass  # overwrite failed: the unlink below still runs
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return not path.exists()
+
+
+def _remove_stale_token_file(token_name="google_token.json") -> None:
+    """Remove a token file that the keyring has superseded
+    (best-effort, never raising): when the keyring holds the
+    token, a file copy is a stale second copy, and a second copy
+    is a second thing to delete."""
+    try:
+        path = _token_path(token_name)
+    except Exception:  # noqa: BLE001 — no path, nothing stale
+        return
+    if path.exists():
+        _overwrite_then_unlink(path)
 
 
 def _save_token_text(text: str, token_name="google_token.json") -> None:
-    """Writes the token file with its content protected (v5.47,
-    programme item 14): what lands on disk is the secrets_store
-    envelope of the token JSON, via the same tmp + os.replace
-    atomic-write discipline as before. Round-3 OAuth build: the
-    file is also chmod 0600 (best-effort — a token file must not
-    be world-readable where the platform supports it)."""
+    """Writes the token, protected (v5.47, programme item 14).
+
+    Phase 18 §5d (D-TOK-1): the token lives in the OS keyring
+    when a usable engine exists — the file is then not written
+    at all, and a stale file copy is removed. When no engine is
+    usable the envelope file is the fallback (what lands on disk
+    is the secrets_store envelope of the token JSON, via the same
+    tmp + os.replace atomic-write discipline as before, chmod
+    0600 best-effort), and Doctor names it as such. A failed
+    keyring write NEVER loses the token: the file is written
+    instead.
+    """
+    if _keyring_token_write(token_name, text):
+        _remove_stale_token_file(token_name)
+        return
     from . import secrets_store
 
     path = _token_path(token_name)
@@ -79,11 +306,11 @@ def _save_token_text(text: str, token_name="google_token.json") -> None:
         pass
 
 
-def _read_token_text(token_name="google_token.json") -> str | None:
-    """The token JSON text, or None when there is no usable token
-    (v5.47, programme item 14) — the ONE read path for the token
-    file, so no caller can accidentally parse the envelope (or,
-    worse, ship it somewhere) as if it were the token.
+def _read_token_file_text(token_name="google_token.json") -> str | None:
+    """The token JSON from the envelope file only — no keyring,
+    no migration. The file half of _read_token_text, kept
+    separate so the disconnect path can read the token for
+    revocation without migrating (and then deleting) it first.
 
     A protected file is unprotected here; an unprotected file is
     legacy plaintext (pre-v5.47): it is used AND rewritten
@@ -108,6 +335,34 @@ def _read_token_text(token_name="google_token.json") -> str | None:
     except Exception:  # noqa: BLE001 — migration is best-effort
         pass
     return raw
+
+
+def _read_token_text(token_name="google_token.json") -> str | None:
+    """The token JSON text, or None when there is no usable token
+    (v5.47, programme item 14) — the ONE read path for the token,
+    so no caller can accidentally parse the envelope (or, worse,
+    ship it somewhere) as if it were the token.
+
+    Phase 18 §5d (D-TOK-1): the keyring is read first. When it
+    holds the token, a stale file copy is removed (best-effort)
+    and the keyring value is returned. When it does not — no
+    usable engine, or a pre-migration install — the envelope
+    file is read; if the engine IS usable, the token is moved
+    to the keyring (verified by read-back) and the file is
+    overwritten-then-unlinked, so the migration is one-time and
+    leaves no copy behind. A failed move keeps the file as the
+    source: migration never breaks auth.
+    """
+    keyring_text = _keyring_token_read(token_name)
+    if keyring_text is not None:
+        _remove_stale_token_file(token_name)
+        return keyring_text
+    text = _read_token_file_text(token_name)
+    if text is None:
+        return None
+    if _keyring_token_write(token_name, text):
+        _overwrite_then_unlink(_token_path(token_name))
+    return text
 
 
 def _save_credentials(creds, token_name="google_token.json") -> None:
@@ -145,6 +400,12 @@ def is_connected(token_name="google_token.json") -> bool:
     return False
 
 
+# 10b #10 (Tier 3 A9): the consent wait is bounded — after this
+# many seconds with no redirect the flow times out (plain-words
+# TimeoutError, nothing connected) instead of waiting forever.
+_CONSENT_TIMEOUT_S = 300
+
+
 def _run_flow(client_config: dict, scopes=None):
     """Runs the desktop OAuth consent flow and returns the credentials.
 
@@ -161,24 +422,79 @@ def _run_flow(client_config: dict, scopes=None):
     Spike finding 3: flow.authorization_url() is called exactly
     ONCE, inside run_local_server() — never call it separately
     first, or the redirect fails the state check (two states).
+
+    Commercial Phase 1 (2026-12-03): the loopback PKCE flow.
+    google-auth-oauthlib (>=1.2, pinned 1.5.0) auto-generates a
+    per-attempt code_verifier and sends the S256 code_challenge
+    in authorization_url(), then passes the verifier in
+    fetch_token() — no code of ours has to mint or carry the
+    verifier, and there is no client secret in the authorization
+    request. run_local_server() is called with:
+    - host="127.0.0.1", port=0 — redirect is
+      http://127.0.0.1:<ephemeral port>/ (loopback, per RFC 8252;
+      a Desktop client may use any loopback address).
+    - prompt="consent" — the user always sees the consent screen
+      and can pick the account, instead of a silent re-grant.
+    - include_granted_scopes="true" — a reconnect adds the new
+      scopes to the old grant instead of replacing it.
+    - access_type="offline" — passed EXPLICITLY (10b #10, Tier 3
+      A9), not relied on as authorization_url()'s setdefault:
+      it is what makes Google issue a refresh token. Without
+      it the sign-in works once and then dies at the first
+      expiry, which is exactly the failure the old flow
+      assumed away.
+    - timeout_seconds=300 — the wait for the consent redirect
+      is BOUNDED (10b #10): after 5 minutes with no response
+      the flow raises TimeoutError in plain words and nothing
+      is connected, instead of waiting forever. Cancel path:
+      the library offers no cancel callback, and closing the
+      browser tab does NOT cancel the wait — the timeout is
+      the cancel path. A user who walks away waits at most
+      5 minutes, never forever.
     """
     from google_auth_oauthlib.flow import InstalledAppFlow
+    try:
+        from google_auth_oauthlib.flow import (
+            WSGITimeoutError as _FlowTimeout,
+        )
+    except ImportError:  # noqa: BLE001 — old library: no timeout error
+        _FlowTimeout = None
 
     os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
     flow = InstalledAppFlow.from_client_config(
         client_config, list(scopes) if scopes is not None else SCOPES
     )
-    return flow.run_local_server(port=0)
+    try:
+        return flow.run_local_server(
+            host="127.0.0.1", port=0, prompt="consent",
+            include_granted_scopes="true",
+            access_type="offline",
+            timeout_seconds=_CONSENT_TIMEOUT_S)
+    except Exception as e:  # noqa: BLE001 — timeout is reworded, rest re-raised
+        if _FlowTimeout is not None and isinstance(e, _FlowTimeout):
+            raise TimeoutError(
+                "the Google sign-in timed out after 5 minutes — "
+                "nothing was connected. Try again when you are "
+                "ready to approve it in the browser.") from e
+        raise
 
 
 def connect(client_config=None, scopes=None, token_name="google_token.json",
             connected_ok=None, no_codes=None) -> str:
-    """Connects VYUK to the user's Google account (read scopes plus
-    the two narrow write scopes — see the module docstring).
+    """Connects VYUK to the user's Google account with the default
+    scope set (calendar read/write + send mail + read mail and
+    save drafts in Testing — see SCOPES) — or, when the caller
+    passes scopes, with that set instead (the Advanced BYOK path
+    passes BYOK_SCOPES, which also carries gmail.readonly and
+    gmail.compose).
 
-    Uses the client id/secret the user saved in Settings; opens the
-    system browser for Google's consent page; stores the resulting
-    token at data/google_token.json.
+    Uses the client id/secret the user saved in Settings
+    (BYOK / Advanced path); opens the system browser for
+    Google's consent page; stores the resulting token at
+    data/google_token.json. The one-tap VYUK sign-in does NOT
+    come through here — it is core/google_signin.py, which
+    runs the same flow against VYUK's own client and saves
+    the token to both token files at once.
 
     Parameterized for reuse (core/gemini_oauth.py passes its own
     client_config, scopes and token_name for the Gemini sign-in);
@@ -200,32 +516,76 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
                 "redirect_uris": ["http://localhost"],
             }
         }
+    if scopes is not None:
+        # Phase 18 §5d (D-TOK-2): refuse an unknown scope before
+        # any browser opens — a scope is a name, never a secret,
+        # so naming the refused one is safe.
+        unknown = [s for s in scopes if s not in _KNOWN_SCOPES]
+        if unknown:
+            return (
+                "Couldn't connect — the sign-in asked for a scope "
+                f"VYUK doesn't use ({unknown[0]}). VYUK signs in "
+                "with its $0 scope set, or the Advanced own-project "
+                "set — nothing else.")
     try:
         creds = _run_flow(client_config, scopes)
     except ImportError:
         return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
     except Exception as e:  # noqa: BLE001
-        return f"Couldn't connect to Google ({_short(e)})."
+        return f"Couldn't connect to Google ({_auth_detail(e)})."
     try:
         _save_credentials(creds, token_name)
     except Exception as e:  # noqa: BLE001
-        return f"Google said yes, but VYUK couldn't save the sign-in ({_short(e)})."
+        return f"Google said yes, but VYUK couldn't save the sign-in ({_auth_detail(e)})."
     return connected_ok if connected_ok is not None else _CONNECTED_OK
 
 
-def disconnect(token_name="google_token.json", disconnected_ok=None) -> str:
-    """Removes the local token, and asks Google to revoke it too
-    (best-effort — a failed revocation never blocks the disconnect;
-    the local delete is what stops VYUK)."""
-    path = _token_path(token_name)
+def _token_label(token_name="google_token.json") -> str:
+    """The plain-words name of a token slot for sentences."""
+    if token_name == "gemini_token.json":
+        return "the Gemini sign-in"
+    return "the Google sign-in"
+
+
+def disconnect(token_name="google_token.json") -> str:
+    """Removes ONE local token, verified (Phase 18 §5d D-TOK-4 /
+    §4d D-DEL-1 — the same five steps, in the same order, as
+    "Delete this key"):
+
+    (1) revoke at Google (best-effort — a failed revocation
+    never blocks the disconnect; the local wipe is what stops
+    VYUK, and the sentence says when Google could not be
+    reached); (2) delete from the keyring, verified by read-back
+    (a missing entry is already gone, not a failure); (3)
+    overwrite the old file's bytes, then unlink it; (4) clear
+    in-memory copies — there are none to clear for tokens: this
+    module holds no credential cache (the Credentials objects
+    are per-call locals that drop when the caller drops them,
+    and the next load re-reads the store and finds nothing);
+    (5) verify by scanning — the keyring entry's absence + the
+    file's absence + the self-scan over the logs.
+
+    The result is a sentence, not a return code (D-DEL-2): a
+    step that fails names the step and what remains, so a delete
+    that reports success while a copy survives cannot happen.
+    """
+    label = _token_label(token_name)
+    # (1) revoke at Google — best-effort. The token value is
+    # read WITHOUT migrating it first (keyring read, then the
+    # file read): migrating a token about to be deleted would
+    # write a copy that step (2) then has to delete again.
+    token_text = _keyring_token_read(token_name)
+    if not token_text:
+        token_text = _read_token_file_text(token_name)
     token_value = ""
     try:
-        text = _read_token_text(token_name)
-        data = json.loads(text) if text is not None else None
+        data = json.loads(token_text) if token_text is not None else None
         if isinstance(data, dict):
-            token_value = data.get("refresh_token") or data.get("token") or ""
-    except Exception:  # noqa: BLE001
-        pass
+            token_value = (data.get("refresh_token")
+                           or data.get("token") or "")
+    except Exception:  # noqa: BLE001 — no readable token
+        token_value = ""
+    revoked = False
     if token_value:
         try:
             import urllib.parse
@@ -236,13 +596,55 @@ def disconnect(token_name="google_token.json", disconnected_ok=None) -> str:
                 "https://oauth2.googleapis.com/revoke", data=body
             )
             urllib.request.urlopen(req, timeout=3).close()
+            revoked = True
         except Exception:  # noqa: BLE001 — revocation is a nice-to-have
             pass
+    # (2) keyring delete (verified by the store's own read-back).
+    keyring_gone, keyring_detail = _keyring_token_delete(token_name)
+    # (3) overwrite the file's bytes, then unlink it.
+    file_gone = _delete_token_file(token_name)
+    # (4) in-memory copies: none held (see the docstring).
+    # (5) verify: the keyring entry's absence + the file's
+    # absence + the self-scan over the logs.
+    keyring_absent = _keyring_token_read(token_name) is None
+    file_absent = not _token_path(token_name).exists()
+    scan_hits = 0
     try:
-        path.unlink(missing_ok=True)
-    except Exception:  # noqa: BLE001
-        pass
-    return disconnected_ok if disconnected_ok is not None else _DISCONNECTED_OK
+        from . import audit as _audit
+
+        scan_hits = len(
+            _audit.scan_logs_for_secrets().get("hits", []))
+    except Exception:  # noqa: BLE001 — the scan never breaks a delete
+        scan_hits = 0
+    if keyring_absent and file_absent and keyring_gone:
+        sentence = (f"Disconnected — no trace of {label} found in "
+                    "the keyring or the token file.")
+    else:
+        remaining = []
+        if not keyring_absent:
+            remaining.append("the keyring entry")
+        if not file_absent:
+            remaining.append("the token file")
+        if remaining:
+            sentence = (f"Disconnected, but {label} could not be fully "
+                        f"removed — still present: {', '.join(remaining)}.")
+        else:
+            # The delete step failed but nothing verifies as
+            # present — the removal itself could not be verified.
+            sentence = (f"Disconnected, but {label} could not be "
+                        "verified as fully removed.")
+        if not keyring_gone and keyring_detail:
+            sentence += f" ({keyring_detail})"
+        if not file_gone:
+            sentence += " The token file could not be removed."
+    if token_value and not revoked:
+        sentence += (" Google could not be reached to revoke it — "
+                     "revoke it at myaccount.google.com if you want "
+                     "it dead everywhere.")
+    if scan_hits:
+        sentence += (f" The log scan found {scan_hits} key-shaped "
+                     "string(s) and masked them in place.")
+    return sentence
 
 
 _credential_failure_logged = False
@@ -257,39 +659,66 @@ def _log_credential_failure(exc: Exception) -> None:
     if _credential_failure_logged:
         return
     _credential_failure_logged = True
-    print(f"[Google] stored sign-in couldn't be loaded ({_short(exc)}) "
+    print(f"[Google] stored sign-in couldn't be loaded ({_auth_detail(exc)}) "
           "— the world tools will ask the user to reconnect.")
 
 
 def _credentials_from_token_text(credentials_cls, text: str, scopes=None,
                                  token_name="google_token.json"):
     """Builds google-auth Credentials from unprotected token JSON
-    text (v5.47, programme item 14). Prefers the library's
-    from_authorized_user_info (the same parse the file variant
-    performs, minus the file). Credential classes WITHOUT that
-    constructor — hand-rolled test doubles are the known case —
-    fall back to a short-lived temp file holding the plaintext,
-    removed immediately after the call: the on-disk store stays
-    protected; the temp file exists only for the duration of the
-    constructor call, in the token's own directory."""
+    text (v5.47, programme item 14). The library's
+    from_authorized_user_info is the only constructor used.
+
+    Phase 18 §5d (D-TOK-5): the old fallback — a short-lived temp
+    file holding the PLAINTEXT token, for credential classes
+    without that constructor — is DELETED, not kept as an
+    accepted exception. It was reachable only for hand-rolled
+    test doubles (the real google.oauth2.credentials.Credentials
+    has the constructor, and it is the only production caller);
+    a plaintext token on disk, however briefly, is not a price
+    a token-hygiene phase pays for a test seam. A class without
+    the constructor now raises TypeError instead of ever seeing
+    the token touch disk.
+    """
     info_loader = getattr(credentials_cls, "from_authorized_user_info",
                           None)
     _scopes = list(scopes) if scopes is not None else SCOPES
-    if callable(info_loader):
-        return info_loader(json.loads(text), _scopes)
-    import tempfile
+    if not callable(info_loader):
+        raise TypeError(
+            "this credential class has no "
+            "from_authorized_user_info — VYUK never writes a token "
+            "to a temp file to load it (Phase 18 §5d, D-TOK-5)")
+    return info_loader(json.loads(text), _scopes)
 
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(_token_path(token_name).parent), suffix=".token.tmp")
+
+def _is_unrecoverable_refresh_error(exc: Exception) -> bool:
+    """True when a refresh failure can never heal by retrying.
+
+    Commercial Phase 1 (2026-12-03): ``invalid_grant`` means the
+    refresh token is dead — revoked by the user at
+    myaccount.google.com, or expired because the OAuth app is
+    still in Testing (Google kills Testing refresh tokens after
+    7 days). Retrying it, and keeping the file, only produces
+    the same failure forever while Settings shows "Connected".
+    Network errors, timeouts and 5xx responses are NOT
+    unrecoverable — the token may be fine and the next attempt
+    may succeed, so the file stays.
+    """
+    text = str(exc).lower()
+    return "invalid_grant" in text
+
+
+def _delete_token_file(token_name="google_token.json") -> bool:
+    """Deletes a token file — the local half of "this sign-in is
+    dead". The caller phrases the message. Phase 18 §4d
+    (D-DEL-1): the bytes are overwritten before the unlink, so
+    a deleted token's bytes do not survive on disk. Best-effort
+    and never raising; returns True only when the file is absent
+    afterwards."""
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        return credentials_cls.from_authorized_user_file(tmp_name, _scopes)
-    finally:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+        return _overwrite_then_unlink(_token_path(token_name))
+    except Exception:  # noqa: BLE001 — delete is best-effort
+        return not _token_path(token_name).exists()
 
 
 def _load_credentials_detailed(token_name="google_token.json", scopes=None):
@@ -298,19 +727,30 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
     States: "ok"; "not_connected" (no token file); "libs_missing"
     (the google packages aren't installed); "auth" (a token file
     exists but the sign-in was rejected — expired beyond refresh,
-    revoked, or unreadable — so it needs renewing)."""
+    revoked, or unreadable — so it needs renewing).
+
+    Commercial Phase 1 (2026-12-03): an unrecoverable refresh
+    failure (``invalid_grant`` — revoked, or a Testing-mode
+    token past its 7 days) DELETES the token file and says so
+    in the detail. The old behaviour kept the dead file, so
+    is_connected() kept reporting "Connected" and every load
+    failed the same way forever. Recoverable failures (network,
+    timeout) leave the file alone."""
     path = _token_path(token_name)
-    if not path.exists():
+    if not path.exists() and _keyring_token_read(token_name) is None:
         return None, "not_connected", ""
     try:
         from google.oauth2.credentials import Credentials
     except ImportError as e:  # noqa: BLE001 — ModuleNotFoundError included
-        return None, "libs_missing", _short(e)
+        return None, "libs_missing", _auth_detail(e)
     # v5.47 (programme item 14): the file on disk is a protected
     # envelope, so the credentials are built from the UNPROTECTED
     # JSON text (_read_token_text), never by handing the file to
     # google-auth. A protected file that cannot be unprotected
     # reads as no token at all — the not-connected path.
+    # Phase 18 §5d: the token may live in the keyring, not the
+    # file — _read_token_text is the one read, and the existence
+    # check above covers both stores.
     text = _read_token_text(token_name)
     if text is None:
         return None, "not_connected", ""
@@ -323,11 +763,34 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
             creds.refresh(partial(
                 Request(), timeout=GOOGLE_AUTH_REFRESH_TIMEOUT_S))
             _save_credentials(creds, token_name)
+            # Phase 18 §1 (D-LED-1): the refresh left the machine
+            # (a token went to Google's token endpoint) — one
+            # ledger entry. Refreshes are rare (only when the
+            # access token expired), so this does not spam.
+            try:
+                from . import record_family as _rf
+
+                _rf.record_egress(
+                    "google-auth", "token-refresh",
+                    purpose="to renew your sign-in")
+            except Exception:  # noqa: BLE001 — ledger never breaks auth
+                pass
     except ImportError as e:  # noqa: BLE001 — google.auth missing mid-refresh
-        return None, "libs_missing", _short(e)
+        return None, "libs_missing", _auth_detail(e)
     except Exception as e:  # noqa: BLE001 — rejected / revoked / corrupt
         _log_credential_failure(e)
-        return None, "auth", _short(e)
+        if _is_unrecoverable_refresh_error(e):
+            # Phase 18 §5d: the dead token may live in the
+            # keyring, not the file — delete both, or
+            # is_connected() keeps reporting "Connected" from
+            # the surviving copy.
+            _keyring_token_delete(token_name)
+            _delete_token_file(token_name)
+            return None, "auth", (
+                "The stored Google sign-in was revoked or expired "
+                "beyond recovery, so it has been removed — sign in "
+                f"again. ({_auth_detail(e)})")
+        return None, "auth", _auth_detail(e)
     if creds is None:
         _log_credential_failure(ValueError("stored sign-in read as empty"))
         return None, "auth", "the stored sign-in couldn't be read"

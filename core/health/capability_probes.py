@@ -315,3 +315,92 @@ def summary_line(results: list[dict]) -> str:
             state = "not provisioned"
         parts.append(f"{label} {state}")
     return " · ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# First-run capability matrix (Phase 18 §6, installer plan §3).
+#
+# The nine signed-in × online × models cells, every cell with a
+# defined behaviour: there is no combination in which the app
+# crashes, hangs, or shows a blank screen. This is the first-run
+# truth table — the ledger (§1) and the risk ladder (§3) must
+# behave in every cell, including the bottom row (no sign-in, no
+# internet, no models: the app opens, explains what is missing,
+# and offers retry). The table is DATA (the installer plan's
+# words, verbatim in meaning); capability_for() is the lookup.
+# Unknown inputs read as the bottom row — fail-safe, never a
+# blank. "all" means Whisper + GGUF + voices present.
+# ---------------------------------------------------------------------------
+
+#: (signed_in, online, models) -> what works. "whisper+gguf" is
+#: the local brain present; "whisper-only" is ears without the
+#: local brain; "none" is the download-failed state.
+CAPABILITY_MATRIX = {
+    (True, True, "all"):
+        "Everything: voice, cloud brain, calendar, mail send",
+    (True, True, "whisper-only"):
+        "Voice + cloud brain; voices arrive in background",
+    (True, True, "none"):
+        "Text chat + cloud brain; voice returns when Whisper retries",
+    (True, False, "whisper+gguf"):
+        "Voice + local brain; calendar/mail wait for internet",
+    (True, False, "whisper-only"):
+        "Voice + local tools; brain explains it needs the local download",
+    (False, True, "whisper+gguf"):
+        "Full local mode; sign-in offered, never forced",
+    (False, True, "whisper-only"):
+        "Local tools + voice; local brain downloads on request",
+    (False, False, "whisper-only"):
+        "Voice + local tools; everything else explains itself",
+    (False, False, "none"):
+        "App opens, explains what is missing, offers retry",
+}
+
+#: The bottom row — the fail-safe for any combination the table
+#: does not name (including an unknown models value).
+CAPABILITY_FALLBACK = "App opens, explains what is missing, offers retry"
+
+#: The models values the table names.
+CAPABILITY_MODELS = ("all", "whisper+gguf", "whisper-only", "none")
+
+
+def capability_matrix_rows() -> list:
+    """The nine rows as (signed_in, online, models, what works),
+    in the installer plan's order. Pure data, for display and
+    for the test that every cell is defined."""
+    order = [
+        (True, True, "all"),
+        (True, True, "whisper-only"),
+        (True, True, "none"),
+        (True, False, "whisper+gguf"),
+        (True, False, "whisper-only"),
+        (False, True, "whisper+gguf"),
+        (False, True, "whisper-only"),
+        (False, False, "whisper-only"),
+        (False, False, "none"),
+    ]
+    return [(s, o, m, CAPABILITY_MATRIX[(s, o, m)])
+            for (s, o, m) in order]
+
+
+def capability_for(signed_in, online, models) -> str:
+    """What works for this (signed_in, online, models) cell.
+    The plan's table names nine cells; "all" (Whisper + GGUF +
+    voices) resolves to "whisper+gguf" wherever the table does
+    not name "all" itself — all models present includes the
+    local brain, so offline "all" behaves like offline
+    "whisper+gguf", and online unsigned "all" like online
+    unsigned "whisper+gguf". Any other unnamed combination
+    reads as the bottom row (app opens, explains, offers retry),
+    never a blank and never a crash. Pure; never raises."""
+    try:
+        key = (bool(signed_in), bool(online), str(models))
+        if key in CAPABILITY_MATRIX:
+            return CAPABILITY_MATRIX[key]
+        if str(models) == "all":
+            resolved = (key[0], key[1], "whisper+gguf")
+            if resolved in CAPABILITY_MATRIX:
+                return CAPABILITY_MATRIX[resolved]
+        return CAPABILITY_FALLBACK
+    except Exception:  # noqa: BLE001 — the fallback is the answer
+        return CAPABILITY_FALLBACK

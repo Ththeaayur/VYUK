@@ -15,6 +15,12 @@ honest, "nothing connected yet", until first device):
 - No funnel tools: PERMISSION_TOOL_MAP["home_devices"] is empty by
   D10 honest-empty. This module is a Python-level API + a doctor
   check; it never becomes a voice-callable device tool.
+  (Phase 16, 16a, supersedes this bullet: three funnel tools now
+  exist — home_list / home_state (reads) + home_control (T2,
+  bound to home_devices, HM-1 gate + read-back verify). Dormancy
+  is intact: no client without a configured hub, no network on
+  boot, empty allowlist by default. The permission grant itself
+  stays Settings-only, never by voice.)
 - Every service call passes through the HM-1 gate FIRST
   (reach.build_assist_request: strict LAN host + Assist-exposed +
   per-room allowlist + HM1_ALLOWED_ACTIONS). The default scope has
@@ -192,6 +198,12 @@ class HomeAssistantClient:
         # Default scope: empty allowlist — nothing authorized until
         # the caller supplies a scope that names entities.
         self._scope = scope if scope is not None else reach.default_home_scope()
+
+    @property
+    def scope(self) -> reach.HomeAssistantScope:
+        """The HM-1 scope this client enforces (Phase 16, 16a:
+        the resolver reads the allowlist from here)."""
+        return self._scope
 
     def __repr__(self) -> str:
         return f"HomeAssistantClient({self._config!r}, scope_allowlist={len(self._scope.allowlist)})"
@@ -707,3 +719,474 @@ def join_snapshot(areas, devices, states):
     return {"rooms": rooms,
             "unassigned_devices": unassigned_devices,
             "unassigned_states": unassigned_states}
+
+
+# ----------------------------------------------------------------------
+# Phase 16 (16a) — smart home by voice: wake the dormant client
+# through the HM-1 gate. Three funnel tools, and only three.
+#
+# Dormancy survives waking (D10): no module-level client, no
+# auto-discovery, no network call on import or boot. A client
+# exists only when build_ha_client() finds a stored host + token
+# (Settings, by hand), and every control passes the HM-1 gate
+# inside call_service first. The allowlist stays empty by
+# default — with nothing ticked, every control refuses and says
+# so. Voice grant of the home_devices permission stays refused
+# (Settings → Permissions, never by voice); home_control is
+# additionally bound to that permission in the funnel map, so a
+# stored denial refuses before any hub call.
+#
+# R-16-1 (plan default, owner unanswered): lights/switches only.
+# climate.set_temperature is NOT added to the gate, so "set the
+# AC to 24" refuses honestly and the proof records it. Locks,
+# garage doors, cameras, and any physical-security actuator are
+# out of scope (§0d) and refuse here, before the gate, with the
+# reason named — the gate alone would not stop a turn_on on a
+# lock entity.
+# ----------------------------------------------------------------------
+
+# Domains a voice control may never actuate, whatever the
+# allowlist says. Covers are included: open/close semantics
+# belong to the Tier 2 hardware rule, not to this phase.
+_OUT_OF_SCOPE_DOMAINS = frozenset({
+    "lock", "cover", "camera", "garage_door", "alarm_control_panel",
+    "siren", "valve",
+})
+
+# Spoken device-family words -> hub domain. "lights" is the
+# common case; "ac" / "air conditioner" / "thermostat" resolve
+# to climate so the refusal names the right thing.
+_DOMAIN_WORDS = (
+    (("light", "lights", "lamp", "lamps", "bulb", "bulbs"), "light"),
+    (("switch", "switches", "plug", "plugs", "outlet",
+      "outlets"), "switch"),
+    (("fan", "fans"), "fan"),
+    (("ac", "a/c", "air conditioner", "aircon", "thermostat",
+      "heater", "heating", "climate"), "climate"),
+    (("lock", "locks", "door lock"), "lock"),
+    (("garage", "garage door"), "garage_door"),
+    (("camera", "cameras"), "camera"),
+    (("blind", "blinds", "curtain", "curtains", "shade",
+      "shades"), "cover"),
+)
+
+
+def _get_ha_client():
+    """(client, reason): the configured hub client, or (None,
+    reason) when nothing is configured. Lazy import: the config
+    module is the Settings surface, not a client dependency.
+    Tests patch this seam; production never calls it without a
+    voice turn behind it, so no network happens on boot."""
+    from . import home_assistant_config as _hac
+
+    return _hac.build_ha_client()
+
+
+def _normalise_words(text: str) -> str:
+    return " ".join(str(text or "").strip().lower().split())
+
+
+def _entity_name(state: dict) -> str:
+    attrs = state.get("attributes") or {}
+    if not isinstance(attrs, dict):
+        attrs = {}
+    return str(attrs.get("friendly_name")
+               or state.get("entity_id") or "")
+
+
+def _domain_of(entity_id: str) -> str:
+    return str(entity_id or "").split(".", 1)[0]
+
+
+def resolve_home_entities(client, words: str,
+                          *, domain: str | None = None) -> dict:
+    """Resolve spoken room + device words to hub entities.
+
+    Returns {"entities": [...], "room": str|None, "domain":
+    str|None, "seen": [...]}. Room is matched against the
+    allowlist's room mapping first (the rooms the user ticked);
+    the remaining words match friendly_name / entity suffix,
+    case-insensitive substring; ``domain`` (from _DOMAIN_WORDS
+    or the caller) narrows it. ``seen`` is everything the hub
+    returned in the room, so a miss can list what exists instead
+    of guessing. Never raises — a hub failure returns empty
+    entities with the reason in ``error``."""
+    spoken = _normalise_words(words)
+    allowlist = dict(getattr(client.scope, "allowlist", {}) or {})
+    room = None
+    for entity_id, room_name in sorted(allowlist.items()):
+        if _normalise_words(room_name) and (
+                _normalise_words(room_name) in spoken):
+            room = room_name
+            break
+    wanted_domain = domain
+    if wanted_domain is None:
+        for word_list, dom in _DOMAIN_WORDS:
+            if any(w in spoken for w in word_list):
+                wanted_domain = dom
+                break
+    try:
+        states = client.get_states()
+    except HomeAssistantError as err:
+        return {"entities": [], "room": room, "domain": wanted_domain,
+                "seen": [], "error": _ha_error_line(err)}
+    except Exception as exc:  # noqa: BLE001 — hub failure: empty
+        return {"entities": [], "room": room, "domain": wanted_domain,
+                "seen": [], "error": "could not read the hub (%s)" % exc}
+    # Deny-by-default: only allowlisted entities ever resolve. A
+    # device the hub sees but the user never ticked is invisible
+    # to voice — the miss message says so (plan §1c D3), and the
+    # gate would refuse it anyway if it ever got this far.
+    allowed = [s for s in states
+               if str(s.get("entity_id") or "") in allowlist]
+    in_room = [s for s in allowed
+               if room is None or allowlist.get(
+                   str(s.get("entity_id") or "")) == room]
+    seen = in_room
+    # Token-based word removal: substring removal corrupts
+    # ("lights" minus "light" is "s"). Room and domain words are
+    # dropped as whole tokens; what is left is the device name.
+    tokens = spoken.split()
+    if room is not None:
+        room_tokens = set(_normalise_words(room).split())
+        tokens = [t for t in tokens if t not in room_tokens]
+    if wanted_domain is not None:
+        domain_tokens = set()
+        for word_list, dom in _DOMAIN_WORDS:
+            if dom == wanted_domain:
+                for phrase in word_list:
+                    domain_tokens.update(phrase.split())
+        tokens = [t for t in tokens if t not in domain_tokens]
+    device_words = " ".join(tokens)
+    matches = []
+    for state in in_room:
+        entity_id = str(state.get("entity_id") or "")
+        if wanted_domain is not None and (
+                _domain_of(entity_id) != wanted_domain):
+            continue
+        name = _entity_name(state).lower()
+        suffix = entity_id.split(".", 1)[-1].replace("_", " ")
+        if not device_words:
+            matches.append(state)
+            continue
+        if device_words in name or device_words in suffix:
+            matches.append(state)
+    return {"entities": matches, "room": room,
+            "domain": wanted_domain, "seen": seen}
+
+
+def _ha_error_line(err: HomeAssistantError) -> str:
+    """One honest sentence per failure layer (§1c D6): the hub,
+    the token, the gate, and the network are never blamed for
+    each other."""
+    if err.kind == "auth":
+        return ("the hub refused my token — check it in Settings")
+    if err.kind in ("timeout", "transport"):
+        return ("I can't reach your Home Assistant — is it running?")
+    if err.kind == "refused":
+        return str(err.detail or "the home gate refused the call")
+    if err.kind == "not_found":
+        return ("the hub has no such device — it may have been "
+                "renamed or removed in Home Assistant")
+    if err.kind == "config":
+        return str(err.detail or "the Home Assistant setup is wrong")
+    return str(err.detail or "the hub answered with an error")
+
+
+def home_list(client=None) -> str:
+    """List the rooms and devices the hub can see (Phase 16 §1e
+    step 1). Names the allowlisted ones and says the rest are
+    visible but not controllable until allowlisted. Controls
+    nothing. Never raises."""
+    if client is None:
+        client, reason = _get_ha_client()
+        if client is None:
+            return ("I can't see any smart devices — %s. Set the "
+                    "hub host and token in Settings first."
+                    % (reason or "no Home Assistant configured"))
+    try:
+        areas = client.get_areas()
+        devices = client.get_devices()
+        states = client.get_states()
+    except HomeAssistantError as err:
+        return "I can't list your smart devices — %s." % (
+            _ha_error_line(err))
+    except Exception as exc:  # noqa: BLE001 — hub failure: honest
+        return ("I can't list your smart devices — I couldn't "
+                "reach the hub (%s)." % exc)
+    joined = join_snapshot(areas, devices, states)
+    allowlist = dict(getattr(client.scope, "allowlist", {}) or {})
+    allowed = sorted(allowlist)
+    lines = []
+    total = 0
+    for room in joined["rooms"]:
+        members = []
+        for device in room["devices"]:
+            for state in device["states"]:
+                total += 1
+                mark = ("can control" if state["entity_id"] in allowed
+                        else "visible, not allowlisted")
+                members.append("%s (%s, %s)"
+                               % (state["name"], state["state"], mark))
+        if members:
+            lines.append("%s: %s" % (room["name"], "; ".join(members)))
+    for state in joined["unassigned_states"]:
+        total += 1
+        mark = ("can control" if state["entity_id"] in allowed
+                else "visible, not allowlisted")
+        lines.append("No room: %s (%s, %s)"
+                     % (state["name"], state["state"], mark))
+    if not lines:
+        return ("Your Home Assistant is reachable, but I can't see "
+                "any devices in it yet.")
+    return ("I can see %d device%s in %d room%s. %s"
+            % (total, "" if total == 1 else "s",
+               len(joined["rooms"]),
+               "" if len(joined["rooms"]) == 1 else "s",
+               " ".join(lines)))
+
+
+def home_state(client, device: str) -> str:
+    """Report the state of the named device(s) (read-only).
+    Never raises."""
+    if client is None:
+        client, reason = _get_ha_client()
+        if client is None:
+            return ("I can't check that — %s. Set the hub host "
+                    "and token in Settings first."
+                    % (reason or "no Home Assistant configured"))
+    resolved = resolve_home_entities(client, device)
+    if resolved.get("error"):
+        return "I can't check that — %s." % resolved["error"]
+    entities = resolved["entities"]
+    if not entities:
+        seen = resolved["seen"]
+        if seen:
+            names = ", ".join(sorted(
+                {_entity_name(s) for s in seen})[:5])
+            return ("I don't see a device called '%s'%s — in that "
+                    "room I can see: %s."
+                    % (device,
+                       (" in the %s" % resolved["room"])
+                       if resolved["room"] else "", names))
+        return ("I don't see a device called '%s' in the rooms "
+                "you've allowed." % device)
+    lines = []
+    for state in entities:
+        try:
+            fresh = client.get_state(str(state.get("entity_id")))
+            lines.append("%s is %s"
+                         % (_entity_name(fresh),
+                            str(fresh.get("state") or "unknown")))
+        except HomeAssistantError as err:
+            lines.append("%s — %s"
+                         % (_entity_name(state), _ha_error_line(err)))
+    return "; ".join(lines) + "."
+
+
+def home_control(client, device: str, action: str,
+                 temperature=None) -> str:
+    """Turn a device on / off / toggle it by voice (Phase 16 §1e
+    steps 2–4). Every control is verified by read-back: success
+    is reported only when the hub's state reads the new value.
+    Never raises."""
+    from . import permission_grants as _pg
+
+    allowed, _pid = _pg.check_home_device()
+    if not allowed:
+        return ("Home control is off — the home_devices "
+                "permission is denied in Settings. Turn it on "
+                "there first.")
+    if client is None:
+        client, reason = _get_ha_client()
+        if client is None:
+            return ("I can't control that — %s. Set the hub host "
+                    "and token in Settings first."
+                    % (reason or "no Home Assistant configured"))
+    act = _normalise_words(action)
+    service = {"on": "turn_on", "turn on": "turn_on",
+               "off": "turn_off", "turn off": "turn_off",
+               "toggle": "toggle"}.get(act)
+    if service is None:
+        if act in ("set", "set_temperature", "set temperature") \
+                or temperature is not None:
+            # R-16-1 (plan default): climate refuses honestly —
+            # the gate has no set_temperature action.
+            return ("I can't set a temperature — the home gate "
+                    "allows turn_on, turn_off and toggle only, so "
+                    "'set the AC to 24' isn't available. Lights "
+                    "and switches work; climate control needs the "
+                    "owner's decision first.")
+        return ("I don't know the action '%s' — I can turn things "
+                "on, off, or toggle them." % action)
+    resolved = resolve_home_entities(client, device)
+    if resolved.get("error"):
+        return "I can't control that — %s." % resolved["error"]
+    entities = resolved["entities"]
+    if not entities:
+        seen = resolved["seen"]
+        if seen:
+            names = ", ".join(sorted(
+                {_entity_name(s) for s in seen})[:5])
+            return ("I don't see a device called '%s'%s — in that "
+                    "room I can see: %s."
+                    % (device,
+                       (" in the %s" % resolved["room"])
+                       if resolved["room"] else "", names))
+        return ("I don't see a device called '%s' in the rooms "
+                "you've allowed." % device)
+    blocked = [s for s in entities
+               if _domain_of(str(s.get("entity_id") or ""))
+               in _OUT_OF_SCOPE_DOMAINS]
+    if blocked:
+        names = ", ".join(sorted(
+            {_entity_name(s) for s in blocked}))
+        return ("I can't control %s — locks, doors, cameras and "
+                "other physical-security devices are out of scope "
+                "for voice control; they need a physical stop "
+                "independent of software." % names)
+    results = []
+    for state in entities:
+        entity_id = str(state.get("entity_id") or "")
+        domain = _domain_of(entity_id)
+        try:
+            client.call_service(domain, service, entity_id)
+        except HomeAssistantError as err:
+            results.append("%s — %s"
+                           % (_entity_name(state),
+                              _ha_error_line(err)))
+            continue
+        except Exception as exc:  # noqa: BLE001 — hub failure
+            results.append("%s — I couldn't reach the hub (%s)"
+                           % (_entity_name(state), exc))
+            continue
+        # D4 — read-back: the service call is never proof.
+        try:
+            fresh = client.get_state(entity_id)
+            new_state = str(fresh.get("state") or "unknown")
+        except HomeAssistantError as err:
+            results.append("%s — I asked, but I couldn't read "
+                           "the state back (%s)"
+                           % (_entity_name(state), _ha_error_line(err)))
+            continue
+        expected = {"turn_on": "on", "turn_off": "off"}.get(service)
+        if expected is not None and new_state != expected:
+            results.append("%s — I asked, but it still shows %s; "
+                           "check the bulb or the hub"
+                           % (_entity_name(state), new_state))
+        elif service == "toggle":
+            results.append("%s is now %s"
+                           % (_entity_name(state), new_state))
+        else:
+            results.append("%s is %s"
+                           % (_entity_name(state), new_state))
+    return "; ".join(results) + "."
+
+
+# --- Funnel handlers (16a) -------------------------------------------
+
+def _tool_home_list() -> str:
+    """Funnel handler for home_list (Phase 16, 16a): "What smart
+    devices can you see?" — read-only, controls nothing."""
+    return home_list()
+
+
+def _tool_home_state(device: str = "") -> str:
+    """Funnel handler for home_state (Phase 16, 16a): "Is the
+    bedroom light on?" — read-only."""
+    if not (device or "").strip():
+        return ("Tell me which device — 'is the bedroom light on?' "
+                "names a room and a device.")
+    return home_state(None, device)
+
+
+def _tool_home_control(device: str = "", action: str = "",
+                       temperature=None) -> str:
+    """Funnel handler for home_control (Phase 16, 16a): "Turn off
+    the bedroom lights" — gated, verified by read-back."""
+    if not (device or "").strip():
+        return ("Tell me which device to control — 'turn off the "
+                "bedroom lights' names a room and a device.")
+    if not (action or "").strip():
+        return ("Tell me what to do with it — on, off, or toggle.")
+    return home_control(None, device, action, temperature)
+
+
+def register_all(registry) -> None:
+    """Register the smart-home pack (Phase 16, 16a): home_list /
+    home_state (reads) + home_control (T2, confirm-gated, HM-1
+    gate + read-back verify). The module owns its catalogue via
+    register_all (same pattern as the other packs). Dormancy is
+    intact: with no hub configured every tool refuses with the
+    setup line and no network call is made."""
+    registry.register(
+        name="home_list",
+        description=(
+            "List the smart devices your Home Assistant hub can "
+            "see, by room — which ones you can control (allowlisted) "
+            "and which are visible but not allowlisted yet. Read-only; "
+            "it controls nothing. Use when the user asks what smart "
+            "devices you can see. Needs a hub host + token in Settings; "
+            "without one it says so instead of inventing devices."),
+        parameters={
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+        handler=_tool_home_list,
+    )
+    registry.register(
+        name="home_state",
+        description=(
+            "Report the state of a smart device by name — 'is the "
+            "bedroom light on?' Read-only. Use when the user asks "
+            "about a device's state. Needs a configured hub; without "
+            "one it says so."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "device": {
+                    "type": "string",
+                    "description": (
+                        "The device to check, in the user's words — "
+                        "room + device, e.g. 'bedroom lights'")},
+            },
+            "required": ["device"],
+        },
+        handler=_tool_home_state,
+    )
+    registry.register(
+        name="home_control",
+        description=(
+            "Turn a smart device on, off, or toggle it by voice — "
+            "'turn off the bedroom lights'. Gated by the HM-1 home "
+            "gate (Assist-exposed + per-room allowlist) and verified "
+            "by reading the state back, so success is only claimed "
+            "when the hub says the state changed. Asks first. "
+            "Temperature sets refuse honestly (the gate has no "
+            "set_temperature action); locks, doors and cameras refuse "
+            "as out of scope. Needs a hub host + token in Settings "
+            "and the home_devices permission granted there."),
+        parameters={
+            "type": "object",
+            "properties": {
+                "device": {
+                    "type": "string",
+                    "description": (
+                        "The device to control, in the user's words "
+                        "— room + device, e.g. 'bedroom lights'")},
+                "action": {
+                    "type": "string",
+                    "description": (
+                        "One of: 'on', 'off', 'toggle'")},
+                "temperature": {
+                    "type": "number",
+                    "description": (
+                        "A temperature in degrees, for a climate "
+                        "set — refused honestly: the home gate has "
+                        "no temperature action")},
+            },
+            "required": ["device", "action"],
+        },
+        handler=_tool_home_control,
+    )

@@ -10,23 +10,40 @@ user's own OAuth consent:
   (``InstalledAppFlow.run_local_server``) — the consent page opens in
   the user's own browser, Google hands the token back to a localhost
   redirect, and the token lands at ``data/google_token.json``.
-- **Scopes:** ``gmail.readonly`` + ``calendar.readonly`` for the
-  reads, plus exactly two write scopes since v5.2 — ``gmail.send``
-  (send only: no read, no delete) and ``calendar.events`` (create
-  events). There is still NO delete anywhere: no delete scope is
-  requested and no function here deletes mail or events. Both write
-  tools are additionally behind the executor's human confirm gate
-  (core/funnel/tools_registry.py) — a send or a create never happens on the model's
-  word alone. A token granted before v5.2 carries only the read
-  scopes; the write path detects that and asks for one reconnect
-  instead of misreporting it as "not connected" (see
-  ``_scope_missing_message``).
-- **Client codes are the user's own:** the OAuth client id/secret come
-  from ``config.google_client_id`` / ``config.google_client_secret``
+  The flow is the loopback PKCE flow (core/google_services_token.
+  _run_flow): per-attempt code_verifier with an S256 challenge,
+  redirect http://127.0.0.1:<ephemeral port>/, access_type=offline,
+  prompt=consent, include_granted_scopes=true.
+- **Scopes (Phase 14, 14a, 2026-12-05):** the default is
+  ``calendar.events.readonly`` + ``calendar.events`` for the
+  calendar, plus ``gmail.send`` (send only), ``gmail.readonly``
+  (read/search mail) and ``gmail.compose`` (save drafts — drafts
+  .create accepts only compose / modify / full mail, never
+  gmail.send alone). gmail.readonly and gmail.compose are both
+  RESTRICTED (paid annual CASA assessment for public release);
+  both are requested because the app IS in Testing, where they
+  are lawful for listed test users — the public gate is the
+  release checklist (verification + CASA, or a written
+  on-device exemption), not the request. There is still NO
+  delete anywhere: no delete scope is requested and no function
+  here deletes mail or events. Both write tools are additionally
+  behind the executor's human confirm gate (core/funnel/tools_registry.py) — a send or a create never
+  happens on the model's word alone. A token granted before the
+  write scopes existed is fully valid for reading yet Google will
+  refuse a send made with it — that is its own state, never
+  "not_connected" (see ``_scope_missing_message``). A token
+  granted before the read scope existed gets the read-scope
+  sentence from the mail tools (see ``_read_scope_failure``),
+  never a fake "not connected" or a fake "inbox zero". The old
+  four-scope set (with gmail.readonly + calendar.readonly) lives
+  on as BYOK_SCOPES, for the Advanced path only.
+- **Client codes:** the one-tap sign-in (core/google_signin.py)
+  uses VYUK's OWN Desktop-app OAuth client (project vyuk-515320),
+  injected at freeze time — one consent, both token files. The
+  BYOK path below is Advanced only: the OAuth client id/secret
+  come from ``config.google_client_id`` / ``config.google_client_secret``
   (``GOOGLE_CLIENT_ID`` / ``GOOGLE_CLIENT_SECRET`` in ``.env``, saved
-  from Settings via ``config.save_env_setting``). A verified bundled
-  client shipped with the product is the commercial path; until then
-  every user brings their own Google Cloud "Desktop app" client.
+  from Settings via ``config.save_env_setting``).
 - **Token at rest is protected (v5.47, programme item 14):** the
   token file's CONTENT is a core/secrets_store envelope, not the
   raw token JSON — every read and write goes through
@@ -65,13 +82,14 @@ from .google_services_helpers import (
 
 from .google_services_token import (
     SCOPES,
+    BYOK_SCOPES,
     _CONNECTED_OK,
-    _DISCONNECTED_OK,
     _NO_CODES,
     _token_path,
     _save_token_text,
     _read_token_text,
     _save_credentials,
+    has_client_codes,
     is_connected,
     _run_flow,
     connect,
@@ -142,6 +160,8 @@ from .google_services_gmail import (
     _attachment_listing,
     download_attachment,
     send_email,
+    save_email_draft,
+    get_email_triage,
     snooze_email,
     _parse_snooze_until,
     _load_snoozed,
@@ -152,7 +172,9 @@ from .google_services_sync import sync_updates  # GAPS-7: the sync_updates tool
 
 __all__ = [
     "SCOPES",
+    "BYOK_SCOPES",
     "NOT_CONNECTED",
+    "has_client_codes",
     "is_connected",
     "connect",
     "disconnect",
@@ -168,6 +190,8 @@ __all__ = [
     "message_body",
     "download_attachment",
     "send_email",
+    "save_email_draft",
+    "get_email_triage",
     "snooze_email",
     "create_event",
     "find_free_slots",

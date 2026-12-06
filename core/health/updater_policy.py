@@ -1,7 +1,155 @@
 """Power/network policy gate — split from updater.py (B24)."""
 from __future__ import annotations
 
+import hashlib
+import json
+import secrets
+from pathlib import Path
+
 from .. import power_policy  # Phase 3 H1: target stays flat in core/
+from .updater_paths import _data_dir
+
+
+# ---------------------------------------------------------------------------
+# Phase 19 item 9 — staged rollout (cohorts in the signed feed)
+#
+# The updater was a single-shot updater: a newer version was offered
+# to everyone at once. The feed contract now carries three fields,
+# all inside the signed bytes (so a tampered cohort assignment fails
+# verification exactly like a tampered URL):
+#   rollout_pct (0-100), cohorts (named groups, e.g. internal /
+#   early / general), revoked (bool) / revoked_versions (list).
+# Eligibility is deterministic per install: a stable install-id hash
+# modulo 100 < rollout_pct, OR membership in a named cohort the user
+# opted into. A user can opt INTO "early" but can never opt into a
+# version that is revoked. The install id is a random value created
+# once and stored in the data dir — it is never derived from the
+# user's identity, and it must not identify the user.
+# ---------------------------------------------------------------------------
+
+_INSTALL_ID_NAME = "update_install_id"
+_COHORTS_NAME = "update_cohorts.json"
+COHORTS = ("internal", "early", "general")
+
+
+def install_id(data_dir: Path | None = None) -> str:
+    """The stable per-install id (random hex, created once, stored in
+    the data dir). Never raises: a failure to read/store returns a
+    fresh ephemeral id (that install is then in no cohort — it gets
+    the rollout_pct path only for that check)."""
+    root = Path(data_dir) if data_dir is not None else _data_dir()
+    path = root / _INSTALL_ID_NAME
+    try:
+        existing = path.read_text(encoding="utf-8").strip()
+        if existing and all(c in "0123456789abcdef" for c in existing):
+            return existing
+    except Exception:  # noqa: BLE001 — unreadable id: create one
+        pass
+    fresh = secrets.token_hex(16)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        path.write_text(fresh, encoding="utf-8")
+    except Exception:  # noqa: BLE001 — unwritable data dir: ephemeral
+        pass
+    return fresh
+
+
+def opted_in_cohorts(data_dir: Path | None = None) -> list[str]:
+    """Cohorts this install opted into (Settings / voice "join the
+    early updates"). Never raises; an unreadable file means none."""
+    root = Path(data_dir) if data_dir is not None else _data_dir()
+    try:
+        data = json.loads((root / _COHORTS_NAME).read_text(
+            encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("cohorts"),
+                                                 list):
+            return [c for c in data["cohorts"] if c in COHORTS]
+    except Exception:  # noqa: BLE001 — no opt-ins recorded
+        pass
+    return []
+
+
+def set_cohort_opt_in(cohort: str, on: bool,
+                      data_dir: Path | None = None) -> dict:
+    """Opt into (or out of) a cohort. "internal" cannot be opted
+    into — it is the owner's cohort, assigned in the feed, not a
+    user choice. Returns {"cohorts": [...]}. Never raises."""
+    if cohort not in COHORTS:
+        return {"ok": False, "reason": f"unknown cohort: {cohort!r}"}
+    if cohort == "internal" and on:
+        return {"ok": False,
+                "reason": "the internal cohort is the owner's only — "
+                          "opt into 'early' instead"}
+    root = Path(data_dir) if data_dir is not None else _data_dir()
+    current = set(opted_in_cohorts(root))
+    if on:
+        current.add(cohort)
+    else:
+        current.discard(cohort)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / _COHORTS_NAME).write_text(
+            json.dumps({"cohorts": sorted(current)}, sort_keys=True),
+            encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 — unwritable: say so
+        return {"ok": False, "reason": f"could not save: {exc}"}
+    return {"ok": True, "cohorts": sorted(current)}
+
+
+def rollout_eligible(manifest: dict, install_id_value: str,
+                     opted_in: list[str] | None = None) -> dict:
+    """Pure eligibility decision for one feed manifest.
+
+    Returns {"eligible": bool, "revoked": bool, "reason": str,
+    "cohort": str | None, "rollout_pct": int}. A malformed rollout
+    field (a rollout_pct outside 0-100, a non-list cohorts) makes
+    the manifest an error, not a guess — the caller reports it as a
+    broken feed.
+    """
+    version = str(manifest.get("version") or "")
+    revoked_versions = manifest.get("revoked_versions") or []
+    if manifest.get("revoked") is True or version in revoked_versions:
+        return {"eligible": False, "revoked": True,
+                "reason": f"version {version} was pulled back",
+                "cohort": None,
+                "rollout_pct": _rollout_pct(manifest)}
+    pct = manifest.get("rollout_pct", 100)
+    if not isinstance(pct, int) or isinstance(pct, bool) or \
+            not 0 <= pct <= 100:
+        return {"eligible": False, "revoked": False, "malformed": True,
+                "reason": "update feed has an unusable rollout_pct "
+                          f"({pct!r})",
+                "cohort": None, "rollout_pct": 100}
+    cohorts = manifest.get("cohorts") or []
+    if not isinstance(cohorts, list):
+        return {"eligible": False, "revoked": False, "malformed": True,
+                "reason": "update feed has unusable cohorts "
+                          f"({cohorts!r})",
+                "cohort": None, "rollout_pct": pct}
+    opted = opted_in if opted_in is not None else []
+    for cohort in opted:
+        if cohort in cohorts:
+            return {"eligible": True, "revoked": False,
+                    "reason": f"you're in the {cohort} group, so you "
+                              f"got {version} first",
+                    "cohort": cohort, "rollout_pct": pct}
+    bucket = int(hashlib.sha256(
+        str(install_id_value or "").encode()).hexdigest(), 16) % 100
+    if bucket < pct:
+        return {"eligible": True, "revoked": False,
+                "reason": f"version {version} is rolling out to "
+                          f"{pct}% of installs",
+                "cohort": None, "rollout_pct": pct}
+    return {"eligible": False, "revoked": False,
+            "reason": f"version {version} is rolling out to {pct}% of "
+                      f"installs and this install is not in that group "
+                      f"yet — check again later",
+            "cohort": None, "rollout_pct": pct}
+
+
+def _rollout_pct(manifest: dict) -> int:
+    pct = manifest.get("rollout_pct", 100)
+    return pct if isinstance(pct, int) and 0 <= pct <= 100 else 100
 
 
 # ---------------------------------------------------------------------------

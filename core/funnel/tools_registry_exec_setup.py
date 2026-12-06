@@ -57,6 +57,15 @@ class _ExecuteContext:
       read by the validate / failsafe / kill-chain / confirm /
       rule-of-two / limits / dispatch stages. The MCP entry is
       resolved once, here — no stage re-resolves it.
+    - _call_args, _dropped: set in the validate stage (10b
+      ruling #25b) by the TOOL-02 handler-signature check —
+      the filtered args and the dropped undeclared keys;
+      read in dispatch, which reuses them instead of
+      recomputing (and keeps its own refusal as
+      belt-and-braces). Absent for MCP calls (validate
+      returns early for those) and when the validate-stage
+      check itself failed, in which case dispatch computes
+      them.
     """
 
 
@@ -521,9 +530,40 @@ class ToolRegistryExecSetupMixin:
             if private_mode_on is not None and private_mode_on():
                 ctx._receipt_attempt = None
             else:
+                # Phase 18 section 3 (D-RISK-5): every T2/T3
+                # execution leaves its undo behind — the journal
+                # entry for the call records the compensation
+                # (risk_compensation) at execution time, so Phase
+                # 14's undo reads it instead of reconstructing
+                # it. T0/T1 return empty lists (no compensation
+                # is recorded for a call that never asks). A tier
+                # that cannot be computed records nothing — the
+                # journal's compensation_plan already surfaces a
+                # compensation-less entry as no_undo_available
+                # with its generic manual step, so a missing
+                # entry is never silently treated as undoable.
+                # Receipts never break a call: any failure here
+                # degrades to no compensation.
+                _comps, _manual = [], []
+                try:
+                    from .tool_classification import (
+                        risk_compensation as _risk_comp,
+                        tool_tier as _tool_tier_fn)
+
+                    _tier, _reason = _tool_tier_fn(
+                        ctx.name, ctx.args
+                        if isinstance(ctx.args, dict) else {})
+                    if _tier in ("T2", "T3"):
+                        _comps, _manual = _risk_comp(
+                            ctx.name, ctx.args
+                            if isinstance(ctx.args, dict) else {},
+                            _tier)
+                except Exception:  # noqa: BLE001 — no compensation
+                    _comps, _manual = [], []
                 ctx._receipt_attempt = _receipts_mod.try_record_attempt(
                     tool=ctx.name, args=ctx.args if isinstance(ctx.args, dict) else {},
-                    handle_id=_thread_handle, snapshot_stamp=_thread_stamp)
+                    handle_id=_thread_handle, snapshot_stamp=_thread_stamp,
+                    compensations=_comps, manual_steps=_manual)
             ctx._receipt_error = (
                 _receipts_mod.attempt_failure_count() > _attempt_before)
         except Exception:  # noqa: BLE001 — receipts never break
@@ -719,3 +759,44 @@ class ToolRegistryExecSetupMixin:
                                  "description": _tool["description"],
                                  "parameters": _tool["parameters"],
                              }})
+        # 10b ruling #25b: the TOOL-02 undeclared-key refusal
+        # (Batch 2) used to live only in _exec_dispatch — AFTER
+        # the confirm popup. A call whose handler drops an
+        # undeclared key was therefore approved by the user and
+        # THEN refused: a wasted approval. The C4 principle —
+        # refusals that need no human input come before the
+        # dialog — already applies to staleness and owner-reads;
+        # this applies it to the drop check. validate_args above
+        # already refuses undeclared keys for closed schemas;
+        # this covers the remainder (schema/handler drift and
+        # open schemas) by judging the handler's own signature
+        # here, in the validate stage. The filtered args + drop
+        # list ride ctx to dispatch, which keeps its own check
+        # as belt-and-braces. Reads are never refused here
+        # (their dropped keys are surfaced in the result at
+        # dispatch, as before); a plumbing failure falls through
+        # and dispatch's check handles it.
+        try:
+            _handler = self._tools[ctx.name]["handler"]
+            _call_args, _dropped = self._dispatch_args(
+                ctx.name, _handler, ctx.args)
+        except Exception:  # noqa: BLE001 — fall through; dispatch re-checks
+            _call_args, _dropped = None, []
+        if _call_args is not None:
+            ctx._call_args = _call_args
+            ctx._dropped = _dropped
+        if _dropped and not _is_read_class(ctx.name, ctx.args):
+            self._log_activity(
+                ctx.name, "error: refused — undeclared args "
+                          f"dropped for effectful tool: {_dropped}")
+            ctx._audit_gate["value"] = "refused:undeclared-args"
+            return ctx._audited({
+                "status": "refused", "kind": "refused",
+                "message": (
+                    f"Refused: '{ctx.name}' was called with "
+                    f"undeclared argument(s) "
+                    f"{_dropped} that its handler does not "
+                    "accept — the call was NOT run. Fix "
+                    "the arguments to match the tool's "
+                    "declared schema and call again.")})
+        return None

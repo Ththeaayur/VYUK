@@ -560,6 +560,17 @@ def create_event(title: str = "", start: str = "", end: str = "",
         if _is_scope_error(e):
             return _scope_missing_message("adding events")
         return f"Couldn't create that event just now ({_short(e)})."
+    # Phase 18 §1 (D-LED-1): the event left the machine — one
+    # ledger entry. The purpose names the approval, never the
+    # title or times.
+    try:
+        from . import record_family as _rf
+
+        _rf.record_egress(
+            "google-calendar", "calendar-event",
+            purpose="you approved it")
+    except Exception:  # noqa: BLE001 — ledger never breaks a create
+        pass
     eid = (created or {}).get("id") or ""
     today = datetime.datetime.now().astimezone().date()
     line = _format_event(event, today, True)

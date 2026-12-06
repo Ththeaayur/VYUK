@@ -270,6 +270,18 @@ class MindWorldPacksMixin:
             },
             handler=planner.delete_routine,
         )
+        # 10c (Wave 3 load-bearing fix-up): resume-by-voice —
+        # list_interrupted (read) + resume_task / resume_goal
+        # (confirm-gated), wired to the task ledger. The module
+        # owns its catalogue via register_all (the undo_tools
+        # coordinator pattern); this method only wires it in.
+        try:
+            from .. import resume_tools as _resume  # Phase 3 F3: file now in core/funnel/; import climbs one more level
+
+            _resume.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] resume_tools module failed to register: {e}")
+            _record_pack_failure("_register_mind_tools", 'resume_tools', e)
 
     def _register_episode_tools(self):
         """Registers the episodic-memory tools (core/episodes.py):
@@ -425,6 +437,18 @@ class MindWorldPacksMixin:
             handler=google_services.unread_email,
         )
         self.register(
+            name="get_email_triage",
+            description="What in the user's unread Gmail inbox needs a reply: fetch the unread mail and classify each message by rule — needs-reply (it asks a question or makes a request to the user), FYI, or snoozed. The classification is deterministic, not the model's mood. Call this when the user asks what needs a reply, what's urgent in their mail, or for a triage of the inbox — never re-decide it from get_unread_email results. Requires Google connected (Settings → Your world); a sign-in without the mail-read permission gets an explanation plus the one-step fix instead of mail.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Maximum number of unread emails to triage (default 8)"},
+                },
+                "required": [],
+            },
+            handler=google_services.get_email_triage,
+        )
+        self.register(
             name="search_email",
             description="Search the user's Gmail inbox with a Gmail search query (a name, a subject word, 'from:someone', 'subject:invoice', or plain words) and return the matching messages. Every result carries its message id; pass include_body=true to also read each message's full text.",
             parameters={
@@ -454,6 +478,22 @@ class MindWorldPacksMixin:
                 "required": ["to", "subject", "body"],
             },
             handler=google_services.send_email,
+        )
+        self.register(
+            name="save_email_draft",
+            description="Save a Gmail draft — the reply the user dictated, or a new mail — without sending it. The user can edit and send it from Gmail, and an interrupted reply chain resumes from the real draft. This does NOT send mail: nothing leaves the machine until the user sends it. The user must approve it in VYUK's confirmation popup first. For a reply draft, pass thread_id and in_reply_to (the message id being answered) so it threads correctly.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Recipient email address, e.g. 'priya@example.com'"},
+                    "subject": {"type": "string", "description": "Subject line of the email"},
+                    "body": {"type": "string", "description": "The email body, as plain text"},
+                    "thread_id": {"type": "string", "description": "Optional: Gmail thread id when this is a reply draft, so the message lands in the same conversation"},
+                    "in_reply_to": {"type": "string", "description": "Optional: the message id being replied to (sets the In-Reply-To/References headers)"},
+                },
+                "required": ["to", "subject", "body"],
+            },
+            handler=google_services.save_email_draft,
         )
         self.register(
             name="create_calendar_event",

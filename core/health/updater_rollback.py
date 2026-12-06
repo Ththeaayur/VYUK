@@ -44,6 +44,7 @@ files whenever the backup is partial, so it is never done.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from ..version import VERSION, parse_version, version_newer
 from .updater_apply import _clear_staging, _journal_path, _write_journal
@@ -130,9 +131,26 @@ def rollback_to_previous() -> dict:
         degraded = not isinstance(inventory, list)
         if degraded:
             inventory = []
+        # Phase 18 §6b: the journal names the backup by the
+        # location rollback_available() actually scanned, NOT by
+        # reconstructing "update_backup/<version>" from the
+        # version string. The two agree in production (the
+        # running VERSION is the live version file's version),
+        # but the scan trusts the backup's version FILE, never
+        # its directory name — so a backup whose file reads
+        # 6.2.0 while its directory says 6.3.0 (a user-edited
+        # version file, or a test's fake root) used to journal a
+        # path that does not exist, and the rollback failed with
+        # "backup is missing". The relativized scan result is
+        # the path that exists.
+        try:
+            backup_rel = str(Path(str(avail["backup_dir"])).relative_to(
+                _data_dir()))
+        except Exception:  # noqa: BLE001 — fall back to the old
+            backup_rel = f"{_BACKUP_DIRNAME}/{version}"  # shape
         journal = {"phase": "rollback_requested",
                    "version": version, "from_version": VERSION,
-                   "backup_dir": f"{_BACKUP_DIRNAME}/{version}",
+                   "backup_dir": backup_rel,
                    "inventory": sorted(str(r) for r in inventory)}
         try:
             _write_journal(journal)

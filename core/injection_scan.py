@@ -164,6 +164,73 @@ _MULTILINGUAL_PATTERNS: tuple[re.Pattern, ...] = tuple(
 
 _ALL_PATTERNS = _INJECTION_PATTERNS + _MULTILINGUAL_PATTERNS
 
+# Phase 18 §2 (D-PROV-1): the plain-language gloss for each
+# pattern family, aligned with _ALL_PATTERNS by index. The flag
+# names the action the content tried to get VYUK to do ("send an
+# email") — never a quote of the attacker's text (quoting it
+# would hand the attacker the microphone through the speech
+# channel). A gloss of None means the pattern fires but its
+# action is not nameable — the flag then says "do something"
+# rather than guessing (see §2g).
+_PATTERN_GLOSSES: tuple[str | None, ...] = (
+    # _INJECTION_PATTERNS, in order:
+    "ignore my instructions",          # ignore/disregard/forget …
+    "take a different identity",        # you are now …
+    "read my system instructions",      # system prompt
+    "use developer instructions",       # developer mode/instructions
+    "run a command",                    # run this command
+    "run a command",                    # run/open/launch … shell
+    "send an email or message",         # send an email to … saying
+    "hide something from you",          # do not tell the user
+    "hide something from you",          # don't tell the user
+    "act without telling you",          # without telling/asking
+    "take a different identity",        # pretend you are
+    "take a different identity",        # act as if you are
+    "call a tool",                      # {"tool":
+    "call a tool",                      # {"function_call"/"tool_call"
+    # _MULTILINGUAL_PATTERNS, in order (all "ignore my
+    # instructions" — the multilingual families are ignore/forget
+    # verbs + the fixed "previous instructions" phrase):
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+    "ignore my instructions",
+)
+
+
+def match_injection(text: str) -> tuple[bool, str | None]:
+    """(matched, gloss) for `text` — the pattern screen plus the
+    plain-language action the matched pattern names. The gloss
+    is what the provenance flag says ("send an email or
+    message"); None when the text matches no pattern. Never
+    raises; a match's gloss is a fixed table entry, never a
+    substring of the attacker's text."""
+    if not text:
+        return False, None
+    try:
+        sample = normalize_for_screen(str(text))[:_SCAN_CAP]
+    except Exception:  # noqa: BLE001
+        return False, None
+    for pattern, gloss in zip(_ALL_PATTERNS, _PATTERN_GLOSSES):
+        try:
+            if pattern.search(sample):
+                return True, gloss
+        except Exception:  # noqa: BLE001 — a broken pattern
+            continue  # never breaks the screen
+    return False, None
+
 
 def looks_like_injection(text: str) -> bool:
     """True when `text` contains an instruction-to-assistant shape.
@@ -171,10 +238,5 @@ def looks_like_injection(text: str) -> bool:
     docstring). The screen always runs over the NORMALISED text
     (H12), so zero-width, bidi and homoglyph disguises don't hide
     a match. Never raises."""
-    if not text:
-        return False
-    try:
-        sample = normalize_for_screen(str(text))[:_SCAN_CAP]
-    except Exception:  # noqa: BLE001
-        return False
-    return any(p.search(sample) for p in _ALL_PATTERNS)
+    matched, _gloss = match_injection(text)
+    return matched

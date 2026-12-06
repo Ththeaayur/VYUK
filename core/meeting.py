@@ -83,6 +83,7 @@ from typing import Any
 
 from . import capture_guard
 from . import loopback
+from . import meeting_live
 from .daily_meeting import MeetingGate, produce_meeting_notes
 from .skills_media_helpers import _DATA_DIR
 from core.funnel.tools_registry_core import _funnel_only_fn
@@ -92,6 +93,22 @@ _SAMPLE_RATE = 16000  # config.py:548 sample_rate_in=16000; asr.py takes 16 kHz 
 _SEGMENT_SECONDS = 120  # transcription segment, matching record_audio's 120 s cap shape
 _MAX_MEETING_SECONDS = 4 * 3600  # guardrail cap; surfaced, never a silent cut
 _MEETING_DIR = "recordings"  # same dir record_audio writes to (skills_media_helpers._DATA_DIR)
+
+# Build Phase 4 (live layer): one live-transcription chunk is 60 s
+# of 16 kHz mono int16 audio — the first live segment appears after
+# about a minute of talking, and a meeting shorter than that has no
+# live transcript (the stop-time full pass still covers it).
+_LIVE_CHUNK_SECONDS = 60
+_LIVE_CHUNK_BYTES = _LIVE_CHUNK_SECONDS * _SAMPLE_RATE * 2
+
+# Phase 16 (16d): in translation mode the chunk is 15 s (plan
+# section 4c D2, ruling R-16-6) — a 60 s chunk means a translated
+# sentence lands up to a minute late, unusable as "live". 15 s is
+# the design point: short enough to feel like translation, long
+# enough that Whisper keeps sentence context and Gemini is not
+# called twice a minute per track. The 60 s default for
+# non-translation meetings is untouched.
+_TRANSLATION_CHUNK_SECONDS = 15
 
 # Honest absence, stated wherever a transcript is shown: no speaker
 # labels until a diarisation path exists (pyannote needs torch +
@@ -173,16 +190,289 @@ def _resample_to_16k(pcm_bytes: bytes, src_rate: int) -> bytes:
     return struct.pack(f"<{len(out)}h", *out)
 
 
-def _transcribe_pcm(pcm_bytes: bytes) -> dict[str, Any]:
+def _transcribe_pcm(pcm_bytes: bytes,
+                    language: str | None = None) -> dict[str, Any]:
     """One asr.py call (the seam the suite/prover patch).
 
     Lazy import so this module imports cleanly where faster-whisper
     is absent; asr.py itself never raises for a missing engine —
     it returns engine="unavailable" with an error string.
+    Phase 16 (16d): ``language`` pins the source language for
+    Whisper when a translation pair is set; None (the default)
+    keeps auto-detect, exactly as before.
     """
     from .voice import asr
 
-    return dict(asr.transcribe_with_words(pcm_bytes))
+    return dict(asr.transcribe_with_words(pcm_bytes, language=language))
+
+
+# Phase 16 (16d): test seams for the live translator and speaker,
+# the same shape as _CAPTURE_BACKEND. A translate fn takes
+# (text, source_display, target_display) and returns
+# (translation|None, error|None, milliseconds); a speak fn takes
+# (text, target_code, target_voice) and returns (ok, error|None).
+_TRANSLATE_FN: Any = None
+_SPEAK_FN: Any = None
+
+
+def set_translate_fn(fn: Any) -> None:
+    """Inject the live translator (tests only); None restores the real one."""
+    global _TRANSLATE_FN  # noqa: PLW0603 — the seam is the point
+    _TRANSLATE_FN = fn
+
+
+def set_speak_fn(fn: Any) -> None:
+    """Inject the live-translation speaker (tests only); None restores the real one."""
+    global _SPEAK_FN  # noqa: PLW0603 — the seam is the point
+    _SPEAK_FN = fn
+
+
+def _translate_one_text(text: str, src: str, dst: str):
+    """One live chunk through the existing translator
+    (``audio_localise._translate_segments`` — the cloud Gemini
+    brain, $0 through the free tier via VYUK OAuth). Returns
+    (translation|None, error|None, milliseconds). Never raises."""
+    import time as _time
+
+    if _TRANSLATE_FN is not None:
+        try:
+            return _TRANSLATE_FN(text, src, dst)
+        except Exception as exc:  # noqa: BLE001 — a broken seam
+            return None, f"translation failed: {exc}", 0.0
+    start = _time.monotonic()
+    try:
+        from . import audio_localise as _al
+
+        translations, error = _al._translate_segments(
+            [{"text": text}], src, dst)
+    except Exception as exc:  # noqa: BLE001 — offline / no sign-in
+        return None, f"translation failed: {exc}", \
+            (_time.monotonic() - start) * 1000.0
+    ms = (_time.monotonic() - start) * 1000.0
+    if error is not None:
+        return None, error, ms
+    if not translations:
+        return None, ("refused: the translation came back empty. "
+                      "Nothing was stored."), ms
+    return translations[0], None, ms
+
+
+def _translate_many(texts, src: str, dst: str):
+    """The stop-time re-translate: every pending segment at once
+    through the existing translator. Returns
+    (translations|None, error|None, milliseconds). Never raises."""
+    import time as _time
+
+    if _TRANSLATE_FN is not None:
+        out = []
+        start = _time.monotonic()
+        for text in texts:
+            translated, error, _ms = _translate_one_text(text, src, dst)
+            if error is not None:
+                return None, error, (_time.monotonic() - start) * 1000.0
+            out.append(translated)
+        return out, None, (_time.monotonic() - start) * 1000.0
+    start = _time.monotonic()
+    try:
+        from . import audio_localise as _al
+
+        translations, error = _al._translate_segments(
+            [{"text": text} for text in texts], src, dst)
+    except Exception as exc:  # noqa: BLE001 — offline / no sign-in
+        return None, f"translation failed: {exc}", \
+            (_time.monotonic() - start) * 1000.0
+    ms = (_time.monotonic() - start) * 1000.0
+    if error is not None:
+        return None, error, ms
+    return translations, None, ms
+
+
+def _speak_translation(text: str, target_code: str, target_voice: str):
+    """Speak one translated chunk in the target language's Kokoro
+    voice (Phase 16, 16d D4). Returns (ok, error|None). Never raises."""
+    if _SPEAK_FN is not None:
+        try:
+            return _SPEAK_FN(text, target_code, target_voice)
+        except Exception as exc:  # noqa: BLE001 — a broken seam
+            return False, f"spoken translation failed: {exc}"
+    try:
+        from .desktop import kokoro_voice as _kv
+
+        result = _kv.speak(text, language=target_code,
+                           voice=target_voice)
+    except Exception as exc:  # noqa: BLE001 — TTS never breaks
+        return False, f"Kokoro speak failed: {exc}"  # the meeting
+    if isinstance(result, dict) and result.get("ok"):
+        return True, None
+    reason = ""
+    if isinstance(result, dict):
+        reason = str(result.get("error") or "")
+    return False, reason or "Kokoro speak failed"
+
+
+def _resolve_language(name):
+    """A language from the 9-language table, by code ('ja'),
+    display name ('Japanese'), or common alias ('mandarin',
+    'chinese'). Returns the Language entry, or None."""
+    if not name:
+        return None
+    from . import languages as _languages
+
+    key = str(name).strip().lower()
+    if not key:
+        return None
+    # Aliases first: they encode the deliberate defaults (english
+    # -> en-gb, the product home) that the display-name loop cannot
+    # express — both Englishes display as "English" and the loop
+    # would hit en-us first.
+    aliases = {"mandarin": "cmn", "chinese": "cmn", "zh": "cmn",
+               "portuguese": "pt-br", "pt": "pt-br",
+               "english": "en-gb", "en": "en-gb",
+               "japanese": "ja", "ja": "ja", "jp": "ja",
+               "hindi": "hi", "hi": "hi", "spanish": "es", "es": "es",
+               "french": "fr-fr", "fr": "fr-fr",
+               "italian": "it", "it": "it"}
+    code = aliases.get(key)
+    if code:
+        return _languages.language_by_code(code)
+    for entry in _languages.LANGUAGES:
+        if key == entry.code.lower():
+            return entry
+        if key == entry.display.lower():
+            return entry
+        if key == entry.label.split(" \u2014 ")[0].strip().lower():
+            return entry
+    return None
+
+
+def _language_names() -> str:
+    """The translatable languages, for refusal messages — display
+    names deduped (both Englishes display as "English")."""
+    from . import languages as _languages
+
+    seen: list[str] = []
+    for entry in _languages.LANGUAGES:
+        if entry.display not in seen:
+            seen.append(entry.display)
+    return ", ".join(seen)
+
+
+def _transcribe_wav_segments(path: Path) -> dict[str, Any]:
+    """Transcribe a WAV file as timestamped segments (Phase 15, 15.3).
+
+    The same 120 s chunking as _transcribe_wav, but each chunk
+    keeps its [start, end) window, so the summary pipeline can pin
+    every sentence and quote to a timestamp. A chunk that yields
+    no text is a gap, not a fabrication — it is reported as one.
+    Returns {"segments": [{start, end, text}], "engine", "error",
+    "text"}. Engine "unavailable" when faster-whisper cannot run.
+    """
+    import wave as _wave
+
+    with _wave.open(str(path), "rb") as wav:
+        channels = wav.getnchannels()
+        sampwidth = wav.getsampwidth()
+        rate = wav.getframerate()
+        n_frames = wav.getnframes()
+        if channels != 1 or sampwidth != 2:
+            return {
+                "segments": [], "text": "", "engine": "unavailable",
+                "error": (f"unsupported WAV format: {channels} channel(s), "
+                          f"{sampwidth * 8}-bit — this path takes mono 16-bit only"),
+            }
+        if n_frames == 0:
+            return {"segments": [], "text": "", "engine": "no-audio",
+                    "error": "the recording holds no audio"}
+        frames_per_segment = _SEGMENT_SECONDS * rate
+        segments: list[dict[str, Any]] = []
+        first_error: str | None = None
+        chunk_index = 0
+        while True:
+            raw = wav.readframes(frames_per_segment)
+            if not raw:
+                break
+            start = chunk_index * _SEGMENT_SECONDS
+            chunk_index += 1
+            pcm = _resample_to_16k(raw, rate)
+            result = _transcribe_pcm(pcm)
+            if result.get("engine") == "unavailable":
+                if first_error is None:
+                    first_error = str(result.get("error") or "engine unavailable")
+                continue
+            text = str(result.get("text") or "").strip()
+            if text:
+                segments.append({"start": float(start),
+                                 "end": float(start + _SEGMENT_SECONDS),
+                                 "text": text})
+    if not segments and first_error is not None:
+        return {"segments": [], "text": "", "engine": "unavailable",
+                "error": first_error}
+    return {"segments": segments,
+            "text": "\n".join(seg["text"] for seg in segments),
+            "engine": "faster-whisper", "error": None}
+
+
+def summarise_meeting_recording(filename: str = "", *,
+                                polish_fn=None,
+                                transcribe_fn=None) -> dict:
+    """Summarise one meeting recording (Phase 15, 15.3).
+
+    ``filename`` is just the name of a .wav in data/recordings/
+    (the _tool_transcribe_audio rule: a path is refused). The
+    pipeline is transcript first, summary second: the recording
+    is transcribed to timestamped segments, then summarised with
+    the §3c D6 shape. A missing engine, a missing file, or a
+    non-.wav file is an honest refusal, never a fabricated
+    summary. ``transcribe_fn`` is the injectable seam (tests
+    supply segments); the real path is _transcribe_wav_segments.
+    Returns the summarise_media result dict.
+    """
+    from .summary import summarise_media
+
+    name = Path(str(filename or "")).name
+    if not name:
+        return {"ok": False,
+                "reason": "give the file name of a recording in the "
+                          "recordings folder"}
+    if name != str(filename or ""):
+        return {"ok": False,
+                "reason": "give just the file name, not a path — the "
+                          "recording must be in the recordings folder"}
+    path = _meeting_dir() / name
+    if path.suffix.lower() != ".wav":
+        return {"ok": False,
+                "reason": f"{name} is not a .wav recording — only .wav "
+                          "files from the recordings folder can be summarised"}
+    if not path.is_file():
+        return {"ok": False,
+                "reason": f"No recording named {name} is in the recordings folder"}
+    try:
+        transcribed = (transcribe_fn(path) if transcribe_fn is not None
+                       else _transcribe_wav_segments(path))
+    except Exception as exc:  # noqa: BLE001 — a bad file is an honest refusal
+        return {"ok": False, "reason": f"Could not transcribe {name}: {exc}"}
+    if transcribed.get("engine") == "unavailable":
+        return {"ok": False,
+                "reason": ("Transcription is unavailable right now: %s. "
+                           "The recording %s is still saved."
+                           % (transcribed.get("error") or "engine unavailable",
+                              name))}
+    if transcribed.get("engine") == "no-audio":
+        return {"ok": False,
+                "reason": f"{name} holds no audio, so there is nothing to summarise"}
+    segments = transcribed.get("segments") or []
+    if not segments:
+        return {"ok": False,
+                "reason": f"No speech was detected in {name}"}
+    duration = max((seg.get("end") or 0) for seg in segments)
+    return summarise_media(
+        segments,
+        source={"kind": "recording",
+                "location": "transcript of %s (data/recordings/)" % name,
+                "caption_kind": ""},
+        title=name, duration_s=duration,
+        engine=str(transcribed.get("engine") or ""),
+        model="faster-whisper small", polish_fn=polish_fn)
 
 
 def _transcribe_wav(path: Path) -> dict[str, Any]:
@@ -305,6 +595,8 @@ def set_capture_backend(backend: Any) -> None:
 def reset_seams() -> None:
     """Restore the production capture backend (suite/prover tearDown)."""
     set_capture_backend(None)
+    set_translate_fn(None)
+    set_speak_fn(None)
 
 
 class MeetingSession:
@@ -335,6 +627,34 @@ class MeetingSession:
         self._system_device: str | None = None
         self._system_backend: str | None = None
         self._last_result: dict[str, Any] | None = None
+        # Build Phase 4 (live layer): the rolling transcript store
+        # (fresh per meeting), the 60 s live-transcription thread,
+        # and the per-track PCM buffers it drains. The buffers hold
+        # at most one chunk per track; the WAV on disk stays the
+        # authoritative recording.
+        self._live = meeting_live.LiveTranscript()
+        self._live_engine_error: str | None = None
+        self._live_thread: Any = None
+        self._live_stop: Any = None
+        self._live_mic_buf = bytearray()
+        self._live_sys_buf = bytearray()
+        self._live_mic_offset = 0
+        self._live_sys_offset = 0
+        # Phase 16 (16d): live translation. The chunk length is a
+        # per-session parameter (60 s by default, 15 s in
+        # translation mode); the pair is {"source", "target",
+        # "speak"} with locale codes from the 9-language table,
+        # or None when translation is off. A failed translate
+        # stops translation for the rest of the meeting (one
+        # honest line, transcription continues — D6); the
+        # stop-time pass retries.
+        self._live_chunk_seconds = _LIVE_CHUNK_SECONDS
+        self._live_chunk_bytes = _LIVE_CHUNK_BYTES
+        self._translation: dict | None = None
+        self._translating = False
+        self._translation_broken = False
+        self._live_translation_error: str | None = None
+        self._live_last_translate_ms: float | None = None
 
     # -- state ---------------------------------------------------------
     @property
@@ -360,7 +680,332 @@ class MeetingSession:
             "system_cap_reached": self._system_cap_reached,
             "system_device": self._system_device,
             "system_backend": self._system_backend,
+            # Build Phase 4: live transcript so far (read-only).
+            "live_segment_count": self._live.segment_count,
+            "live_action_item_count": len(self._live.live_action_items()),
+            "live_engine_error": self._live_engine_error,
+            # Phase 16 (16d): live translation state (read-only).
+            "translation_source": (self._translation or {}).get("source"),
+            "translation_target": (self._translation or {}).get("target"),
+            "translation_speak": bool(
+                (self._translation or {}).get("speak")),
+            "live_translation_error": self._live_translation_error,
+            "live_translated_segment_count": (
+                self._live.translated_segment_count),
+            "live_chunk_seconds": self._live_chunk_seconds,
+            "live_last_translate_ms": self._live_last_translate_ms,
         }
+
+    # -- live layer (Build Phase 4) ------------------------------------
+    @property
+    def live(self) -> meeting_live.LiveTranscript:
+        """The rolling live transcript store for this meeting."""
+        return self._live
+
+    def ingest_segment(self, text: str, source: str = "microphone",
+                       offset_s: float | None = None,
+                       segment_id: str | None = None) -> bool:
+        """Append one transcribed segment to the live transcript.
+
+        The seam the live thread (and tests) use; a segment is
+        only added once (see ``meeting_live.LiveTranscript``).
+        """
+        return self._live.append(text, source=source, offset_s=offset_s,
+                                 segment_id=segment_id)
+
+    def live_action_items(self) -> list[str]:
+        """Candidate action items mentioned so far (same extractor
+        as the final notes — see ``meeting_live``)."""
+        return self._live.live_action_items()
+
+    def ask_live(self, question: str) -> str:
+        """Mid-meeting Q&A, grounded in the transcript so far."""
+        return meeting_live.answer_question(
+            question, live=self._live,
+            running=self._state == "recording",
+            engine_error=self._live_engine_error)
+
+    # -- live translation (Phase 16, 16d) ---------------------------
+    def set_translation(self, source: str, target: str
+                        ) -> tuple[bool, str]:
+        """Choose the translation pair for this meeting (D1 — the
+        pair is chosen once, at meeting start). Works while a
+        meeting is recording (takes effect live, 15 s chunks) or
+        before one starts (applies to the next meeting). Spoken
+        translation is off by default (D4 — shown, not spoken).
+        The pair is per-meeting: stop() clears it."""
+        src = _resolve_language(source)
+        if src is None:
+            return False, (
+                "I can't translate from '%s' — I don't know that "
+                "language. I can translate between: %s."
+                % (source, _language_names()))
+        dst = _resolve_language(target)
+        if dst is None:
+            return False, (
+                "I can't translate into '%s' — I don't know that "
+                "language. I can translate between: %s."
+                % (target, _language_names()))
+        if src.code == dst.code:
+            return False, (
+                "The source and target are the same language "
+                "(%s) — tell me two different ones."
+                % src.display)
+        self._translation = {"source": src.code, "target": dst.code,
+                             "speak": False}
+        self._translating = True
+        self._translation_broken = False
+        self._live_translation_error = None
+        self._live_chunk_seconds = _TRANSLATION_CHUNK_SECONDS
+        self._live_chunk_bytes = (_TRANSLATION_CHUNK_SECONDS
+                                  * _SAMPLE_RATE * 2)
+        if self._state == "recording":
+            return True, (
+                "Translating this meeting from %s to %s — chunks "
+                "are 15 seconds now, so translations land about "
+                "15 to 20 seconds after the words. They are shown, "
+                "not spoken — say 'speak the translation' to hear "
+                "them." % (src.display, dst.display))
+        return True, (
+            "Translation set for the next meeting: %s to %s. Start "
+            "a meeting and it will translate as people talk."
+            % (src.display, dst.display))
+
+    def stop_translation(self) -> str:
+        """Stop translating live; the live transcript keeps the
+        translations shown so far, and chunks go back to 60 s.
+        The pair stays for the stop-time pass, which still fills
+        the gaps — only stop() clears it."""
+        if self._translation is None:
+            return "Translation isn't on for this meeting."
+        self._translating = False
+        self._translation_broken = False
+        self._live_chunk_seconds = _LIVE_CHUNK_SECONDS
+        self._live_chunk_bytes = _LIVE_CHUNK_BYTES
+        return ("Translation stopped — the live transcript keeps "
+                "the translations shown so far, and chunks go back "
+                "to 60 seconds. The stop-time pass will still fill "
+                "in the missing translations when you stop the "
+                "meeting.")
+
+    def set_translation_speaking(self, on: bool) -> str:
+        """Turn spoken translation on/off (D4 — opt-in, system-audio
+        track only; the user's own mic track is never spoken back)."""
+        pair = self._translation
+        if pair is None:
+            return ("Translation isn't on — start it first, then I "
+                    "can speak the translation.")
+        if not self._translating:
+            return ("Translation is paused for this meeting — start "
+                    "it again first, then I can speak the "
+                    "translation.")
+        pair["speak"] = bool(on)
+        if on:
+            return ("I'll speak the translation aloud — the other "
+                    "side's words only (system audio), in the target "
+                    "language. Your own mic track is never spoken "
+                    "back.")
+        return ("Spoken translation off — translations are shown, "
+                "not spoken.")
+
+    def translation_status_sentence(self) -> str:
+        """One-line translation state for the translate_meeting tool."""
+        pair = self._translation
+        if pair is None:
+            if self._state == "recording":
+                return ("Translation isn't on for this meeting — say "
+                        "'translate this meeting from X to Y' to "
+                        "start it.")
+            return ("Translation isn't on — and no meeting is "
+                    "recording. Start a meeting, then say 'translate "
+                    "this meeting from X to Y'.")
+        from . import languages as _languages
+
+        src = _languages.language_by_code(pair["source"])
+        dst = _languages.language_by_code(pair["target"])
+        src_name = src.display if src else pair["source"]
+        dst_name = dst.display if dst else pair["target"]
+        if not self._translating:
+            return ("Translation is paused for this meeting (%s to "
+                    "%s) — %d segment(s) translated so far. Say "
+                    "'start' to resume it."
+                    % (src_name, dst_name,
+                       self._live.translated_segment_count))
+        line = ("Translating from %s to %s — %d-second chunks, "
+                "%s. %d segment(s) translated so far."
+                % (src_name, dst_name, self._live_chunk_seconds,
+                   ("spoken for the system-audio track"
+                    if pair.get("speak") else "shown, not spoken"),
+                   self._live.translated_segment_count))
+        if self._live_translation_error:
+            line += (" Translation stopped: %s"
+                     % self._live_translation_error)
+        return line
+
+    def _translate_live_segment(self, segment_id: str, text: str,
+                                source: str) -> None:
+        """Translate one live segment and attach it (the live call
+        site, plan section 4b). Only SPOKEN SENTENCES go to Gemini
+        — the timeline itself is never an input. A failed translate
+        stops translation for the rest of the meeting with one
+        honest line (D6); transcription continues, and the
+        stop-time pass retries. Never raises."""
+        pair = self._translation
+        if pair is None or not self._translating or \
+                self._translation_broken:
+            return
+        from . import languages as _languages
+
+        src = _languages.language_by_code(pair["source"])
+        dst = _languages.language_by_code(pair["target"])
+        src_name = src.display if src else pair["source"]
+        dst_name = dst.display if dst else pair["target"]
+        translated, error, ms = _translate_one_text(
+            text, src_name, dst_name)
+        if error is not None or not translated:
+            self._translation_broken = True
+            self._live_translation_error = (
+                error or "the translation came back empty")
+            return
+        self._live_last_translate_ms = ms
+        self._live.set_translation(segment_id, translated)
+        if pair.get("speak") and source == "system audio":
+            ok, speak_error = _speak_translation(
+                translated, pair["target"], dst.voice if dst else None)
+            if not ok:
+                pair["speak"] = False
+                self._live_translation_error = (
+                    "Spoken translation stopped: %s — shown "
+                    "translations continue."
+                    % (speak_error or "the voice could not speak"))
+
+    def _live_loop(self) -> None:
+        """Background live transcription: every chunk of audio per
+        track is transcribed via the same on-device engine the
+        stop-time pass uses, and the text lands in the live
+        transcript. The chunk is 60 s by default, 15 s in
+        translation mode (Phase 16, 16d). Best-effort by design:
+        an unavailable engine stops the live thread (and is
+        recorded honestly) while the meeting keeps recording —
+        the stop-time pass retries and reports the same error.
+        Never raises."""
+        stop_event = self._live_stop
+        while stop_event is not None and not stop_event.is_set():
+            stop_event.wait(0.25)
+            for source, attr in (("microphone", "_live_mic_buf"),
+                                 ("system audio", "_live_sys_buf")):
+                with self._lock:
+                    chunk_seconds = self._live_chunk_seconds
+                    chunk_bytes = self._live_chunk_bytes
+                    buf = getattr(self, attr)
+                    if len(buf) < chunk_bytes:
+                        continue
+                    chunk = bytes(buf[:chunk_bytes])
+                    del buf[:chunk_bytes]
+                    if source == "microphone":
+                        offset = self._live_mic_offset
+                        self._live_mic_offset += chunk_seconds
+                    else:
+                        offset = self._live_sys_offset
+                        self._live_sys_offset += chunk_seconds
+                # Phase 16 (16d): pin Whisper to the pair's source
+                # language while translation is on; auto-detect
+                # otherwise, exactly as before.
+                language = None
+                pair = self._translation
+                if pair is not None and self._translating:
+                    from . import languages as _languages
+
+                    language = _languages.whisper_language_for_locale(
+                        pair["source"])
+                try:
+                    # The pinned-language call only in translation
+                    # mode — the default path keeps the old one-arg
+                    # call shape, so existing fakes/provers that
+                    # patch _transcribe_pcm keep working untouched.
+                    if language is None:
+                        result = _transcribe_pcm(chunk)
+                    else:
+                        result = _transcribe_pcm(
+                            chunk, language=language)
+                except Exception as exc:  # noqa: BLE001 — live
+                    # transcription must never break the recording
+                    self._live_engine_error = (
+                        f"live transcription failed: {exc}")
+                    return
+                if result.get("engine") == "unavailable":
+                    self._live_engine_error = str(
+                        result.get("error") or "engine unavailable")
+                    return
+                text = str(result.get("text") or "").strip()
+                if text:
+                    segment_id = f"live-{source}-{offset}"
+                    self.ingest_segment(
+                        text, source=source, offset_s=offset,
+                        segment_id=segment_id)
+                    # Phase 16 (16d): the live translate call site
+                    # — one Gemini call per chunk, original +
+                    # translation kept side by side.
+                    self._translate_live_segment(segment_id, text,
+                                                 source)
+
+    def _start_live_thread(self) -> None:
+        """(Re)start the live-transcription thread for this meeting."""
+        old_thread, self._live_thread = self._live_thread, None
+        if old_thread is not None and old_thread.is_alive():
+            try:
+                if self._live_stop is not None:
+                    self._live_stop.set()
+                old_thread.join(timeout=2)
+            except Exception:  # noqa: BLE001 — defensive only
+                pass
+        self._live = meeting_live.LiveTranscript()
+        self._live_engine_error = None
+        self._live_mic_buf = bytearray()
+        self._live_sys_buf = bytearray()
+        self._live_mic_offset = 0
+        self._live_sys_offset = 0
+        # Phase 16 (16d): a new meeting starts at the 60 s chunk
+        # unless a pair was already set for it (set_translation
+        # before start), in which case it starts at 15 s. The
+        # failure flags reset per meeting; the pair itself is
+        # per-meeting and stop() clears it.
+        if self._translation is not None and self._translating:
+            self._live_chunk_seconds = _TRANSLATION_CHUNK_SECONDS
+            self._live_chunk_bytes = (_TRANSLATION_CHUNK_SECONDS
+                                      * _SAMPLE_RATE * 2)
+        else:
+            self._live_chunk_seconds = _LIVE_CHUNK_SECONDS
+            self._live_chunk_bytes = _LIVE_CHUNK_BYTES
+        self._translation_broken = False
+        self._live_translation_error = None
+        self._live_last_translate_ms = None
+        self._live_stop = threading.Event()
+        thread = threading.Thread(target=self._live_loop, daemon=True,
+                                  name="vyuk-meeting-live")
+        self._live_thread = thread
+        try:
+            thread.start()
+        except Exception as exc:  # noqa: BLE001 — a thread that
+            # cannot start only loses the live layer, never the
+            # recording; the stop-time pass still transcribes.
+            self._live_engine_error = (
+                f"live transcription could not start: {exc}")
+            self._live_thread = None
+
+    def _stop_live_thread(self) -> None:
+        """Stop the live thread (called first in ``stop()``)."""
+        if self._live_stop is not None:
+            try:
+                self._live_stop.set()
+            except Exception:  # noqa: BLE001 — best-effort
+                pass
+        thread, self._live_thread = self._live_thread, None
+        if thread is not None:
+            try:
+                thread.join(timeout=5)
+            except Exception:  # noqa: BLE001 — best-effort
+                pass
 
     # -- capture -------------------------------------------------------
     def _on_audio(self, pcm_bytes: bytes) -> None:
@@ -372,6 +1017,10 @@ class MeetingSession:
             self._frames += len(pcm_bytes) // 2
             if self._frames >= _MAX_MEETING_SECONDS * _SAMPLE_RATE:
                 self._cap_reached = True
+            # Build Phase 4: the live thread drains this buffer in
+            # 60 s chunks; it never holds more than one chunk past
+            # the WAV write, and the WAV stays authoritative.
+            self._live_mic_buf += pcm_bytes
 
     def _on_system_audio(self, pcm_bytes: bytes) -> None:
         """One loopback callback: stream the converted chunk
@@ -385,6 +1034,8 @@ class MeetingSession:
             self._system_frames += len(pcm_bytes) // 2
             if self._system_frames >= _MAX_MEETING_SECONDS * _SAMPLE_RATE:
                 self._system_cap_reached = True
+            # Build Phase 4: same live buffer as the mic track.
+            self._live_sys_buf += pcm_bytes
 
     def start(self, title: str = "", system_audio: str = "") -> tuple[bool, str]:
         """Start recording — explicit per-session say-so only.
@@ -506,6 +1157,8 @@ class MeetingSession:
         self._started_wall = datetime.now().isoformat(timespec="seconds")
         self._started_mono = time.monotonic()
         self._state = "recording"
+        # Build Phase 4: fresh live transcript + live thread.
+        self._start_live_thread()
         message = (
             f"Recording the meeting"
             f"{f' ({self._title!r})' if self._title else ''} — the "
@@ -530,6 +1183,20 @@ class MeetingSession:
         """
         if self._state != "recording":
             return False, {"error": "No meeting is recording right now."}
+        # Build Phase 4: stop the live thread first — no segment
+        # lands after the recording ends. A partial final chunk
+        # (< 60 s) is NOT live-transcribed here; the full-WAV
+        # pass below covers it, and the reconcile makes the live
+        # store match it exactly.
+        self._stop_live_thread()
+        # Phase 16 (16d): the pair is per-meeting — capture it for
+        # the stop-time re-translate below, then clear it so the
+        # next meeting does not silently translate.
+        translation = self._translation
+        self._translation = None
+        self._translating = False
+        self._live_chunk_seconds = _LIVE_CHUNK_SECONDS
+        self._live_chunk_bytes = _LIVE_CHUNK_BYTES
         backend, self._backend = self._backend, None
         if backend is not None:
             try:
@@ -587,6 +1254,25 @@ class MeetingSession:
         self._title = ""
         self._frames = 0
         self._cap_reached = False
+        # Phase 16 (16c): the meeting lands in the timeline
+        # (title + duration only — never the transcript) when
+        # recording is opted in; otherwise the meeting is
+        # invisible to the by-date query, and the query says so.
+        # Never breaks the stop.
+        try:
+            from . import senses_log as _senses_log
+
+            if _senses_log.timeline_opt_in() and title:
+                minutes = int(round((elapsed or 0) / 60.0))
+                _senses_log.append_timeline_event(
+                    "meeting",
+                    "meeting: %s%s" % (
+                        title,
+                        " (%d min)" % minutes if minutes else ""),
+                    ts=started_wall,
+                    duration_s=elapsed)
+        except Exception:  # noqa: BLE001 — timeline never breaks stop
+            pass
         self._system_wav_path = None
         self._system_frames = 0
         self._system_cap_reached = False
@@ -737,17 +1423,77 @@ class MeetingSession:
             combined = text
             diarisation_note = _NO_DIARISATION
         result["transcript"] = combined
+        # Build Phase 4: reconcile the live store with the
+        # authoritative full transcript, then build the notes
+        # from that same text with the same extractor — so the
+        # live action items shown during the meeting and the
+        # final notes agree exactly. The live segment count is
+        # taken BEFORE the reconcile (segments that actually
+        # arrived live); the live action items AFTER it (so
+        # they are the final notes' items, by construction).
+        live_segments_during = self._live.segment_count
+        self._live.set_final_transcript(combined)
+        result["live_segment_count"] = live_segments_during
+        result["live_action_items"] = self._live.live_action_items()
+        result["live_engine_error"] = self._live_engine_error
+        # Phase 16 (16d): the stop-time re-translate (D3). Live
+        # translations stand — they are the record of what was
+        # shown; only segments WITHOUT a live translation are
+        # translated here (the offline gap, the partial final
+        # chunk, segments that arrived after translation was
+        # turned off). A failed re-translate is recorded, never
+        # faked, and the meeting still lands.
+        result["translation_source"] = (
+            (translation or {}).get("source"))
+        result["translation_target"] = (
+            (translation or {}).get("target"))
+        if translation is not None:
+            from . import languages as _languages
+
+            src_entry = _languages.language_by_code(
+                translation["source"])
+            dst_entry = _languages.language_by_code(
+                translation["target"])
+            src_name = (src_entry.display if src_entry
+                        else translation["source"])
+            dst_name = (dst_entry.display if dst_entry
+                        else translation["target"])
+            pending = [(seg["seq"], seg["text"])
+                       for seg in self._live.segments
+                       if not seg.get("translated")]
+            if pending:
+                translations, terror, _ms = _translate_many(
+                    [text for _seq, text in pending],
+                    src_name, dst_name)
+                if terror is not None:
+                    result["translation_error"] = terror
+                elif translations:
+                    for (seq, _text), tr in zip(pending,
+                                                translations):
+                        self._live.set_translation_by_seq(seq, tr)
+            result["live_translated_segment_count"] = (
+                self._live.translated_segment_count)
+            result["translation_error"] = result.get(
+                "translation_error") or self._live_translation_error
+        # The transcript file carries both languages when
+        # translation was on (D-16D-2); the notes input stays the
+        # originals (result["transcript"] above).
+        file_text = (self._live.transcript_bilingual_text()
+                     if translation is not None else combined)
+        result["transcript_bilingual"] = (
+            file_text if translation is not None else None)
         transcript_path.write_text(
             f"Meeting transcript — {started_wall or ''}\n\n"
             f"{diarisation_note}\n\n"
-            f"{combined}\n",
+            f"{file_text}\n",
             encoding="utf-8",
         )
         # The gate is honest: opt_in because the user explicitly
         # started this meeting, indicator_on because the recording
         # indicator is still live at this point (it ends below).
         gate = MeetingGate(opt_in=True, indicator_on=True)
-        notes, notes_error = produce_meeting_notes(combined, gate)
+        notes, notes_error = produce_meeting_notes(
+            self._live.transcript_text(), gate)
         if notes_error is not None:
             result["error"] = f"Notes could not be produced: {notes_error}"
             self._last_result = result
@@ -853,6 +1599,29 @@ def _tool_stop_meeting() -> str:
         )
         return "\n".join(lines)
     lines.append(f"Transcript saved at {result.get('transcript_path')}.")
+    if result.get("live_segment_count"):
+        lines.append(
+            f"Live transcript held {result['live_segment_count']} "
+            "segment(s) during the meeting.")
+    # Phase 16 (16d): what translation did, in the stop summary.
+    if result.get("translation_target"):
+        from . import languages as _languages
+
+        src = _languages.language_by_code(
+            result.get("translation_source"))
+        dst = _languages.language_by_code(
+            result.get("translation_target"))
+        lines.append(
+            "Translated from %s to %s: %d segment(s) carry a "
+            "translation beside the original in the transcript."
+            % (src.display if src else result["translation_source"],
+               dst.display if dst else result["translation_target"],
+               int(result.get("live_translated_segment_count") or 0)))
+        if result.get("translation_error"):
+            lines.append(
+                "Translation stopped part-way: %s — the transcript "
+                "keeps the translations that landed; the rest are "
+                "originals only." % result["translation_error"])
     notes = result.get("notes") or {}
     summary = str(notes.get("summary") or "")
     if summary:
@@ -868,6 +1637,36 @@ def _tool_stop_meeting() -> str:
     lines.append(_NO_DIARISATION_TWO_TRACK
                  if result.get("system_wav_path") else _NO_DIARISATION)
     return "\n".join(lines)
+
+
+@_funnel_only_fn
+def _tool_translate_meeting(action: str = "", source: str = "",
+                            target: str = "") -> str:
+    """Translate the meeting live, as people talk (Phase 16, 16d).
+
+    start/set-pair pins the source and target languages (from the
+    nine VYUK speaks); chunks drop to 15 s and translations appear
+    beside the originals, shown not spoken. speak-on speaks the
+    translation for the system-audio track only. Only spoken
+    sentences go to Gemini (the cloud brain) — the timeline itself
+    is never an input. status is a free read; the rest ask first.
+    """
+    act = (action or "").strip().lower()
+    session = get_session()
+    if act in ("", "status"):
+        return session.translation_status_sentence()
+    if act in ("start", "set-pair", "set_pair"):
+        _ok, message = session.set_translation(source, target)
+        return message
+    if act == "stop":
+        return session.stop_translation()
+    if act == "speak-on":
+        return session.set_translation_speaking(True)
+    if act == "speak-off":
+        return session.set_translation_speaking(False)
+    return ("Say 'start' to translate the meeting, 'stop' to stop, "
+            "'status' to see the pair, or 'speak-on'/'speak-off' to "
+            "hear the translation.")
 
 
 @_funnel_only_fn
@@ -892,6 +1691,34 @@ def _tool_meeting_status() -> str:
         )
         if status.get("system_cap_reached"):
             line += " The system-audio track has hit the 4-hour cap."
+    # Phase 16 (16d): what live translation is doing, if anything.
+    if status.get("translation_target"):
+        line += (
+            f" Translating from {status.get('translation_source')} "
+            f"to {status.get('translation_target')} — "
+            f"{status.get('live_translated_segment_count') or 0} "
+            f"segment(s) translated so far.")
+        if status.get("live_translation_error"):
+            line += (
+                " Translation stopped: "
+                f"{status['live_translation_error']}")
+    # Build Phase 4: what the live transcript holds so far.
+    if status.get("live_engine_error"):
+        line += (
+            " Live transcription isn't running: "
+            f"{status['live_engine_error']} — the recording "
+            "continues, and the full transcript is made when "
+            "you stop the meeting.")
+    elif status.get("live_segment_count"):
+        line += (
+            f" Live transcript so far: "
+            f"{status['live_segment_count']} segment(s), "
+            f"{status.get('live_action_item_count') or 0} action "
+            "item(s) mentioned.")
+    else:
+        line += (
+            " Nothing has been transcribed yet — the first part "
+            "is transcribed after about a minute of talking.")
     return line
 
 
@@ -929,8 +1756,30 @@ def _tool_transcribe_audio(filename: str = "") -> str:
     )
 
 
+@_funnel_only_fn
+def _tool_summarise_meeting_recording(filename: str = "") -> str:
+    """Summarise one meeting recording (Phase 15, 15.3 — the voice
+    path for Proof A: \"what happened in that meeting recording?\").
+
+    Transcript first, summary second, via summarise_meeting_recording
+    (the .wav-only, filename-only pipeline): the spoken answer is
+    media_summary_speech, generated FROM the summary dict, so the
+    main points carry their [mm:ss] stamps and the quote is a
+    verbatim segment, never reworded. A missing file, a non-.wav
+    file, or an unavailable engine is an honest refusal, never a
+    fabricated summary. Extractive only — no cloud polish is wired
+    into this tool (the polish leg stays available to callers that
+    pass a polish_fn); the speech says so when polish is absent.
+    Read-only, local-only. Never raises.
+    """
+    from .summary import media_summary_speech
+
+    return media_summary_speech(
+        summarise_meeting_recording(filename or ""))
+
+
 def register_all(registry) -> None:
-    """Register the four meeting tools (R7-4, meetily pattern)."""
+    """Register the five meeting tools (R7-4, meetily pattern)."""
     registry.register(
         name="start_meeting",
         description="Start recording a live meeting from the microphone and save it as a dated .wav file in VYUK's recordings folder. This is the ONLY way a meeting recording starts — it never starts on its own or in the background; the recording indicator shows while it runs. Use when the user asks to record a meeting. System audio (the other side of the call) is captured ONLY when system_audio names a device — the mic only, otherwise.",
@@ -943,6 +1792,23 @@ def register_all(registry) -> None:
             "required": [],
         },
         handler=_tool_start_meeting,
+    )
+    registry.register(
+        name="translate_meeting",
+        description="Translate a meeting live, as people talk: 'translate this meeting from Japanese to English'. Chunks drop to 15 seconds and the translation appears beside the original, shown not spoken by default. Speak the translation with speak-on — the other side's words only (system audio), never your own mic track. Only spoken sentences go to Gemini (the cloud brain); the timeline itself is never an input. Use when the user asks to translate a meeting or call, what the translation pair is, or to stop / speak the translation.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "description": "One of: 'start' (begin translating), 'stop', 'status' (the pair and how many segments are translated), 'set-pair' (change the languages), 'speak-on' (speak the translation aloud), 'speak-off'"},
+                "source": {"type": "string",
+                           "description": "For 'start'/'set-pair': the language people are speaking, e.g. 'Japanese'"},
+                "target": {"type": "string",
+                           "description": "For 'start'/'set-pair': the language to translate into, e.g. 'English'"},
+            },
+            "required": ["action"],
+        },
+        handler=_tool_translate_meeting,
     )
     registry.register(
         name="stop_meeting",
@@ -975,4 +1841,16 @@ def register_all(registry) -> None:
             "required": ["filename"],
         },
         handler=_tool_transcribe_audio,
+    )
+    registry.register(
+        name="summarise_meeting_recording",
+        description="Summarise one meeting recording from VYUK's recordings folder: transcribe it on this machine with the local speech engine, then speak the main points with timestamps and one verbatim quote with its timestamp. The quote is checked against the transcript, never reworded, and there are no speaker labels — diarisation is not available in this build. Use when the user asks what happened in a meeting recording. A missing recording, a non-.wav file, or an unavailable transcription engine is an honest refusal, never a fabricated summary.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "File name of the recording in the recordings folder, e.g. 'meeting_20261110_120000.wav'"},
+            },
+            "required": ["filename"],
+        },
+        handler=_tool_summarise_meeting_recording,
     )

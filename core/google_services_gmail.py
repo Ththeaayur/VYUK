@@ -7,12 +7,31 @@ import os
 from email.header import decode_header, make_header
 from email.utils import parsedate_to_datetime, parseaddr
 from pathlib import Path
-from .google_services_helpers import GMAIL_SEND_SCOPE, _MONTHS, _short  # INTENTIONAL (B25): shared names
-from .google_services_services import _is_scope_error, _scope_missing_message, _service_or_failure, _write_service_or_failure  # INTENTIONAL (B25): service family
+from .google_services_helpers import GMAIL_COMPOSE_SCOPE, GMAIL_READONLY_SCOPE, GMAIL_SEND_SCOPE, _MONTHS, _short  # INTENTIONAL (B25): shared names
+from .google_services_services import _granted_scopes, _is_scope_error, _load_credentials, _read_scope_missing_message, _scope_missing_message, _service_or_failure, _write_service_or_failure  # INTENTIONAL (B25): service family
 from .google_services_calendar import _local_tz  # INTENTIONAL (B25): _message_time converts to local time; calendar does not import gmail, so no cycle
 from . import injection  # INTENTIONAL (B25): module-level injection, as in the old module
 from .connector_sync import (  # GAPS-7: the shared sync engine
     DEFAULT_PAGE_SIZE, MAX_LIST_ITEMS, describe_partial, paginate)
+
+
+def _read_scope_failure(required_scope: str, action: str):
+    """Phase 14 (14a): the read-scope check, run AFTER
+    _service_or_failure hands back a service — so the existing
+    tests keep patching _service_or_failure and the check still
+    applies in production. Returns the scope sentence when the
+    stored sign-in's granted scopes provably lack the scope, else
+    None. None granted scopes means \"don't guess\": the read
+    proceeds and the API's own refusal is classified instead
+    (the _is_scope_error backstop in each read path)."""
+    try:
+        creds = _load_credentials()
+    except Exception:  # noqa: BLE001 — unreadable creds: don't guess
+        return None
+    granted = _granted_scopes(creds) if creds is not None else None
+    if granted is not None and required_scope not in granted:
+        return _read_scope_missing_message(action)
+    return None
 
 
 def _header(headers: list, name: str) -> str:
@@ -127,6 +146,9 @@ def unread_email(limit: int = 8) -> str:
     svc, failure = _service_or_failure("gmail", "your mail")
     if svc is None:
         return failure
+    scope_failure = _read_scope_failure(GMAIL_READONLY_SCOPE, "reading")
+    if scope_failure is not None:
+        return scope_failure
     try:
         limit = max(1, min(int(limit), MAX_LIST_ITEMS))
     except Exception:  # noqa: BLE001
@@ -134,12 +156,19 @@ def unread_email(limit: int = 8) -> str:
     try:
         listing = _list_messages(svc, "is:unread", limit)
     except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return _read_scope_missing_message("reading")
         return f"Couldn't read your mail just now ({_short(e)})."
     stubs = listing.get("messages") or []
     if not stubs:
         # A failed first page is a read failure, never "inbox
-        # zero" — the engine reports it instead of raising.
+        # zero" — the engine reports it instead of raising. A
+        # scope refusal surfaces as the scope sentence, not a
+        # generic fetch failure (the _is_scope_error backstop:
+        # paginate swallows the page error into listing["error"]).
         if not listing.get("complete", True):
+            if _is_scope_error(Exception(listing.get("error") or "")):
+                return _read_scope_missing_message("reading")
             return ("Couldn't read your mail just now"
                     f"{describe_partial(listing)}.")
         return "No unread email — inbox zero."
@@ -217,6 +246,8 @@ def unread_count(limit: int = 50) -> int:
     svc, _failure = _service_or_failure("gmail", "your mail")
     if svc is None:
         return 0
+    if _read_scope_failure(GMAIL_READONLY_SCOPE, "reading") is not None:
+        return 0
     try:
         listing = _list_messages(svc, "is:unread", max(1, int(limit)))
     except Exception:  # noqa: BLE001
@@ -287,6 +318,9 @@ def search_email(query: str, limit: int = 6,
     svc, failure = _service_or_failure("gmail", "your mail")
     if svc is None:
         return failure
+    scope_failure = _read_scope_failure(GMAIL_READONLY_SCOPE, "searching")
+    if scope_failure is not None:
+        return scope_failure
     query = (query or "").strip()
     if not query:
         return "Give me something to search for — a name, a subject, or a word."
@@ -297,12 +331,18 @@ def search_email(query: str, limit: int = 6,
     try:
         listing = _list_messages(svc, query, limit)
     except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return _read_scope_missing_message("searching")
         return f"Couldn't search your mail just now ({_short(e)})."
     stubs = listing.get("messages") or []
     if not stubs:
         # A failed first page is a read failure, never "no emails
-        # found" — the engine reports it instead of raising.
+        # found" — the engine reports it instead of raising. A
+        # scope refusal surfaces as the scope sentence (the
+        # listing["error"] backstop — see unread_email).
         if not listing.get("complete", True):
+            if _is_scope_error(Exception(listing.get("error") or "")):
+                return _read_scope_missing_message("searching")
             return ("Couldn't search your mail just now"
                     f"{describe_partial(listing)}.")
         return f"No emails found for '{query}'."
@@ -346,6 +386,8 @@ def recent_messages(limit: int = 20) -> list[dict]:
     """
     svc, _failure = _service_or_failure("gmail", "your mail")
     if svc is None:
+        return []
+    if _read_scope_failure(GMAIL_READONLY_SCOPE, "reading") is not None:
         return []
     try:
         limit = max(1, min(int(limit), 50))
@@ -407,10 +449,247 @@ def message_body(message_id: str) -> str:
     svc, _failure = _service_or_failure("gmail", "your mail")
     if svc is None:
         return ""
+    if _read_scope_failure(GMAIL_READONLY_SCOPE, "reading") is not None:
+        return ""
     try:
         return _message_body_text(svc, message_id)
     except Exception:  # noqa: BLE001
         return ""
+
+
+# ----------------------------------------------------------------------
+# Email triage (Phase 14, 14a).
+#
+# The deterministic triage tool (C-14a-2): the same unread fetch
+# as unread_email, but each message gets a deterministic class —
+# needs-reply / FYI / snoozed — from rules written down below
+# and pinned in tests, not from the model's mood. The LLM may
+# summarise the triage output; it may not re-decide it. A
+# snoozed mail is listed as "snoozed" (sender/subject only, no
+# body read — it was deferred, so no fetch is spent on it),
+# unlike unread_email, which hides snoozed mail: triage is the
+# "what needs a reply" view, and a deferred item is an explicit
+# "not now", not an absence (D-A43).
+# ----------------------------------------------------------------------
+
+_TRIAGE_REQUEST_PHRASES = (
+    "could you", "can you", "would you", "will you",
+    "do you", "are you", "let me know",
+    "send me", "need you to", "get back to me", "follow up",
+    "shall i", "should i",
+)
+
+# Single words, matched on word boundaries — a substring match
+# would misread "confirmed" (an FYI: "your appointment is
+# confirmed") as a request to confirm.
+_TRIAGE_REQUEST_WORDS = ("please", "reply", "confirm")
+
+
+def _classify_triage(subject: str, text: str) -> str:
+    """One message's triage class, from deterministic rules: it
+    needs a reply when it asks a direct question (a "?") or makes
+    an explicit request to the owner (a pinned phrase from
+    _TRIAGE_REQUEST_PHRASES, or a pinned word from
+    _TRIAGE_REQUEST_WORDS matched on word boundaries); anything
+    else is FYI. Pure — no service, no model — so the rules are
+    pinned in tests."""
+    import re
+
+    hay = f"{subject or ''} {text or ''}".lower()
+    if "?" in hay:
+        return "needs-reply"
+    for phrase in _TRIAGE_REQUEST_PHRASES:
+        if phrase in hay:
+            return "needs-reply"
+    for word in _TRIAGE_REQUEST_WORDS:
+        if re.search(r"\b" + re.escape(word) + r"\b", hay):
+            return "needs-reply"
+    return "FYI"
+
+
+def _triage_fetch(svc, stub: dict, today: datetime.date):
+    """One unread message's triage fields: sender, subject, when,
+    snippet, and the first 600 chars of body (for classification).
+    None when the message can't be loaded — one bad message
+    never sinks the triage."""
+    try:
+        msg = (
+            svc.users()
+            .messages()
+            .get(userId="me", id=stub.get("id"), format="metadata")
+            .execute()
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    headers = (msg.get("payload") or {}).get("headers") or []
+    snippet = html.unescape(" ".join((msg.get("snippet") or "").split()))
+    return {
+        "id": str(stub.get("id") or ""),
+        "sender": _sender_name(_header(headers, "From")),
+        "subject": _decode_mime(_header(headers, "Subject")).strip()
+        or "(no subject)",
+        "when": _message_time(_header(headers, "Date"), today),
+        "snippet": snippet,
+        "body": _message_body_text(svc, stub.get("id")),
+    }
+
+
+def triage_inbox(limit: int = 8) -> dict:
+    """The deterministic triage as structured data (Phase 14, 14d).
+
+    The same fetch + rule classification as `get_email_triage`,
+    returned as a dict so the morning briefing (and the digest)
+    can consume it without re-listing the inbox or parsing a
+    rendered sentence — the §9 speed rule: the triage output
+    feeds the briefing, the briefing never re-fetches mail.
+    Returns {"ok": True, "unread", "needs_reply", "fyi",
+    "snoozed", "rows", "failed", "partial", "partial_text"} —
+    each row is {"id", "sender", "subject", "when", "class"}
+    (snoozed rows resolve sender/subject from the snooze store,
+    as the string render does) — or {"ok": False, "error": ...}
+    on a failed fetch, never an empty inbox on a failure. No
+    body text is returned: the briefing names who needs a reply
+    and how many, and a subject is read only when the user asks
+    for the detail in a turn."""
+    svc, failure = _service_or_failure("gmail", "your mail")
+    if svc is None:
+        return {"ok": False, "error": failure}
+    scope_failure = _read_scope_failure(GMAIL_READONLY_SCOPE, "reading")
+    if scope_failure is not None:
+        return {"ok": False, "error": scope_failure}
+    try:
+        limit = max(1, min(int(limit), MAX_LIST_ITEMS))
+    except Exception:  # noqa: BLE001
+        limit = 8
+    try:
+        listing = _list_messages(svc, "is:unread", limit)
+    except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return {"ok": False,
+                    "error": _read_scope_missing_message("reading")}
+        return {"ok": False,
+                "error": f"Couldn't read your mail just now ({_short(e)})."}
+    stubs = listing.get("messages") or []
+    if not stubs:
+        # A failed first page is a read failure, never "inbox
+        # zero" — same discipline as unread_email. A scope
+        # refusal surfaces as the scope sentence (the
+        # listing["error"] backstop — see unread_email).
+        if not listing.get("complete", True):
+            if _is_scope_error(Exception(listing.get("error") or "")):
+                return {"ok": False,
+                        "error": _read_scope_missing_message("reading")}
+            return {"ok": False,
+                    "error": ("Couldn't read your mail just now"
+                              f"{describe_partial(listing)}.")}
+        return {"ok": True, "unread": 0, "needs_reply": [], "fyi": [],
+                "snoozed": [], "rows": [], "failed": 0,
+                "partial": False, "partial_text": ""}
+    snoozed = _active_snooze_ids()
+    snoozed_stubs = []
+    kept = []
+    for stub in stubs:
+        if snoozed and str(stub.get("id") or "") in snoozed:
+            snoozed_stubs.append(stub)
+        else:
+            kept.append(stub)
+    today = datetime.datetime.now().astimezone().date()
+    rows = []
+    failed = 0
+    for stub in kept:
+        fetched = _triage_fetch(svc, stub, today)
+        if fetched is None:
+            failed += 1
+            continue
+        fetched["class"] = _classify_triage(
+            fetched["subject"],
+            fetched["body"] or fetched["snippet"])
+        rows.append(fetched)
+    stored = _load_snoozed()
+    for stub in snoozed_stubs:
+        row = {
+            "id": str(stub.get("id") or ""),
+            "sender": None, "subject": None, "when": "",
+            "snippet": "", "body": "", "class": "snoozed",
+            "snoozed_stub": stub,
+        }
+        # Sender/subject unknown without a fetch — the snooze
+        # store recorded them when the mail was snoozed.
+        match = next(
+            (s for s in stored
+             if str(s.get("message_id") or "") == row["id"]),
+            None)
+        row["sender"] = ((match.get("sender") if match else None)
+                         or "Unknown sender")
+        row["subject"] = ((match.get("subject") if match else None)
+                          or "(no subject)")
+        rows.append(row)
+    needs = [r for r in rows if r["class"] == "needs-reply"]
+    fyi = [r for r in rows if r["class"] == "FYI"]
+    snoozed_rows = [r for r in rows if r["class"] == "snoozed"]
+    partial = not listing.get("complete", True)
+    return {"ok": True, "unread": len(stubs), "needs_reply": needs,
+            "fyi": fyi, "snoozed": snoozed_rows, "rows": rows,
+            "failed": failed, "partial": partial,
+            "partial_text": (f"(Couldn't load the rest of your mail — "
+                             f"showing {len(stubs)} of them"
+                             f"{describe_partial(listing)}.)"
+                             if partial else "")}
+
+
+def get_email_triage(limit: int = 8) -> str:
+    """What in the unread inbox needs a reply — the deterministic
+    triage (Phase 14, 14a). Fetches the unread mail (same cap as
+    unread_email), classifies each message needs-reply / FYI /
+    snoozed by rule, and renders the counts plus one line per
+    message with its class. A failed fetch is a failure sentence,
+    never \"inbox zero\"; a successful empty fetch is inbox zero.
+    Every read is announced in the turn (the count header names
+    what was read); the rendered messages ride inside the
+    untrusted envelope, like unread_email. The fetch + classify
+    step is `triage_inbox`; this is its string render."""
+    data = triage_inbox(limit)
+    if not data.get("ok"):
+        return data["error"]
+    if data["unread"] == 0:
+        return "No unread email — inbox zero."
+    rows = data["rows"]
+    needs = data["needs_reply"]
+    fyi = data["fyi"]
+    snoozed_rows = data["snoozed"]
+    failed = data["failed"]
+    # The count header stays outside the envelope (counts only,
+    # no names — the unread_email precedent); the sender names
+    # and bodies ride inside it.
+    lines = [
+        f"I read {len(rows) + failed} unread email"
+        f"{'s' if (len(rows) + failed) != 1 else ''} — "
+        f"{len(needs)} need{'s' if len(needs) == 1 else ''} a reply, "
+        f"{len(fyi)} FYI, {len(snoozed_rows)} snoozed."
+    ]
+    body_lines: list[str] = []
+    for row in rows:
+        if row["class"] == "snoozed":
+            body_lines.append(
+                f"• {row['sender']} — {row['subject']} — snoozed")
+            continue
+        preview = (row["body"] or row["snippet"] or "").strip()
+        if len(preview) > 200:
+            preview = preview[:197].rstrip() + "…"
+        line = (f"• {row['sender']} — {row['subject']}"
+                + (f" ({row['when']})" if row["when"] else "")
+                + f" [id: {row['id']}] — {row['class']}")
+        body_lines.append(line)
+        if preview:
+            body_lines.append(f"  {preview}")
+    if body_lines:
+        lines.append(injection.wrap_untrusted("email", "\n".join(body_lines)))
+    if failed:
+        lines.append(
+            f"({failed} message{'s' if failed != 1 else ''} couldn't be loaded.)")
+    if data["partial"]:
+        lines.append(data["partial_text"])
+    return "\n".join(lines)
 
 
 # ----------------------------------------------------------------------
@@ -943,15 +1222,97 @@ def send_email(to: str = "", subject: str = "", body: str = "",
     }
     if thread_id:
         payload["threadId"] = thread_id
+    # Phase 14f (F-F501, same rule as snooze_mail above): the send
+    # failure is an _outcome.failed, not a plain string — a plain
+    # string would be read as success by the receipts while the
+    # mail was never sent, and the GUI compose drawer (which
+    # already checks outcome_kind == "failed") would close the
+    # drawer and toast the failure as if it were sent. The
+    # unwrapped string is identical, so the brain sees the same
+    # sentence; only the machine-readable verdict changes.
+    from . import tool_outcome as _outcome
     try:
         sent = svc.users().messages().send(
             userId="me", body=payload).execute()
     except Exception as e:  # noqa: BLE001
         if _is_scope_error(e):
             return _scope_missing_message("sending")
-        return f"Couldn't send that email just now ({_short(e)})."
+        return _outcome.failed(
+            f"Couldn't send that email just now ({_short(e)}).",
+            "gmail send failed")
+    # Phase 18 §1 (D-LED-1): the email left the machine — one
+    # ledger entry. The purpose names the approval, never the
+    # recipient or subject: the ledger says THAT mail left, not
+    # what it said (the redacted audit record has the rest).
+    try:
+        from . import privacy_copy as _pc
+        from . import record_family as _rf
+
+        _rf.record_egress(
+            "google-gmail", "email", purpose="you approved it",
+            bytes_band=_pc.egress_bytes_band(len(body)))
+    except Exception:  # noqa: BLE001 — ledger never breaks a send
+        pass
     mid = (sent or {}).get("id") or ""
     result = f"Email sent to {to} — '{subject or '(no subject)'}'"
     if mid:
         result += f" (Gmail message id {mid})"
     return result + "."
+
+
+def save_email_draft(to: str = "", subject: str = "", body: str = "",
+                     thread_id: str = "", in_reply_to: str = "") -> str:
+    """Saves a Gmail draft (Phase 14, 14a — D14-1: Gmail drafts,
+    so the user can see and edit the draft from any device and an
+    interrupted reply chain resumes from a real draft). A draft is
+    NOT a send: nothing leaves the machine until the user sends
+    it from Gmail (or VYUK sends it with send_email, confirm-gated
+    as always). Requires the gmail.compose scope — drafts.create
+    accepts only compose / modify / full mail, never gmail.send
+    alone (D-A42) — so a sign-in without it gets the scope
+    sentence, never a false \"not connected\". ``thread_id`` +
+    ``in_reply_to`` make the draft a threaded reply, like
+    send_email. A failure is an _outcome.failed (the F-F501 rule),
+    never a plain string a receipt could read as success."""
+    import base64
+    from email.message import EmailMessage
+
+    to = (to or "").strip()
+    subject = (subject or "").strip()
+    body = body if isinstance(body, str) else str(body or "")
+    if not to:
+        return "I need an address to save that draft for — who should the email go to?"
+    svc, failure = _write_service_or_failure(
+        "gmail", "your mail", GMAIL_COMPOSE_SCOPE, "saving a draft")
+    if svc is None:
+        return failure
+    message = EmailMessage()
+    message["To"] = to
+    message["Subject"] = subject
+    if in_reply_to:
+        message["In-Reply-To"] = in_reply_to
+        message["References"] = in_reply_to
+    message.set_content(body)
+    payload = {
+        "message": {
+            "raw": base64.urlsafe_b64encode(
+                message.as_bytes()).decode("ascii")
+        }
+    }
+    if thread_id:
+        payload["message"]["threadId"] = thread_id
+    from . import tool_outcome as _outcome
+    try:
+        draft = svc.users().drafts().create(
+            userId="me", body=payload).execute()
+    except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return _scope_missing_message("saving a draft")
+        return _outcome.failed(
+            f"Couldn't save that draft just now ({_short(e)}).",
+            "gmail draft save failed")
+    did = (draft or {}).get("id") or ""
+    result = f"Draft saved to {to} — '{subject or '(no subject)'}'"
+    if did:
+        result += f" (Gmail draft id {did})"
+    return result + ". You can edit and send it from Gmail."

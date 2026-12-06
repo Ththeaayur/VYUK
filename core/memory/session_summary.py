@@ -31,6 +31,17 @@ model is the Lite tier (Qwen3-1.7B — its tokens are needed for
 answers, and a 1.7B summary is not worth the reply cap) or when
 the summariser is a LiteLiveSession. is_lite_tier() is the one
 predicate; tests monkeypatch it.
+
+GROUNDING (10b ruling #30, B-L7): a stored summary is grounded
+by PROVENANCE, not by a verifier — the stored text carries a
+header naming the transcript slice it was built from (last N of
+M messages, each cut to 200 chars) and labelling itself a lossy
+model summary, so the episodes block that re-feeds it to the
+model shows the label with the claims. Bullet-by-bullet
+entailment verification is deliberately NOT built (a second
+model pass at double cost, and the checker can hallucinate too).
+A summary saved with no transcript in hand is labelled
+'source transcript unknown' instead of stored bare.
 """
 
 import asyncio
@@ -98,7 +109,13 @@ def _is_lite_session(obj) -> bool:
     return bool(getattr(obj, "is_lite", False))
 
 
-def _build_prompt(transcript: list[dict]) -> str | None:
+def _build_prompt(transcript: list[dict]) -> tuple[str | None, int, int]:
+    """(prompt, used, total): the prompt from the last 30 messages
+    x 200 chars, plus the counts that are the summary's
+    provenance — used = messages that contributed a line, total
+    = messages in the transcript. 10b ruling #30: a summary is
+    only as grounded as the slice it was built from, so the
+    counts travel with the summary (see _provenance_line)."""
     lines = []
     for msg in transcript[-30:]:
         if not isinstance(msg, dict):
@@ -108,13 +125,40 @@ def _build_prompt(transcript: list[dict]) -> str | None:
         if text:
             lines.append(f"{role}: {text[:200]}")
     if not lines:
-        return None
+        return None, 0, len(transcript)
     transcript_text = "\n".join(lines)
     return (
-        "Summarize the following conversation in 3-5 concise bullet points. "
-        "Focus on key user requests, facts learned, and outcomes. "
-        "Keep it under 100 words total.\n\n"
-        f"--- CONVERSATION ---\n{transcript_text}\n--- END ---"
+        (
+            "Summarize the following conversation in 3-5 concise bullet points. "
+            "Focus on key user requests, facts learned, and outcomes. "
+            "Keep it under 100 words total.\n\n"
+            f"--- CONVERSATION ---\n{transcript_text}\n--- END ---"
+        ),
+        len(lines),
+        len(transcript),
+    )
+
+
+_PROVENANCE_MARKER = "[Model summary"
+
+
+def _provenance_line(used: int, total: int) -> str:
+    """The provenance header stored WITH a generated summary.
+    10b ruling #30 — what 'grounded' means here: a summary is
+    grounded when its stored form names the transcript slice it
+    was built from (last N of M messages, each cut to 200 chars)
+    and labels itself a lossy model summary, so any later reader
+    — including the episodes block that re-feeds it to the model
+    — can check the claims against that slice instead of taking
+    them as fact. Full bullet-by-bullet entailment verification
+    is NOT built: it needs a second model pass (double cost),
+    and the checker can hallucinate too. Provenance makes
+    fabrication detectable and labelled; verification is a
+    future feature, not a triage fix."""
+    return (
+        f"[Model summary — lossy: built from the last {used} of "
+        f"{total} messages, each cut to 200 chars. Verify claims "
+        f"against the transcript before treating them as fact.]"
     )
 
 
@@ -189,7 +233,7 @@ async def generate_session_summary(transcript: list[dict], client=None,
         print("[Summary] Skipped: Lite tier model.")
         return None
 
-    prompt = _build_prompt(transcript)
+    prompt, _used, _total = _build_prompt(transcript)
     if prompt is None:
         return None
 
@@ -211,12 +255,21 @@ async def generate_session_summary(transcript: list[dict], client=None,
     if summary:
         # B5: the summary is an EPISODE, not a fact (pre-B5 it was
         # ALSO journalled — that copy is now the only copy).
+        # 10b ruling #30: the stored text carries its provenance
+        # header (which slice, lossy, verify-before-trust), and
+        # the SAME text is returned — the GUI passes it straight
+        # to save_session_summary, whose dedupe keys on exact
+        # text, so returning the stored form is what keeps the
+        # summary stored exactly once.
+        stored = (f"{_provenance_line(_used, _total)}\n"
+                  f"{summary.strip()}")
         try:
             from . import episodes
 
-            episodes.record("session", summary)
+            episodes.record("session", stored)
         except Exception:  # noqa: BLE001 — journaling never breaks it
             pass
+        return stored
     return summary
 
 
@@ -224,13 +277,23 @@ def save_session_summary(summary: str):
     """Persists a summary as a session EPISODE (B5 — it used to
     save a session_summary FACT; episodes.record dedupes, so a
     summary already recorded by generate_session_summary is not
-    stored twice)."""
+    stored twice). 10b ruling #30: bare text with no transcript
+    in hand is labelled ungrounded rather than stored as a bare
+    claim; text that already carries a provenance header (the
+    generate_session_summary return) is stored as-is, so the
+    GUI's generate-then-save round trip still stores exactly
+    once."""
     if not summary or not str(summary).strip():
         return
+    text = str(summary).strip()
+    if not text.startswith(_PROVENANCE_MARKER):
+        text = ("[Model summary — source transcript unknown; "
+                "verify claims before treating them as fact.]\n"
+                + text)
     try:
         from . import episodes
 
-        episodes.record("session", str(summary).strip())
+        episodes.record("session", text)
     except Exception as e:  # noqa: BLE001
         print(f"[Summary] Episode save failed: {e}")
     print(f"[Summary] Session saved as episode at "
@@ -240,7 +303,20 @@ def save_session_summary(summary: str):
 def get_recent_summaries(limit: int = 3) -> list[str]:
     """The most recent session summaries, oldest first — read
     from the episodes journal (B5); legacy session_summary facts
-    are the fallback when the journal has none."""
+    are the fallback when the journal has none. 10b ruling #30
+    (B-L7 smaller half, missing in this tree — the debug-tier6
+    branch has it, this 73b4859-based branch did not): a limit
+    of 0 or below returns [] (the old summaries[-0:] returned
+    everything, and recent_session_summaries clamps to at least
+    1); a non-int limit coerces to 3. The legacy fallback queries
+    session_summary facts directly instead of loading the whole
+    fact table."""
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 3
+    if limit <= 0:
+        return []
     try:
         from . import episodes
 
@@ -249,10 +325,13 @@ def get_recent_summaries(limit: int = 3) -> list[str]:
         found = []
     if found:
         return found
-    all_facts = memory_store.get_all_facts()
-    summaries = [
-        f["value"]
-        for f in all_facts
-        if f.get("category") == "session_summary"
-    ]
-    return summaries[-limit:]
+    try:
+        rows = memory_store._read_facts(
+            "SELECT value FROM facts WHERE category = "
+            "'session_summary' ORDER BY updated_at DESC, id DESC "
+            "LIMIT ?", (limit,))
+    except Exception:  # noqa: BLE001 — legacy fallback never breaks reads
+        return []
+    values = [str(r.get("value") or "").strip()
+              for r in (rows or [])]
+    return [v for v in reversed(values) if v]

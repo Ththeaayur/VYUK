@@ -77,6 +77,7 @@ import os
 import pathlib
 import re
 import tempfile
+import threading
 from datetime import datetime, timezone
 
 log = logging.getLogger(__name__)
@@ -111,10 +112,16 @@ MIC_TOOL_NAMES = frozenset({
 # - screen_brightness_auto: one frame taken to measure room light
 #   before setting screen brightness — its EFFECT is screen, but it
 #   OPENS the webcam, so it is camera capture and binds here.
+# - ip_camera: Phase 10 item 10b (#13 trace) — an IP/ONVIF camera
+#   stream is a camera device like the webcam; the module's own
+#   _SCOPE_NOTES already listed ip_camera as covered, but the map
+#   never bound it, so a denied camera grant let it stream. Bound
+#   now; the note was right, the map was the bug.
 CAMERA_TOOL_NAMES = frozenset({
     "webcam_snapshot",
     "describe_camera_view",
     "screen_brightness_auto",
+    "ip_camera",
 })
 
 # Screen-domain funnel tools: every tool that opens screen frames.
@@ -122,6 +129,11 @@ CAMERA_TOOL_NAMES = frozenset({
 # grabs a fresh frame to diff); occluded_capture is a capture attempt
 # (its handler's own per-session approval still applies when the id
 # is granted/unknown — the funnel refusal only fires on denial).
+# Phase 10 item 10b (#13 trace): ask_screen (one frame + local OCR
+# via screen_qa.collect_screen_evidence) and get_pixel_color (one
+# screen pixel via the F8-guarded capture path) open screen frames
+# exactly like the bound tools, but were unbound — a denied screen
+# grant let them read the screen. Bound now.
 SCREEN_TOOL_NAMES = frozenset({
     "take_screenshot",
     "screen_look",
@@ -130,6 +142,8 @@ SCREEN_TOOL_NAMES = frozenset({
     "capture_window",
     "screen_diff",
     "occluded_capture",
+    "ask_screen",
+    "get_pixel_color",
 })
 
 # Browser-domain funnel tools: everything that drives a browser —
@@ -140,6 +154,12 @@ SCREEN_TOOL_NAMES = frozenset({
 # not driving) and web_search (API-first: DuckDuckGo instant-answer
 # API / Google News RSS; a browser tab opens only as a failure
 # fallback — see the batch-5 report for that disclosed residual).
+# Phase 10 item 10b (#13 trace): six live-browser/profile readers
+# were unbound — a denied browser grant let them read browsing
+# activity. browser_console / browser_network / browser_performance
+# read the attached real Chrome page over CDP; browser_history /
+# browser_bookmarks read the named browser profile's data files;
+# tab_census reads the live session's open tabs. Bound now.
 BROWSER_TOOL_NAMES = frozenset({
     "browser_control",
     "browser_read",
@@ -148,6 +168,12 @@ BROWSER_TOOL_NAMES = frozenset({
     "browser_select",
     "browser_press",
     "open_url",
+    "browser_console",
+    "browser_network",
+    "browser_performance",
+    "browser_history",
+    "browser_bookmarks",
+    "tab_census",
 })
 
 # File-domain funnel tools: purpose is operating on USER files
@@ -254,20 +280,55 @@ FILES_TOOL_NAMES = frozenset({
     # PF-18 batch 8: study workspace tools — workspace_dir is the
     # folder the handler writes its JSON record into.
     "study_exam_prep", "study_plan", "study_progress",
+    # Phase 10 item 10b (#13 trace): seven file-domain tools that
+    # were unbound — a denied Files grant let them read/write user
+    # files. backup_files (sources + repo_path judged), index_files
+    # (folders, comma-separated — split in _folder_scope_hit),
+    # audio_localise (file), palette_image (output),
+    # preview_photo_organisation (source + destination);
+    # search_indexed_files and ask_about_file take no path arg
+    # (they read the index / indexed files) — bound so denial
+    # refuses them, with nothing for folder scope to judge, like
+    # clean_temp_files / recent_files above.
+    "backup_files", "index_files", "search_indexed_files",
+    "ask_about_file", "audio_localise", "palette_image",
+    "preview_photo_organisation",
 })
 
-# Binding table, batch 9: microphone + camera + screen + browser +
-# files (now 122 tools) are bound. home_devices maps to an empty set
-# still — no device tool exists yet (D10 honest-empty) — but the
+# Home-device funnel tools: tools that reach or control a device on
+# the owner's network. Phase 10 item 10b (#13 trace) ends D10
+# honest-empty: stage_lighting drives the owner's own Art-Net/sACN
+# lighting nodes, so it IS a home-device funnel tool — the D10
+# premise ("no home-device funnel tools exist") is stale, and a
+# denied home_devices grant let it send lighting commands. Bound
+# now; direct callers keep using check_home_device below. Deliberately
+# NOT bound: iot_local_device / iot_device_state (caller-supplied
+# descriptors only — returned with reached=False, controlled=False;
+# no connection, no scan, no control), list_local_devices (ARP cache
+# read only, explicitly not a scan), bluetooth_devices (lists only;
+# cannot pair/toggle) — see the test_map_pin pin for the full list.
+HOME_TOOL_NAMES = frozenset({
+    "stage_lighting",
+    "home_control",  # Phase 16 (16a): the voice actuator — bound
+    # so a stored home_devices denial refuses before any hub call.
+    # home_list / home_state stay unbound reads: they reveal
+    # device names from a hub the user configured, they actuate
+    # nothing.
+})
+
+# Binding table, batch 9 + Phase 10 item 10b (#13 trace):
+# microphone + camera + screen + browser + files (now 129 tools)
+# are bound; home_devices binds stage_lighting (the first device
+# tool — D10 honest-empty ended when the trace found it). The
 # check_home_device hook below + the generic funnel stage mean a
-# future bound tool refuses without further funnel work.
+# bound tool refuses without further funnel work.
 PERMISSION_TOOL_MAP = {
     "microphone": MIC_TOOL_NAMES,
     "camera": CAMERA_TOOL_NAMES,
     "screen": SCREEN_TOOL_NAMES,
     "files": FILES_TOOL_NAMES,
     "browser": BROWSER_TOOL_NAMES,
-    "home_devices": frozenset(),
+    "home_devices": HOME_TOOL_NAMES,
 }
 
 _TOOL_TO_PERMISSION = {
@@ -279,13 +340,34 @@ _TOOL_TO_PERMISSION = {
 _SCOPE_NOTES = {
     "microphone": "All audio input: mic tools, sound-event sidecar, live-voice mic.",
     "camera": "Webcam capture tools: webcam_snapshot, ip_camera, describe_camera_view, screen_brightness_auto.",
-    "screen": "Screen-frame tools: take_screenshot, screen_look, ocr_screen, screenshot_region, capture_window, screen_diff, occluded_capture; denying screen also turns the screen-watch switch off.",
-    "files": "File tools (122): read/write/manage user files, scoped by the D9 folder allowlist — denied refuses all file tools; granted refuses paths outside the allowed folders; unknown asks per call (Choice B, D3). (PF-18 batch 8 corrects batch 7's note, which wrongly said unknown also refuses out-of-list paths — the Choice B test proves unknown passes scope.)",
-    "browser": "Browser-driving tools: browser_control/read/click/type/select/press + open_url; denying browser also closes VYUK's browser session.",
-    "home_devices": "Home-device tools (none exist yet — D10 honest-empty; future device tools route through check_home_device + the funnel map).",
+    "screen": "Screen-frame tools: take_screenshot, screen_look, ocr_screen, screenshot_region, capture_window, screen_diff, occluded_capture, ask_screen, get_pixel_color; denying screen also turns the screen-watch switch off.",
+    "files": "File tools (129): read/write/manage user files, scoped by the D9 folder allowlist — denied refuses all file tools; granted refuses paths outside the allowed folders; unknown asks per call (Choice B, D3). (PF-18 batch 8 corrects batch 7's note, which wrongly said unknown also refuses out-of-list paths — the Choice B test proves unknown passes scope.)",
+    "browser": "Browser tools: browser_control/read/click/type/select/press + open_url, plus live-session observers (browser_console, browser_network, browser_performance, tab_census) and profile reads (browser_history, browser_bookmarks); denying browser also closes VYUK's browser session.",
+    "home_devices": "Home-device tools: stage_lighting (Art-Net/sACN lighting nodes) — the first device tool; D10 honest-empty ended with the Phase 10 item 10b #13 trace. Phase 16 (16a) adds home_control (Home Assistant turn_on/off/toggle through the HM-1 gate, read-back verified); home_list / home_state are unbound reads. Future device tools route through check_home_device + the funnel map.",
 }
 
 _GRANTS_FILE = "permission_grants.json"
+
+# Store locking (Phase 10 item 10b, #15): ONE re-entrant lock guards
+# both store files (grants + folders) and the in-memory session
+# sets. The writers are read-modify-write — read the file, mutate
+# in memory, atomic-replace — so the atomic replace alone does not
+# save them: two writers interleaving lose one update (two Settings
+# flips at once, or a folder grant racing a permission flip). One
+# lock (not one per file) because grant_folder_and_files writes
+# BOTH files in one tap and must not interleave with a folders-only
+# or store-only writer halfway through; a single lock also needs no
+# lock-ordering discipline. It is an RLock: writers call readers
+# (set_permission_state calls get_state; the quarantine path calls
+# corruption_state) and the primitives lock themselves, so nesting
+# must not deadlock. Readers take it for one consistent snapshot;
+# writers hold it across the whole read-mutate-write and release it
+# BEFORE running teardown/hooks — a hook that reads state back
+# must never block on a lock its own flip holds, and teardown
+# failures never fail the flip anyway. The session sets are single
+# set ops (GIL-atomic) but go through the same lock for one uniform
+# rule: every access to module state holds _STORE_LOCK.
+_STORE_LOCK = threading.RLock()
 
 # Test seam (same class as capture_guard.set_probe): tests point the
 # store at a temp dir so the real data dir is never touched. Production
@@ -296,13 +378,15 @@ _PATH_OVERRIDE = None
 def set_path_override(path) -> None:
     """Point the store at `path` (tests only)."""
     global _PATH_OVERRIDE
-    _PATH_OVERRIDE = pathlib.Path(path) if path is not None else None
+    with _STORE_LOCK:
+        _PATH_OVERRIDE = pathlib.Path(path) if path is not None else None
 
 
 def clear_path_override() -> None:
     """Restore the production store path (tests only)."""
     global _PATH_OVERRIDE
-    _PATH_OVERRIDE = None
+    with _STORE_LOCK:
+        _PATH_OVERRIDE = None
 
 
 def _grants_path() -> pathlib.Path:
@@ -361,6 +445,10 @@ def _file_problem(path: pathlib.Path) -> str | None:
 # store still reads denied (mic/camera) or unknown (the rest).
 _CORRUPTION: dict | None = None
 _CORRUPTION_LOGGED: bool = False
+# 10b ruling #12: once-per-process flag for the corrupt-folder-file
+# warning (separate from the grants-store flag above — two files,
+# two records).
+_FOLDERS_CORRUPT_LOGGED: bool = False
 
 
 def _note_corruption(problem: str) -> None:
@@ -418,8 +506,9 @@ def reset_corruption_state() -> None:
     """Clear the sticky corruption record + once-per-process log
     flag. Tests only: production never forgets a corrupt file."""
     global _CORRUPTION, _CORRUPTION_LOGGED
-    _CORRUPTION = None
-    _CORRUPTION_LOGGED = False
+    with _STORE_LOCK:
+        _CORRUPTION = None
+        _CORRUPTION_LOGGED = False
 
 
 def quarantine_corrupt_store() -> str | None:
@@ -429,29 +518,34 @@ def quarantine_corrupt_store() -> str | None:
     file (counter suffix on a same-second repeat), the C3-F2
     shape. Returns the quarantine name, or None when there is
     nothing corrupt to set aside or the rename itself fails. The
-    store then reads as a healthy empty one (first-run state)."""
+    store then reads as a healthy empty one (first-run state).
+    Takes _STORE_LOCK: the corruption check and the rename are one
+    atomic step, so two threads cannot both quarantine (and the
+    second then fail on the already-moved file).
+    """
     global _CORRUPTION, _CORRUPTION_LOGGED
-    record = corruption_state()
-    if record is None:
-        return None
-    path = pathlib.Path(record["path"])
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    target = path.with_name(f"{path.name}.corrupt-{stamp}")
-    n = 2
-    while target.exists():
-        target = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
-        n += 1
-    try:
-        os.replace(path, target)
-    except OSError as exc:
-        log.warning("could not set aside damaged grants store %s "
-                    "(%s)", path, exc)
-        return None
-    _CORRUPTION = None
-    _CORRUPTION_LOGGED = False
-    log.warning("damaged grants store %s set aside as %s",
-                path, target)
-    return target.name
+    with _STORE_LOCK:
+        record = corruption_state()
+        if record is None:
+            return None
+        path = pathlib.Path(record["path"])
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        target = path.with_name(f"{path.name}.corrupt-{stamp}")
+        n = 2
+        while target.exists():
+            target = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+            n += 1
+        try:
+            os.replace(path, target)
+        except OSError as exc:
+            log.warning("could not set aside damaged grants store %s "
+                        "(%s)", path, exc)
+            return None
+        _CORRUPTION = None
+        _CORRUPTION_LOGGED = False
+        log.warning("damaged grants store %s set aside as %s",
+                    path, target)
+        return target.name
 
 
 def _read_store() -> tuple[dict, list] | None:
@@ -461,27 +555,30 @@ def _read_store() -> tuple[dict, list] | None:
     None into denied (fail-closed ids) or unknown (the rest). A
     MISSING file reads None with no signal (healthy empty); a
     CORRUPT file also reads None, but is now disclosed — see
-    corruption_state() / corruption_notice().
+    corruption_state() / corruption_notice(). Takes _STORE_LOCK:
+    a read is one consistent snapshot, and _note_corruption's
+    global mutation runs under it.
     """
-    try:
-        payload = json.loads(_grants_path().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except ValueError as exc:  # noqa: BLE001 — not valid JSON
-        _note_corruption(f"not valid JSON ({exc})")
-        return None
-    except Exception as exc:  # noqa: BLE001 — unreadable, not missing
-        _note_corruption(f"unreadable ({exc})")
-        return None
-    if not isinstance(payload, dict):
-        _note_corruption("not a JSON object")
-        return None
-    grants = payload.get("grants")
-    changes = payload.get("changes")
-    if not isinstance(grants, dict) or not isinstance(changes, list):
-        _note_corruption("grants/changes have the wrong shape")
-        return None
-    return grants, changes
+    with _STORE_LOCK:
+        try:
+            payload = json.loads(_grants_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except ValueError as exc:  # noqa: BLE001 — not valid JSON
+            _note_corruption(f"not valid JSON ({exc})")
+            return None
+        except Exception as exc:  # noqa: BLE001 — unreadable, not missing
+            _note_corruption(f"unreadable ({exc})")
+            return None
+        if not isinstance(payload, dict):
+            _note_corruption("not a JSON object")
+            return None
+        grants = payload.get("grants")
+        changes = payload.get("changes")
+        if not isinstance(grants, dict) or not isinstance(changes, list):
+            _note_corruption("grants/changes have the wrong shape")
+            return None
+        return grants, changes
 
 
 def _write_store(grants: dict, changes: list) -> bool:
@@ -490,32 +587,36 @@ def _write_store(grants: dict, changes: list) -> bool:
     Round-3 C3-F3: a corrupt file on disk is quarantined first
     (original bytes kept alongside) — a re-write never silently
     replaces it. When the quarantine itself fails, the write is
-    refused (False) rather than destroying the old file."""
-    try:
-        path = _grants_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists() and _file_problem(path) is not None:
-            if quarantine_corrupt_store() is None:
-                return False
-        fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".",
-                                        dir=str(path.parent))
+    refused (False) rather than destroying the old file. Takes
+    _STORE_LOCK (RLock: writers hold it across read-mutate-write
+    and call this nested).
+    """
+    with _STORE_LOCK:
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(
-                    {"version": 1, "grants": grants, "changes": changes},
-                    indent=1, sort_keys=True))
-            os.replace(tmp_name, path)
-        except Exception:
+            path = _grants_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and _file_problem(path) is not None:
+                if quarantine_corrupt_store() is None:
+                    return False
+            fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".",
+                                            dir=str(path.parent))
             try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
-        return True
-    except Exception as exc:  # noqa: BLE001 — caller reports False
-        log.warning("permission grants save failed (%s: %s)",
-                    type(exc).__name__, exc)
-        return False
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(
+                        {"version": 1, "grants": grants, "changes": changes},
+                        indent=1, sort_keys=True))
+                os.replace(tmp_name, path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            return True
+        except Exception as exc:  # noqa: BLE001 — caller reports False
+            log.warning("permission grants save failed (%s: %s)",
+                        type(exc).__name__, exc)
+            return False
 
 
 def get_state(permission_id: str) -> str:
@@ -605,13 +706,13 @@ def is_mic_denied() -> bool:
 def check_home_device() -> tuple[bool, str | None]:
     """(allowed, permission_id) for a home-device call.
 
-    PF-18 batch 9 (D10 honest-empty): no home-device tool exists yet,
-    so no product caller routes through this today — it is the hook
-    future device tools call before reaching a device, mirroring
-    check_tool's shape (the funnel renders the Settings refusal
-    message from the permission id; a direct caller does the same).
-    Denied refuses; granted/unknown pass. Never raises: a consult
-    failure fails closed, like check_tool for bound tools.
+    PF-18 batch 9 (D10 honest-empty) wrote this as the hook future
+    device tools call before reaching a device; Phase 10 item 10b
+    (#13 trace) bound the first such tool, stage_lighting, through
+    the funnel map, so a product caller routes through check_tool
+    and a direct caller through this hook — same shape, same
+    refusal. Denied refuses; granted/unknown pass. Never raises:
+    a consult failure fails closed, like check_tool for bound tools.
     """
     try:
         state = get_state("home_devices")
@@ -664,14 +765,16 @@ def grant_session_only(permission_id: str) -> bool:
     pid = str(permission_id or "")
     if pid not in PERMISSION_IDS:
         return False
-    _SESSION_GRANTS.add(pid)
+    with _STORE_LOCK:
+        _SESSION_GRANTS.add(pid)
     return True
 
 
 def has_session_grant(permission_id: str) -> bool:
     """True when a session-only grant is held for this id. Never raises."""
     try:
-        return str(permission_id or "") in _SESSION_GRANTS
+        with _STORE_LOCK:
+            return str(permission_id or "") in _SESSION_GRANTS
     except Exception:  # noqa: BLE001 — fail closed, never pass
         return False
 
@@ -683,13 +786,15 @@ def decline_session(permission_id: str) -> None:
     it never writes the store and never changes the stored state."""
     pid = str(permission_id or "")
     if pid in PERMISSION_IDS:
-        _SESSION_DECLINES.add(pid)
+        with _STORE_LOCK:
+            _SESSION_DECLINES.add(pid)
 
 
 def declined_this_session(permission_id: str) -> bool:
     """True when this session already declined the ask. Never raises."""
     try:
-        return str(permission_id or "") in _SESSION_DECLINES
+        with _STORE_LOCK:
+            return str(permission_id or "") in _SESSION_DECLINES
     except Exception:  # noqa: BLE001 — fail closed, never pass
         return False
 
@@ -702,8 +807,9 @@ def revoke_session_grant(permission_id: str) -> bool:
     pid = str(permission_id or "")
     if pid not in PERMISSION_IDS:
         return False
-    held = pid in _SESSION_GRANTS
-    _SESSION_GRANTS.discard(pid)
+    with _STORE_LOCK:
+        held = pid in _SESSION_GRANTS
+        _SESSION_GRANTS.discard(pid)
     return held
 
 
@@ -731,8 +837,9 @@ def session_grant_allows(permission_id: str) -> bool:
     if pid not in PERMISSION_IDS or pid == "microphone":
         return False
     try:
-        if pid not in _SESSION_GRANTS:
-            return False
+        with _STORE_LOCK:
+            if pid not in _SESSION_GRANTS:
+                return False
         if get_record(pid).get("state") == "denied":
             return False
         from .funnel.live_origin import is_live_origin as _live
@@ -748,8 +855,9 @@ def clear_session_grants() -> None:
     The production equivalent is a fresh process: the sets are
     module-level in-memory state, so they die with the process.
     Tests call this to simulate a new session."""
-    _SESSION_GRANTS.clear()
-    _SESSION_DECLINES.clear()
+    with _STORE_LOCK:
+        _SESSION_GRANTS.clear()
+        _SESSION_DECLINES.clear()
 
 
 def store_exists() -> bool:
@@ -848,16 +956,18 @@ _mic_teardown_hooks: list = []
 
 def register_mic_teardown(fn) -> None:
     """Register a zero-arg teardown called on microphone → denied."""
-    if callable(fn) and fn not in _mic_teardown_hooks:
-        _mic_teardown_hooks.append(fn)
+    with _STORE_LOCK:
+        if callable(fn) and fn not in _mic_teardown_hooks:
+            _mic_teardown_hooks.append(fn)
 
 
 def unregister_mic_teardown(fn) -> None:
     """Remove a previously registered teardown hook."""
-    try:
-        _mic_teardown_hooks.remove(fn)
-    except ValueError:
-        pass
+    with _STORE_LOCK:
+        try:
+            _mic_teardown_hooks.remove(fn)
+        except ValueError:
+            pass
 
 
 def _run_mic_teardown() -> list:
@@ -904,33 +1014,38 @@ def set_permission_state(permission_id: str, state: str,
         return False
     if source not in ("user", "probe"):
         source = "user"
-    stored = _read_store()
-    if stored is None:
-        grants: dict = {}
-        changes: list = []
-    else:
-        grants, changes = stored
-        grants = dict(grants)
-        changes = list(changes)
-    old_state = get_state(pid)
-    record = {
-        "permission_id": pid,
-        "state": state,
-        "source": source,
-        "updated_at": _now_iso(),
-        "scope_note": _SCOPE_NOTES.get(pid, ""),
-    }
-    grants[pid] = record
-    changes.append({
-        "permission_id": pid,
-        "old_state": old_state,
-        "new_state": state,
-        "source": source,
-        "how": str(how or "Settings"),
-        "at": _now_iso(),
-    })
-    if not _write_store(grants, changes):
-        return False
+    # #15: the read-mutate-write holds _STORE_LOCK end to end, so
+    # two flips cannot interleave and lose one update. The teardown
+    # runs AFTER the lock releases (a hook that reads state back
+    # must never wait on a lock its own flip holds).
+    with _STORE_LOCK:
+        stored = _read_store()
+        if stored is None:
+            grants: dict = {}
+            changes: list = []
+        else:
+            grants, changes = stored
+            grants = dict(grants)
+            changes = list(changes)
+        old_state = get_state(pid)
+        record = {
+            "permission_id": pid,
+            "state": state,
+            "source": source,
+            "updated_at": _now_iso(),
+            "scope_note": _SCOPE_NOTES.get(pid, ""),
+        }
+        grants[pid] = record
+        changes.append({
+            "permission_id": pid,
+            "old_state": old_state,
+            "new_state": state,
+            "source": source,
+            "how": str(how or "Settings"),
+            "at": _now_iso(),
+        })
+        if not _write_store(grants, changes):
+            return False
     if state == "denied":
         _run_denial_teardown(pid)
     return True
@@ -960,7 +1075,8 @@ def _run_denial_teardown(pid: str) -> None:
         # a later start() can never reopen the mic on a stale grant.
         # The store contract is untouched — this only drops the
         # in-memory session record.
-        _SESSION_GRANTS.discard("microphone")
+        with _STORE_LOCK:
+            _SESSION_GRANTS.discard("microphone")
     if pid == "camera":
         # PF-18 batch 2: a camera denial clears the camera session
         # approval, so no ask-once approval survives the flip — the
@@ -977,7 +1093,8 @@ def _run_denial_teardown(pid: str) -> None:
         # First-use mic ask batch (D5, symmetric with the mic): a
         # Settings denial clears any session-only grant for the
         # camera too.
-        _SESSION_GRANTS.discard("camera")
+        with _STORE_LOCK:
+            _SESSION_GRANTS.discard("camera")
     if pid == "screen":
         # PF-18 batch 4: a screen denial clears the screenshot_save
         # session approval (the save path's ask-once opt-in), so no
@@ -1061,26 +1178,30 @@ def clear_permission_decision(permission_id: str, via: str = "settings",
         return False
     if via != "settings":
         return False
-    stored = _read_store()
-    if stored is None:
-        return False
-    grants, changes = stored
-    if not isinstance(grants.get(pid), dict):
-        return False
-    old_state = get_state(pid)
-    grants = dict(grants)
-    changes = list(changes)
-    del grants[pid]
-    changes.append({
-        "permission_id": pid,
-        "old_state": old_state,
-        "new_state": "unknown",
-        "source": "user",
-        "how": str(how or "first-run setup"),
-        "at": _now_iso(),
-    })
-    if not _write_store(grants, changes):
-        return False
+    # #15: read-mutate-write holds _STORE_LOCK end to end; the
+    # teardown runs after the lock releases (see
+    # set_permission_state).
+    with _STORE_LOCK:
+        stored = _read_store()
+        if stored is None:
+            return False
+        grants, changes = stored
+        if not isinstance(grants.get(pid), dict):
+            return False
+        old_state = get_state(pid)
+        grants = dict(grants)
+        changes = list(changes)
+        del grants[pid]
+        changes.append({
+            "permission_id": pid,
+            "old_state": old_state,
+            "new_state": "unknown",
+            "source": "user",
+            "how": str(how or "first-run setup"),
+            "at": _now_iso(),
+        })
+        if not _write_store(grants, changes):
+            return False
     if old_state == "granted":
         _run_denial_teardown(pid)
     return True
@@ -1103,10 +1224,15 @@ def clear_permission_decision(permission_id: str, via: str = "settings",
 # folder list has a different lifecycle from grants (defaults, not
 # fail-closed; no flip ledger); (3) the same atomic-write pattern
 # is reused, so a folder change is still one atomic write. The list
-# is meaningful only when files is granted/unknown; a missing or
-# corrupt folder file reads as the defaults, never as denied.
-# Whole-filesystem on/off is REJECTED per D9 — there is no
-# "allow all folders" switch; the user adds folders one by one.
+# is meaningful only when files is granted/unknown; a MISSING
+# folder file reads as the defaults, but a CORRUPT one reads as no
+# folders allowed until repaired (10b ruling #12, 2026-12-05: a
+# corrupt scope file must fail closed, never widen to the defaults
+# — the widening was the pre-ruling behaviour and is now the
+# documented change; the repair path is add_folder in Settings,
+# which rewrites the file cleanly). Whole-filesystem on/off is
+# REJECTED per D9 — there is no "allow all folders" switch; the
+# user adds folders one by one.
 # ----------------------------------------------------------------------
 
 _FOLDERS_FILE = "permission_folders.json"
@@ -1194,64 +1320,101 @@ def _default_folders() -> list:
 
 def _read_folders() -> list | None:
     """Stored folder list (normalised), [] when explicitly emptied,
-    or None when missing/corrupt/wrong-shape (→ defaults).
+    or None when MISSING (→ defaults).
+
+    A CORRUPT file (present but unparseable or wrong-shape) reads
+    as [] — no folders allowed — never as the defaults (10b ruling
+    #12, 2026-12-05). A corrupt scope file must fail closed: the
+    stored scope is unknowable, so widening to the defaults would
+    silently grant folders the user never approved. The corruption
+    is logged once per process; the repair path is add_folder in
+    Settings, which rewrites the file cleanly (its read sees [] and
+    appends, so a corrupt file never blocks repair).
 
     Never raises. A stored [] is a legitimate user choice (no
     folders allowed) and is NOT collapsed to defaults — only None
-    means defaults.
+    means defaults. Takes _STORE_LOCK: one consistent snapshot.
     """
-    try:
-        payload = json.loads(_folders_path().read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — missing/corrupt/unreadable
-        return None
-    if not isinstance(payload, dict):
-        return None
-    folders = payload.get("folders")
-    if not isinstance(folders, list):
-        return None
-    out = []
-    for entry in folders:
-        if not isinstance(entry, str) or not entry.strip():
-            continue
-        normalised = _normalise_path_for_scope(entry)
-        if normalised is not None and normalised not in out:
-            out.append(normalised)
-    # A list that was all junk normalises to [] — but the stored
-    # shape was valid, so [] stands (it is not None → not defaults).
-    # Junk entries are dropped silently; the next Settings write
-    # rewrites the file cleanly.
-    return out
+    with _STORE_LOCK:
+        try:
+            text = _folders_path().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            _log_folders_corrupt(f"unreadable ({exc})")
+            return []
+        try:
+            payload = json.loads(text)
+        except ValueError as exc:
+            _log_folders_corrupt(f"not valid JSON ({exc})")
+            return []
+        if not isinstance(payload, dict):
+            _log_folders_corrupt("not a JSON object")
+            return []
+        folders = payload.get("folders")
+        if not isinstance(folders, list):
+            _log_folders_corrupt("folders is not a list")
+            return []
+        out = []
+        for entry in folders:
+            if not isinstance(entry, str) or not entry.strip():
+                continue
+            normalised = _normalise_path_for_scope(entry)
+            if normalised is not None and normalised not in out:
+                out.append(normalised)
+        # A list that was all junk normalises to [] — but the stored
+        # shape was valid, so [] stands (it is not None → not defaults).
+        # Junk entries are dropped silently; the next Settings write
+        # rewrites the file cleanly.
+        return out
+
+
+def _log_folders_corrupt(problem: str) -> None:
+    """Once-per-process warning for a corrupt folder file."""
+    global _FOLDERS_CORRUPT_LOGGED
+    if not _FOLDERS_CORRUPT_LOGGED:
+        _FOLDERS_CORRUPT_LOGGED = True
+        log.warning("permission folders file %s looks damaged (%s); "
+                    "no folders allowed until repaired",
+                    _folders_path(), problem)
 
 
 def _write_folders(folders: list) -> bool:
-    """Atomic whole-file rewrite. False (never raising) on failure."""
-    try:
-        path = _folders_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".",
-                                        dir=str(path.parent))
+    """Atomic whole-file rewrite. False (never raising) on failure.
+
+    Takes _STORE_LOCK (RLock: writers hold it across
+    read-mutate-write and call this nested).
+    """
+    with _STORE_LOCK:
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(
-                    {"version": 1, "folders": list(folders)},
-                    indent=1, sort_keys=True))
-            os.replace(tmp_name, path)
-        except Exception:
+            path = _folders_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".",
+                                            dir=str(path.parent))
             try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
-        return True
-    except Exception as exc:  # noqa: BLE001 — caller reports False
-        log.warning("permission folders save failed (%s: %s)",
-                    type(exc).__name__, exc)
-        return False
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(
+                        {"version": 1, "folders": list(folders)},
+                        indent=1, sort_keys=True))
+                os.replace(tmp_name, path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            return True
+        except Exception as exc:  # noqa: BLE001 — caller reports False
+            log.warning("permission folders save failed (%s: %s)",
+                        type(exc).__name__, exc)
+            return False
 
 
 def list_folders() -> list:
     """Allowed folders (normalised): stored list, or the defaults
-    when no folder file exists / it is corrupt. Never raises."""
+    when NO folder file exists. A corrupt folder file reads as []
+    (no folders allowed until repaired — 10b ruling #12), never as
+    the defaults. Never raises."""
     try:
         stored = _read_folders()
     except Exception:  # noqa: BLE001 — defaults on any failure
@@ -1274,12 +1437,15 @@ def add_folder(folder, via: str = "settings") -> bool:
     normalised = _normalise_path_for_scope(folder)
     if normalised is None:
         return False
-    stored = _read_folders()
-    folders = list_folders() if stored is None else stored
-    if normalised in folders:
-        return True
-    folders.append(normalised)
-    return _write_folders(folders)
+    # #15: read-mutate-write holds _STORE_LOCK end to end, so two
+    # folder edits cannot interleave and lose one.
+    with _STORE_LOCK:
+        stored = _read_folders()
+        folders = list_folders() if stored is None else stored
+        if normalised in folders:
+            return True
+        folders.append(normalised)
+        return _write_folders(folders)
 
 
 def remove_folder(folder, via: str = "settings") -> bool:
@@ -1296,12 +1462,14 @@ def remove_folder(folder, via: str = "settings") -> bool:
     normalised = _normalise_path_for_scope(folder)
     if normalised is None:
         return False
-    stored = _read_folders()
-    folders = list_folders() if stored is None else stored
-    if normalised not in folders:
-        return True
-    folders = [f for f in folders if f != normalised]
-    return _write_folders(folders)
+    # #15: read-mutate-write holds _STORE_LOCK end to end.
+    with _STORE_LOCK:
+        stored = _read_folders()
+        folders = list_folders() if stored is None else stored
+        if normalised not in folders:
+            return True
+        folders = [f for f in folders if f != normalised]
+        return _write_folders(folders)
 
 
 def grant_folder_and_files(folder) -> bool:
@@ -1335,40 +1503,45 @@ def grant_folder_and_files(folder) -> bool:
     normalised = _normalise_path_for_scope(folder)
     if normalised is None:
         return False
+    # #15: BOTH files hold _STORE_LOCK end to end — this tap writes
+    # the folders file and the grants file, and must not interleave
+    # with a folders-only or store-only writer halfway through.
+    # The always-allow receipt below runs after the lock releases.
     try:
-        stored = _read_folders()
-        folders = list_folders() if stored is None else stored
-        if normalised not in folders:
-            folders = folders + [normalised]
-            if not _write_folders(folders):
+        with _STORE_LOCK:
+            stored = _read_folders()
+            folders = list_folders() if stored is None else stored
+            if normalised not in folders:
+                folders = folders + [normalised]
+                if not _write_folders(folders):
+                    return False
+            stored_grants = _read_store()
+            if stored_grants is None:
+                grants: dict = {}
+                changes: list = []
+            else:
+                grants, changes = stored_grants
+                grants = dict(grants)
+                changes = list(changes)
+            old_state = get_state("files")
+            record = {
+                "permission_id": "files",
+                "state": "granted",
+                "source": "user",
+                "updated_at": _now_iso(),
+                "scope_note": _SCOPE_NOTES.get("files", ""),
+            }
+            grants["files"] = record
+            changes.append({
+                "permission_id": "files",
+                "old_state": old_state,
+                "new_state": "granted",
+                "source": "user",
+                "how": "files ask",
+                "at": _now_iso(),
+            })
+            if not _write_store(grants, changes):
                 return False
-        stored_grants = _read_store()
-        if stored_grants is None:
-            grants: dict = {}
-            changes: list = []
-        else:
-            grants, changes = stored_grants
-            grants = dict(grants)
-            changes = list(changes)
-        old_state = get_state("files")
-        record = {
-            "permission_id": "files",
-            "state": "granted",
-            "source": "user",
-            "updated_at": _now_iso(),
-            "scope_note": _SCOPE_NOTES.get("files", ""),
-        }
-        grants["files"] = record
-        changes.append({
-            "permission_id": "files",
-            "old_state": old_state,
-            "new_state": "granted",
-            "source": "user",
-            "how": "files ask",
-            "at": _now_iso(),
-        })
-        if not _write_store(grants, changes):
-            return False
     except Exception:  # noqa: BLE001 — a failed grant says so
         return False
     try:
@@ -1395,19 +1568,23 @@ def _undo_folder_and_files(folder: str) -> bool:
     goes. (A lone folder entry would grant nothing while
     files is unknown, but the undo promises the whole
     thing back, so both go.)"""
-    try:
-        ok = set_permission_state("files", "unknown",
-                                  via="settings", how="Activity")
-    except Exception:  # noqa: BLE001
-        ok = False
-    try:
-        stored = _read_folders()
-        folders = list_folders() if stored is None else stored
-        if folder in folders:
-            folders = [f for f in folders if f != folder]
-            _write_folders(folders)
-    except Exception:  # noqa: BLE001 — permission flip is the load
-        pass
+    # #15: both halves hold _STORE_LOCK end to end (RLock: the
+    # set_permission_state call inside re-enters safely), so the
+    # undo cannot interleave with another writer halfway through.
+    with _STORE_LOCK:
+        try:
+            ok = set_permission_state("files", "unknown",
+                                      via="settings", how="Activity")
+        except Exception:  # noqa: BLE001
+            ok = False
+        try:
+            stored = _read_folders()
+            folders = list_folders() if stored is None else stored
+            if folder in folders:
+                folders = [f for f in folders if f != folder]
+                _write_folders(folders)
+        except Exception:  # noqa: BLE001 — permission flip is the load
+            pass
     return bool(ok)
 
 

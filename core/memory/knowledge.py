@@ -23,10 +23,11 @@ no output fabricated):
   the old label claimed a vector lane with no ranking behind
   it). The vector index is the embeddings table itself, filled
   by the tree's own MiniLM producer (core/funnel/
-  toolbox_embeddings.py, operator-supplied model, pinned sha256)
-  and ranked by pure-Python cosine — see `embed_missing` /
-  `semantic_search`. With no model present, semantic search
-  returns `available: False` and hybrid search runs FTS5-only.
+  toolbox_embeddings.py, pinned sha256, fetched once free in the
+  background) and ranked by pure-Python cosine — see
+  `embed_missing` / `semantic_search`. With no model present,
+  semantic search returns `available: False` and hybrid search
+  runs FTS5-only.
 - E5-small baseline embedder (multilingual-e5-small, ~113 MB
   INT8, 384 dims): `embed()` returns `available: False` without
   weights. Weights are NEVER bundled in this wave; the card
@@ -120,13 +121,16 @@ def sqlite_vec_available():
 # the in-tree producer: fill the table, rank by cosine over it
 # (pure Python — the embeddings table IS the index, no sqlite-vec
 # needed), and let search() run a real semantic lane. The model
-# stays operator-supplied (data/embeddings/, pinned sha256, the
-# local_assets discipline); its licence is PARENT-RULED Apache-2.0
-# (R8-1, 2026-11-10 — the model MAY ship bundled under Apache-2.0,
-# but this product keeps it operator-supplied only; bundling is a
-# future model-distribution-gate decision). No new licence check is
-# owed for the model. The four head-to-head seats (E5-small,
-# Model2Vec, Qwen3, BGE-M3) are untouched — they stay honest-empty.
+# (data/embeddings/, pinned sha256, the local_assets discipline)
+# was operator-supplied until 10e (R1/R2, 2026-12-04): the first
+# index or an explicit embed request now starts the one-time free
+# background download, so a fresh install gets it without
+# hand-placing files; bundling it in the installer stays a future
+# model-distribution-gate decision. Its licence is PARENT-RULED
+# Apache-2.0 (R8-1, 2026-11-10 — the model MAY ship bundled under
+# Apache-2.0). No new licence check is owed for the model. The
+# four head-to-head seats (E5-small, Model2Vec, Qwen3, BGE-M3) are
+# untouched — they stay honest-empty.
 # ---------------------------------------------------------------------------
 
 EMBEDDING_MODEL_NAME = "minilm-l6-v2"
@@ -707,9 +711,10 @@ class KnowledgeStore:
             "semantic_available": bool(model_ready and embedded > 0),
             "vector_available": sqlite_vec_available(),
             "reason": ("" if model_ready else
-                       "embedding model absent (data/embeddings/, "
-                       "operator-supplied); semantic search "
-                       "unavailable"),
+                       "embedding model absent (data/embeddings/); it downloads "
+                       "once in the background on first index or "
+                       "embed request — semantic search unavailable "
+                       "until it lands"),
         }
 
     def embed_missing(self, embedder=None, limit: int = 50) -> dict:
@@ -729,8 +734,10 @@ class KnowledgeStore:
                 "ok": False, "available": False, "embedded": 0,
                 "already_embedded": 0, "total": 0,
                 "model": EMBEDDING_MODEL_NAME, "dims": EMBEDDING_DIMS,
-                "reason": "embedding model absent (data/embeddings/, "
-                          "operator-supplied); nothing embedded",
+                "reason": "embedding model absent (data/embeddings/); "
+                          "it downloads once in the background on "
+                          "first index or embed request — nothing "
+                          "embedded yet",
             }
         conn = self._connect()
         try:
@@ -814,8 +821,10 @@ class KnowledgeStore:
             return {"results": [], "model": EMBEDDING_MODEL_NAME,
                     "dims": EMBEDDING_DIMS, "available": False,
                     "reason": "embedding model absent "
-                              "(data/embeddings/, operator-supplied); "
-                              "semantic search unavailable",
+                              "(data/embeddings/); it downloads once "
+                              "in the background on first index or "
+                              "embed request — semantic search "
+                              "unavailable until it lands",
                     "vectors": 0}
         conn = self._connect()
         try:

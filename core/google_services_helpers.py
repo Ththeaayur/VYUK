@@ -5,7 +5,54 @@
 GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 
 
+# Phase 14 (14a, 2026-12-05): the mail-read scope. RESTRICTED —
+# public release needs verification + a paid annual CASA
+# assessment (plan §1e: no $0 public route found; Testing-mode
+# and BYOK are the $0 routes). It is in the default set because
+# the app IS in Testing today, where requesting it for listed
+# test users is lawful; the public gate is the release
+# checklist, not the request (D-A42).
+GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+
+
+# Phase 14 (14a, 2026-12-05): the draft scope — drafts.create
+# accepts ONLY gmail.compose / gmail.modify / mail.google.com;
+# gmail.send alone does not reach drafts (verified against
+# Google's scope reference via third-party guides, 2026-12-05;
+# re-check Google's own page at verification time). ALSO
+# RESTRICTED, so it joins the same Testing/BYOK-only release
+# gate as gmail.readonly — no new $ cost beyond the one CASA
+# assessment, but the verification submission must list both
+# restricted scopes. It grants no read and no delete, and it
+# also permits sending — which gmail.send already permits, so
+# it widens nothing VYUK can do beyond the existing send.
+GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
+
+
 CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+
+
+# Phase 20 (2026-12-06): the YouTube upload scope. SENSITIVE, not
+# Restricted (confirmed 2026-12-06 — OAuth verification required, no
+# CASA; quota 10,000 units/day/project, 1,600 per insert, ~6/day).
+# It is deliberately NOT in VYUK_SCOPES (google_signin.py): R20-YT-2
+# recommends opt-in second consent (smallest verification blast
+# radius), so the scope is requested only when the owner explicitly
+# enables YouTube upload (google_signin.connect_youtube_upload),
+# never in the default sign-in. videos.insert is the only call it
+# authorises; edits/deletes need youtube.force-ssl, which VYUK does
+# not request — those stay Studio-driven.
+YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+
+
+# Commercial Phase 1 (2026-12-03): the narrower calendar-read
+# scope. The $0 default scope set reads the calendar through
+# calendar.events.readonly (events only) instead of the broader
+# calendar.readonly — same reads VYUK actually makes, least
+# privilege for the verification submission.
+CALENDAR_EVENTS_READONLY_SCOPE = (
+    "https://www.googleapis.com/auth/calendar.events.readonly"
+)
 
 
 _LIBS_MISSING = (
@@ -26,3 +73,20 @@ def _short(exc: Exception) -> str:
     GUI tooltip / log layer, short enough to speak around."""
     text = str(exc).strip() or type(exc).__name__
     return text[:120]
+
+
+def _auth_detail(exc: Exception) -> str:
+    """The full auth-failure text for a user-facing message.
+
+    Commercial Phase 0 (2026-12-02): _short() truncated auth
+    errors to 120 chars, so a Google refusal arrived as
+    "Couldn't connect to Google (invalid_client…)" with the
+    actual cause cut off — the user could not tell a wrong
+    client type from an unverified app from a revoked token.
+    Auth errors are the one place the full text is the fix, so
+    this returns it whole. The 2000-char cap is only a guard
+    against a giant traceback landing in a QLabel; a real
+    Google refusal is far shorter, and the cap is high enough
+    that no real refusal is ever cut."""
+    text = str(exc).strip() or type(exc).__name__
+    return text[:2000]
