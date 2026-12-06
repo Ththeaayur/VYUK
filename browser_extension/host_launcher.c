@@ -76,6 +76,21 @@ static BOOL write_exact(HANDLE h, const BYTE *buf, DWORD count) {
 typedef struct {
     HANDLE from;  /* read end */
     HANDLE to;    /* write end */
+    /* Close `to` when this direction ends: the stdin direction
+     * must, or the child never sees EOF on its stdin and the
+     * launcher waits on it forever (ported from the Mac twin,
+     * host_launcher_mac.c — Wave 4d, W-66; the Windows stub had
+     * the same shape and the same latent hang). The stdout
+     * direction must not — its `to` is the launcher's stdout. */
+    BOOL close_to;
+    /* Single-owner claim for the close above: 0 until exactly
+     * one side closes `to` (this thread, or wmain after the
+     * child exits), 1 after. Without it the relay thread and
+     * wmain could both CloseHandle the same handle — a
+     * double-close is ERROR_INVALID_HANDLE at best and a
+     * recycled-handle close at worst. Both sides claim with
+     * InterlockedExchange, so exactly one of them closes. */
+    volatile LONG closed_to;
 } RelayArgs;
 
 /* One direction of the relay: read a 4-byte little-endian length
@@ -111,6 +126,16 @@ static DWORD WINAPI relay_thread(LPVOID param) {
         if (!ok) {
             break;
         }
+    }
+    /* Wave 4d (W-66): the stdin direction closes the child's
+     * stdin write end when it ends, so a child that reads stdin
+     * to EOF sees the EOF and exits instead of the launcher
+     * waiting on it forever. Exactly one side closes (see
+     * RelayArgs.closed_to) — wmain claims the same flag after
+     * the child exits. */
+    if (args->close_to
+        && InterlockedExchange(&args->closed_to, 1) == 0) {
+        CloseHandle(args->to);
     }
     return 0;
 }
@@ -266,8 +291,10 @@ int wmain(int argc, wchar_t **argv) {
     CloseHandle(child_stdin_read);
     CloseHandle(child_stdout_write);
 
-    RelayArgs to_child = { GetStdHandle(STD_INPUT_HANDLE), child_stdin_write };
-    RelayArgs from_child = { child_stdout_read, GetStdHandle(STD_OUTPUT_HANDLE) };
+    RelayArgs to_child = { GetStdHandle(STD_INPUT_HANDLE),
+                           child_stdin_write, TRUE, 0 };
+    RelayArgs from_child = { child_stdout_read,
+                             GetStdHandle(STD_OUTPUT_HANDLE), FALSE, 0 };
     HANDLE t1 = CreateThread(NULL, 0, relay_thread, &to_child, 0, NULL);
     HANDLE t2 = CreateThread(NULL, 0, relay_thread, &from_child, 0, NULL);
 
@@ -275,8 +302,14 @@ int wmain(int argc, wchar_t **argv) {
     DWORD exit_code = 0;
     GetExitCodeProcess(pi.hProcess, &exit_code);
 
-    /* The child is gone: close the pipes so the relay threads finish. */
-    CloseHandle(child_stdin_write);
+    /* The child is gone: close the pipes so the relay threads finish.
+     * The stdin write end is closed by exactly one side — the
+     * relay thread already closed it if the stdin direction ended
+     * first (Wave 4d, W-66), so wmain claims the same flag before
+     * closing instead of closing unconditionally. */
+    if (InterlockedExchange(&to_child.closed_to, 1) == 0) {
+        CloseHandle(child_stdin_write);
+    }
     CloseHandle(child_stdout_read);
     /* Tier 5 C-L26: join the relay threads BEFORE returning —
      * the old code waited 5 s and then closed the thread handles

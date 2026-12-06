@@ -132,6 +132,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # 10c (Wave 3 load-bearing fix-up): resume-by-voice —
         # same Mind group as run_plan.
         "list_interrupted", "resume_task", "resume_goal",
+        # Wave 2 (W-58 / B25): the voice stop — same Mind group
+        # as resume_goal (it ends the run resume_goal restarts).
+        "stop_goal",
         "delete_routine",
         # v5.64.1 conversion — Wave 6 retrieval/people tools + Wave 4 replay
         "knowledge_search", "research",
@@ -163,6 +166,7 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # v5.72 Business track — business trigger tool
         "business",
         "recall_day", "remember_today",
+        "on_this_day",  # Wave 4f (W-42, 2026-12-06): what happened on this day in earlier years — the milestone-log read, with the day-journal tools
         # v5.4 quick smarts (core/skills_smart.py)
         "quick_math", "unit_convert", "world_clock",
         "generate_password",
@@ -229,12 +233,23 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # save_routine / replay_programme).
         "teach_record_sequence", "teach_list_sequences",
         "teach_replay_sequence",
+        # Wave 4e (W-01/W-02/W-03/W-27, 2026-12-06): the study voice
+        # tools — same Mind group as the flashcard/quiz tools and
+        # teach_replay_sequence (the notes-grounded study path, the
+        # live-demo capture, and the handed-file forget).
+        "use_my_notes", "ask_my_notes", "quiz_me_on_notes",
+        "make_flashcards_from_notes", "teach_me", "stop_teaching",
+        "forget_handed_file",
         # Phase 17.4 — the offline-brain race battery (beside the
         # planning / playbook tools: it measures the brain).
         "offline_brain_race",
         # Phase 17.5 — the turn-timing report (beside the race: it
         # measures the turn).
         "turn_timings",
+        # Wave 3a (wiring fix pass) — the proof-chain voice
+        # entries (beside the race: they prove the brain's work).
+        "research_writeup", "write_spreadsheet",
+        "fix_failing_test", "run_proof_chain",
     ),
     # core/browser.py register_all                                   = 6
     "Browser & web": (
@@ -260,6 +275,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "browser_console", "browser_network", "browser_performance",
         # R10-3 browser-history port (core/desktop/browser_history.py)
         "browser_history", "browser_bookmarks",
+        # Wave 4f (W-52/W-53, 2026-12-06): the bookmark write + the
+        # site grant — with the bookmark read they complete.
+        "add_bookmark", "grant_site",
         # R10-4 python-adblock port (core/desktop/browser_adblock.py)
         "check_url_blocked", "filter_list_status",
         # R10-5 python-readability port (core/article_extract.py)
@@ -271,18 +289,31 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
     # reschedule_calendar_event)
     "Your world": (
         "get_todays_schedule", "get_morning_briefing",  # Round-3 fix Q6: the deterministic briefing tool reads the same calendar
+        # Wave 4f (W-08/W-93, 2026-12-06): run my day + the itinerary
+        # — the day's plan, with the schedule tools it composes.
+        "run_day", "my_itinerary",
         "get_upcoming_events", "find_free_slots",  # Stage 0 features batch 2: the free-slot finder reads the same calendar
         "get_unread_email", "search_email",
         "get_email_triage", "save_email_draft",  # Phase 14 (14a): triage + drafts live with the mail tools
         "send_email", "snooze_email", "create_calendar_event",
         "cancel_calendar_event", "reschedule_calendar_event",  # Stage 0 features batch 2: the calendar actions
+        "update_calendar_event",  # Wave 4b wiring fix (2026-12-06, W-46): edit an event's title/description/location
         "phone_link_call",  # Wave 3 load-bearing fix-up (2026-12-05): call a real person via Phone Link
+        "phone_link_status",  # Wave 4a (W-06, 2026-12-06): "am I on a call?" — the Phone Link call-state read
         "youtube_upload_status", "upload_youtube_video",  # Phase 20 (core/phase20_tools.py): YouTube upload, confirm-gated
+        # W-81/W-82 (Wave 3d): the YouTube scope opt-ins and the
+        # Studio tools — same group as the upload tools above.
+        "enable_youtube_upload", "enable_youtube_studio",
+        "edit_youtube_video", "list_youtube_uploads",
+        "delete_youtube_video",
         "download_email_attachment",  # v5.5
         "sync_updates",  # GAPS-7 (BLOCKS #6): what's new since the last sync
         "room_brightness",  # v5.20 NOSE — the room, sensed on demand
         # v5.30 section 4 (core/skills_senses_checks.py) — room sensing
         "mic_check", "room_noise_level", "describe_camera_view",
+        # Wave 4f (W-92, 2026-12-06): microphone calibration — the
+        # room profile the mic check's levels feed.
+        "calibrate_microphone",
         "screen_brightness_auto",
         # v5.30 section 4 (core/skills_productivity_day.py) — mail and
         # calendar driven
@@ -294,7 +325,12 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "timeline_recap", "watcher_status",
         # v5.32 S9b (core/skills_admin.py) — life admin
         "document_vault", "warranty_log", "expiry_radar",
-        "contact_card", "service_schedule", "maintenance_due",
+        "contact_card", "list_contacts",  # Wave 4a (W-47, 2026-12-06): list all contacts — the voice read over the contact cards
+        # Wave 4f (W-48/W-14, 2026-12-06): the people graph (read +
+        # user-stated entry) + the daily-nudge enrolment — with the
+        # contact tools they complete.
+        "how_do_i_know", "remember_connection", "daily_nudge",
+        "service_schedule", "maintenance_due",
         "emergency_card", "gift_log", "borrow_log",
         "asset_inventory",
         "home_inventory",
@@ -309,6 +345,10 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "read_signin_code",
         "warehouse_stock",
         "bookings",
+        # Wave 3a (wiring fix pass) — the booking confirmation
+        # trail (beside bookings: it records and checks a booking,
+        # never pays).
+        "booking_trail",
         "lodging",
         "trip_countdown",
         "journey_time",
@@ -348,6 +388,14 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "social_promise_add", "social_promise_list", "social_promise_complete",
         "social_gift_add", "social_debt_add", "social_debt_settle",
         "social_balances", "social_stay_in_touch", "social_send",
+        # Wave 3b (W-30–W-34): the second person in the house —
+        # enrol, switch, share, remove, audit. They live with
+        # the people tools (social_send / contact_card): who
+        # VYUK is listening as is a Your-world question.
+        "add_second_person", "switch_profile", "who_is_listening",
+        "share_with_second_person", "stop_sharing_with_second_person",
+        "list_shared_with_second_person", "remove_second_person",
+        "list_profile_audit",
         # SOCIAL Phase 1 (approved design, WhatsApp first):
         # wa.me + Voice Access
         "scheduled_agents",  # GAPS-8 (BLOCKS #7): scheduled
@@ -393,6 +441,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "shopping_list", "packing_list", "birthday_radar",
         # v5.31 wave 2 (core/skills_productivity_logs.py + smart5 pair)
         "expense_log", "decision_log", "reading_list", "whats_pending",
+        # Wave 4e (W-88, 2026-12-06): missed_approvals — the voice
+        # read-back for the Missed list, beside whats_pending.
+        "missed_approvals",
         "meeting_cost", "split_bill", "bmi_calculator",
         "recipe_scale",
         "oven_temp_convert",
@@ -474,6 +525,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # reflex loop (core/phase22_tools.py).
         "mastery_practice", "mastery_review", "mastery_ledger",
         "mastery_report", "mastery_table",
+        # W-86 (Wave 3d): mastery_round — the voice path to a
+        # boss-fight table; same group as the mastery tools.
+        "mastery_round",
         "ascii_art", "generate_palette", "create_art",
         "generate_melody", "writing_prompt",
         # v5.14 (core/skills_creative_generate.py + core/skills_studio.py)
@@ -505,6 +559,7 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "rhythm_subdivide",
         # v5.88 triage wire builds 2-3 — creative rights/subtitles/timeline/marking
         "creative_rights_check", "creative_rights_add",
+        "creative_rights_list", "creative_rights_update",
         "creative_subtitle_edit", "creative_subtitle_export",
         # R19-1 Huanshere/VideoLingo inspiration (core/audio_localise.py)
         "audio_localise",
@@ -537,6 +592,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "gpu_info", "windows_update_status",
         "winget_install", "list_app_updates", "winget_upgrade_all",
         "list_startup_programs", "set_startup_program", "list_services",
+        # Wave 4f (W-38, 2026-12-06): VYUK's own auto-start — with
+        # the startup-program tools (which explicitly exclude it).
+        "set_autostart",
         "service_control", "power_plans", "battery_health", "env_var",
         "registry_read", "disk_health", "clean_temp_files",
         # Phase 15 (15.2): fix the PC itself — the ladder over the
@@ -578,6 +636,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "ip_subnet_calc",
         # v5.88 triage wire build 3 — session identity + diagnostics preview
         "session_identity", "diagnostics_preview",
+        # Wave 4f (W-56, 2026-12-06): the Doctor, run by voice —
+        # with the diagnostics preview it completes.
+        "run_doctor",
         # v5.89 Wave 6 — extension harness (System & apps: governance)
         "extension_audit", "extension_status", "extension_register",
         "extension_approve", "extension_enable", "extension_disable",
@@ -749,6 +810,10 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # on-device transcription -> notes; same group as record_audio.
         "start_meeting", "stop_meeting", "meeting_status",
         "transcribe_audio",
+        # W-80 (Wave 3d): transcribe_video — the video transcript
+        # the meeting tools' engine makes; same group as
+        # transcribe_audio.
+        "transcribe_video",
         # Phase 16 (16d): live translation of the meeting, beside
         # the meeting tools whose transcript it translates.
         "translate_meeting",
@@ -779,6 +844,11 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # filename over user-chosen folders — lives with the text
         # index it complements (index_files).
         "index_photos",
+        # Wave 4f (W-28/W-29/W-40, 2026-12-06): photo captions,
+        # caption search, forgetting the photo index, and the live
+        # folder watch — with the photo index they complete.
+        "caption_photos", "find_photo_by_caption", "forget_photos",
+        "watch_folder", "check_watched_folders",
         # v5.5 (core/skills_files_ops.py)
         "merge_pdfs", "image_info", "shred_file", "sync_folder", "sync_folders_two_way", "two_way_sync_status",
         # R9-8 elodie port (core/photo_organise.py): EXIF photo
@@ -855,6 +925,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # 21 (Wave 3): PC-to-PC remote control — same group as
         # wake_on_lan (LAN-first, PIN-paired).
         "connect_other_pc", "remote_control", "disconnect_other_pc",
+        # W-84 (Wave 3d): describe_remote_screen — the voice read
+        # of the remote screen the screen action saves; same group.
+        "describe_remote_screen",
         # v5.12 (core/skills_network_web_diag.py + core/skills_display_settings.py)
         "website_status", "ssl_cert_info", "list_local_devices",
         "find_process_on_port",
@@ -877,15 +950,44 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "launch_application", "open_url", "get_current_time_date",
         "adjust_volume", "lock_screen", "remember_user_fact",
         "recall_memories",
+        # Wave 4f (W-43/W-94, 2026-12-06): review what VYUK learned
+        # + what changed about me — with the memory tools.
+        "review_learned", "what_changed_about_me",
         # 10e (Wave 3 load-bearing fix-up): lesson tools —
         # same Built-in group as the memory tools.
         "list_lessons", "forget_lesson",
         # 17.3 (Wave 3 Phase 17): taste tools — same Built-in
         # group as the memory / lesson tools.
         "ask_preference", "preference_status",
+        # W-78 (Wave 3d): forget_preference — the voice forget
+        # for the taste tools above.
+        "forget_preference",
+        # Wave 4f (W-41, 2026-12-06): forget a remembered fact —
+        # the forget for the memory tools above.
+        "forget_fact",
         "web_search", "get_weather", "read_clipboard", "write_file",
+        # Audit 5 (NG-1, 2026-12-06): get_news_headlines — the voice
+        # read-back for the news headlines, beside get_weather.
+        "get_news_headlines",
         "read_file", "get_system_info",
         "app_settings",  # v5.52 (item 8) — her own settings, from chat
+        # Wave 3c (W-16/W-18/W-19/W-20/W-21): the Phase 18 voice
+        # surfaces — same Built-in group as app_settings (the
+        # cap half lives on the app_settings allowlist).
+        "get_spend_meter", "test_provider_key", "delete_api_key",
+        "disconnect_google", "connect_google", "compare_providers",  # Wave 4a (W-70, 2026-12-06): connect_google joins its disconnect half
+        # Wave 4c (W-68/W-72): the commercial status reads — the
+        # live Google-connection verdict and the update check.
+        "google_connection_status", "check_for_updates",
+        # Wave 4e (W-04/W-22/W-24/W-25/W-26, 2026-12-06): the
+        # hands-free arm, the crash read, the coach, the feedback
+        # entry and the early-updates switch — same Built-in group
+        # as app_settings (app surfaces, not skills).
+        "enter_hands_free", "report_last_crash", "what_can_i_say",
+        "give_feedback", "join_early_updates",
+        # Wave 4f (W-55, 2026-12-06): update download + rollback —
+        # with the update check they complete.
+        "download_update", "rollback_update",
     ),
     # Fallback only — membership is computed, never listed, so a new
     # or plugin-declared tool lands here instead of vanishing.

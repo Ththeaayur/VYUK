@@ -84,6 +84,8 @@ and are unchanged; this module only supplies inputs to them.
 
 from __future__ import annotations
 
+import json
+
 _PLAYBOOK = None
 
 
@@ -204,3 +206,63 @@ def stop_interruption_check():
     except Exception:  # noqa: BLE001 — no signal, no interruption
         pass
     return None
+
+
+def stop_goal_handler(goal: str = "") -> str:
+    """Voice "Stop" for a running goal (W-58 / B25, Wave 2).
+
+    Trips the failsafe — the same trip the goal pill's Stop,
+    the panic hotkey and the control-gesture takeover use
+    (core/failsafe.trip_now) — so the goal loop halts at its
+    next step boundary: both text-loop clients read this exact
+    signal through stop_interruption_check() above, and
+    planner_rungoal.run_goal abandons the run on it. This is
+    the trip barge-in cannot do: barge-in stops speech, not
+    the run.
+
+    Confirm: NONE — a stop must not ask permission (the tool
+    is free-by-design, "app-state", in
+    core/funnel/tool_classification.py). The `goal` arg is the
+    goal being stopped, which the brain knows; naming it in
+    the answer is how VYUK says what stopped. Without it the
+    run still stops, unnamed.
+    """
+    goal_text = str(goal or "").strip()
+    try:
+        from .. import failsafe as _failsafe
+
+        already = bool(_failsafe.tripped())
+    except Exception:  # noqa: BLE001 — unconsultable: try anyway
+        already = False
+    try:
+        from .. import failsafe as _failsafe
+
+        _failsafe.trip_now("voice stop (stop_goal)")
+    except Exception as exc:  # noqa: BLE001 — a trip that cannot
+        # fire is reported, never claimed
+        return json.dumps({
+            "ok": False,
+            "message": ("I couldn't send the stop signal (%s) — "
+                        "say 'stop' again or use the Stop button."
+                        % exc)})
+    check = stop_interruption_check()
+    if check is None:
+        # The trip did not land where the loop reads it.
+        return json.dumps({
+            "ok": False,
+            "message": ("The stop signal didn't land — the goal "
+                        "may still be running. Say 'stop' again.")})
+    if already:
+        return json.dumps({
+            "ok": True,
+            "message": ("Already stopped — the run was halted "
+                        "before this stop arrived."),
+            "already_stopped": True})
+    if goal_text:
+        message = ("Stopped %r — the run halts at the next step."
+                   % goal_text)
+    else:
+        message = ("Stop signal sent — the running goal halts at "
+                   "the next step.")
+    return json.dumps({"ok": True, "message": message,
+                       "goal": goal_text})

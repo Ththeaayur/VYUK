@@ -4,7 +4,10 @@
 coordinator imports them, the same split as ``core/study_flow_t1.py``):
 
 * ``creative_rights_ledger`` — rights ledger for creative outputs. Live
-  path: a check + record tool. There is NO creative export
+  path: check + record + list + update tools. The list/update tools
+  (audit 5 NG-3) close the read-back gap: the owner could record
+  and check an asset by voice but could not list the ledger or
+  correct an entry by voice. There is NO creative export
   pipeline in the tree to gate (verified by grep: no handler
   calls ``check_export``), so this build does NOT invent one.
   Instead the ledger is wired as the gate itself: any future
@@ -32,14 +35,16 @@ Honesty limits, stated not hidden:
   refuses ``assistant.db``); the default here is
   ``data/rights_ledger.db`` (separate file, frozen memory
   schema/cap untouched). Tests pass an explicit ledger path.
-* ``creative_rights_add`` writes that ledger file, so it is
-  confirm-gated (write parity) with ``ledger_path`` as its
-  write destination; ``creative_subtitle_export`` and
-  ``vcard_export`` write caller-chosen files and are
-  confirm-gated the same way, with ``output_path``. With no
-  confirm handler the registry gate refuses without writing
-  anything. The pure tools (check, subtitle edit, timeline,
-  codebase Q&A, vCard import) write nothing and are read-only.
+* ``creative_rights_add`` and ``creative_rights_update`` write that
+  ledger file, so they are confirm-gated (write parity) with
+  ``ledger_path`` as their write destination; ``creative_rights_list``
+  is a read (ledger read, capped at 5 spoken with the total named,
+  W-88 pattern); ``creative_subtitle_export`` and ``vcard_export``
+  write caller-chosen files and are confirm-gated the same way, with
+  ``output_path``. With no confirm handler the registry gate refuses
+  without writing anything. The pure tools (check, list, subtitle
+  edit, timeline, codebase Q&A, vCard import) write nothing and are
+  read-only.
 * Subtitle timings are never guessed: retime/sync apply the
   caller's shift/scale/target exactly (leaf clamps at zero);
   a malformed subtitle block raises, never silently drops a
@@ -132,6 +137,66 @@ def add_asset(ledger_path, source, licensor, licence_name, **kwargs):
     path = str(ledger_path or _default_ledger_path())
     return _ledger.add_asset(path, str(source), str(licensor),
                              str(licence_name), **kwargs)
+
+
+# Spoken cap for the ledger list (audit 5 NG-3): the W-88
+# pattern — at most this many rows spoken, the total always
+# named, the full list in the result.
+_LEDGER_LIST_CAP = 5
+
+# The leaf's update allowlist, mirrored here for the voice
+# schema (the leaf itself raises on an unknown field — the
+# enum is the brain-facing half, the leaf is the enforcement).
+_LEDGER_UPDATE_FIELDS = (
+    "source", "licensor", "licence_name", "licence_url",
+    "snapshot_date", "attribution_required", "attribution_text",
+    "standalone_sale_allowed", "territory", "expiry_date",
+    "permitted_uses", "generator", "plan_tier",
+    "download_provenance",
+)
+
+_BOOL_LEDGER_FIELDS = frozenset(
+    {"attribution_required", "standalone_sale_allowed"})
+
+
+def list_assets(ledger_path):
+    """List every asset in the ledger (leaf's list_assets),
+    oldest first. A read — it writes nothing."""
+    from . import creative_rights_ledger as _ledger
+
+    path = str(ledger_path or _default_ledger_path())
+    return _ledger.list_assets(path)
+
+
+def _coerce_ledger_value(field, value):
+    """The voice value for one ledger field. The two boolean
+    fields take a yes/no word (or a real bool); every other
+    field takes the string as spoken."""
+    if field not in _BOOL_LEDGER_FIELDS:
+        return value
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("true", "yes", "1", "on"):
+        return True
+    if text in ("false", "no", "0", "off"):
+        return False
+    raise ValueError("field %s needs a yes/no value, got %r."
+                     % (field, value))
+
+
+def update_asset(ledger_path, asset_id, field, value):
+    """Correct one field of one ledger record (leaf's
+    update_asset). A correction, never a deletion: the leaf
+    has no delete/remove function (PF-3 boundary) and this
+    helper adds none. Unknown fields raise (leaf allowlist);
+    a missing asset returns False."""
+    from . import creative_rights_ledger as _ledger
+
+    path = str(ledger_path or _default_ledger_path())
+    return _ledger.update_asset(path, int(asset_id),
+                                **{str(field): _coerce_ledger_value(
+                                    str(field), value)})
 
 
 def record_generated_asset(ledger_path, source, generator, plan_tier,
@@ -466,6 +531,76 @@ def creative_rights_add_handler(ledger_path="", source="", licensor="",
         return _err(exc)
 
 
+def _ledger_line(asset):
+    return "#%s — %s (%s, %s)" % (
+        asset.get("id"), asset.get("source") or "(no source)",
+        asset.get("licensor") or "(no licensor)",
+        asset.get("licence_name") or "(no licence)")
+
+
+def creative_rights_list_handler(ledger_path=""):
+    try:
+        assets = list_assets(ledger_path or None)
+        total = len(assets)
+        if not total:
+            speech = ("The rights ledger is empty — no licensed "
+                      "assets recorded yet.")
+            return _ok({"total": 0, "assets": [], "speech": speech})
+        shown = assets[:_LEDGER_LIST_CAP]
+        lines = ["You have %d licensed asset%s:"
+                 % (total, "s" if total != 1 else "")]
+        lines.extend(_ledger_line(a) for a in shown)
+        if total > len(shown):
+            lines.append("… and %d more in the ledger."
+                         % (total - len(shown)))
+        speech = "\n".join(lines)
+        return _ok({"total": total,
+                    "assets": [{"id": a.get("id"),
+                                "source": a.get("source"),
+                                "licensor": a.get("licensor"),
+                                "licence_name": a.get("licence_name")}
+                               for a in shown],
+                    "speech": speech})
+    except Exception as exc:  # noqa: BLE001 — handlers never raise
+        return _err(exc)
+
+
+def _spoken_ledger_value(field, value):
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
+def creative_rights_update_handler(ledger_path="", asset_id=0,
+                                   field="", value=""):
+    try:
+        asset_id = int(asset_id)
+        if asset_id <= 0:
+            raise ValueError(
+                "asset_id must be a ledger asset id (a positive "
+                "number); say which asset to correct first.")
+        field = str(field).strip()
+        if not field:
+            raise ValueError("field must name the ledger field to "
+                             "correct (e.g. licensor, licence_name, "
+                             "expiry_date).")
+        changed = update_asset(ledger_path or None, asset_id,
+                               field, value)
+        if not changed:
+            return _err("no asset with id %d in the ledger — "
+                        "nothing was changed." % asset_id)
+        return _ok({"asset_id": asset_id, "field": field,
+                    "value": _coerce_ledger_value(field, value),
+                    "speech": "Updated asset %d: %s is now %s."
+                              % (asset_id, field,
+                                 _spoken_ledger_value(
+                                     field,
+                                     _coerce_ledger_value(field,
+                                                          value)))})
+    except Exception as exc:  # noqa: BLE001 — handlers never raise
+        return _err(exc)
+
+
 def creative_subtitle_edit_handler(subtitles_text, shift=0.0, scale=1.0,
                                    strip_tags=False, max_line_len=None,
                                    sync_first_start=None,
@@ -528,9 +663,9 @@ def vcard_export_handler(contacts_json, output_path):
 
 
 def register_all(registry) -> None:
-    """Register the eight Triage Wire Build 2 tools. The three
+    """Register the ten Triage Wire Build 2 tools. The four
     file/ledger writers are confirm-gated (see tools_gate.py);
-    the five pure tools are read-only."""
+    the six pure tools are read-only."""
     registry.register(
         name="creative_rights_check",
         description="Check a creative asset's rights in the rights ledger before any export or sale (ledger lives in its own file, never the memory store). Returns the ledger verdict verbatim (ALLOW, WARN, or BLOCK) plus cleared=true only for ALLOW. A BLOCK (unverified licence, non-commercial licence in a commercial export, standalone sale not allowed, no-derivatives in a composite) or a WARN (expiry/review passed, attribution text missing) is NOT a cleared export — do not export on it. No export pipeline exists in the app yet, so this check IS the gate: a future export path must call it first. Use before exporting or selling any creative asset.",
@@ -560,6 +695,25 @@ def register_all(registry) -> None:
             "plan_tier": {"type": "string", "description": "Optional generator plan tier (free/paid) for generated assets"},
         }, "required": ["source", "licensor", "licence_name"]},
         handler=creative_rights_add_handler,
+    )
+    registry.register(
+        name="creative_rights_list",
+        description="List the licensed assets recorded in the rights ledger, oldest first, with at most 5 spoken and the total always named (the full list is in the result). An empty ledger is an honest empty answer, never an invented asset. A read — it writes nothing. Use when the user asks what is in the ledger ('List my licensed assets', 'What have I recorded?').",
+        parameters={"type": "object", "properties": {
+            "ledger_path": {"type": "string", "description": "Optional ledger file path; omit to use the app's own rights ledger file"},
+        }, "required": []},
+        handler=creative_rights_list_handler,
+    )
+    registry.register(
+        name="creative_rights_update",
+        description="Correct one field of a creative asset already recorded in the rights ledger. An update is a correction, never a deletion: there is no delete in the ledger (PF-3 boundary) and this tool adds none. Only the ledger's own fields can change (source, licensor, licence_name, licence_url, snapshot_date, attribution_required, attribution_text, standalone_sale_allowed, territory, expiry_date, permitted_uses, generator, plan_tier, download_provenance); any other field is refused. Writes the app's own ledger file (or the ledger_path given) and asks for confirmation first. Use when the user corrects a recorded asset ('Update asset 3 licensor to Acme').",
+        parameters={"type": "object", "properties": {
+            "ledger_path": {"type": "string", "description": "Optional ledger file path; omit to use the app's own rights ledger file"},
+            "asset_id": {"type": "integer", "description": "Ledger asset id to correct"},
+            "field": {"type": "string", "enum": ["source", "licensor", "licence_name", "licence_url", "snapshot_date", "attribution_required", "attribution_text", "standalone_sale_allowed", "territory", "expiry_date", "permitted_uses", "generator", "plan_tier", "download_provenance"], "description": "The ledger field to correct"},
+            "value": {"type": "string", "description": "The new value for the field; for attribution_required and standalone_sale_allowed say yes or no"},
+        }, "required": ["asset_id", "field", "value"]},
+        handler=creative_rights_update_handler,
     )
     registry.register(
         name="creative_subtitle_edit",

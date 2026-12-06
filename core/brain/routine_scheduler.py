@@ -29,6 +29,7 @@ Standard library only; imports cleanly on any OS.
 import datetime
 import json
 import os
+from pathlib import Path
 import tempfile
 import threading
 
@@ -306,4 +307,19 @@ class RoutineScheduler:
         except Exception as e:  # noqa: BLE001 — a backup tick must not kill routine scheduling
             # GAPS-26 (S-V3): reported, never swallowed (see above).
             print(f"[RoutineScheduler] scheduled-backup tick failed: {e}")
+        # W-75 (timeline retention): the once-a-day compaction
+        # tick rides this live scheduler tick alongside the hooks
+        # above (which are untouched). maybe_compact_timeline
+        # carries its own once-per-day guard, so a hot tick costs
+        # one small state-file read and nothing else; the guard
+        # also makes the startup call in main.py safe to repeat.
+        try:
+            try:
+                from .. import senses_log as _sl  # Phase 3 B1b: moved to core/brain/
+            except Exception:  # noqa: BLE001 — not a package import
+                from voice_assistant.core import senses_log as _sl
+            _sl.maybe_compact_timeline(now)
+        except Exception as e:  # noqa: BLE001 — a compaction tick must not kill routine scheduling
+            # GAPS-26 (S-V3): reported, never swallowed (see above).
+            print(f"[RoutineScheduler] timeline-compact tick failed: {e}")
         return fired

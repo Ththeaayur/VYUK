@@ -125,8 +125,38 @@ def _lesson_steps(steps) -> list:
     return out
 
 
+def _note_adapter_session(app_id=None) -> dict:
+    """Note one verified session for the foreground app's adapter
+    (W-77). Returns {"noted": bool, "app_id": str|None, "reason"}.
+    Never raises — a derive failure just skips the note."""
+    try:
+        ident = str(app_id or "").strip()
+        if not ident:
+            from ..desktop import perception_adapter as _pa
+            from ..desktop import app_adapters as _aa
+
+            try:
+                snapshot = _pa.observe() or {}
+            except Exception:  # noqa: BLE001 — observe degrades
+                snapshot = {}
+            foreground = snapshot.get("foreground_identity") or {}
+            if not isinstance(foreground, dict) or not foreground:
+                return {"noted": False, "app_id": None,
+                        "reason": "no foreground app to note"}
+            ident = _aa.identify(foreground) or ""
+        if not ident:
+            return {"noted": False, "app_id": None,
+                    "reason": "foreground app not identifiable"}
+        from ..desktop import app_adapters as _aa
+
+        _aa.note_adapter_session(ident, True)
+        return {"noted": True, "app_id": ident, "reason": ""}
+    except Exception as exc:  # noqa: BLE001 — note never breaks a lesson
+        return {"noted": False, "app_id": None, "reason": str(exc)}
+
+
 def record_task_lesson(playbook, *, name, steps, outcome, goal_verdict,
-                       proof_job_id, failure_reason="") -> dict:
+                       proof_job_id, failure_reason="", app_id=None) -> dict:
     """Write ONE lesson for a finished task. Never raises.
 
     ``playbook`` is a PlaybookStore (or None — no playbook, no
@@ -136,7 +166,10 @@ def record_task_lesson(playbook, *, name, steps, outcome, goal_verdict,
     "failed" — anything else writes nothing); ``goal_verdict``
     is the B10 verdict dict (or None); ``proof_job_id`` names
     the ledger record that proves the lesson (f"task:{id}" /
-    f"goal:{id}"); ``failure_reason`` names what failed.
+    f"goal:{id}"); ``failure_reason`` names what failed;
+    ``app_id`` names the app the task ran in when the caller
+    knows it (else it is derived from the foreground app, the
+    same way explore_app derives it).
 
     Returns {"written": bool, "proven": bool, "reason": str,
     ...} — the reason always says why a lesson was or was not
@@ -181,9 +214,20 @@ def record_task_lesson(playbook, *, name, steps, outcome, goal_verdict,
                     name, tried).get("confirmed") or []
             except Exception:  # noqa: BLE001 — confirm never
                 confirmed = []  # breaks a lesson write
+            # W-77 (C-17.2-1): the second session that graduates
+            # an explored adapter to PROVEN. explore_app counts
+            # session 1 when it maps the app; this verified task
+            # completion IS the second verified session — so note
+            # it here, on the verified-completed path only. Best
+            # effort: the app is derived from the foreground (the
+            # same observe + identify explore_app uses) unless the
+            # caller supplied app_id; a derive failure just skips
+            # the note, never the lesson write.
+            adapter = _note_adapter_session(app_id)
             return {"written": True, "proven": bool(result.get("proven")),
                     "reason": result.get("reason", ""),
-                    "preference_confirmed": confirmed}
+                    "preference_confirmed": confirmed,
+                    "adapter_noted": adapter}
         if outcome == "failed":
             reason = str(failure_reason or "task failed").strip()
             # A proven lesson already stands for this goal: the

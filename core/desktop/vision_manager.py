@@ -141,7 +141,8 @@ class VisionManager:
                 "gray": slot["gray"],
                 "record": dict(slot["record"])}
 
-    def capture_native_image(self, full_screen: bool = False):
+    def capture_native_image(self, full_screen: bool = False,
+                             allow_one_task_ask: bool = False):
         """(PIL Image, meta): a FULL-RESOLUTION screen frame —
         never thumbnailed, never JPEG-compressed (v5.44, E2).
 
@@ -165,6 +166,17 @@ class VisionManager:
         capture_screen() funnels through here, so the one check
         covers screenshots and OCR frames alike.
 
+        NG-2 (audit 5): `allow_one_task_ask=True` lets a VOICE
+        read ask the owner once for a one-task exception instead
+        of refusing outright (confirm_gate, explicit yes only;
+        the grant is consumed here, in this stack, before the
+        one retry — no other reader can spend the owner's yes).
+        Only the voice screen-read tools pass it; background
+        callers (screen-watch, companion frames, staleness)
+        keep the default False and never pop a prompt. The PF-17
+        user exclusion list below still refuses absolutely — a
+        one-task grant never opens it.
+
         v5.50 R5-V: when a non-Windows backend serves, it
         supplies the RAW full-screen frame only (after the
         denylist check above); the E7 crop and the meta record
@@ -180,6 +192,34 @@ class VisionManager:
         # denylist was bypassed entirely whenever the backend's
         # own grab could run.)
         _blocked = _capture_block_reason()
+        if _blocked is not None and allow_one_task_ask:
+            # NG-2: the voice read asks once for a one-task
+            # exception. Only the built-in denylist reaches here
+            # (_capture_block_reason is denylist-only); the PF-17
+            # user exclusion check below still runs afterwards
+            # and refuses absolutely. A "no" (or silence, or no
+            # handler) keeps the refusal; a "yes" spends the
+            # grant on this attempt whatever follows, so it can
+            # never linger into a later silent allow — and the
+            # read proceeds only when the foreground is safe now
+            # or is still the window the owner approved. If the
+            # foreground moved to a different denylisted window
+            # while they answered, that window refuses and asks
+            # afresh: a grant is never transferred.
+            try:
+                from .. import capture_guard as _cg
+            except Exception:  # noqa: BLE001 — a broken guard denies
+                _cg = None
+            if _cg is not None:
+                _granted, _scope = _cg.request_one_task_exception()
+                if _granted:
+                    _cg.consume_one_task_exception(_scope)
+                    _blocked_now = _capture_block_reason()
+                    _same_window = (
+                        _blocked_now is not None
+                        and _cg.denylisted_foreground_scope() == _scope)
+                    if _blocked_now is None or _same_window:
+                        _blocked = None
         if _blocked is not None:
             from ..capture_guard import CaptureBlockedError  # Phase 3 D4c: vision hub moved to core/desktop/
 
@@ -345,6 +385,7 @@ class VisionManager:
                      full_screen: bool = False,
                      marks: bool = False,
                      crop_rect: tuple[int, int, int, int] | None = None,
+                     allow_one_task_ask: bool = False,
                      ) -> tuple[bytes, str]:
         """Captures the screen, scales down, and compresses as JPEG.
 
@@ -378,7 +419,13 @@ class VisionManager:
         raises capture_guard.CaptureBlockedError (from
         capture_native_image, which this funnels through) BEFORE
         any pixels are grabbed — the plain look gains NO
-        confirmation ask, only the denylist refusal.
+        confirmation ask, only the denylist refusal. NG-2 (audit
+        5) revises that for voice reads only: callers that pass
+        allow_one_task_ask=True ask the owner once through the
+        confirm gate and, on an explicit yes, read exactly once
+        (see capture_native_image). Background callers never pass
+        it, so screen-watch polls and companion frames still
+        never pop a prompt.
 
         v5.49 (programme item 30): marks=True makes this a
         grounding capture — the window's interactive controls are
@@ -419,8 +466,16 @@ class VisionManager:
         # whole-desktop frame whenever a crop rect is given.
         if crop_rect is not None:
             full_screen = True
-        screenshot, meta = self.capture_native_image(
-            full_screen=full_screen)
+        # NG-2: the new keyword is passed ONLY when a voice read
+        # opts in. The default path keeps the old call shape, so
+        # test fakes of capture_native_image (which fake the
+        # (full_screen) seam, never a display) keep working.
+        if allow_one_task_ask:
+            screenshot, meta = self.capture_native_image(
+                full_screen=full_screen, allow_one_task_ask=True)
+        else:
+            screenshot, meta = self.capture_native_image(
+                full_screen=full_screen)
         if crop_rect is not None:
             # DISPLAY-01: a monitor crop of the desktop frame, in
             # true screen pixels. The frame starts at the virtual

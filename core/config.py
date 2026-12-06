@@ -246,9 +246,21 @@ class AppConfig(ConfigSpec):
 
     # Phase 18 §4d (D-DEL-1/2): the verified delete for API keys.
     # provider -> (env key, config field, plain-words name).
+    # Wave 3c (W-19): the BYOK providers join Gemini/Groq — a
+    # voice "Delete my OpenAI key" must delete the OpenAI key,
+    # not refuse as unknown. The table is the only place the
+    # provider set lives: the env keys and config fields are the
+    # provider table's (core/provider_identity.TEXT_PROVIDER_TABLE).
     _API_KEY_PROVIDERS = {
         "gemini": ("GEMINI_API_KEY", "api_key", "Gemini"),
         "groq": ("GROQ_API_KEY", "groq_api_key", "Groq"),
+        "openai": ("OPENAI_API_KEY", "openai_api_key", "OpenAI"),
+        "claude": ("CLAUDE_API_KEY", "claude_api_key",
+                   "Anthropic Claude"),
+        "xai": ("XAI_API_KEY", "xai_api_key", "xAI Grok"),
+        "mistral": ("MISTRAL_API_KEY", "mistral_api_key", "Mistral"),
+        "deepseek": ("DEEPSEEK_API_KEY", "deepseek_api_key",
+                     "DeepSeek"),
     }
 
     def delete_api_key(self, provider: str = "gemini") -> str:

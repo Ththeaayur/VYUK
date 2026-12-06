@@ -110,8 +110,21 @@ _TIER_TABLE: dict[str, tuple[str, str]] = {
     # deletes it — confirm-gated every time, like the other
     # forget tools (finance_playbook_delete, social_entry_delete).
     "forget_lesson": ("T2", "forgetting a lesson deletes it from the playbook (10e; confirm-gated every time, like the other forget tools)"),
+    # W-78 (Wave 3d): forgetting a preference deletes it from
+    # the learned facts — confirm-gated every time, like
+    # forget_lesson above.
+    "forget_preference": ("T2", "forgetting a preference deletes it from the learned facts (W-78; confirm-gated every time, like the other forget tools)"),
     "clean_temp_files": ("T2", "deletes temp files in bulk (v4.4)"),
     "fix_pc": ("T2", "Phase 15 (15.2): diagnose -> fix what is safe -> say plainly what needs a human — the ladder's fixes change the machine, so it asks first, naming the exact fix prompts"),
+    # Wave 3b (W-30/W-33/W-34): the second-person writes — enrol,
+    # share, revoke, remove. Each is owner-PIN authorised inside
+    # its handler, and each still asks first: a PIN spoken in the
+    # room is not a confirmation, and the confirm popup names the
+    # person and the change.
+    "add_second_person": ("T2", "Phase 15 (15.5, W-30): creating a second profile enrols a new person with their own data root and limits — asks first, naming the person"),
+    "share_with_second_person": ("T2", "Phase 15 (15.5, W-33): sharing a folder exposes the owner's files to the second person and indexes them into their search — asks first, naming the folder"),
+    "stop_sharing_with_second_person": ("T2", "Phase 15 (15.5, W-33): revoking a share drops the folder from the second person's search at once — asks first, naming the folder"),
+    "remove_second_person": ("T2", "Phase 15 (15.5, W-34): removing a profile deletes (or archives) a person's whole data root and kills their PIN — asks first, naming the person"),
     "restore_deleted_file": ("T2", "Phase 16 (16f): restoring a file from the Recycle Bin moves it back to its original path — local-only and undoable by deleting again, so it asks first, naming the file"),
     "home_control": ("T2", "Phase 16 (16a): turning a home device on/off/toggle through the hub changes physical state — HM-1 gate + read-back verify, so it asks first, naming the device and the action"),
     "batch_rename": ("T2", "renames many files at once (v4.4)"),
@@ -120,11 +133,13 @@ _TIER_TABLE: dict[str, tuple[str, str]] = {
     "create_calendar_event": ("T3", "writes to the user's calendar (v5.2)"),
     "cancel_calendar_event": ("T3", "cancelling deletes an event; asks first, like creating one"),
     "reschedule_calendar_event": ("T3", "moving rewrites an event; asks first, like creating one"),
+    "update_calendar_event": ("T3", "editing rewrites an event's details; asks first, like creating one"),
     "notify_user": ("T2", "a toast pops on the user's screen outside the conversation, with no ask and no permission to revoke (F-F303)"),
     "write_file": ("T2", "overwrites/creates files wholesale (v5.3)"),
     "study_export_deck": ("T2", "writes a caller-chosen .apkg file (Triage Wire Build 1; write_file parity)"),
     "study_session": ("T2", "full study flow incl. .apkg export (Triage Wire Build 1; write_file parity)"),
     "creative_rights_add": ("T2", "writes the app's own rights ledger (Triage Wire Build 2; write_file parity)"),
+    "creative_rights_update": ("T2", "corrects one field of a ledger record in the app's own rights ledger (audit 5 NG-3; write_file parity)"),
     "creative_subtitle_export": ("T2", "writes a caller-chosen subtitle file (Triage Wire Build 2; write_file parity)"),
     "vcard_export": ("T2", "writes a caller-chosen .vcf file (Triage Wire Build 2; write_file parity)"),
     "creative_mark_image": ("T2", "writes a caller-chosen marked JPEG (Triage Wire Build 3; write_file parity)"),
@@ -138,7 +153,30 @@ _TIER_TABLE: dict[str, tuple[str, str]] = {
     # call leaves the machine and can't be unsent — like
     # send_email / social_send, confirm-gated every time.
     "phone_link_call": ("T3", "placing a phone call through Phone Link leaves the machine and can't be unsent (Phase 14c; confirm-gated every time)"),
-    "scheduled_agents": ("T2", "creates, removes, runs or saves a persisted job/routine (GAPS-8; list/status/digest/away_report are free reads); Phase 15 (15.1): create_away_job creates a persisted unattended job"),
+    # Wave 3c (W-19, D-19): deleting a saved API key is
+    # irreversible — the key must be re-entered to use that
+    # provider again. Approved as a T3 census change (+1 tool).
+    "delete_api_key": ("T3", "deleting a saved API key is irreversible — the key must be re-entered in Settings to use that provider again (Phase 18, W-19; confirm-gated every time)"),
+    # Wave 3c (W-20): disconnecting Google revokes both tokens
+    # at Google and cannot be unsent — like send_email, the ask
+    # must name its destination (the inherent destination below).
+    "disconnect_google": ("T3", "disconnecting Google revokes both Google tokens and signs the brain and Gmail/Calendar out (Phase 18, W-20; confirm-gated every time)"),
+    # Wave 4a (W-70): connecting Google opens the system browser
+    # for Google's consent and writes both tokens — an outward,
+    # account-changing action, confirm-gated every time, and the
+    # voice path never silently replaces an account (already
+    # connected refuses, naming the account; disconnect first,
+    # then connect, to switch).
+    "connect_google": ("T2", "connecting Google opens the consent page and writes the Gemini + Calendar/Mail tokens (Phase 18, W-70; confirm-gated every time)"),
+    # Wave 4e (W-04, D-04): arming hands-free by voice changes the
+    # mode the whole app runs in — confirm-gated every time: the
+    # owner says an explicit yes first, and the arm is announced
+    # aloud, never silent. Exiting never asks.
+    "enter_hands_free": ("T2", "switching on hands-free mode by voice changes the mode the app runs in (Wave 4e, W-04, D-04; confirm-gated every time — explicit spoken yes + audible announcement)"),
+    # Wave 4e (W-26): joining the early cohort changes which
+    # versions the install receives — confirm-gated every time.
+    "join_early_updates": ("T2", "opting into (or out of) the early-updates cohort changes which versions the install receives (Wave 4e, W-26; confirm-gated every time)"),
+    "scheduled_agents": ("T2", "creates, removes, runs or saves a persisted job/routine (GAPS-8; list/status/digest/away_report/missed are free reads); Phase 15 (15.1): create_away_job creates a persisted unattended job"),
     "forget_timeline_day": ("T2", "deletes one day of the timeline (Phase 16, 16c; deletion is consequential, so it asks first — the ledger and disk index are untouched)"),
     "ring_my_phone": ("T2", "calls the owner's own number through Phone Link so the phone rings (Phase 16, 16e; an outward, effectful action — confirm every time, no always-allow; verified by tree read-back)"),
     "watch": ("T2", "creates, removes, mutes or unmutes a persisted watch (Phase 16, 16b; list/status are free reads — see _is_read_action / _gate_action)"),
@@ -187,6 +225,20 @@ _TIER_TABLE: dict[str, tuple[str, str]] = {
     "shred_file": ("T2", "overwrites then deletes — unrecoverable (v5.5)"),
     "forget_wifi": ("T2", "deletes a saved network AND its stored password — persistent (v5.9, sweep M2)"),
     "forget_documents": ("T2", "deletes stored document passages (+ the index root for a folder) — Darwin D1"),
+    # Wave 4f (wiring fix, 2026-12-06): the long tail — each row
+    # carries the reason its tool asks before acting.
+    "run_day": ("T2", "runs the day's plan — briefing, reminders, routines, next events — the legs read live stores and the nudge job may speak (Wave 4f, W-08)"),
+    "daily_nudge": ("T2", "enrols / opts out of a persisted daily job — survives restarts (Wave 4f, W-14)"),
+    "forget_photos": ("T2", "deletes the whole photo index — forget_documents parity (Wave 4f, W-29)"),
+    "set_autostart": ("T2", "persistence — VYUK starts at login, survives reboots — set_startup_program parity (Wave 4f, W-38)"),
+    "watch_folder": ("T2", "arms a live watcher + a persisted hourly poll job — survives restarts (Wave 4f, W-40)"),
+    "forget_fact": ("T2", "deletes stored facts — forget_preference parity (Wave 4f, W-41)"),
+    "grant_site": ("T2", "grants a site in the browser — a permission change the browser enforces (Wave 4f, W-53)"),
+    "download_update": ("T2", "downloads and stages an update build onto disk — applies at next startup (Wave 4f, W-55)"),
+    "rollback_update": ("T2", "rolls back to the previous build — a version change at next startup (Wave 4f, W-55)"),
+    "run_doctor": ("T2", "runs the self-tests in-process — reads system state and may repair assets in a later step; the run itself is local (Wave 4f, W-56)"),
+    "calibrate_microphone": ("T2", "records 25 s from the live microphone and saves a per-device room profile — a persistent settings write (Wave 4f, W-92)"),
+    "add_bookmark": ("T2", "writes a bookmark into the user's browser profile — a persistent change to the browser's own data (Wave 4f, W-52)"),
     "paste_snippet": ("T2", "pastes saved text into the focused app, incl. terminals (v5.11; paste_text parity)"),
     "type_clipboard": ("T2", "types clipboard text into the focused app as keystrokes, incl. terminals (v5.42; paste_text parity, H16)"),
     "set_process_priority": ("T2", "reprioritises other processes - process_control parity (v5.11)"),
@@ -293,6 +345,15 @@ _TIER_TABLE: dict[str, tuple[str, str]] = {
     "crop_to_subject": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §3)"),
     "straighten_photo": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §3)"),
     "upload_youtube_video": ("T2", "irreversible-public upload — confirm-gated, privacy named in the confirmation (Phase 20 §4)"),
+    # W-81/W-82 (Wave 3d): the YouTube scope opt-ins open a
+    # consent flow (confirm-gated); editing a video changes it
+    # (confirm-gated); deleting asks twice — T3, separately
+    # confirmed, on top of the funnel confirm.
+    "enable_youtube_upload": ("T2", "opens Google's consent page for the YouTube upload scope (W-81; confirm-gated)"),
+    "enable_youtube_studio": ("T2", "opens Google's consent page for the YouTube Studio scope (W-82; confirm-gated)"),
+    "edit_youtube_video": ("T2", "edits a video's title / description / tags on YouTube (W-82; confirm-gated, verified by read-back)"),
+    "delete_youtube_video": ("T3", "deletes a video from YouTube (W-82; separately confirmed — the delete asks again, naming the title)"),
+    "mastery_round": ("T2", "starts a mastery round that presses keys on the user's screen at 60 fps (W-86; confirm-gated, like reflex_game)"),
     "print_this": ("T2", "sends a document to a printer (Phase 21 §1)"),
     "scan_page": ("T2", "drives the Scan app and writes a scan file (Phase 21 §1)"),
     "read_signin_code": ("T2", "reads a sign-in code off the paired phone — per-time approval, never stored (Phase 21 §2)"),
@@ -321,6 +382,11 @@ _TIER_TABLE: dict[str, tuple[str, str]] = {
     "mastery_practice": ("T2", "starts a practice session that watches the screen and writes a moveset table (Phase 22 §5.1)"),
     "mastery_review": ("T2", "rewrites the reflex rule set between rounds from the attempt ledger (Phase 22 §5.3)"),
     "mastery_table": ("T2", "forgets a moveset table or one of its tells (Phase 22 §5.1 D-M4)"),
+    "research_writeup": ("T2", "writes a sourced document to a caller-chosen path (Wave 3a proof chains)"),
+    "write_spreadsheet": ("T2", "writes a .xlsx workbook to a caller-chosen path and recalculates it (Wave 3a proof chains)"),
+    "fix_failing_test": ("T2", "runs test suites and applies a caller-supplied fix in a repo (Wave 3a proof chains)"),
+    "booking_trail": ("T2", "records money confirms in the booking trail (Wave 3a proof chains; never pays)"),
+    "run_proof_chain": ("T2", "runs a multi-step proof chain that writes files and runs app commands (Wave 3a proof chains)"),
     "drag_drop_action": ("T2", "confirm-class for every call (no read leg) (section 7 batch 2)"),
     "journal_action": ("T2", "confirm-class for its effectful legs; list/plan are pure reads freed by the args-aware branch (section 7 batch 2)"),
     "context_menu_action": ("T2", "confirm-class for its trigger/invoke legs (section 7 batch 8)"),
@@ -361,6 +427,16 @@ _READ_ONLY_TOOLS = frozenset({
     "list_installed_apps", "list_plans", "list_routines",
     "list_interrupted",  # 10c (Wave 3 load-bearing fix-up): read-only ledger listing
     "list_lessons",  # 10e (Wave 3 load-bearing fix-up): read-only lesson listing
+    "who_is_listening",  # Wave 3b (W-32): read-only active-profile report
+    "list_shared_with_second_person",  # Wave 3b (W-33): read-only share listing
+    "list_contacts",  # Wave 4a (W-47): read-only contact-card listing — names, numbers and details the owner saved, spoken (capped at 20, full list in the result)
+    "phone_link_status",  # Wave 4a (W-06): read-only Phone Link call-state read — names who the owner is talking to and for how long, so it is a read, not a call
+    "ask_my_notes",  # Wave 4e (W-02): read-only grounded study answer — quotes the notes, never writes
+    "what_can_i_say",  # Wave 4e (W-24): read-only coach answer — suggestions over the real tool list
+    "missed_approvals",  # Wave 4e (W-88): read-only Missed-list read — the expired approvals, spoken
+    "get_news_headlines",  # Audit 5 (NG-1): read-only news read — the Google News RSS headlines the Home HUD shows, spoken; public web content, never owner-only (the get_weather precedent)
+    "report_last_crash",  # Wave 4e (W-22): read-only crash-dialog read — the pending crash, spoken; reading never dismisses it
+    "list_profile_audit",  # Wave 3b (W-34): read-only audit-log read (a second person reads only their own events)
     "preference_status",  # 17.3 (Wave 3 Phase 17): read-only preference report
     "vision_status",  # 17.1 (Wave 3 Phase 17): read-only vision-model status
     "turn_timings",  # 17.5 (Wave 3 Phase 17): read-only last-turn stage timings
@@ -374,6 +450,18 @@ _READ_ONLY_TOOLS = frozenset({
     "legacy_status",  # 21 (Wave 3 Phase 21): read-only legacy record state (answers stay encrypted)
     "mastery_ledger",  # 22 (Wave 3 Phase 22): read-only attempt-ledger report
     "mastery_report",  # 22 (Wave 3 Phase 22): read-only distribution report + fit table
+    "get_spend_meter",  # 18 (Wave 3c, W-16): read-only BYOK spend-meter read-back
+    "test_provider_key",  # 18 (Wave 3c, W-18): read-only key self-test verdict
+    "compare_providers",  # 18 (Wave 3c, W-21): read-only provider-privacy comparison
+    "google_connection_status",  # 18 (Wave 4c, W-68): read-only LIVE Google-connection verdict — the probe asks Google, it changes nothing
+    "check_for_updates",  # Wave 4c (W-72): read-only update-feed check — fetches and verifies, downloads and installs nothing
+    "find_photo_by_caption",  # Wave 4f (W-28): reads the stored photo captions — a read, it writes nothing
+    "check_watched_folders",  # Wave 4f (W-40): drains the watcher service's event queue — a read, it speaks only what it found
+    "on_this_day",  # Wave 4f (W-42): reads the milestone log for a month-day — a read, it writes nothing
+    "review_learned",  # Wave 4f (W-43): reads the review inbox — a read, it writes nothing
+    "how_do_i_know",  # Wave 4f (W-48): reads the people graph — a read, it writes nothing
+    "my_itinerary",  # Wave 4f (W-93): reads itinerary email and parses it — a read, it books nothing
+    "what_changed_about_me",  # Wave 4f (W-94): reads the turning-points ledger + preference evolution — a read, it writes nothing
     "list_services", "list_startup_programs", "ocr_file",
     "ocr_screen", "public_ip", "read_clipboard",
     # Build Phase 3: ask_screen answers from the live screen
@@ -384,6 +472,9 @@ _READ_ONLY_TOOLS = frozenset({
     "read_file", "read_pdf_text", "recall_day", "recall_memories",
     "recent_files", "registry_read", "search_email", "speed_test",
     "transcribe_audio",  # R7-4 meetily: reads one saved .wav, returns text
+    "transcribe_video",  # W-80 (Wave 3d): reads one video file's audio into timestamped segments — a read, it writes nothing
+    "list_youtube_uploads",  # W-82 (Wave 3d): lists the channel's recent uploads — a read, it changes nothing
+    "describe_remote_screen",  # W-84 (Wave 3d): describes the saved remote screen — a read, it fetches nothing new
     "summarise_meeting_recording",  # Phase 15 (15.3): transcript-first summary of one saved .wav, quotes verbatim from segments — a read, it writes nothing
     "summarise_youtube_video",  # Phase 15 (15.3): captions-first summary of one YouTube video — a read, captions fetched and parsed locally, nothing downloaded
     "backup_run_status",  # Phase 16 (16f): one get_status() read — last run / next due / bundle size / failure, never a bundle write
@@ -401,12 +492,14 @@ _READ_ONLY_TOOLS = frozenset({
     # from caller-supplied materials — no store, file, or network
     # write of any kind, so it is provably side-effect-free.
     "study_practice",
-    # Triage Wire Build 2: the five pure tools — a rights check
-    # (ledger read), a subtitle edit (pure transform), a
-    # timeline build (pure model), a codebase Q&A (static local
-    # scan, no import/exec), and a vCard import (pure parse) —
-    # none writes a store, a file, or the network.
-    "creative_rights_check", "creative_subtitle_edit",
+    # Triage Wire Build 2: the six pure tools — a rights check
+    # (ledger read), a rights list (ledger read, capped), a
+    # subtitle edit (pure transform), a timeline build (pure
+    # model), a codebase Q&A (static local scan, no
+    # import/exec), and a vCard import (pure parse) — none
+    # writes a store, a file, or the network.
+    "creative_rights_check", "creative_rights_list",
+    "creative_subtitle_edit",
     "creative_timeline", "dev_codebase_qa", "vcard_import",
     # Triage Wire Build 3: the three pure tools — a Windows
     # identity read, a redacted diagnostics preview (composition
@@ -1150,13 +1243,16 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "flashcard_answer": "app-state",
     "flashcard_review": "app-state",
     "focus_session": "app-state",
+    "forget_handed_file": "app-state",  # Wave 4e (W-27): clears VYUK's own handed-file context only
     "gift_log": "app-state",
+    "give_feedback": "app-state",  # Wave 4e (W-25): files a redacted report in VYUK's own pending file — filing is not sending
     "gratitude_log": "app-state",
     "grocery_list": "app-state",
     "habit_checkin": "app-state",
     "habit_track": "app-state",
     "hangman": "app-state",
     "log_glass": "app-state",  # R8-4 screen-break port: today's water-glass count in the app's own memory, like habit_checkin
+    "make_flashcards_from_notes": "app-state",  # Wave 4e (W-02): saves grounded cards to VYUK's own deck
     "mood_log": "app-state",
     "music_trivia": "app-state",
     "number_guess": "app-state",
@@ -1184,6 +1280,7 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "practice_log": "app-state",
     "price_watch": "app-state",
     "quiz_me": "app-state",
+    "quiz_me_on_notes": "app-state",  # Wave 4e (W-02): saves grounded quiz cards + pending state in VYUK's own deck
     "quote_vault": "app-state",
     "reading_list": "app-state",
     "remember_person": "app-state",
@@ -1201,6 +1298,7 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "wardrobe": "app-state",
     "remember_today": "app-state",
     "remember_user_fact": "app-state",
+    "remember_connection": "app-state",  # Wave 4f (W-48): stores a user-stated connection in VYUK's own people-graph file (data/people_graph.json) — manual entry only, never inferred, never the network
     "riddle_time": "app-state",
     "rock_paper_scissors": "app-state",
     "save_snippet": "app-state",
@@ -1213,8 +1311,22 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "stand_up_nudge": "app-state",
     "status_strip": "app-state",  # R8-6 yasb port: show/hide only moves VYUK's own strip window, notices only, never locks input
     "stopwatch": "app-state",
+    # Wave 2 (W-58 / B25): the voice stop — trips the in-process
+    # failsafe latch only (VYUK's own run state, no file, no
+    # system state, nothing leaves the machine), so it sits in
+    # app-state and never asks: a stop must not ask permission.
+    "stop_goal": "app-state",
+    "stop_teaching": "app-state",  # Wave 4e (W-03): stops the teach session and saves the routine in VYUK's own store
+    # Wave 3b (W-32): switching profiles writes VYUK's own
+    # active-profile record (and re-points the disk index), and
+    # the PIN is the authorisation — the handler refuses a wrong
+    # PIN and locks after three wrong ones. A confirm ask on top
+    # would double-prompt a switch that is already PIN-gated, so
+    # it sits in app-state and never asks.
+    "switch_profile": "app-state",
     "story_chain": "app-state",
     "subscription_audit": "app-state",
+    "teach_me": "app-state",  # Wave 4e (W-03): starts the teach session — the observation stays local, the routine lands in VYUK's own store
     # R18-8 bukosabino/ta inspiration: datasets + indicator
     # computation write only to VYUK's own store.
     "technical_analysis": "app-state",
@@ -1229,6 +1341,7 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "trivia_quiz": "app-state",
     "typing_test": "app-state",
     "update_plan_step": "app-state",
+    "use_my_notes": "app-state",  # Wave 4e (W-01): ingests the user's own notes into VYUK's own study registry
     "warranty_log": "app-state",
     "water_break": "app-state",
     "wifi_dead_spot_map": "app-state",
@@ -1259,6 +1372,7 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "embed_knowledge": "knowledge",  # R8-1 fastembed port: embeds stored docs into the local embeddings table, operator-supplied model
     "index_files": "app-state",  # R9-3 whoosh port: builds the local FTS5 disk index in VYUK's own data store (data/disk_index.sqlite3), user-chosen roots only, never the network
     "index_photos": "app-state",  # Phase 15 (15.4) fix-up: builds the local photo index (EXIF date/GPS + filename) in VYUK's own data store (data/disk_index.sqlite3), user-chosen roots only, never the network — the voice path the plan's §4c D3 assumes ("say 'index my photos'")
+    "caption_photos": "app-state",  # Wave 4f (W-28): fills the photo_captions table in VYUK's own data store (data/disk_index.sqlite3) from the local vision seam — index_photos parity, user-chosen roots only, never the network
     "take_screenshot": "capture",
     # Conversion pass, combined W4/W5 registration (v5.64):
     # occluded_capture is a capture, so it is NOT read-only
@@ -1600,10 +1714,11 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
     # read-ness depends on running the phrase resolution, so it
     # stays gated under the lock (conservative, not a hole).
     if name == "scheduled_agents":
-        # GAPS-8: list / status / digest / away_report are free reads
+        # GAPS-8: list / status / digest / away_report / missed are free reads
         # of VYUK's own agent store; setup_digest / cancel / run_now /
         # save_routine / run_routine / create_away_job act.
-        return action in ("list", "status", "digest", "away_report")
+        return action in ("list", "status", "digest", "away_report",
+                          "missed")
     if name == "timeline_recording":
         # Phase 16 (16c): status is a free read of the timeline
         # setting; on/off changes what is recorded, so they act.
@@ -1777,13 +1892,15 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
         # cancel removes one, run_now runs one immediately,
         # save_routine saves a persisted routine, create_away_job
         # creates a persisted unattended job — those gate.
-        # list / status / digest / away_report are free reads, and run_routine is
+        # Wave 4f (W-14): nudge enrols the daily nudge (a persisted
+        # job), so it gates like setup_digest.
+        # list / status / digest / away_report / missed are free reads, and run_routine is
         # free dispatch (its gated steps still ask at run time
         # through the funnel). Unknown or missing action gates
         # fail-closed (the handler refuses them anyway).
         action = str((args or {}).get("action", "")).strip().lower()
         return action in ("setup_digest", "cancel", "run_now",
-                          "save_routine", "create_away_job")
+                          "save_routine", "create_away_job", "nudge")
     if name == "timeline_recording":
         # Phase 16 (16c): status is a free read of the timeline
         # setting; on/off changes what is recorded, so those gate.
@@ -2482,11 +2599,22 @@ _TIER3_INHERENT_DESTINATIONS: dict[str, str] = {
     "create_calendar_event": "your calendar",
     "cancel_calendar_event": "your calendar",
     "reschedule_calendar_event": "your calendar",
+    "update_calendar_event": "your calendar",
     "billing": "Stripe (test mode)",
     "prompt_tune": "your Gemini endpoint",
     "audio_localise": "your Gemini endpoint",
     "media_chat": "your Gemini endpoint",
     "translations": "your Gemini endpoint",
+    # Wave 3c: the destination IS the service itself — a key
+    # delete goes to the saved-key store, a disconnect goes to
+    # Google — so there is no recipient arg to extract, and the
+    # ask names the service instead.
+    "delete_api_key": "your saved keys",
+    "disconnect_google": "Google",
+    # W-82 (Wave 3d): deleting a video goes to YouTube itself —
+    # the video being deleted is named in the confirmation's
+    # verbatim title, and the delete asks again in-handler.
+    "delete_youtube_video": "YouTube",
 }
 
 # Recipient / URL / host keys, in priority order (D-RISK-2): the

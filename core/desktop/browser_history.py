@@ -69,6 +69,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import uuid
 
 from .. import config_spec
 from ..sqlite_utils import sqlite_file_uri
@@ -524,6 +525,174 @@ def browser_bookmarks(profile_dir=None, browser="chromium", limit=100) -> str:
     return "\n".join(lines)
 
 
+def _active_page_url() -> str:
+    """The URL of the live browser tab, or '' — the 'this page'
+    in 'Bookmark this page'. Best-effort: no browser connected
+    reads as no page, never a guess. Never raises."""
+    try:
+        from .browser_session import _active_page
+
+        page = _active_page()
+        url = getattr(page, "url", "") if page is not None else ""
+        return str(url or "").strip()
+    except Exception:  # noqa: BLE001 — no live page, no URL
+        return ""
+
+
+def add_browser_bookmark(profile_dir=None, url="", title="",
+                         browser="chromium") -> str:
+    """Add one bookmark to the named browser profile's bookmarks.
+
+    Wave 4f (W-52): the add path browser_bookmarks never had.
+    Chromium only: the Bookmarks JSON is copied, the node is
+    appended to the bookmark bar, and the file is replaced
+    atomically (temp file in the same folder + os.replace) —
+    but only when its size + mtime are unchanged since the
+    read, so a concurrent browser write is refused, never
+    clobbered. The node carries a fresh id (max + 1), a UUID,
+    the Chrome-epoch date_added, and the title (or the URL
+    when no title is given). A URL already bookmarked in the
+    bar is reported, not duplicated. Firefox is refused
+    honestly: its bookmarks live in places.sqlite, which
+    Firefox locks while it runs — writing it from outside
+    risks corrupting the profile, so add it in Firefox itself.
+    Same guards as the read: the history opt-in must be on and
+    the profile folder must be named on every call. Never
+    deletes a file — only the bookmarks JSON is rewritten.
+    """
+    if not _browser_history_allowed():
+        return _HISTORY_REFUSAL
+    if not profile_dir or not isinstance(profile_dir, str):
+        return (
+            "A bookmark add needs the profile folder named — the "
+            "folder containing the Bookmarks file, e.g. "
+            "...\\Google\\Chrome\\User Data\\Default. I never guess "
+            "a profile, so it has to come from you."
+        )
+    if not os.path.isdir(profile_dir):
+        return f"No such profile folder: {profile_dir}"
+    browser = (browser or "chromium").strip().lower()
+    if browser not in ("chromium", "firefox"):
+        return ("Unknown browser — use 'chromium' (Chrome / Edge / "
+                "Brave / Vivaldi) or 'firefox'.")
+    if browser == "firefox":
+        return (
+            "I can't add a Firefox bookmark from here — Firefox "
+            "keeps its bookmarks in places.sqlite, which it locks "
+            "while it runs, and writing it from outside risks "
+            "corrupting your profile. Add it in Firefox itself "
+            "(Ctrl+D on the page).")
+    url = str(url or "").strip()
+    if not url:
+        url = _active_page_url()
+    if not url:
+        return ("Bookmark which page? Give me the URL, or open the "
+                "page in your browser first so I can take it from "
+                "the live tab.")
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return (f"{url!r} isn't a web page I can bookmark — give me "
+                "an http(s) address.")
+    src, reason = _resolve_file(profile_dir, browser, "bookmarks")
+    if src is None:
+        return reason
+    try:
+        before = _filestat(src)
+        with open(src, "rb") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return (
+            "I couldn't read the bookmarks file in that profile "
+            f"({exc}) — it may be corrupt, or the browser may have "
+            "it locked. Close the browser and ask again, or point "
+            "at a different profile."
+        )
+    if not isinstance(data, dict):
+        return ("The bookmarks file in that profile isn't a "
+                "bookmarks file I recognise — I won't rewrite it.")
+    roots = data.get("roots")
+    if not isinstance(roots, dict):
+        return ("The bookmarks file in that profile has no bookmark "
+                "roots — I won't rewrite it.")
+    bar = roots.get("bookmark_bar")
+    if not isinstance(bar, dict):
+        return ("The bookmarks file in that profile has no bookmark "
+                "bar — I won't rewrite it.")
+    children = bar.get("children")
+    if not isinstance(children, list):
+        children = []
+        bar["children"] = children
+
+    def _walk(nodes):
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            yield node
+            kids = node.get("children")
+            if isinstance(kids, list):
+                yield from _walk(kids)
+
+    existing = [n for n in _walk(children)
+                if n.get("type") == "url"
+                and str(n.get("url") or "").strip().lower()
+                == url.lower()]
+    if existing:
+        shown = str(existing[0].get("name") or url)
+        return (f"That page is already bookmarked as {shown!r} — "
+                "nothing added.")
+    max_id = 0
+    for node in _walk(children):
+        try:
+            max_id = max(max_id, int(str(node.get("id") or "0")))
+        except (TypeError, ValueError):
+            continue
+    try:
+        max_id = max(max_id, int(str(bar.get("id") or "0")))
+    except (TypeError, ValueError):
+        pass
+    now_micros = _cutoff_micros(datetime.datetime.now(),
+                                chrome_epoch=True)
+    node = {
+        "date_added": str(now_micros),
+        "date_last_used": "0",
+        "guid": str(uuid.uuid4()),
+        "id": str(max_id + 1),
+        "name": str(title or "").strip() or url,
+        "type": "url",
+        "url": url,
+    }
+    children.append(node)
+    tmp_path = src + ".vyuk-tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=1)
+            handle.write("\n")
+        after = _filestat(src)
+        if before != after:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            return (
+                "The bookmarks file changed while I was adding the "
+                "bookmark, so I didn't write anything — ask again.")
+        os.replace(tmp_path, src)
+    except OSError as exc:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        return (f"I couldn't save the bookmark ({exc}) — the "
+                "browser may have the file locked. Close the "
+                "browser and ask again.")
+    return (f"Bookmarked {node['name']!r} — it is in the bookmark "
+            "bar now, and 'List my bookmarks' will show it. If "
+            "Chrome is open, it picks the change up on its next "
+            "bookmarks write.")
+
+
 def register_all(registry) -> None:
     """Register the browser-history pack (R10-3, browser-history
     port): browser_history / browser_bookmarks — two read-only
@@ -580,4 +749,38 @@ def register_all(registry) -> None:
             "required": ["profile_dir"],
         },
         handler=browser_bookmarks,
+    )
+    # Wave 4f (W-52): the add path — one bookmark into the
+    # named Chromium profile's bookmark bar (atomic replace,
+    # mtime-guarded; a duplicate URL is reported, not added).
+    # Firefox is refused honestly by the handler (places.sqlite
+    # is locked while Firefox runs).
+    registry.register(
+        name="add_bookmark",
+        description="Add a bookmark to a browser profile you name: the page's URL goes on the bookmark bar, with the title you give (or the URL when you give none). Needs the history opt-in on and the profile folder named on every call — I never guess a profile. Chromium only: Firefox keeps its bookmarks in a database it locks while it runs, so that add is refused and the handler says so. A page that is already bookmarked is reported, not duplicated. Use for 'bookmark this page' (the URL comes from the live tab when you give none).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "profile_dir": {"type": "string",
+                                "description": "The profile folder "
+                                "itself, the one containing the "
+                                "Bookmarks file — e.g. ...\\Google\\"
+                                "Chrome\\User Data\\Default. "
+                                "Required, never guessed."},
+                "url": {"type": "string",
+                        "description": "The page to bookmark "
+                        "(http(s) only). Empty takes the live tab's "
+                        "URL — 'bookmark this page'."},
+                "title": {"type": "string",
+                          "description": "The bookmark's title "
+                          "(the URL when empty)"},
+                "browser": {"type": "string",
+                            "description": "Which browser the profile "
+                            "belongs to: 'chromium' (Chrome / Edge / "
+                            "Brave / Vivaldi) or 'firefox' "
+                            "(refused — see the description)"},
+            },
+            "required": ["profile_dir"],
+        },
+        handler=add_browser_bookmark,
     )

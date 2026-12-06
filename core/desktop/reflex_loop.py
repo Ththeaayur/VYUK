@@ -520,6 +520,126 @@ def clicker_rule_set(roi, *, template, strip,
     }
 
 
+def table_rule_set(table, *, roi=None):
+    """Compile a moveset table's tells into a raw rule set
+    (W-86, D-22-2 limb (a)): the way to add games/opponents
+    beyond dino/clicker.
+
+    One rule per tell, rule id = tell id — the engine already
+    stamps each attempt's tell_id from the rule id, so the
+    ledger entries carry the table's tell ids and review
+    matches them (a Genichiro table's "overhead" tell reviews
+    as "overhead", never as a dino rule id). The trigger comes
+    from the tell's first probe/diff feature (rect + op +
+    value); the action from the tell's response, at its rung.
+    A tell with no probe/diff feature cannot run live — it is
+    skipped and named in the returned errors, never guessed
+    from a template name alone. ``roi`` is the frame-space
+    rect the rules live in; when omitted it is the bounding
+    box of the tells' probe rects, padded by 10 px.
+
+    Returns (ruleset, errors): the ruleset is None when no
+    tell compiled. The caller hands it to compile_rule_set
+    (which still does the final validation) before starting a
+    ReflexSession.
+    """
+    tells = []
+    if isinstance(table, dict):
+        tells = [t for t in (table.get("tells") or [])
+                 if isinstance(t, dict)]
+    errors = []
+    rects = []
+    for tell in tells:
+        for feature in (tell.get("features") or []):
+            if not isinstance(feature, dict):
+                continue
+            if feature.get("kind") in ("probe", "diff") and \
+                    feature.get("rect"):
+                try:
+                    rects.append([int(v) for v in feature["rect"]])
+                except (TypeError, ValueError):
+                    pass
+    # The screen-space box the rules live in: the bounding box
+    # of the tells' probe rects, padded by 10 px (or the caller's
+    # roi). The ENGINE reads ROI-cropped frames, so its frame
+    # space starts at the box's top-left — the rule rects are
+    # rebased by the box origin below, and the ruleset's roi is
+    # the frame-space [0, 0, w, h] (the dino/clicker shape);
+    # "screen_roi" carries the screen-space box for the session's
+    # capture region.
+    if roi is None:
+        if not rects:
+            return None, ["no tell has a probe rect to build "
+                          "a region from"]
+        box = [max(0, min(r[0] for r in rects) - 10),
+               max(0, min(r[1] for r in rects) - 10),
+               max(r[2] for r in rects) + 10,
+               max(r[3] for r in rects) + 10]
+    else:
+        try:
+            box = [int(v) for v in roi]
+        except (TypeError, ValueError):
+            return None, ["the region must be [x0, y0, x1, y1]"]
+    frame_roi = [0, 0, box[2] - box[0], box[3] - box[1]]
+    rules = []
+    for tell in tells:
+        tell_id = str(tell.get("id") or "").strip()
+        if not tell_id:
+            errors.append("a tell with no id cannot run")
+            continue
+        trigger = None
+        for feature in (tell.get("features") or []):
+            if not isinstance(feature, dict):
+                continue
+            if feature.get("kind") not in ("probe", "diff"):
+                continue
+            rect = feature.get("rect")
+            op = feature.get("op") or "dark_pixels_gt"
+            if not rect or op not in PROBE_OPS:
+                continue
+            try:
+                rel = [int(v) for v in rect]
+                trigger = {"kind": feature["kind"],
+                           "rect": [rel[0] - box[0], rel[1] - box[1],
+                                    rel[2] - box[0], rel[3] - box[1]],
+                           "op": op,
+                           "value": feature.get("value", 12)}
+            except (TypeError, ValueError):
+                trigger = None
+            break
+        if trigger is None:
+            errors.append(
+                f"tell {tell_id!r} has no probe/diff feature to "
+                "trigger on — practise it with a probe feature first")
+            continue
+        response = tell.get("response") or {}
+        action = response.get("action") or {}
+        if not isinstance(action, dict) or not action.get("kind"):
+            errors.append(
+                f"tell {tell_id!r} has no response action to run")
+            continue
+        rule = {
+            "id": tell_id,
+            "tell_id": tell_id,
+            "state": "hunting",
+            "trigger": trigger,
+            "action": {**action,
+                       "rung": response.get("rung") or "scancode"},
+            "cooldown_ms": 150,
+            "on_fire": {"state": "hunting"},
+        }
+        rules.append(rule)
+    if not rules:
+        return None, errors or ["no tell compiled into a rule"]
+    return {
+        "version": "table-%s" % (table.get("version") or 1),
+        "roi": frame_roi,
+        "screen_roi": box,
+        "initial_state": "hunting",
+        "rules": rules,
+    }, errors
+
+
 # ---------------------------------------------------------------------------
 # Actuators — the hub, called directly (R-DISP). The reflex loop
 # never goes through tools.execute() / the funnel.

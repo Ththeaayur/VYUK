@@ -167,10 +167,15 @@ def build_budget_model(months, income, outgoings) -> dict:
         "income": list(income),
         "outgoings": list(outgoings),
         "formulas": {
-            # Row 2..n+1 hold months; totals row is n+2.
+            # Row 2..n+1 hold months; totals row is n+2. The closing
+            # balance is the LAST running balance (row n+1), NOT the
+            # sum of the running-balance column: summing the column
+            # double-counts every month (a real engine exposes this
+            # — LibreOffice recalc on the old "=SUM(D2:D13)" gave
+            # 160 where the independent recomputation says 100).
             "total_income": f"=SUM(B2:B{n + 1})",
             "total_outgoings": f"=SUM(C2:C{n + 1})",
-            "closing_balance": f"=SUM(D2:D{n + 1})",
+            "closing_balance": f"=D{n + 1}",
         },
         "chart": {"type": "bar", "title": "Monthly outgoings",
                   "categories": f"'Budget'!$A$2:$A${n + 1}",
@@ -432,3 +437,1392 @@ def render_booking_trail(trail: dict) -> str:
               f"Payment: {trail['payment']}",
               "No card details, OTPs, or passwords appear in this trail."]
     return "\n".join(lines) + "\n"
+
+# ---------------------------------------------------------------------------
+# Wave 3a (wiring fix pass) — PRODUCTION CALLERS.
+#
+# Everything above this line was library-only: zero importers in
+# core//gui/ on main, so the four Phase 13 proofs and the four 10f
+# non-game chains had no voice path. This section is the one glue
+# layer that closes W-09, W-10, W-11, W-12 and W-35 together:
+#
+#   * ``libreoffice_engine_values`` — the real calc-engine leg of
+#     the spreadsheet proof (W-10): LibreOffice headless recalc,
+#     read back data_only. On a Windows PC without LibreOffice the
+#     caller reports honestly that no engine ran; it never claims
+#     a Shape-A recompute is an engine verification.
+#   * ``reproduce_test`` / ``verify_test_fix`` — the bug-fix gates
+#     (W-11) as production calls: reproduce-first, minimal diff,
+#     neighbour-suite comparison. pytest is preferred; when it is
+#     not installed (this Linux lab) the runner falls back to the
+#     stdlib unittest runner and ``parse_unittest_failure`` parses
+#     its output into the same shape — a missing runner halts
+#     honestly instead of faking a pass.
+#   * ``build_research_writeup`` + ``CHAIN_PROFILES`` + the reads
+#     table + ``run_proof_chain`` — the live_chain profiles
+#     (W-09 research, W-11 bugfix, W-35 fusion / video / DAW /
+#     migration) and the one production caller that runs them
+#     through ``live_chain``. Every effectful step is a REAL
+#     registered funnel tool (write_file, run_command, sync_folder,
+#     video_cut_timeline, generate_beat, fix_failing_test); every
+#     verify step is a read that re-reads the artifact from disk.
+#     App-driving commands (the Fusion invocation, the Resolve
+#     import/export, the LMMS open) are INPUTS the brain supplies
+#     — the chain sequences and verifies them, it does not invent
+#     them. The video chain starts from keep_ranges the brain
+#     derived from a transcript; the transcribe step itself is
+#     W-80's (Wave 3d), not this layer's.
+#
+# The chain executor (``_chain_executor``) routes every step
+# through the funnel (``funnel_tool_executor``) EXCEPT
+# ``fix_failing_test`` inside the bugfix profile, which is called
+# directly: the outer chain call is already confirm-gated at the
+# funnel boundary, and the reproduce/verify steps must return
+# structured data (failure sets) the profile branches on — the
+# funnel stringifies handler returns, which would lose them.
+# This is the same shape as Phase 22's review turn, whose
+# executor is local step functions, not the funnel.
+# ---------------------------------------------------------------------------
+
+import ast
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import wave
+
+from .teach import live_chain, profile_builder
+
+__all__ = [
+    "libreoffice_engine_values",
+    "parse_unittest_failure",
+    "reproduce_test",
+    "verify_test_fix",
+    "build_research_writeup",
+    "CHAIN_PROFILES",
+    "proof_chain_reads",
+    "run_proof_chain",
+]
+
+
+# ---------------------------------------------------------------------------
+# W-10 — spreadsheet: real calc-engine values
+# ---------------------------------------------------------------------------
+
+def libreoffice_engine_values(path, model: dict, *, timeout: int = 180) -> dict:
+    """Recalculate ``path`` with a real calc engine and read the
+    totals back.
+
+    Runs LibreOffice headless (``soffice --convert-to xlsx``) into
+    a scratch dir and reads the totals row with ``data_only=True``,
+    so the values are the engine's, not openpyxl's formula strings.
+    Returns ``{"ok": True, "computed": {...}}`` or ``{"ok": False,
+    "reason": ...}`` when no engine is installed or the recalc
+    fails — the caller must report that honestly and never claim
+    the proof passed on a recompute alone.
+    """
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return {"ok": False,
+                "reason": "no calc engine on this machine — "
+                          "LibreOffice is not installed, so the "
+                          "formulas were written but never "
+                          "calculated by an engine"}
+    import tempfile
+    from openpyxl import load_workbook
+
+    n = len(model["months"])
+    total_row = n + 2
+    try:
+        with tempfile.TemporaryDirectory(prefix="vyuk-recalc-") as tmp:
+            proc = subprocess.run(
+                [soffice, "--headless", "--convert-to", "xlsx",
+                 "--outdir", tmp, str(path)],
+                capture_output=True, text=True, timeout=timeout)
+            if proc.returncode != 0:
+                return {"ok": False,
+                        "reason": "the calc engine failed to "
+                                  f"recalculate: {(proc.stderr or '')[-300:]}"}
+            recalculated = Path(tmp) / Path(str(path)).name
+            if not recalculated.exists():
+                return {"ok": False,
+                        "reason": "the calc engine produced no file"}
+            wb = load_workbook(str(recalculated), data_only=True)
+            ws = wb[model["sheet"]]
+            computed = {
+                "total_income": ws.cell(row=total_row, column=2).value,
+                "total_outgoings": ws.cell(row=total_row, column=3).value,
+                "closing_balance": ws.cell(row=total_row, column=4).value,
+            }
+    except subprocess.TimeoutExpired:
+        return {"ok": False,
+                "reason": "the calc engine timed out recalculating "
+                          "the workbook"}
+    except Exception as exc:  # noqa: BLE001 — an engine failure is data
+        return {"ok": False,
+                "reason": f"the calc engine run failed: {exc}"}
+    missing = [k for k, v in computed.items() if v is None]
+    if missing:
+        return {"ok": False,
+                "reason": "the engine returned no value for "
+                          + ", ".join(missing) + " — the formulas "
+                          "were never calculated"}
+    return {"ok": True, "computed": computed}
+
+
+# ---------------------------------------------------------------------------
+# W-11 — bug-fix gates as production calls
+# ---------------------------------------------------------------------------
+
+def _run_capture(cmd, cwd, timeout: int = 120) -> tuple[int, str]:
+    """Run ``cmd`` in ``cwd``; return (returncode, combined output)."""
+    try:
+        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True,
+                              text=True, timeout=timeout)
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    except subprocess.TimeoutExpired:
+        return -1, "the test run timed out"
+    except FileNotFoundError as exc:
+        return -1, f"could not run the test command: {exc}"
+    except OSError as exc:
+        return -1, f"could not run the test command: {exc}"
+
+
+def _pytest_available() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("pytest") is not None
+
+
+_UNITTEST_FAIL_RE = re.compile(
+    r"^(?:FAIL|ERROR): (\S+) \((\S+)\)", re.MULTILINE)
+_UNITTEST_ASSERT_RE = re.compile(
+    r"AssertionError: (.+)$", re.MULTILINE)
+
+
+def parse_unittest_failure(output: str) -> dict | None:
+    """Pull (test, assertion) out of a ``python -m unittest`` run,
+    in the same shape as ``parse_test_failure`` returns for pytest.
+
+    Returns None when the output shows no failing test — which
+    means either there is no bug to fix (halt: "no bug found")
+    or the run errored for an unrelated reason (halt with the
+    error), never a fix.
+    """
+    output = output or ""
+    match = _UNITTEST_FAIL_RE.search(output)
+    if match is None:
+        return None
+    # group(2) is already the full dotted id
+    # ("test_calc.TestCalc.test_add"); group(1) is just the bare
+    # test name — joining them would double the test name.
+    test_id = match.group(2)
+    assertion = None
+    assert_match = _UNITTEST_ASSERT_RE.search(output)
+    if assert_match:
+        text = assert_match.group(1).strip()
+        op_match = re.search(r"(.+?)\s*(==|!=|<=|>=|<|>)\s*(.+)",
+                             text)
+        if op_match:
+            assertion = {"left": op_match.group(1).strip(),
+                         "op": op_match.group(2),
+                         "right": op_match.group(3).strip()}
+        else:
+            assertion = {"left": text, "op": "!=",
+                         "right": "expected value"}
+    return {"test": test_id, "assertion": assertion,
+            "raw": output[-2000:]}
+
+
+def _derive_test_file(test: str, repo_path) -> str | None:
+    """The test file for a test id (pytest ``a.py::C::t`` or
+    unittest dotted ``a.C.t``); None when it cannot be derived."""
+    head = (test or "").split("::")[0]
+    if head.endswith(".py"):
+        candidate = Path(repo_path) / head
+        return str(candidate) if candidate.exists() else None
+    module = head.split(".")[0]
+    candidate = Path(repo_path) / f"{module}.py"
+    return str(candidate) if candidate.exists() else None
+
+
+def _neighbour_failures(runner: str, test_file, repo_path) -> set:
+    """Failure-set of the whole test file (the neighbour suite)."""
+    if not test_file:
+        return set()
+    if runner == "pytest":
+        _rc, output = _run_capture(
+            [sys.executable, "-m", "pytest", str(test_file), "-q"],
+            repo_path)
+        return set(re.findall(r"FAILED (\S+::\S+)", output or ""))
+    module = Path(str(test_file)).stem
+    _rc, output = _run_capture(
+        [sys.executable, "-m", "unittest", module], repo_path)
+    failures = set()
+    for match in _UNITTEST_FAIL_RE.finditer(output or ""):
+        # group(2) is already the full dotted id.
+        failures.add(match.group(2))
+    return failures
+
+
+def reproduce_test(test: str, repo_path, test_file=None) -> dict:
+    """Reproduce-first gate, in production.
+
+    Runs the named test (pytest when installed, else the stdlib
+    unittest runner), parses the failure, and captures the
+    neighbour suite's failure set BEFORE any fix. Returns
+    ``{"ok": True, "test", "failure", "before_failures",
+    "runner"}`` — or ``{"ok": False, "reason": ...}`` when the
+    test passes (no bug to fix: halt, never a fix) or the test
+    cannot be run at all.
+    """
+    repo = Path(str(repo_path or "."))
+    if not repo.is_dir():
+        return {"ok": False,
+                "reason": f"no repo at {repo_path}"}
+    if not (test or "").strip():
+        return {"ok": False, "reason": "no test was named to reproduce"}
+    test_file = test_file or _derive_test_file(test, repo)
+    if _pytest_available():
+        runner = "pytest"
+        _rc, output = _run_capture(
+            [sys.executable, "-m", "pytest", str(test), "-q"], repo)
+        failure = parse_test_failure(output)
+        test_id = (failure or {}).get("test") or test
+    else:
+        runner = "unittest"
+        dotted = (test or "").replace(".py", "").replace("::", ".")
+        _rc, output = _run_capture(
+            [sys.executable, "-m", "unittest", dotted], repo)
+        failure = parse_unittest_failure(output)
+        test_id = (failure or {}).get("test") or dotted
+    if failure is None:
+        return {"ok": False,
+                "reason": "the test did not fail when reproduced — "
+                          "there is no bug to fix here (or the run "
+                          "errored before the test ran)",
+                "runner": runner, "output_tail": (output or "")[-1000:]}
+    before = _neighbour_failures(runner, test_file, repo)
+    return {"ok": True, "test": test_id, "failure": failure,
+            "before_failures": sorted(before), "runner": runner,
+            "output_tail": (output or "")[-1000:]}
+
+
+def _as_list(value, name: str) -> list:
+    """A list arg that may arrive as a list, a JSON string, or a
+    Python-literal string (profile substitution stringifies
+    structured state). Anything else is refused, never guessed."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return list(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            try:
+                parsed = ast.literal_eval(text)
+            except (ValueError, SyntaxError):
+                raise ValueError(
+                    f"{name} is not a list I can read: {text[:120]!r}")
+        if not isinstance(parsed, list):
+            raise ValueError(f"{name} is not a list: {text[:120]!r}")
+        return list(parsed)
+    raise ValueError(f"{name} is not a list: {value!r}")
+
+
+def verify_test_fix(test: str, repo_path, test_file=None,
+                    suspect_files=None, before_failures=None) -> dict:
+    """Minimality + neighbour gates, in production.
+
+    Diffs the repo (git), refuses a diff that touches files
+    outside ``suspect_files``, re-runs the test and the neighbour
+    suite, and compares failure sets. Returns ``{"ok": True/False,
+    "fixed", "offending_files", "comparison", ...}`` — ``ok`` is
+    True only when the test is fixed, no new failure appeared,
+    and the diff stayed minimal.
+    """
+    repo = Path(str(repo_path or "."))
+    if not repo.is_dir():
+        return {"ok": False,
+                "reason": f"no repo at {repo_path}"}
+    if shutil.which("git") is None:
+        return {"ok": False,
+                "reason": "git is not installed, so the diff "
+                          "minimality gate cannot run"}
+    try:
+        suspects = _as_list(suspect_files, "suspect_files")
+        before = set(_as_list(before_failures, "before_failures"))
+    except ValueError as exc:
+        return {"ok": False, "reason": str(exc)}
+    test_file = test_file or _derive_test_file(test, repo)
+    _rc, diff_text = _run_capture(["git", "-C", str(repo), "diff"],
+                                  repo)
+    offending = check_minimal_diff(diff_text, suspects)
+    if _pytest_available():
+        runner = "pytest"
+        _rc, output = _run_capture(
+            [sys.executable, "-m", "pytest", str(test), "-q"], repo)
+        failure = parse_test_failure(output)
+        test_id = (failure or {}).get("test") or test
+        fixed_now = failure is None
+    else:
+        runner = "unittest"
+        dotted = (test or "").replace(".py", "").replace("::", ".")
+        _rc, output = _run_capture(
+            [sys.executable, "-m", "unittest", dotted], repo)
+        failure = parse_unittest_failure(output)
+        test_id = (failure or {}).get("test") or dotted
+        fixed_now = failure is None
+    after = _neighbour_failures(runner, test_file, repo)
+    comparison = compare_failure_sets(before, after, test_id)
+    # compare_failure_sets derives "fixed" from set membership;
+    # the re-run above is the same fact — keep them consistent.
+    comparison["fixed"] = fixed_now and test_id in before
+    comparison["pass"] = (comparison["fixed"]
+                          and not comparison["new_failures"])
+    ok = comparison["pass"] and not offending
+    return {"ok": ok, "fixed": comparison["fixed"],
+            "new_failures": comparison["new_failures"],
+            "still_failing": comparison["still_failing"],
+            "offending_files": offending,
+            "diff_files": diff_files(diff_text),
+            "after_failures": sorted(after),
+            "runner": runner,
+            "reason": "" if ok else (
+                "the diff touched files outside the suspect list: "
+                + ", ".join(offending) if offending else
+                "the fix did not hold: "
+                + ("the test still fails" if not comparison["fixed"]
+                   else "new failures appeared: "
+                        + ", ".join(comparison["new_failures"])))}
+
+
+# ---------------------------------------------------------------------------
+# W-09 — research: ledger -> validate -> write -> re-read
+# ---------------------------------------------------------------------------
+
+def _as_json_list(value, name: str) -> list:
+    """Sources/claims arrive as a list or a JSON string."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return list(value)
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError as exc:
+            raise ValueError(f"{name} is not JSON I can read: {exc}")
+        if not isinstance(parsed, list):
+            raise ValueError(f"{name} is not a list")
+        return list(parsed)
+    raise ValueError(f"{name} is not a list")
+
+
+def build_research_writeup(topic: str, sources, claims,
+                           job_folder: str = "") -> dict:
+    """Build the ledger and render the write-up from it.
+
+    Every ``[Sn]`` marker in the rendered document is generated
+    by ``render_claims`` from the ledger — never hand-typed.
+    Returns ``{"ok": True, "doc", "source_ids", "claim_count"}``
+    or ``{"ok": False, "reason": ...}`` when a source is empty,
+    a claim has no source, or a cited source was never collected
+    (the ledger refuses those instead of writing a document
+    whose citations do not trace).
+    """
+    try:
+        source_list = _as_json_list(sources, "sources")
+        claim_list = _as_json_list(claims, "claims")
+    except ValueError as exc:
+        return {"ok": False, "reason": str(exc)}
+    if not source_list:
+        return {"ok": False,
+                "reason": "no sources were collected, so there is "
+                          "nothing to write up — collect first"}
+    if not claim_list:
+        return {"ok": False,
+                "reason": "no claims were drawn from the sources, "
+                          "so there is nothing to write up"}
+    ledger = new_research_ledger(topic or "research",
+                                 job_folder or "research")
+    try:
+        for src in source_list:
+            add_source(ledger, src.get("kind", "web"),
+                       src.get("locator", ""),
+                       src.get("text", ""))
+        for claim in claim_list:
+            add_claim(ledger, claim.get("text", ""),
+                      claim.get("source_ids") or [])
+    except (ValueError, AttributeError) as exc:
+        return {"ok": False, "reason": str(exc)}
+    problems = validate_ledger(ledger)
+    if problems:
+        return {"ok": False,
+                "reason": "the ledger does not validate: "
+                          + "; ".join(problems),
+                "problems": problems}
+    doc = ("# " + (topic or "Research") + "\n\n"
+           + render_claims(ledger) + "\n\n"
+           + render_sources_section(ledger))
+    return {"ok": True, "doc": doc, "ledger": ledger,
+            "source_ids": [s["id"] for s in ledger["sources"]],
+            "claim_count": len(ledger["claims"])}
+
+
+# ---------------------------------------------------------------------------
+# W-09 / W-11 / W-35 — the live_chain profiles (data) + reads + runner
+# ---------------------------------------------------------------------------
+
+#: The production profiles. Each phase names one REAL registered
+#: funnel tool (or a read that re-reads an artifact from disk);
+#: nothing here names a SIM, a stand-in, or a test-only helper.
+#: App-driving commands (Fusion, Resolve, LMMS) are inputs — the
+#: chain sequences and verifies them, it does not invent them.
+CHAIN_PROFILES = {
+    "research": {
+        "id": "research",
+        "phases": [
+            {"name": "build_ledger",
+             "step": {"read": "build_ledger", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "ledger",
+                      "detail": "build the citation ledger from the "
+                                "collected sources"},
+             "next": "validate_ledger"},
+            {"name": "validate_ledger",
+             "step": {"read": "validate_ledger_read", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "validation",
+                      "detail": "every [Sn] resolves; every source "
+                                "cited or consulted-only"},
+             "next": "write_doc"},
+            {"name": "write_doc",
+             "step": {"tool": "write_file",
+                      "args": {"filepath": "{output_path}",
+                               "content": "{ledger.doc}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "write_doc",
+                      "detail": "write the sourced write-up"},
+             "next": "verify_doc"},
+            {"name": "verify_doc",
+             "step": {"read": "verify_writeup", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "verification",
+                      "detail": "re-read the write-up: every [Sn] "
+                                "traces to a ledger source"},
+             "next": "report"},
+            {"name": "report", "step": None},
+        ],
+    },
+    "bugfix": {
+        "id": "bugfix",
+        "phases": [
+            {"name": "reproduce",
+             "step": {"tool": "fix_failing_test",
+                      "args": {"action": "reproduce",
+                               "test": "{test}",
+                               "repo_path": "{repo_path}",
+                               "test_file": "{test_file}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "reproduce",
+                      "detail": "reproduce the failure first"},
+             "next": "fix"},
+            {"name": "fix",
+             "step": {"tool": "write_file",
+                      "args": {"filepath": "{fixed_path}",
+                               "content": "{fixed_content}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "fix",
+                      "detail": "apply the fix"},
+             "next": "verify_fix"},
+            {"name": "verify_fix",
+             "step": {"tool": "fix_failing_test",
+                      "args": {"action": "verify_fix",
+                               "test": "{test}",
+                               "repo_path": "{repo_path}",
+                               "test_file": "{test_file}",
+                               "suspect_files": "{suspect_files}",
+                               "before_failures":
+                                   "{reproduce.before_failures}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "verification",
+                      "detail": "minimal diff, test fixed, neighbours "
+                                "compared"},
+             "next": "report"},
+            {"name": "report", "step": None},
+        ],
+    },
+    "fusion": {
+        "id": "fusion",
+        "phases": [
+            {"name": "write_script",
+             "step": {"tool": "write_file",
+                      "args": {"filepath": "{work_dir}/{script_name}",
+                               "content": "{script}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "write_script",
+                      "detail": "write the Fusion script"},
+             "next": "run_fusion"},
+            {"name": "run_fusion",
+             "step": {"tool": "run_command",
+                      "args": {"command": "{fusion_command}",
+                               "confirm": True,
+                               "working_directory": "{work_dir}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "fusion_run",
+                      "detail": "run the script in Fusion",
+                      "stage": "app_ms"},
+             "next": "judge_run"},
+            {"name": "judge_run",
+             "step": {"read": "read_log_exit",
+                      "args": {"log_path": "{work_dir}/fusion.log"},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "fusion_judge",
+                      "detail": "read the Fusion run's exit code"},
+             "next": {"field": "fusion_judge.exit", "equals": 0,
+                      "then": "verify_stl", "else": "read_script",
+                      "max_attempts": 3, "attempt_key": "fix_attempts",
+                      "give_up": "ask_user"}},
+            {"name": "read_script",
+             "step": {"read": "read_text_file",
+                      "args": {"path": "{work_dir}/{script_name}"},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "script_file",
+                      "detail": "read the script back before fixing it"},
+             "next": "fix_script"},
+            {"name": "fix_script",
+             "step": {"tool": "write_file",
+                      "args": {"filepath": "{work_dir}/{script_name}",
+                               "content": "{fixed_script}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "fix_script",
+                      "detail": "fix the script from the spec "
+                                "(attempt)"},
+             "next": "run_fusion"},
+            {"name": "verify_stl",
+             "step": {"read": "verify_stl",
+                      "args": {"path": "{work_dir}/{stl_name}",
+                               "spec_height_mm": "{spec_height_mm}"},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "stl",
+                      "detail": "measure the STL bounds against the "
+                                "spoken spec"},
+             "next": {"field": "stl.height_matches",
+                      "equals": True,
+                      "then": "slice", "else": "read_script",
+                      "max_attempts": 3, "attempt_key": "fix_attempts",
+                      "give_up": "ask_user"}},
+            {"name": "ask_user",
+             "halt": "I tried 3 fixes and the part is still the wrong "
+                     "size, so I stopped and am asking you instead of "
+                     "looping forever."},
+            {"name": "slice",
+             "step": {"tool": "run_command",
+                      "args": {"command": "{slice_command}",
+                               "confirm": True,
+                               "working_directory": "{work_dir}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "slice_run",
+                      "detail": "slice the STL",
+                      "stage": "app_ms"},
+             "next": "judge_slice"},
+            {"name": "judge_slice",
+             "step": {"read": "read_log_exit",
+                      "args": {"log_path": "{work_dir}/slice.log"},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "slice_judge",
+                      "detail": "read the slicer's exit code"},
+             "next": {"field": "slice_judge.exit", "equals": 0,
+                      "then": "verify_gcode", "else": "halt_slice"}},
+            {"name": "halt_slice",
+             "halt": "the slicer failed — the log names the reason, "
+                     "and I stopped rather than hand over G-code "
+                     "that was never made."},
+            {"name": "verify_gcode",
+             "step": {"read": "verify_gcode",
+                      "args": {"path": "{work_dir}/{gcode_name}"},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "gcode",
+                      "detail": "verify the G-code (layers present)"},
+             "next": "report"},
+            {"name": "report", "step": None},
+        ],
+    },
+    "video_edit": {
+        # W-80 (Wave 3d): the transcribe-first leg is IN the
+        # chain now. check_clips branches on "transcribe_first"
+        # (defaulted in run_proof_chain: True when no
+        # keep_ranges were supplied and a video_path was): the
+        # transcribe leg makes the transcript itself
+        # (transcribe_video), reads its segments out of the
+        # tool result (transcript_segments), and silence-cuts
+        # from them — then joins the shared verify/import/export
+        # leg with timeline_name "silence-cut". The keep_ranges
+        # leg keeps its 3a shape untouched. App commands must
+        # log their exit as VYUK_EXIT:<code> into
+        # resolve_import.log / resolve_export.log — the judges read
+        # the logs because run_command's funnel result does not
+        # carry the exit code.
+        "id": "video_edit",
+        "phases": [
+            {"name": "check_clips",
+             "step": {"read": "check_files", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "clips",
+                      "detail": "the clips exist before any cut"},
+             "next": {"field": "transcribe_first", "equals": True,
+                      "then": "transcribe", "else": "build_timeline"}},
+            {"name": "transcribe",
+             "step": {"tool": "transcribe_video",
+                      "args": {"video_path": "{video_path}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "transcript",
+                      "detail": "transcribe the video's audio "
+                                "(Whisper, local)"},
+             "next": "read_segments"},
+            {"name": "read_segments",
+             "step": {"read": "transcript_segments", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "segments",
+                      "detail": "read the transcript's segments out "
+                                "of the tool result"},
+             "next": "silence_cut"},
+            {"name": "silence_cut",
+             "step": {"tool": "video_silence_cut",
+                      "args": {"segments": "{segments.segments_json}",
+                               "clip_path": "{video_path}",
+                               "job_dir": "{job_dir}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "cut",
+                      "detail": "cut the pauses from the transcript's "
+                                "segments (real OTIO)"},
+             "next": "verify_otio"},
+            {"name": "build_timeline",
+             "step": {"tool": "video_cut_timeline",
+                      "args": {"name": "{timeline_name}",
+                               "keep_ranges": "{keep_ranges}",
+                               "job_dir": "{job_dir}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "timeline",
+                      "detail": "build the cut timeline (real OTIO)"},
+             "next": "verify_otio"},
+            {"name": "verify_otio",
+             "step": {"read": "verify_otio", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "otio",
+                      "detail": "re-read the OTIO: clip count and "
+                                "total duration"},
+             "next": "import_resolve"},
+            {"name": "import_resolve",
+             "step": {"tool": "run_command",
+                      "args": {"command": "{resolve_import_command}",
+                               "confirm": True,
+                               "working_directory": "{work_dir}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "import_run",
+                      "detail": "import the timeline into Resolve",
+                      "stage": "app_ms"},
+             "next": "judge_import"},
+            {"name": "judge_import",
+             "step": {"read": "read_log_exit",
+                      "args": {"log_path": "{work_dir}/resolve_import.log"},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "import_judge",
+                      "detail": "read the Resolve import's exit code"},
+             "next": {"field": "import_judge.exit", "equals": 0,
+                      "then": "export_resolve", "else": "halt_import"}},
+            {"name": "halt_import",
+             "halt": "the Resolve import failed — the log names the "
+                     "reason, and I stopped rather than export a "
+                     "timeline that was never imported."},
+            {"name": "export_resolve",
+             "step": {"tool": "run_command",
+                      "args": {"command": "{resolve_export_command}",
+                               "confirm": True,
+                               "working_directory": "{work_dir}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "export_run",
+                      "detail": "export the cut from Resolve",
+                      "stage": "app_ms"},
+             "next": "judge_export"},
+            {"name": "judge_export",
+             "step": {"read": "read_log_exit",
+                      "args": {"log_path": "{work_dir}/resolve_export.log"},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "export_judge",
+                      "detail": "read the Resolve export's exit code"},
+             "next": {"field": "export_judge.exit", "equals": 0,
+                      "then": "verify_export", "else": "halt_export"}},
+            {"name": "halt_export",
+             "halt": "the Resolve export failed — the log names the "
+                     "reason, and I stopped rather than claim a "
+                     "video that was never rendered."},
+            {"name": "verify_export",
+             "step": {"read": "verify_export", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "export",
+                      "detail": "the export exists and its duration "
+                                "matches the target"},
+             "next": "report"},
+            {"name": "report", "step": None},
+        ],
+    },
+    "daw": {
+        "id": "daw",
+        "phases": [
+            {"name": "compose",
+             "step": {"read": "compose_plan", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "plan",
+                      "detail": "compose the note plan and check "
+                                "every pitch is in range"},
+             "next": "write_plan"},
+            {"name": "write_plan",
+             "step": {"tool": "write_file",
+                      "args": {"filepath": "{work_dir}/note_plan.json",
+                               "content": "{plan.plan_json}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "write_plan",
+                      "detail": "write the note plan (one source of "
+                                "truth)"},
+             "next": "write_project"},
+            {"name": "write_project",
+             "step": {"tool": "write_file",
+                      "args": {"filepath": "{work_dir}/beat.mmp",
+                               "content": "{project_xml}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "write_project",
+                      "detail": "write the LMMS project file"},
+             "next": "render_backing"},
+            {"name": "render_backing",
+             "step": {"tool": "generate_beat",
+                      "args": {"style": "{style}",
+                               "bpm": "{bpm}",
+                               "seconds": "{seconds}",
+                               "output": "{output_wav}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "render",
+                      "detail": "render the backing track (real "
+                                "synthesis, real WAV)",
+                      "stage": "app_ms"},
+             "next": "verify_wav"},
+            {"name": "verify_wav",
+             "step": {"read": "verify_wav", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "wav",
+                      "detail": "verify the WAV (exists, duration "
+                                "matches, not silent)"},
+             "next": "open_lmms"},
+            {"name": "open_lmms",
+             "step": {"tool": "run_command",
+                      "args": {"command": "{lmms_command}",
+                               "confirm": True,
+                               "working_directory": "{work_dir}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "gui",
+                      "detail": "open the project in LMMS",
+                      "stage": "app_ms"},
+             "next": "report"},
+            {"name": "report", "step": None},
+        ],
+    },
+    "migration": {
+        "id": "migration",
+        "phases": [
+            {"name": "inventory",
+             "step": {"read": "build_inventory", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "inventory",
+                      "detail": "inventory the old PC (hash every "
+                                "file)"},
+             "next": "next_folder"},
+            {"name": "next_folder",
+             "step": {"read": "next_folder", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "folder",
+                      "detail": "take the next folder to move"},
+             "next": "copy_folder"},
+            {"name": "copy_folder",
+             "step": {"tool": "sync_folder",
+                      "args": {"source": "{folder.source}",
+                               "destination": "{folder.destination}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "copy",
+                      "detail": "copy the folder"},
+             "next": "verify_folder"},
+            {"name": "verify_folder",
+             "step": {"read": "verify_folder", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "verify",
+                      "detail": "re-hash the copy against the "
+                                "inventory"},
+             "next": {"field": "folder.more", "equals": True,
+                      "then": "next_folder", "else": "build_ledger"}},
+            {"name": "build_ledger",
+             "step": {"read": "build_migration_ledger", "args": {},
+                      "verify": {"kind": "field_equals", "field": "ok",
+                                 "value": True},
+                      "store_as": "ledger",
+                      "detail": "build the migration ledger"},
+             "next": "write_ledger"},
+            {"name": "write_ledger",
+             "step": {"tool": "write_file",
+                      "args": {"filepath":
+                               "{new_root}/migrations/{run_id}.json",
+                               "content": "{ledger.ledger_json}"},
+                      "verify": {"kind": "ok"},
+                      "store_as": "write_ledger",
+                      "detail": "write the ledger JSON"},
+             "next": "report"},
+            {"name": "report", "step": None},
+        ],
+    },
+}
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def proof_chain_reads(state: dict, context: dict) -> dict:
+    """The reads table for the chain profiles.
+
+    Reads are pure: they re-read artifacts from disk (or validate
+    inputs) and never write, move, or launch anything. They close
+    over ``state`` (the chain state) and ``context`` (the
+    non-serialisable objects: the research ledger, the migration
+    inventory).
+    """
+    def _read_text(path):
+        try:
+            return Path(str(path)).read_text(encoding="utf-8")
+        except OSError as exc:
+            return None
+
+    def build_ledger(_args):
+        try:
+            built = build_research_writeup(
+                state.get("topic", ""), state.get("sources"),
+                state.get("claims"), state.get("job_folder", ""))
+        except Exception as exc:  # noqa: BLE001 — a bad input halts
+            return {"ok": False, "reason": str(exc)}
+        if not built.get("ok"):
+            return {"ok": False,
+                    "reason": built.get("reason", "ledger failed")}
+        context["ledger"] = built["ledger"]
+        return {"ok": True, "doc": built["doc"],
+                "source_ids": built["source_ids"],
+                "claim_count": built["claim_count"]}
+
+    def validate_ledger_read(_args):
+        ledger = context.get("ledger")
+        if ledger is None:
+            return {"ok": False,
+                    "reason": "no ledger was built before validation"}
+        problems = validate_ledger(ledger)
+        return {"ok": not problems, "problems": problems}
+
+    def verify_writeup(_args):
+        ledger = context.get("ledger")
+        path = state.get("output_path", "")
+        text = _read_text(path)
+        if text is None:
+            return {"ok": False,
+                    "reason": f"the write-up at {path} cannot be read"}
+        if ledger is None:
+            return {"ok": False, "reason": "no ledger to verify against"}
+        problems = []
+        for src in ledger["sources"]:
+            marker = f"[{src['id']}]"
+            if marker not in text:
+                problems.append(f"{marker} is missing from the write-up")
+            if src["locator"] not in text:
+                problems.append(
+                    f"{marker}'s locator is missing from the Sources "
+                    "section")
+        return {"ok": not problems, "problems": problems}
+
+    def read_log_exit(args):
+        text = _read_text(args.get("log_path") or args.get("log") or "")
+        if text is None:
+            return {"ok": False,
+                    "reason": "the log file cannot be read"}
+        match = re.search(r"VYUK_EXIT:(\d+)", text or "")
+        if not match:
+            return {"ok": False,
+                    "reason": "the run returned no exit code, so I "
+                              "cannot tell whether it happened"}
+        return {"ok": True, "exit": int(match.group(1))}
+
+    def read_text_file(args):
+        text = _read_text(args.get("path") or "")
+        if text is None:
+            return {"ok": False,
+                    "reason": f"cannot read {args.get('path')}"}
+        return {"ok": True, "text": text}
+
+    def verify_stl(args):
+        path = args.get("path") or ""
+        try:
+            spec = float(args.get("spec_height_mm")
+                         if args.get("spec_height_mm") not in (None, "")
+                         else state.get("spec_height_mm"))
+        except (TypeError, ValueError):
+            return {"ok": False,
+                    "reason": "no spoken spec height to verify against"}
+        try:
+            data = Path(str(path)).read_bytes()
+        except OSError:
+            return {"ok": False,
+                    "reason": f"no STL at {path}"}
+        from .teach import stl_bounds
+        measured = stl_bounds(data)
+        if not measured.get("ok"):
+            return {"ok": False, "reason": measured.get("reason", "")}
+        height = measured["size_mm"]["z"]
+        # "ok" means the STL was read and measured — NOT that the
+        # height matches. A wrong height routes to the fix loop via
+        # the branch on height_matches; making ok False here would
+        # halt the chain before the branch is ever reached.
+        matches = abs(height - spec) <= 0.5
+        return {"ok": True, "height_matches": matches,
+                "size_mm": measured["size_mm"],
+                "triangles": measured["triangles"],
+                "reason": "" if matches else
+                            f"the part is {height} mm tall, not "
+                            f"{spec} mm"}
+
+    def verify_gcode(args):
+        text = _read_text(args.get("path") or "")
+        if text is None:
+            return {"ok": False,
+                    "reason": f"no G-code at {args.get('path')}"}
+        layers = sum(1 for line in text.splitlines()
+                     if line.startswith("G1 Z"))
+        return {"ok": layers > 0, "layers": layers,
+                "reason": "" if layers > 0 else
+                            "the G-code has no layers"}
+
+    def check_files(_args):
+        paths = state.get("clip_paths") or []
+        if isinstance(paths, str):
+            try:
+                paths = json.loads(paths)
+            except ValueError:
+                paths = [paths]
+        missing = [p for p in paths if not Path(str(p)).exists()]
+        return {"ok": not missing, "missing": missing,
+                "files": len(paths)}
+
+    def transcript_segments(_args):
+        # W-80 (Wave 3d): the transcribe leg's bridge. A tool
+        # step's outcome is {"ok", "result": "<handler JSON
+        # string>", "error"} — dotted placeholders cannot reach
+        # INTO that string, so this read parses the
+        # transcribe_video result back into segments and hands
+        # the silence-cut step a segments JSON string. The
+        # segments live only in the result string (the chain
+        # state holds the tool outcome, not the handler dict).
+        outcome = state.get("transcript") or {}
+        raw = outcome.get("result") if isinstance(outcome, dict) \
+            else None
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else None
+        except ValueError:
+            parsed = None
+        segments = (parsed or {}).get("segments") \
+            if isinstance(parsed, dict) else None
+        if not isinstance(segments, list) or not segments:
+            return {"ok": False, "segments": [], "segments_json": "[]",
+                    "count": 0,
+                    "reason": "the transcript has no segments to cut from"}
+        return {"ok": True, "segments": segments,
+                "segments_json": json.dumps(segments),
+                "count": len(segments)}
+
+    def verify_otio(_args):
+        job_dir = Path(str(state.get("job_dir") or ""))
+        name = state.get("timeline_name") or "timeline"
+        path = job_dir / f"{name}.otio"
+        try:
+            timeline = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return {"ok": False,
+                    "reason": f"the OTIO at {path} cannot be read: {exc}"}
+        clips = 0
+        total_s = 0.0
+        for track in timeline.get("tracks", []):
+            for child in track.get("children", []):
+                clips += 1
+                dur = child.get("source_range", {}).get("duration_time",
+                                                        {})
+                value = dur.get("value", 0)
+                rate = dur.get("rate", 30) or 30
+                total_s += float(value) / float(rate)
+        target = state.get("target_seconds")
+        problems = []
+        if clips == 0:
+            problems.append("the timeline has no clips")
+        if target is not None:
+            try:
+                if abs(total_s - float(target)) > 0.5:
+                    problems.append(
+                        f"the timeline is {total_s:.1f} s, not "
+                        f"{float(target):.1f} s")
+            except (TypeError, ValueError):
+                pass
+        return {"ok": not problems, "clips": clips,
+                "total_seconds": round(total_s, 2),
+                "problems": problems}
+
+    def verify_export(_args):
+        path = Path(str(state.get("export_path") or ""))
+        if not path.exists():
+            return {"ok": False,
+                    "reason": f"no export at {path}"}
+        sidecar = state.get("export_duration_path")
+        target = state.get("target_seconds")
+        if sidecar and target is not None:
+            try:
+                got = float(Path(str(sidecar)).read_text(
+                    encoding="utf-8").strip())
+                tolerance = float(state.get("target_tolerance_s", 5.0))
+                if abs(got - float(target)) > tolerance:
+                    return {"ok": False, "duration_s": got,
+                            "reason": f"the export is {got:.1f} s, not "
+                                      f"{float(target):.1f} s"}
+                return {"ok": True, "duration_s": got,
+                        "path": str(path)}
+            except (OSError, ValueError) as exc:
+                return {"ok": False,
+                        "reason": f"the export duration cannot be "
+                                  f"read: {exc}"}
+        return {"ok": True, "path": str(path)}
+
+    def compose_plan(_args):
+        plan = state.get("plan")
+        if isinstance(plan, str):
+            try:
+                plan = json.loads(plan)
+            except ValueError as exc:
+                return {"ok": False,
+                        "reason": f"the note plan is not JSON: {exc}"}
+        if not isinstance(plan, dict):
+            return {"ok": False, "reason": "no note plan was supplied"}
+        notes = plan.get("notes")
+        if not isinstance(notes, list) or not notes:
+            return {"ok": False,
+                    "reason": "the note plan has no notes"}
+        for i, note in enumerate(notes):
+            if not isinstance(note, dict):
+                return {"ok": False,
+                        "reason": f"note {i} is not a note record"}
+            pitch = note.get("pitch")
+            if not isinstance(pitch, int) or not 0 <= pitch <= 127:
+                return {"ok": False,
+                        "reason": f"note {i} has pitch {pitch!r} — "
+                                  "MIDI pitches run 0–127"}
+            if note.get("layer") not in ("melody", "bass", "drums",
+                                         "pad", "hat"):
+                return {"ok": False,
+                        "reason": f"note {i} names unknown layer "
+                                  f"{note.get('layer')!r}"}
+        return {"ok": True, "plan_json": json.dumps(plan),
+                "notes": len(notes), "bpm": plan.get("bpm", 92)}
+
+    def verify_wav(_args):
+        path = Path(str(state.get("output_wav") or ""))
+        if not path.exists():
+            return {"ok": False,
+                    "reason": f"no WAV at {path}"}
+        try:
+            with wave.open(str(path), "rb") as wav:
+                frames = wav.getnframes()
+                rate = wav.getframerate()
+                duration = frames / rate if rate else 0.0
+                raw = wav.readframes(frames)
+        except (wave.Error, OSError) as exc:
+            return {"ok": False,
+                    "reason": f"the WAV cannot be read: {exc}"}
+        peak = 0
+        if raw:
+            import struct as _struct
+            count = len(raw) // 2
+            samples = _struct.unpack(f"<{count}h", raw[:count * 2])
+            peak = max((abs(s) for s in samples), default=0)
+        wanted = state.get("seconds")
+        problems = []
+        if peak == 0:
+            problems.append("the WAV is silent")
+        if wanted is not None:
+            try:
+                # generate_beat snaps to whole bars, so the render
+                # may come up to one bar short of the request (one
+                # bar = 4 beats = 240/bpm seconds) — that is the
+                # tool's documented behaviour, not a short render.
+                bpm = 92
+                plan = state.get("plan")
+                if isinstance(plan, dict):
+                    bpm = plan.get("bpm", state.get("bpm", 92))
+                else:
+                    bpm = state.get("bpm", 92)
+                bar_s = 240.0 / float(bpm or 92)
+                if duration < float(wanted) - bar_s - 0.05:
+                    problems.append(
+                        f"the WAV is {duration:.1f} s, shorter than "
+                        f"the requested {float(wanted):.1f} s even "
+                        "allowing one bar of snap")
+                if duration > float(wanted) + 10.0:
+                    problems.append(
+                        f"the WAV is {duration:.1f} s, far longer "
+                        "than requested")
+            except (TypeError, ValueError):
+                pass
+        return {"ok": not problems, "duration_s": round(duration, 2),
+                "peak": peak, "problems": problems}
+
+    def build_inventory(_args):
+        old_root = Path(str(state.get("old_root") or ""))
+        folders = state.get("folders") or []
+        if isinstance(folders, str):
+            try:
+                folders = json.loads(folders)
+            except ValueError:
+                folders = [folders]
+        if not old_root.is_dir():
+            return {"ok": False,
+                    "reason": f"no old PC root at {old_root}"}
+        if not folders:
+            return {"ok": False,
+                    "reason": "no folders were named to migrate"}
+        inventory = {}
+        total = 0
+        for folder in folders:
+            base = old_root / str(folder)
+            if not base.is_dir():
+                return {"ok": False,
+                        "reason": f"no folder {folder} on the old PC"}
+            for path in sorted(base.rglob("*")):
+                if path.is_file():
+                    rel = str(path.relative_to(old_root))
+                    inventory[rel] = _sha256_file(path)
+                    total += 1
+        context["inventory"] = inventory
+        state["folder_list"] = [str(f) for f in folders]
+        state["folder_index"] = 0
+        return {"ok": True, "files": total, "folders": len(folders)}
+
+    def next_folder(_args):
+        folders = state.get("folder_list") or []
+        index = int(state.get("folder_index") or 0)
+        if index >= len(folders):
+            return {"ok": False, "reason": "no more folders to move"}
+        folder = folders[index]
+        state["folder_index"] = index + 1
+        return {"ok": True, "folder": folder,
+                "source": str(Path(str(state.get("old_root"))) / folder),
+                "destination": str(
+                    Path(str(state.get("new_root"))) / folder),
+                "more": index + 1 < len(folders)}
+
+    def verify_folder(_args):
+        folder = (state.get("folder") or {}).get("folder")
+        inventory = context.get("inventory") or {}
+        if not folder:
+            return {"ok": False, "reason": "no folder was copied"}
+        mismatches = []
+        count = 0
+        for rel, digest in sorted(inventory.items()):
+            if not rel.startswith(str(folder) + "/") \
+                    and rel != str(folder):
+                continue
+            count += 1
+            copied = Path(str(state.get("new_root"))) / rel
+            if not copied.exists():
+                mismatches.append(f"{rel} is missing from the copy")
+            elif _sha256_file(copied) != digest:
+                mismatches.append(f"{rel} differs from the original")
+        return {"ok": not mismatches, "files": count,
+                "mismatches": mismatches}
+
+    def build_migration_ledger(_args):
+        inventory = context.get("inventory") or {}
+        ledger = {
+            "run_id": state.get("run_id", ""),
+            "old_root": str(state.get("old_root", "")),
+            "new_root": str(state.get("new_root", "")),
+            "folders": state.get("folder_list") or [],
+            "files": len(inventory),
+            "verified": True,
+        }
+        return {"ok": True, "ledger_json": json.dumps(ledger, indent=2),
+                "files": len(inventory)}
+
+    return {
+        "build_ledger": build_ledger,
+        "validate_ledger_read": validate_ledger_read,
+        "verify_writeup": verify_writeup,
+        "read_log_exit": read_log_exit,
+        "read_text_file": read_text_file,
+        "verify_stl": verify_stl,
+        "verify_gcode": verify_gcode,
+        "check_files": check_files,
+        "transcript_segments": transcript_segments,
+        "verify_otio": verify_otio,
+        "verify_export": verify_export,
+        "compose_plan": compose_plan,
+        "verify_wav": verify_wav,
+        "build_inventory": build_inventory,
+        "next_folder": next_folder,
+        "verify_folder": verify_folder,
+        "build_migration_ledger": build_migration_ledger,
+    }
+
+
+def _coerce_args(tool: str, args: dict) -> dict:
+    """Restore declared types after profile substitution.
+
+    A profile is data: ``{placeholders}`` substitute as strings,
+    so ``"{bpm}"`` arrives as ``"92"`` where the tool declares an
+    integer. The funnel refuses a mistyped arg (rightly), so the
+    chain layer coerces each arg to its declared type — but only
+    when the string parses cleanly as that type; anything else is
+    left alone for the funnel to refuse honestly.
+    """
+    try:
+        from ..funnel.tools_registry import tools as _registry
+        decls = {d["name"]: d for d in _registry.get_declarations()}
+        props = (decls.get(tool) or {}).get("parameters", {}).get(
+            "properties", {})
+    except Exception:  # noqa: BLE001 — no declarations: pass through
+        return dict(args)
+    coerced = dict(args)
+    for key, value in list(coerced.items()):
+        spec = props.get(key) or {}
+        kind = spec.get("type")
+        if not isinstance(value, str):
+            continue
+        try:
+            if kind == "integer" and re.fullmatch(r"[+-]?\d+", value):
+                coerced[key] = int(value)
+            elif kind == "number" and re.fullmatch(
+                    r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", value):
+                coerced[key] = float(value)
+            elif kind == "boolean" and value in ("true", "false"):
+                coerced[key] = value == "true"
+        except (TypeError, ValueError):
+            continue
+    return coerced
+
+
+def _chain_executor(tool: str, args: dict) -> dict:
+    """The chain executor: funnel for real tools, direct for the
+    bugfix gates (see the module note above). The gates live in
+    this module, so no import is needed to call them."""
+    if tool == "fix_failing_test":
+        action = (args or {}).get("action", "")
+        if action == "reproduce":
+            return reproduce_test(args.get("test", ""),
+                                  args.get("repo_path", ""),
+                                  args.get("test_file"))
+        if action == "verify_fix":
+            return verify_test_fix(
+                args.get("test", ""), args.get("repo_path", ""),
+                args.get("test_file"), args.get("suspect_files"),
+                args.get("before_failures"))
+        return {"ok": False,
+                "reason": f"unknown fix_failing_test action {action!r}"}
+    from ..w8_wiring_funnel import funnel_tool_executor
+    return funnel_tool_executor(tool, _coerce_args(tool, dict(args or {})))
+
+
+def run_proof_chain(chain_id: str, inputs, *, executor=None,
+                    stop_check=None, max_steps: int = 100) -> dict:
+    """Run one production chain profile through ``live_chain``.
+
+    ``chain_id`` is one of ``research``, ``bugfix``, ``fusion``,
+    ``video_edit``, ``daw``, ``migration``; ``inputs`` is the
+    chain's input dict (topic/sources/claims, test/repo/fix,
+    work_dir + app commands, ...). Returns ``{"status",
+    "steps_completed", "reason", "step_results", "state"}`` — the
+    live_chain ReplayResult as a dict, plus the final state so the
+    caller can report what the chain actually produced.
+    """
+    profile = CHAIN_PROFILES.get(chain_id)
+    if profile is None:
+        raise ValueError(
+            f"unknown proof chain {chain_id!r} — known chains: "
+            + ", ".join(sorted(CHAIN_PROFILES)))
+    if not isinstance(inputs, dict):
+        raise ValueError("a proof chain needs its inputs as a dict")
+    state = dict(inputs)
+    if chain_id == "video_edit":
+        # W-80 (Wave 3d): the transcribe-first branch. The
+        # profile branches on "transcribe_first", and a missing
+        # branch field HALTS the chain — so the field always
+        # exists here. Transcribe-first is the default when no
+        # keep_ranges were supplied (the brain has no transcript
+        # yet) and a video_path was; the keep_ranges leg keeps
+        # its 3a shape untouched. The transcribe leg also
+        # defaults clip_paths / job_dir / timeline_name, which
+        # the later phases read: silence-cut writes
+        # silence-cut.otio into the job dir, and verify_otio
+        # re-reads {job_dir}/{timeline_name}.otio.
+        if "transcribe_first" not in state:
+            state["transcribe_first"] = (
+                "keep_ranges" not in state
+                and bool(state.get("video_path")))
+        if state.get("transcribe_first"):
+            if not state.get("clip_paths") and state.get("video_path"):
+                state["clip_paths"] = [state["video_path"]]
+            if not state.get("job_dir") and state.get("video_path"):
+                _first = Path(str(state["video_path"]))
+                state["job_dir"] = str(
+                    _first.parent / ("vyuk-job-" + _first.stem))
+            if not state.get("timeline_name"):
+                state["timeline_name"] = "silence-cut"
+    context: dict = {}
+    reads = proof_chain_reads(state, context)
+    tools = set()
+    for phase in profile["phases"]:
+        step = phase.get("step")
+        if isinstance(step, dict) and isinstance(step.get("tool"), str):
+            tools.add(step["tool"])
+    result = live_chain(
+        profile_builder(profile), executor or _chain_executor, state,
+        reads=reads, available_tools=sorted(tools),
+        stop_check=stop_check, max_steps=max_steps)
+    public_state = {k: v for k, v in state.items()
+                    if not k.startswith("_")}
+    return {"status": result.status,
+            "steps_completed": result.steps_completed,
+            "reason": result.reason,
+            "step_results": result.step_results,
+            "state": public_state}

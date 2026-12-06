@@ -129,13 +129,87 @@ _ALIASES = {
     "meeting quiet": "calendar_quiet",
     "quiet in meetings": "calendar_quiet",
     "quiet during meetings": "calendar_quiet",
+    # Wave 4b (W-54): the morning briefing — "turn on the morning
+    # briefing" parses setting "morning briefing", value "on";
+    # "move my briefing to 8 am" parses setting "morning briefing
+    # time", value "8 am". The keys are the presence keys
+    # (core/config_spec.py: presence/briefing_enabled,
+    # presence/briefing_time) — the same store the live fire path
+    # reads, so voice and the fire can never drift.
+    "morning briefing": "briefing_enabled",
+    "briefing": "briefing_enabled",
+    "morning briefing time": "briefing_time",
+    "briefing time": "briefing_time",
+    # Wave 4e (W-89, D-UI-2): the boot screen, by the names a
+    # voice says — "don't show the boot screen again" parses
+    # setting "boot screen", value "off".
+    "boot screen": "show_boot",
+    "startup screen": "show_boot",
+    "boot overlay": "show_boot",
+    "startup splash": "show_boot",
+    "splash screen": "show_boot",
     # Wave 2 Track A (Phase 11, 11-6): the cloud brain, by the
     # names a voice says — "switch my brain to Claude" parses
     # setting "brain", value "Claude".
     "cloud brain": "cloud_provider", "brain": "cloud_provider",
     "brain provider": "cloud_provider",
     "cloud provider": "cloud_provider",
+    # Wave 3c (W-15): the per-provider monthly spending caps —
+    # "set my OpenAI cap to ten dollars" parses setting
+    # "openai cap", value "ten dollars". One key per BYOK
+    # provider; the canonical key is "<provider>_cap".
+    "openai cap": "openai_cap", "openai monthly cap": "openai_cap",
+    "openai spending cap": "openai_cap",
+    "cap for openai": "openai_cap",
+    "openai_monthly_cap_usd": "openai_cap",
+    "groq cap": "groq_cap", "groq monthly cap": "groq_cap",
+    "groq spending cap": "groq_cap", "cap for groq": "groq_cap",
+    "groq_monthly_cap_usd": "groq_cap",
+    "claude cap": "claude_cap", "claude monthly cap": "claude_cap",
+    "claude spending cap": "claude_cap",
+    "cap for claude": "claude_cap",
+    "claude_monthly_cap_usd": "claude_cap",
+    "xai cap": "xai_cap", "xai monthly cap": "xai_cap",
+    "grok cap": "xai_cap", "grok monthly cap": "xai_cap",
+    "cap for grok": "xai_cap", "cap for xai": "xai_cap",
+    "xai_monthly_cap_usd": "xai_cap",
+    "mistral cap": "mistral_cap",
+    "mistral monthly cap": "mistral_cap",
+    "mistral spending cap": "mistral_cap",
+    "cap for mistral": "mistral_cap",
+    "mistral_monthly_cap_usd": "mistral_cap",
+    "deepseek cap": "deepseek_cap",
+    "deepseek monthly cap": "deepseek_cap",
+    "deepseek spending cap": "deepseek_cap",
+    "cap for deepseek": "deepseek_cap",
+    "deepseek_monthly_cap_usd": "deepseek_cap",
 }
+
+#: Wave 3c (W-15): the cap keys, in provider-table order:
+#: canonical key -> (provider id, display, config field, env key).
+#: The field/env pairs are the same ones the Advanced GUI writes
+#: (gui/window_brain_cloud.py derives them from the provider
+#: table as <field>_monthly_cap_usd / <ENV>_MONTHLY_CAP_USD),
+#: so voice and GUI can never drift.
+_CAP_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
+    "groq_cap": ("groq", "Groq", "groq_monthly_cap_usd",
+                 "GROQ_MONTHLY_CAP_USD"),
+    "openai_cap": ("openai", "OpenAI", "openai_monthly_cap_usd",
+                   "OPENAI_MONTHLY_CAP_USD"),
+    "claude_cap": ("claude", "Anthropic Claude",
+                   "claude_monthly_cap_usd", "CLAUDE_MONTHLY_CAP_USD"),
+    "xai_cap": ("xai", "xAI Grok", "xai_monthly_cap_usd",
+                "XAI_MONTHLY_CAP_USD"),
+    "mistral_cap": ("mistral", "Mistral", "mistral_monthly_cap_usd",
+                    "MISTRAL_MONTHLY_CAP_USD"),
+    "deepseek_cap": ("deepseek", "DeepSeek",
+                     "deepseek_monthly_cap_usd",
+                     "DEEPSEEK_MONTHLY_CAP_USD"),
+}
+
+#: The canonical cap keys (the settings_voice validator reads
+#: this — a cap value is a dollar amount, never on/off).
+CAP_KEYS: frozenset[str] = frozenset(_CAP_PROVIDERS)
 
 #: The settable allowlist, in display order:
 #: key -> (label, one-line apply note used in results).
@@ -167,6 +241,36 @@ SETTINGS: dict[str, tuple[str, str]] = {
     "calendar_quiet": ("Calendar quiet (meetings)",
                        "she goes quiet while a timed meeting runs "
                        "— it applies from the next gate check"),
+    # Wave 4b (W-54): the morning briefing, by voice. The keys
+    # are the presence keys (core/config_spec.py) — the write is
+    # the QSettings key itself, which IS the live read for the
+    # fire path (fire_morning_briefing / _check_briefing), so
+    # there is no second store to drift from. briefing_enabled
+    # is a Class B toggle like calendar_quiet; briefing_time is
+    # a "HH:MM" string ("8 am" parses to "08:00").
+    "briefing_enabled": ("Morning briefing",
+                         "she reads it at the next briefing check "
+                         "— no restart needed"),
+    "briefing_time": ("Morning briefing time",
+                      "she reads it at the next briefing check — "
+                      "no restart needed"),
+    # Wave 4e (W-89, D-UI-2): the boot screen was a QSettings key
+    # only — now a voice-settable toggle, so "don't show the boot
+    # screen again" works by voice. The key is the one the boot
+    # overlay itself reads (gui/boot_screen.py).
+    "show_boot": ("Boot screen",
+                  "it applies from the next launch — the boot "
+                  "screen stays hidden until you turn it back on"),
+    # Wave 4f (W-57): private mode, by voice. The write is the
+    # config field + .env (the same two stores the Settings
+    # toggle writes — gui/window_settings_groups.py:309-311),
+    # and the live read is that field (core/private_mode.py) —
+    # so voice and the Home pill can never drift. While it is
+    # on, a turn writes nothing anywhere.
+    "private_mode": ("Private mode",
+                     "she stops writing anything down — no "
+                     "transcript, no receipt, no learning — until "
+                     "you turn it off"),
     # Wave 2 Track A (Phase 11, 11-6): the cloud brain itself.
     # Class B (propose -> confirm -> announce + undo -> receipt)
     # like the other preferences — but the write is two fields:
@@ -176,10 +280,33 @@ SETTINGS: dict[str, tuple[str, str]] = {
     "cloud_provider": ("Cloud brain (provider)",
                        "it applies on your next connect — the "
                        "on-PC brain is still there if it fails"),
+    # Wave 3c (W-15): the per-provider monthly spending caps.
+    # Class B like the other preferences (propose -> confirm ->
+    # announce + undo -> receipt). The write is the config field
+    # + .env, the same two stores the Advanced GUI writes.
+    "groq_cap": ("Groq monthly cap",
+                 "it applies from the next cloud turn — the cap "
+                 "preflight refuses over-cap calls"),
+    "openai_cap": ("OpenAI monthly cap",
+                   "it applies from the next cloud turn — the cap "
+                   "preflight refuses over-cap calls"),
+    "claude_cap": ("Anthropic Claude monthly cap",
+                   "it applies from the next cloud turn — the cap "
+                   "preflight refuses over-cap calls"),
+    "xai_cap": ("xAI Grok monthly cap",
+                "it applies from the next cloud turn — the cap "
+                "preflight refuses over-cap calls"),
+    "mistral_cap": ("Mistral monthly cap",
+                    "it applies from the next cloud turn — the cap "
+                    "preflight refuses over-cap calls"),
+    "deepseek_cap": ("DeepSeek monthly cap",
+                     "it applies from the next cloud turn — the cap "
+                     "preflight refuses over-cap calls"),
 }
 
 _TOGGLES = ("earcons", "suggestions", "tts_loudness",
-            "voice_auto_switch", "calendar_quiet")
+            "voice_auto_switch", "calendar_quiet", "briefing_enabled",
+            "show_boot", "private_mode")
 
 #: Security-shaped names are refused as Settings-page-only,
 #: never silently treated as unknown.
@@ -426,6 +553,35 @@ def _current(key: str) -> str:
     if key == "calendar_quiet":
         return "on" if bool(
             _qs_get("quiet/calendar_quiet_enabled")) else "off"
+    if key == "briefing_enabled":
+        # Wave 4b (W-54): the presence key — the same QSettings
+        # key the fire path reads live.
+        return "on" if bool(
+            _qs_get("presence/briefing_enabled")) else "off"
+    if key == "briefing_time":
+        # Wave 4b (W-54): the presence key, canonical "HH:MM"
+        # (spec default "07:30" when unset).
+        return str(_qs_get("presence/briefing_time") or "07:30")
+    if key == "show_boot":
+        return "on" if bool(_qs_get("boot/show_boot")) else "off"
+    if key == "private_mode":
+        # Wave 4f (W-57): the config field — the live read for
+        # the per-turn store gate (core/private_mode.py).
+        return "on" if bool(getattr(config, "private_mode", False)) \
+            else "off"
+    if key in CAP_KEYS:
+        # Wave 3c (W-15): the cap reads from the config field
+        # (the GUI's read) — the env var is only the fallback
+        # the field's own reader already consults.
+        _pid, _display, field, _env = _CAP_PROVIDERS[key]
+        raw = getattr(config, field, None)
+        if raw in (None, ""):
+            return "no cap set"
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return "no cap set"
+        return _cap_text(value if value > 0 else None)
     return ""
 
 
@@ -471,6 +627,114 @@ def _parse_bool(value: str) -> bool | None:
     if text in ("off", "false", "no", "disable", "disabled", "0"):
         return False
     return None
+
+
+def _parse_briefing_time(value: str) -> str | None:
+    """A spoken/written briefing time -> canonical "HH:MM", or None.
+
+    Accepts "07:30", "7:30", "8 am", "8:30 pm", "8" (read as
+    08:00 — a morning briefing at a bare hour is a morning hour)
+    and hour number-words ("eight am"). Anything else — "morning",
+    "tomorrow", "8:75", "25:00" — is None, and the caller refuses
+    it instead of guessing a time the briefing would then fire at.
+    """
+    text = re.sub(r"\s+", " ", (value or "").strip().lower())
+    match = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", text)
+    hour = minute = None
+    meridiem = None
+    if match is not None:
+        hour = int(match.group(1))
+        minute = int(match.group(2)) if match.group(2) else 0
+        meridiem = match.group(3)
+    else:
+        # One number word, optionally with am/pm ("eight am").
+        parts = text.split(" ")
+        if len(parts) in (1, 2) and parts[0] in _NUMBER_WORDS:
+            hour = int(_NUMBER_WORDS[parts[0]])
+            minute = 0
+            meridiem = parts[1] if len(parts) == 2 else None
+            if meridiem not in (None, "am", "pm"):
+                return None
+    if hour is None or minute is None:
+        return None
+    if meridiem:
+        if hour < 1 or hour > 12:
+            return None
+        if meridiem == "pm" and hour != 12:
+            hour += 12
+        if meridiem == "am" and hour == 12:
+            hour = 0
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return None
+    return "%02d:%02d" % (hour, minute)
+
+
+#: Wave 3c (W-15): English number words the dollar parser
+#: accepts — the voice value arrives as words ("ten dollars")
+#: as often as digits ("$10"). Zero to ninety-nine, plus
+#: "hundred" for round hundreds ("one hundred dollars").
+_NUMBER_WORDS: dict[str, int] = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+    "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+
+
+def _words_to_number(text: str) -> float | None:
+    """A small English number ("ten", "twenty-five", "one
+    hundred") -> float, or None when the words are not a number
+    this parser knows. Digits are not handled here — the caller
+    tries those first."""
+    words = [w for w in re.split(r"[\s\-]+", (text or "").strip()
+                                 .lower()) if w]
+    if not words or any(w not in _NUMBER_WORDS and w != "hundred"
+                        for w in words):
+        return None
+    total = 0.0
+    current = 0.0
+    for word in words:
+        if word == "hundred":
+            if current == 0:
+                return None
+            current *= 100
+            total += current
+            current = 0.0
+        else:
+            current += _NUMBER_WORDS[word]
+    return total + current
+
+
+def parse_dollars(value: str) -> float | None:
+    """A spoken/written dollar amount -> float USD, or None.
+
+    Accepts "$10", "10", "10.50", "10 dollars", "ten dollars",
+    "twenty-five dollars". Rejects anything without a number
+    (so "no cap" / "remove it" never parses as $0 — the caller
+    handles removal separately)."""
+    text = (value or "").strip().lower()
+    text = text.replace("$", " ").replace(",", " ")
+    text = re.sub(r"\b(dollars?|usd|bucks?)\b", " ", text).strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    return _words_to_number(text)
+
+
+def _cap_text(value: float | None) -> str:
+    """A cap value, spoken-friendly: "$10", "$10.50", or "no cap
+    set". One spelling, used by _current and by every message
+    that names a cap, so a read-back can never disagree with
+    the write."""
+    if value is None:
+        return "no cap set"
+    return "$%g" % float(value)
 
 
 def _save_env(key: str, value: str) -> None:
@@ -605,6 +869,62 @@ def set_setting(setting: str, value: str) -> str:
         return _confirm_set(
             "cloud_provider", display,
             f"Cloud brain set to {display} — {note}.")
+    if key == "briefing_time":
+        # Wave 4b (W-54): "Move my briefing to 8 am" — the value
+        # parses to canonical "HH:MM" and writes the presence key
+        # itself, the QSettings key the fire path reads live, so
+        # there is no second store to drift from.
+        wanted = _parse_briefing_time(value)
+        if wanted is None:
+            return (f"'{value}' isn't a time I can set the briefing "
+                    f"to — tell me a time like 8 am or 07:30. The "
+                    f"briefing time is {_current(key)} — unchanged.")
+        _qs_set("presence/briefing_time", wanted)
+        return _confirm_set(
+            key, wanted,
+            f"Morning briefing time set to {wanted} — {note}.")
+    if key in CAP_KEYS:
+        # Wave 3c (W-15): a monthly spending cap, by voice. The
+        # write is the config field + .env, the same two stores
+        # the Advanced GUI writes (gui/window_brain_cloud.py) —
+        # a cap set by voice and a cap set on screen are the
+        # same cap. "no cap" / "remove it" clears it; a billing
+        # provider with no cap refuses its first call (the
+        # R-18-4 rule), and the message says so instead of
+        # pretending the provider still works.
+        pid, display, field, env_key = _CAP_PROVIDERS[key]
+        low = value.strip().lower()
+        if low in ("no cap", "no cap set", "none", "remove",
+                   "remove it", "remove the cap", "clear", "clear it",
+                   "unset"):
+            from .provider_identity import TEXT_PROVIDER_TABLE
+
+            needs_cap = bool(
+                TEXT_PROVIDER_TABLE.get(pid, {}).get("needs_cap"))
+            setattr(config, field, None)
+            _save_env(env_key, "")
+            if needs_cap:
+                return _confirm_set(
+                    key, "no cap set",
+                    f"Cap removed for {display} — with no cap, "
+                    f"{display} refuses its next call until you "
+                    "set a cap again (any amount, even a high "
+                    "one).")
+            return _confirm_set(
+                key, "no cap set",
+                f"Cap removed for {display}.")
+        amount = parse_dollars(value)
+        if amount is None or amount <= 0 or amount != amount \
+                or amount == float("inf"):
+            return (f"'{value}' isn't a dollar amount — tell me "
+                    f"a cap like $10. The {display} cap is "
+                    f"{_current(key)} — unchanged.")
+        setattr(config, field, float(amount))
+        _save_env(env_key, "%g" % float(amount))
+        return _confirm_set(
+            key, _cap_text(amount),
+            f"Cap set to {_cap_text(amount)} for {display} — "
+            f"{note}.")
     if key in _TOGGLES:
         wanted = _parse_bool(value)
         if wanted is None:
@@ -632,6 +952,25 @@ def set_setting(setting: str, value: str) -> str:
             config.calendar_quiet_enabled = bool(wanted)
             _save_env("VYUK_CALENDAR_QUIET_ENABLED",
                       "true" if wanted else "false")
+        elif key == "briefing_enabled":
+            # Wave 4b (W-54): one store only — the QSettings key
+            # IS the live read for the fire path (the config_spec
+            # field of the same name is that key), so writing it
+            # is writing the setting; there is no second store.
+            _qs_set("presence/briefing_enabled", bool(wanted))
+        elif key == "show_boot":
+            # Wave 4e (W-89, D-UI-2): the boot overlay's own key
+            # (gui/boot_screen.py boot_enabled) — the Settings
+            # Appearance toggle and the overlay read the same key,
+            # so the voice write and the GUI toggle can never drift.
+            _qs_set("boot/show_boot", bool(wanted))
+        elif key == "private_mode":
+            # Wave 4f (W-57): the config field + .env — the same
+            # two stores the Settings toggle writes
+            # (gui/window_settings_groups.py:309-311), and the
+            # field is the live read for the store gate.
+            config.private_mode = bool(wanted)
+            _save_env("PRIVATE_MODE", "true" if wanted else "false")
         return _confirm_set(
             key, "on" if wanted else "off",
             f"{label} turned {'on' if wanted else 'off'} — {note}.")
@@ -656,6 +995,10 @@ def _choices_for(key: str) -> str:
     if key == "cloud_provider":
         return ", ".join(display for _pid, display
                          in _cloud_provider_options())
+    if key in CAP_KEYS:
+        return "a dollar amount, like $10 — or 'no cap' to remove it"
+    if key == "briefing_time":
+        return "a time like 8 am or 07:30"
     return "on or off"
 
 

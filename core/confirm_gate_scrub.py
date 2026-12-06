@@ -28,6 +28,12 @@ _SENSITIVE_KEYS = frozenset({
     "refreshtoken", "secret", "apikey", "credential",
     "credentials", "auth", "otp", "pin", "passcode",
     "privatekey", "sessiontoken",
+    # Wave 3b (W-30–W-34): the exact-key rule normalises the key
+    # before this lookup ("owner_pin" -> "ownerpin"), so a
+    # compound PIN key evaded the set and printed in clear in
+    # the confirm summary and the audit log — the normalised
+    # compound forms belong here too.
+    "ownerpin", "pinconfirm", "confirmpin", "newpin", "guestpin",
 })
 
 # Decision-critical keys (v5.45, H22a): for file/app operations the

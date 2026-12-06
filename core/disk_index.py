@@ -63,6 +63,7 @@ uses (fts5_available, core/memory/knowledge.py:69).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -252,6 +253,48 @@ def remove_root(root: str) -> bool:
             return False
         _save_roots(kept)
         return True
+
+
+def remove_photo_root(root: str) -> int:
+    """Forget a folder's photos from the photo index (W-33).
+
+    remove_root drops file rows only; the photos table needs its
+    own delete, or a revoked share keeps answering photo finds.
+    Returns the number of photo rows dropped. Also drops the
+    folder from the remembered roots, like remove_root.
+    """
+    with INDEX_OPERATION_LOCK:
+        root = os.path.normpath(str(root))
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        db_path = _index_db_path()
+        dropped = 0
+        if db_path.exists():
+            conn = _connect()
+            try:
+                _ensure_schema(conn)
+                with conn:
+                    dropped = int(conn.execute(
+                        "SELECT COUNT(*) FROM photos WHERE "
+                        "path = ? OR substr(path, 1, ?) = ?",
+                        (root, len(prefix), prefix)).fetchone()[0])
+                    if dropped:
+                        conn.execute(
+                            "DELETE FROM photos WHERE "
+                            "path = ? OR substr(path, 1, ?) = ?",
+                            (root, len(prefix), prefix))
+                        conn.execute(
+                            "DELETE FROM photo_captions WHERE "
+                            "photo_path = ? OR "
+                            "substr(photo_path, 1, ?) = ?",
+                            (root, len(prefix), prefix))
+            finally:
+                conn.close()
+        roots = _load_roots()
+        kept = [r for r in roots
+                if r != root and not r.startswith(prefix)]
+        if len(kept) != len(roots):
+            _save_roots(kept)
+        return dropped
 
 
 def _readable_text(path: Path) -> str | None:
@@ -1221,6 +1264,236 @@ def search_photos_by_name(pattern, *, limit=10):
         results.append(photo)
     return {"results": results, "checked": total, "roots": roots,
             "no_exif_date": no_date, "available": True, "reason": ""}
+
+
+# ---------------------------------------------------------------------------
+# Wave 4f (W-28) — Tier 2 photo captions: the captioner that
+# fills the photo_captions table Phase 15 reserved empty, and
+# the search that reads it.
+#
+# The captioner runs the Phase 17 vision seam
+# (describe_image, kind="photo") over each indexed photo
+# whose caption_status is not "done", stores the caption
+# (INSERT OR REPLACE, keyed by path, with the file's SHA-256
+# so a changed file is re-captioned and an unchanged one is
+# never re-read), and marks the photo done. A photo the
+# vision seam cannot describe stays "pending" — never a
+# guessed caption, never a silent skip: the report counts it.
+# ---------------------------------------------------------------------------
+
+#: Test seam (the Phase 20 _PHASE20_INJECT pattern): tests
+#: supply {"describe": fn(image_bytes, question) -> the
+#: describe_image result}. Production leaves it empty.
+_CAPTION_DESCRIBE_INJECT: dict = {}
+
+
+def _caption_describe(image_bytes: bytes, question: str) -> dict:
+    """One photo through the Phase 17 meaning layer. Never raises."""
+    if "describe" in _CAPTION_DESCRIBE_INJECT:
+        try:
+            return _CAPTION_DESCRIBE_INJECT["describe"](
+                image_bytes, question)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": "vision error: %s" % exc,
+                    "rung": "cannot-tell"}
+    try:
+        from .vision_backend import describe_image
+
+        return describe_image(image_bytes, question, kind="photo")
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": "vision error: %s" % exc,
+                "rung": "cannot-tell"}
+
+
+@_serialize_index_operation
+def store_photo_caption(photo_path: str, caption: str,
+                        content_hash: str = "") -> bool:
+    """Store one caption (INSERT OR REPLACE) and mark the photo
+    done. Returns False when the photo is not indexed or the
+    caption is empty — a caption for a photo VYUK never indexed
+    is not stored."""
+    caption = str(caption or "").strip()
+    if not caption:
+        return False
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return False
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        known = conn.execute(
+            "SELECT COUNT(*) FROM photos WHERE path = ?",
+            (str(photo_path),)).fetchone()[0]
+        if not known:
+            return False
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO photo_captions "
+                "(photo_path, caption, content_hash, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (str(photo_path), caption, str(content_hash or ""),
+                 time.time()))
+            conn.execute(
+                "UPDATE photos SET caption_status = 'done' "
+                "WHERE path = ?", (str(photo_path),))
+        return True
+    finally:
+        conn.close()
+
+
+def search_photos_by_caption(query, *, limit=10):
+    """Photos whose stored caption contains ``query``.
+
+    Same return shape as search_photos_by_name, plus the
+    caption on each result and a why_it_matched that names the
+    caption match — never a claim about what the photo shows
+    beyond the stored caption. A photo with no caption cannot
+    match: the captioner (caption_photos) is what fills the
+    table, and the answer says so when nothing is captioned yet.
+    """
+    needle = str(query or "").strip().lower()
+    roots = _load_roots()
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "no photos are indexed yet — index a photo "
+                          "folder first"}
+    if not needle:
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "give a word from the photo's caption"}
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+        captioned = conn.execute(
+            "SELECT COUNT(*) FROM photo_captions").fetchone()[0]
+        no_date = conn.execute(
+            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
+        ).fetchone()[0]
+        rows = conn.execute(
+            "SELECT p.path, p.name, p.taken_at, p.taken_source, "
+            "p.gps_lat, p.gps_lon, p.location, p.mtime, p.size, "
+            "p.caption_status, c.caption FROM photos p "
+            "JOIN photo_captions c ON c.photo_path = p.path "
+            "WHERE LOWER(c.caption) LIKE ? LIMIT ?",
+            ("%" + needle + "%", max(1, min(int(limit), 50))),
+        ).fetchall()
+    finally:
+        conn.close()
+    results = []
+    for row in rows:
+        photo = _photo_dict(row[:10])
+        photo["caption"] = row[10] or ""
+        photo["why_it_matched"] = (
+            "caption contains %r" % needle)
+        if photo["taken_at"] is not None:
+            photo["why_it_matched"] += ("; taken %s"
+                                        % photo["taken_at"].strftime(
+                                            "%d %B %Y"))
+        results.append(photo)
+    reason = ""
+    if not results and captioned == 0:
+        reason = ("no photos have captions yet — say 'caption my "
+                  "photos' first, then search again")
+    return {"results": results, "checked": total, "roots": roots,
+            "no_exif_date": no_date, "available": True,
+            "reason": reason, "captioned": captioned}
+
+
+@_serialize_index_operation
+def caption_photos(folders: str = "", limit: int = 10) -> str:
+    """Caption the indexed photos that have none yet (or whose
+    file changed since its caption), oldest first, up to
+    ``limit`` (default 10 — a caption is one local vision run
+    per photo, so a batch is bounded by design). Photos are
+    never uploaded anywhere: the vision seam runs on-device
+    first and the caption is stored locally. Returns a one-line
+    report (captioned / still pending / unreadable)."""
+    if not _index_db_path().exists():
+        return ("No photos are indexed yet — index a photo folder "
+                "first with index_photos.")
+    try:
+        limit = max(1, min(int(limit), 100))
+    except (TypeError, ValueError):
+        limit = 10
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        rows = conn.execute(
+            "SELECT path, mtime, size FROM photos "
+            "WHERE caption_status != 'done' "
+            "ORDER BY taken_at IS NULL, taken_at LIMIT ?",
+            (limit,)).fetchall()
+        stored = {
+            row[0]: row[1]
+            for row in conn.execute(
+                "SELECT photo_path, content_hash FROM photo_captions"
+            ).fetchall()}
+    finally:
+        conn.close()
+    if not rows:
+        return "Every indexed photo already has a caption."
+    captioned = pending = unreadable = 0
+    for path, _mtime, _size in rows:
+        try:
+            image_bytes = Path(str(path)).expanduser().read_bytes()
+        except OSError:
+            unreadable += 1
+            continue
+        content_hash = hashlib.sha256(image_bytes).hexdigest()
+        if stored.get(str(path)) == content_hash:
+            # Unchanged since its caption, but the status says
+            # otherwise (a rebuild reset it): re-mark done
+            # without spending a vision run on it.
+            caption = _stored_caption(path)
+            if caption and store_photo_caption(
+                    path, caption, content_hash):
+                captioned += 1
+            else:
+                pending += 1
+            continue
+        described = _caption_describe(
+            image_bytes,
+            "Describe what this photo shows in one short sentence.")
+        if not isinstance(described, dict) or not described.get("ok"):
+            pending += 1
+            continue
+        text = str(described.get("text") or "").strip()
+        if not text:
+            pending += 1
+            continue
+        if store_photo_caption(path, text, content_hash):
+            captioned += 1
+        else:
+            pending += 1
+    parts = []
+    if captioned:
+        parts.append(f"{captioned} captioned")
+    if pending:
+        parts.append(f"{pending} still without a caption "
+                     "(the vision read couldn't describe them)")
+    if unreadable:
+        parts.append(f"{unreadable} unreadable")
+    return "Captioned photos: " + "; ".join(parts) + "."
+
+
+def _stored_caption(photo_path: str) -> str:
+    """The stored caption for one photo, or '' — the helper the
+    unchanged-file fast path in caption_photos uses. Never raises."""
+    try:
+        conn = _connect()
+        try:
+            _ensure_schema(conn)
+            row = conn.execute(
+                "SELECT caption FROM photo_captions WHERE photo_path = ?",
+                (str(photo_path),)).fetchone()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — no stored caption reads as none
+        return ""
+    return str((row or [None])[0] or "")
 
 
 @_serialize_index_operation

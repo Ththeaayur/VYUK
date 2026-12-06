@@ -1047,6 +1047,105 @@ def consume_one_task_exception(scope: str) -> bool:
     return False
 
 
+def denylisted_foreground_scope() -> str | None:
+    """The one-task-exception scope for the current foreground
+    window, or None when the foreground is not denylisted (or
+    unknown).
+
+    The normalised denylisted process name when the foreground
+    process is denylisted (e.g. "1password" for 1Password.exe),
+    else the matched denylist title keyword (e.g. "1password"
+    for a vault page). The scope names one window, for one read
+    — never a standing bypass."""
+    proc, title = foreground_info()
+    proc_norm = _normalise_process(proc)
+    if proc_norm:
+        for entry in _denylist_processes():
+            if proc_norm == _normalise_process(entry):
+                return proc_norm
+    lowered = str(title or "").strip().lower()
+    if lowered:
+        for keyword in _denylist_title_keywords():
+            if keyword and keyword in lowered:
+                return keyword
+    return None
+
+
+# The confirm_gate tool name for the one-task ask. A distinct name
+# (not a registered tool): it is the ask itself, never a tool the
+# brain can call on its own, and it can never gain an always-allow
+# (the allowlist shortcut only applies to allowlistable kinds).
+_ONE_TASK_ASK_TOOL = "one-time capture"
+
+
+def request_one_task_exception() -> tuple[bool, str]:
+    """Ask the owner by voice for one read of the denylisted
+    foreground window, and grant it on an explicit yes.
+
+    NG-2 (audit 5): grant_one_task_exception() had zero production
+    callers, so a one-time allow could never be exercised. This is
+    the grant half, wired into the voice confirm path
+    (confirm_gate.request_confirmation — the same ask the capture
+    kinds use): the owner hears which window is being asked about
+    and answers yes or no by voice (or in the popup). Only a
+    literal yes grants — silence, no, "maybe", an unheard answer,
+    a timeout, or no handler all return (False, reason) and
+    nothing is read. The grant itself is consumed by the caller's
+    retry, exactly once; it is never remembered.
+
+    Returns (True, scope) when the exception was granted, else
+    (False, reason). Never raises; a broken gate denies.
+
+    The batched-decision record for this ask is cleared before
+    returning, so a yes can never replay: the next identical
+    request asks afresh, even inside confirm_gate's 10 s batch
+    window (batching is taint-only, so this is belt-and-braces
+    for a tainted turn)."""
+    scope = denylisted_foreground_scope()
+    if scope is None:
+        return False, ("no denylisted window in the foreground — "
+                       "nothing to grant")
+    try:
+        from . import confirm_gate
+
+        proc, title = foreground_info()
+        display = proc or title or scope
+        approved = bool(confirm_gate.request_confirmation(
+            _ONE_TASK_ASK_TOOL,
+            {"window": str(display), "scope": scope}))
+    except Exception:  # noqa: BLE001 — a broken gate denies
+        approved = False
+    try:
+        from . import confirm_gate as _cg
+
+        _cg.clear_batch_for_kind(_ONE_TASK_ASK_TOOL)
+    except Exception:  # noqa: BLE001 — the clear is hygiene only
+        pass
+    if not approved:
+        return False, ("one-time capture declined — the denylisted "
+                       "window was not read")
+    if grant_one_task_exception(scope):
+        return True, scope
+    return False, "one-time capture could not be granted"
+
+
+def _consume_matching_exception() -> str | None:
+    """Consume the one-task exception matching the current
+    foreground, if one was granted. Returns the matched scope,
+    else None.
+
+    The granted scope is matched loosely (substring either way)
+    because the foreground probe reports "1Password.exe" while
+    the owner granted "1password"."""
+    fg = foreground_info() or (None, None)
+    fg_strings = [str(s or "").lower() for s in fg if s]
+    for granted in list(_ONE_TASK_EXCEPTIONS):
+        if any(granted in s or s in granted for s in fg_strings if s):
+            _ONE_TASK_EXCEPTIONS.discard(granted)
+            return granted
+    return None
+
+
 def evidence_span_decision(source: str, text=None,
                            need: str | None = None) -> tuple[str, str]:
     """Three-way decision for one capture-derived span:
@@ -1067,18 +1166,21 @@ def evidence_span_decision(source: str, text=None,
                             f"evidence source {source_key!r}.")
         blocked = foreground_capture_block()
         if blocked is not None:
-            # D2: a one-task exception grants exactly one read. The
-            # granted scope is matched loosely (substring either way)
-            # because the foreground probe reports "1Password.exe"
-            # while the owner granted "1password".
-            fg = foreground_info() or (None, None)
-            fg_strings = [str(s or "").lower() for s in fg if s]
-            for granted in list(_ONE_TASK_EXCEPTIONS):
-                if any(granted in s or s in granted
-                       for s in fg_strings if s):
-                    _ONE_TASK_EXCEPTIONS.discard(granted)
-                    return "allow", ("one-task exception granted by "
-                                     "the owner for this read only")
+            # NG-2: the Aadhaar/OTP refusal set is purpose-blind
+            # and refuses ALWAYS — a one-task exception opens the
+            # denylisted WINDOW, never those content classes. The
+            # content check therefore runs BEFORE the exception can
+            # allow. A matching grant is spent on the refused
+            # attempt, so it cannot linger into a later silent
+            # allow: the next read asks again.
+            content_block = content_capture_block(text)
+            if content_block is not None:
+                _consume_matching_exception()
+                return "deny", content_block
+            # D2: a one-task exception grants exactly one read.
+            if _consume_matching_exception() is not None:
+                return "allow", ("one-task exception granted by "
+                                 "the owner for this read only")
             return "deny", blocked
         content_block = content_capture_block(text)
         if content_block is not None:

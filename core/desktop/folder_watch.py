@@ -146,6 +146,7 @@ REJECTED ALTERNATIVES
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -773,3 +774,219 @@ class FolderWatch:
         if thread is not None and thread.is_alive():
             thread.join(timeout=2.0)
         return {"ok": True, "reason": None}
+
+
+# ---------------------------------------------------------------------------
+# Wave 4f (W-40) — the driver: one process-wide FolderWatch
+# service plus the scheduled-agents poll job that speaks arrivals.
+#
+# Chosen shape (plan §3 open question): a watcher SERVICE,
+# not a scheduled-agents job alone. The service owns the one
+# FolderWatch instance and the armed-folders store
+# (data/folder_watches.json — armed folders survive a restart,
+# and are re-registered on service start). Delivery is the
+# hourly poll job (scheduled_agents kind "folder_watch",
+# created by ensure_folder_watch_job in core/scheduled_agents.py):
+# it drains the service and speaks each new arrival. Between
+# polls, check_watched_folders (the voice read in
+# core/wave4f_voice_tools.py) drains on demand. A folder is
+# never watched without the owner naming it, and the service
+# never reads file contents — only settled arrival events.
+# ---------------------------------------------------------------------------
+
+_WATCHES_FILENAME = "folder_watches.json"
+
+#: The process-wide service (tests replace it via
+#: reset_folder_watch_service with injectables).
+_WATCH_SERVICE = None
+
+
+def _watches_store_path() -> Path:
+    from ..config import DATA_DIR
+
+    return Path(DATA_DIR) / _WATCHES_FILENAME
+
+
+def _default_store_path_for_tests():
+    return _watches_store_path()
+
+
+def format_folder_events(events) -> str:
+    """Settled arrival events in words, oldest first — the one
+    rendering the voice check and the poll job both speak, so a
+    file arrival sounds the same however it is delivered."""
+    lines = []
+    for event in events or []:
+        kind = str((event or {}).get("kind") or "changed")
+        path = str((event or {}).get("path")
+                   or (event or {}).get("src_path") or "")
+        name = os.path.basename(path) or path
+        if kind == "created":
+            lines.append(f"A new file arrived: {name} ({path})")
+        elif kind == "deleted":
+            lines.append(f"Deleted: {name} ({path})")
+        elif kind == "moved":
+            dest = str((event or {}).get("dest_path") or "")
+            lines.append(f"Moved: {name} to {dest or '(unknown)'}")
+        else:
+            lines.append(f"Changed: {name} ({path})")
+    return "\n".join(lines)
+
+
+class FolderWatchService:
+    """One FolderWatch + the armed-folders store.
+
+    ``clock`` / ``backend_factory`` / ``stat_fn`` are the
+    FolderWatch injectables (a fake clock means no settle
+    thread — the caller drives sweep(), the deterministic core
+    the tests use). ``store_path`` overrides the armed-folders
+    file (tests pass a temp path)."""
+
+    def __init__(self, *, store_path=None, clock=None,
+                 backend_factory=None, stat_fn=None):
+        self._store_path = (Path(store_path) if store_path is not None
+                            else _watches_store_path())
+        self._watch = FolderWatch(
+            clock=clock, backend_factory=backend_factory,
+            stat_fn=stat_fn)
+        self._lock = threading.Lock()
+        self._armed: dict[str, dict] = {}
+        self._load()
+
+    # -- armed-folders store -------------------------------------
+
+    def _load(self) -> None:
+        try:
+            raw = json.loads(self._store_path.read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, list):
+            return
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            folder = str(item.get("folder") or "").strip()
+            if folder and os.path.isdir(folder):
+                self._armed[folder] = {
+                    "recursive": bool(item.get("recursive", True))}
+        for folder, opts in list(self._armed.items()):
+            result = self._watch.register(folder, **opts)
+            if not result.get("ok"):
+                del self._armed[folder]
+
+    def _save(self) -> None:
+        try:
+            self._store_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._store_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(
+                [{"folder": folder, **opts}
+                 for folder, opts in sorted(self._armed.items())],
+                indent=1, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, self._store_path)
+        except OSError:
+            pass  # an unwritable store never breaks watching
+
+    # -- public ---------------------------------------------------
+
+    def arm(self, folder: str, *, recursive: bool = True) -> dict:
+        """Watch one folder (the voice entry). {ok, folder,
+        reason} — the FolderWatch verdict, verbatim. Re-arming
+        an already-watched folder is an honest failure, not a
+        second observer."""
+        if not folder or not str(folder).strip():
+            return {"ok": False, "folder": None,
+                    "reason": "no folder given"}
+        result = self._watch.register(folder, recursive=recursive)
+        if not result.get("ok"):
+            return result
+        with self._lock:
+            self._armed[str(result["folder"])] = {
+                "recursive": bool(recursive)}
+            self._save()
+        return result
+
+    def disarm(self, folder: str) -> dict:
+        """Stop watching one folder. {ok, folder, reason}."""
+        result = self._watch.unregister(folder)
+        if not result.get("ok"):
+            return result
+        with self._lock:
+            self._armed.pop(str(result["folder"]), None)
+            self._save()
+        return result
+
+    def list_watched(self) -> list[str]:
+        """The armed folders, sorted."""
+        with self._lock:
+            return sorted(self._armed)
+
+    def sweep(self) -> list[dict]:
+        """One settle pass (the fake-clock driver; a no-op with
+        the real clock, where the settle thread promotes)."""
+        return self._watch.sweep()
+
+    def drain(self) -> list[dict]:
+        """Settled arrival events since the last drain, oldest
+        first — the same dicts FolderWatch.drain returns."""
+        drained = self._watch.drain()
+        return list(drained.get("events") or [])
+
+    def check(self) -> str:
+        """The spoken check: drain settled arrivals and render
+        them in words, or the honest nothing-new line. A sweep
+        runs first so quiet entries promote before the drain."""
+        try:
+            self.sweep()
+        except Exception:  # noqa: BLE001 — a failed sweep still drains
+            pass
+        events = self.drain()
+        if not events:
+            watched = self.list_watched()
+            if not watched:
+                return ("No folders are being watched — say 'watch "
+                        "this folder' first.")
+            return ("Nothing new in your watched folder(s): "
+                    + ", ".join(watched) + ".")
+        return format_folder_events(events)
+
+    def health(self) -> dict:
+        """The FolderWatch health verdict, verbatim."""
+        return self._watch.health()
+
+    def close(self) -> dict:
+        """Stop every watch. Idempotent."""
+        return self._watch.close()
+
+
+def get_folder_watch_service(*, clock=None, backend_factory=None,
+                             stat_fn=None, store_path=None):
+    """The process-wide service (created on first use). The
+    injectables only apply at creation — a live service is
+    returned as-is, so a voice turn never rebuilds the watcher
+    and drops its armed folders."""
+    global _WATCH_SERVICE
+    if _WATCH_SERVICE is None:
+        _WATCH_SERVICE = FolderWatchService(
+            store_path=store_path, clock=clock,
+            backend_factory=backend_factory, stat_fn=stat_fn)
+    return _WATCH_SERVICE
+
+
+def reset_folder_watch_service(*, clock=None, backend_factory=None,
+                               stat_fn=None, store_path=None):
+    """Replace the process-wide service (tests only — the
+    production service is created once and never reset). The
+    old service is closed first, so no observer is left
+    running."""
+    global _WATCH_SERVICE
+    old = _WATCH_SERVICE
+    _WATCH_SERVICE = None
+    if old is not None:
+        try:
+            old.close()
+        except Exception:  # noqa: BLE001 — close never breaks reset
+            pass
+    return get_folder_watch_service(
+        clock=clock, backend_factory=backend_factory,
+        stat_fn=stat_fn, store_path=store_path)

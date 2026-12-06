@@ -827,13 +827,22 @@ OCR_UPSCALE = 2
 _OCR_BINARISE_THRESHOLD = 160
 
 
-def _capture_native_image(full_screen: bool = False):
+def _capture_native_image(full_screen: bool = False,
+                          allow_one_task_ask: bool = False):
     """(PIL Image, meta) at native resolution via the vision
     manager — the patchable seam for every OCR capture (tests fake
-    vision.capture_native_image, never a display)."""
+    vision.capture_native_image, never a display). NG-2: the
+    one-task ask rides along only when the caller passes it (the
+    voice OCR read's first attempt); the E7 fallback never asks."""
     from .vision import vision_manager  # Phase 3 D4c: vision now in core/desktop/; D2b interim closed
 
-    return vision_manager.capture_native_image(full_screen=full_screen)
+    # NG-2: the new keyword is passed ONLY when a voice read opts
+    # in, so test fakes of the (full_screen) seam keep working.
+    if allow_one_task_ask:
+        return vision_manager.capture_native_image(
+            full_screen=full_screen, allow_one_task_ask=True)
+    return vision_manager.capture_native_image(
+        full_screen=full_screen)
 
 
 def _prepare_ocr_image(image):
@@ -1009,9 +1018,14 @@ def _ocr_captures(full_screen: bool = False):
     The caller takes the second attempt only when the first's OCR
     yield is empty (v5.44, E7: the fallback lives where the yield
     is known)."""
-    image, meta = _capture_native_image(full_screen=full_screen)
+    image, meta = _capture_native_image(
+        full_screen=full_screen, allow_one_task_ask=True)
     yield image, meta
     if not full_screen and (meta or {}).get("cropped"):
+        # NG-2: the E7 fallback is a SECOND capture — it neither
+        # reuses the grant (one grant is one capture) nor asks
+        # again. A denylisted foreground still blocks it, and the
+        # caller reports that honestly.
         image2, meta2 = _capture_native_image(full_screen=True)
         yield image2, meta2
 

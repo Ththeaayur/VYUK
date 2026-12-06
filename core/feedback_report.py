@@ -482,6 +482,90 @@ def count_crash_signatures(*, path: str | Path | None = None) -> int:
         return 0
 
 
+#: Pending (filed, unapproved) feedback reports are kept locally,
+#: newest last, oldest-first rotation (the same batch-6 archive
+#: shape as the crash signatures, at the same scale). A report is
+#: born unapproved and only ships after the owner previews and
+#: approves it (``approve_report``) — filing is not sending.
+PENDING_REPORTS_LIMIT = 50
+
+
+def _pending_reports_path() -> Path:
+    """The local pending-reports file (data/feedback_reports.jsonl).
+    Resolved lazily so importing this module never touches data/."""
+    from .config import DATA_DIR
+
+    return DATA_DIR / "feedback_reports.jsonl"
+
+
+def record_pending_report(report: dict, *,
+                          path: str | Path | None = None,
+                          limit: int = PENDING_REPORTS_LIMIT) -> bool:
+    """Append one built bug/feature/feedback report to the local
+    pending file, keeping the last ``limit`` lines. Only a report
+    that passes its own validator is stored (``bug_report_is_safe``
+    for bug/feature reports, ``report_carries_no_content`` for the
+    hash-only feedback report) — a hand-built dict never lands.
+    The file is LOCAL ONLY — nothing here sends anything anywhere.
+    Returns True on success, False on any failure. Never raises."""
+    try:
+        if not isinstance(report, dict):
+            return False
+        if not (bug_report_is_safe(report)
+                or report_carries_no_content(report)):
+            return False
+        target = Path(path) if path is not None \
+            else _pending_reports_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        if target.exists():
+            try:
+                lines = target.read_text(
+                    encoding="utf-8").splitlines()
+            except Exception:  # noqa: BLE001 — a broken file restarts
+                lines = []
+        lines.append(json.dumps(report, sort_keys=True))
+        lines = lines[-int(limit):] if limit and limit > 0 else lines
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return True
+    except Exception:  # noqa: BLE001 — recording must never break
+        return False
+
+
+def pending_reports(*, path: str | Path | None = None,
+                    limit: int = PENDING_REPORTS_LIMIT) -> list[dict]:
+    """The pending (filed, unapproved) reports, newest last —
+    validated ones only (a hand-edited line that fails its
+    validator is skipped, never trusted). Never raises; [] on
+    any failure."""
+    try:
+        target = Path(path) if path is not None \
+            else _pending_reports_path()
+        if not target.exists():
+            return []
+        out = []
+        for line in target.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except Exception:  # noqa: BLE001 — a bad line is skipped
+                continue
+            if bug_report_is_safe(record) \
+                    or report_carries_no_content(record):
+                out.append(record)
+        return out[-int(limit):] if limit and limit > 0 else out
+    except Exception:  # noqa: BLE001 — a broken read is empty
+        return []
+
+
+def count_pending_reports(*, path: str | Path | None = None) -> int:
+    """How many pending reports sit locally. Read-only — it never
+    writes the file. Never raises; 0 on any failure."""
+    try:
+        return len(pending_reports(path=path))
+    except Exception:  # noqa: BLE001 — an unreadable store is empty
+        return 0
+
+
 def _app_frame_location(tb: Any) -> str:
     """The first traceback frame inside the install tree, as
     "module:func:line" (the module dotted from the tree root) — or

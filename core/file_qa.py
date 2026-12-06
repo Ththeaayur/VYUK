@@ -781,7 +781,15 @@ def _extract_folder_ref(question: str) -> str | None:
         candidate = quoted.group(1).strip()
         if ("/" in candidate or "\\" in candidate
                 or re.match(r"^[A-Za-z]:", candidate)):
-            return candidate
+            # A quoted FILE (known extension) is a file ref, not
+            # a folder ref — the direct-file leg handles it. The
+            # unquoted branch below already excludes file
+            # extensions; the quoted branch did not, so a handed
+            # file quoted into the question was misread as an
+            # unindexed folder (Wave 4e, W-27).
+            if os.path.splitext(candidate)[1].lower() not in (
+                    "." + ext for ext in _FILE_EXTS):
+                return candidate
     path_match = re.search(
         r"([A-Za-z]:[\\/][^\s\"']+|[~/][^\s\"']+|[^\s\"']*[\\/][^\s\"']+)",
         text)
@@ -889,8 +897,13 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
     evidence["photo_search"] = photo.get("photo_search") or {}
 
     # A named folder that is not indexed: name it, do not search
-    # a store that cannot hold it.
+    # a store that cannot hold it. A file ref that IS the same
+    # path wins over the folder ref: a quoted file with an
+    # unknown extension is still a file, and the direct-file
+    # leg below is the one that reads it (Wave 4e, W-27).
     folder_ref = _extract_folder_ref(question)
+    if folder_ref and folder_ref == _extract_file_ref(question):
+        folder_ref = None
     if folder_ref and evidence["roots"]:
         if not _is_under_roots(folder_ref, evidence["roots"]):
             evidence["unindexed_folder"] = folder_ref
@@ -1010,7 +1023,12 @@ def answer_file_question(question: str, *, search=None, roots=None,
         folder = evidence["unindexed_folder"]
         return (f"That folder isn't indexed: {folder}. "
                 f"{_HOW_TO_INDEX}")
-    if not evidence["roots"]:
+    if not evidence["roots"] and not evidence["direct_text"] \
+            and not evidence["direct_error"]:
+        # A named file needs no index: a handed file is
+        # explicitly in scope, so the direct-file leg below
+        # answers even when nothing is indexed (Wave 4e, W-27).
+        # The gate only governs searching the index.
         return ("Nothing is indexed yet — no folder has been "
                 "chosen for VYUK to search. " + _HOW_TO_INDEX)
     if evidence["direct_error"]:

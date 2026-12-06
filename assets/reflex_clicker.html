@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reflex clicker — VYUK moving-target practice</title>
+<style>
+  /* Shippable clicker page (W-87, D-22-3): the page the reflex
+     loop opens by voice ("Play the clicker"). Full-window field,
+     LIGHT background, DARK target — the observer
+     (_observe_clicker) finds dark blobs under 100 gray, so the
+     target is near-black (#1a1a1a) and everything else stays
+     above that threshold: the HUD text is mid-grey (#8a8a8a),
+     never dark, so the target is the one dark blob on screen.
+     THE ARENA: the target bounces inside one 60x40 arena, drawn
+     as a 2px #6a6a6a border (106 gray — above the dark threshold
+     and distinct from the HUD, so it never reads as a target).
+     60x40 is the reflex engine's template-strip cap
+     (MAX_STRIP_W/H in core/desktop/reflex_loop.py): the strip
+     the observer derives IS the arena, so the compiled rule can
+     match the target wherever it is inside it. A wider travel
+     band would make the strip uncompilable and the run refuse.
+     Adapting speed: a hit speeds the target up, a miss (the
+     target not clicked before its deadline) slows it down. */
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { background: #f2f2f2; font-family: sans-serif; }
+  #field { position: relative; width: 100vw; height: 100vh;
+           background: #f2f2f2; overflow: hidden; }
+  #hud { position: absolute; top: 12px; left: 16px; z-index: 2;
+        color: #8a8a8a; font-size: 15px; line-height: 1.5;
+        user-select: none; pointer-events: none; }
+  #arena { position: absolute; width: 60px; height: 40px;
+          border: 2px solid #6a6a6a; box-sizing: border-box; }
+  #target { position: absolute; width: 28px; height: 28px;
+            background: #1a1a1a; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="field">
+  <div id="hud">Rounds: <span id="rounds">0</span> &nbsp;
+    Hits: <span id="hits">0</span> &nbsp;
+    Hit rate: <span id="rate">—</span> &nbsp;
+    Speed: <span id="speed">120</span> px/s</div>
+  <div id="arena"></div>
+  <div id="target"></div>
+</div>
+<script>
+  // A moving target for the R-2 reflex proof. The target
+  // bounces inside the 60x40 arena at a speed that adapts to
+  // the player (a hit speeds it up, a miss slows it down), and
+  // must be clicked before its deadline. The appearance
+  // timestamp is written into the DOM (data-appeared-at) so the
+  // brain loop can measure sense->click latency with no
+  // rule-quality confound. window.__hits records every click
+  // inside the target's bounds; window.__clicks records every
+  // click anywhere; window.__rounds counts finished rounds;
+  // window.__speed is the current speed in px/s.
+  window.__hits = [];
+  window.__clicks = [];
+  window.__rounds = 0;
+  window.__speed = 120;
+  var field = document.getElementById('field');
+  var arena = document.getElementById('arena');
+  var target = document.getElementById('target');
+  var roundsEl = document.getElementById('rounds');
+  var hitsEl = document.getElementById('hits');
+  var rateEl = document.getElementById('rate');
+  var speedEl = document.getElementById('speed');
+  var SPEED_MIN = 80, SPEED_MAX = 420, SPEED_STEP = 15;
+  var ROUND_MS = 2500;
+  var ARENA_W = 60, ARENA_H = 40, TARGET = 28;
+  var ax = 0, ay = 0, x = 0, y = 0, dx = 1, dy = 1;
+  var last = performance.now();
+  var deadline = 0;
+  function hud() {
+    roundsEl.textContent = String(window.__rounds);
+    hitsEl.textContent = String(window.__hits.length);
+    rateEl.textContent = window.__rounds
+      ? Math.round(100 * window.__hits.length / window.__rounds) + '%'
+      : '—';
+    speedEl.textContent = String(window.__speed);
+  }
+  function placeArena() {
+    ax = Math.max(0, Math.floor((field.clientWidth - ARENA_W) / 2));
+    ay = Math.max(40, Math.floor((field.clientHeight - ARENA_H) / 2));
+    arena.style.left = ax + 'px';
+    arena.style.top = ay + 'px';
+  }
+  function appear() {
+    x = ax + Math.random() * (ARENA_W - TARGET);
+    y = ay + Math.random() * (ARENA_H - TARGET);
+    dx = Math.random() < 0.5 ? -1 : 1;
+    dy = Math.random() < 0.5 ? -1 : 1;
+    deadline = performance.now() + ROUND_MS;
+    target.dataset.appearedAt = String(performance.now());
+    target.dataset.x = String(x);
+    target.dataset.y = String(y);
+    target.style.left = x + 'px';
+    target.style.top = y + 'px';
+  }
+  placeArena();
+  appear();
+  hud();
+  function tick(now) {
+    var dt = (now - last) / 1000;
+    last = now;
+    x += dx * window.__speed * dt;
+    y += dy * window.__speed * 0.6 * dt;
+    if (x > ax + ARENA_W - TARGET || x < ax) dx = -dx;
+    if (y > ay + ARENA_H - TARGET || y < ay) dy = -dy;
+    x = Math.max(ax, Math.min(ax + ARENA_W - TARGET, x));
+    y = Math.max(ay, Math.min(ay + ARENA_H - TARGET, y));
+    if (now > deadline) {
+      // Not clicked in time: the round is a miss, slow down.
+      window.__rounds += 1;
+      window.__speed = Math.max(SPEED_MIN,
+                                window.__speed - SPEED_STEP);
+      hud();
+      appear();
+    }
+    target.style.left = x + 'px';
+    target.style.top = y + 'px';
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+  field.addEventListener('click', function (ev) {
+    var r = target.getBoundingClientRect();
+    var f = field.getBoundingClientRect();
+    var cx = ev.clientX - f.left, cy = ev.clientY - f.top;
+    var hit = cx >= r.left - f.left && cx <= r.right - f.left &&
+              cy >= r.top - f.top && cy <= r.bottom - f.top;
+    window.__clicks.push({x: cx, y: cy, at: performance.now()});
+    if (hit) {
+      window.__hits.push({x: cx, y: cy,
+                          at: performance.now(),
+                          appearedAt: target.dataset.appearedAt});
+      window.__rounds += 1;
+      window.__speed = Math.min(SPEED_MAX,
+                                window.__speed + SPEED_STEP);
+      hud();
+      appear();
+    }
+  });
+</script>
+</body>
+</html>
