@@ -94,6 +94,8 @@ DISPLAY_STATES = (
     "Running",
     "Verifying",
     "Needs approval",
+    "Needs an answer",
+    "Needs a decision",
     "Done",
     "Partial",
     "Failed",

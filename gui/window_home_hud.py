@@ -64,6 +64,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QCursor,
     QFont,
     QPalette,
     QPainter,
@@ -76,6 +77,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QToolButton,
@@ -96,7 +98,7 @@ from .design_system.panels import HudPanel
 from .design_system.progress import SegmentBar
 from .design_system.statusstrip import StatusStrip
 from .room_home import BOOT_PLAYED, countdown_text
-from .style import AMBER, DANGER, OK
+from .style import ACCENT, AMBER, DANGER, OK
 from .style_theme import _luminance, _resolve_theme
 from voice_assistant.core.gui_facade import (
     qsettings_get,
@@ -138,12 +140,29 @@ def _resolved() -> dict:
 
             return _resolve_theme(_theme_by_name("Cyan"))
         except Exception:  # noqa: BLE001
+            # Phase 10b item 26a: the last-resort theme spells the
+            # house tokens, not bare hex — the values are the
+            # same as before (FALLBACK_ACCENT_2 and
+            # HIGHLIGHT_PALE are the fallback's own second
+            # accent and highlight wash).
+            from .style_tokens import (
+                ACCENT,
+                BG,
+                FALLBACK_ACCENT_2,
+                HIGHLIGHT_PALE,
+                SURFACE_1,
+                SURFACE_2,
+                TEXT,
+                TEXT_FAINT,
+                TEXT_MUTED,
+            )
+
             return {
-                "accent": "#35D6FF", "accent_2": "#64A2FF",
-                "highlight": "#E3F0FF", "bg": "#04090E",
-                "surface_1": "#0C1D28", "surface_2": "#08131B",
-                "text": "#E6FBFF", "text_muted": "#B0C1CD",
-                "text_faint": "#7E9AA6",
+                "accent": ACCENT, "accent_2": FALLBACK_ACCENT_2,
+                "highlight": HIGHLIGHT_PALE, "bg": BG,
+                "surface_1": SURFACE_1, "surface_2": SURFACE_2,
+                "text": TEXT, "text_muted": TEXT_MUTED,
+                "text_faint": TEXT_FAINT,
             }
 
 
@@ -282,6 +301,7 @@ class HomeHudMixin:
             "hero", "visualizer", "particle_field", "home_wordmark",
             "state_label", "speaking_eq", "briefing_label",
             "caption_label", "setup_card", "selftest_card",
+            "first_task_card",
             "briefing_card", "transport_row", "pace_box",
             "voice_chip", "goal_pill", "settings_voice_strip",
             "mic_health_dot",
@@ -415,10 +435,18 @@ class HomeHudMixin:
         cluster = QHBoxLayout()
         cluster.setContentsMargins(0, 0, 0, 0)
         cluster.setSpacing(6)
-        dots = QLabel("●")
+        # P2: the connection dot is a painted circle, not the "●"
+        # text glyph (plan §3.5 — no text glyphs). A fixed 8 px
+        # widget with a 4 px radius and the muted text colour
+        # as its background; its colour is refreshed with the
+        # theme in _refresh_home_theme.
+        dots = QWidget()
         dots.setObjectName("homeConnDots")
         dots.setToolTip("Connection")
-        dots.setStyleSheet("color: %s; font-size: 11px;" % th["text_muted"])
+        dots.setFixedSize(8, 8)
+        dots.setStyleSheet(
+            "background-color: %s; border-radius: 4px;"
+            % th["text_muted"])
         cluster.addWidget(dots)
         self.home_conn_dots = dots
         # A-10: the muted colour, kept so the dots can go back
@@ -437,7 +465,10 @@ class HomeHudMixin:
         quiet.setVisible(False)
         cluster.addWidget(quiet)
         self.home_quiet_pill = quiet
-        # Private pill: the lock glyph sits IN the pill (H-36).
+        # Private pill: P2 removed the "🔒" emoji child label —
+        # the pill's checked state (accent border, full text
+        # colour) already communicates private mode, and the
+        # plan's no-glyph rule (§3.5) covers emoji too.
         priv = QPushButton("Private")
         priv.setObjectName("homePrivatePill")
         priv.setCheckable(True)
@@ -445,12 +476,6 @@ class HomeHudMixin:
         priv.clicked.connect(self._on_private_pill_clicked)
         cluster.addWidget(priv)
         self.home_private_pill = priv
-        lock = QLabel("🔒")
-        lock.setObjectName("homePrivateLock")
-        lock.setParent(priv)
-        lock.setVisible(False)
-        lock.setStyleSheet("background: transparent; border: none;")
-        self.home_private_lock = lock
         mute = QPushButton("Mute")
         mute.setObjectName("homeMutePill")
         mute.setToolTip("Mute / unmute the microphone")
@@ -476,7 +501,9 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001 — Hands-free never breaks Home
             pass
         # Rail overlay toggle (H-05) — only at the narrow tiers.
-        rail_toggle = QPushButton("☰ Rail")
+        # P2: the "☰" glyph is gone (plan §3.5 — no text glyphs);
+        # the word alone is the toggle.
+        rail_toggle = QPushButton("Rail")
         rail_toggle.setObjectName("homeRailToggle")
         rail_toggle.setToolTip("Show the telemetry rail")
         rail_toggle.setVisible(False)
@@ -487,6 +514,28 @@ class HomeHudMixin:
         if overflow is not None:
             overflow.setParent(header)
             cluster.addWidget(overflow)
+            # P2: the overflow button opens the HUD's "more" menu
+            # (see _show_home_more_menu), not the briefing menu in
+            # window_shell_briefing.py. The briefing menu only
+            # carried the conversation actions; the HUD menu
+            # carries those PLUS the header actions shed at
+            # narrow widths, so a shed control is always one
+            # tap away — and the overflow button itself NEVER
+            # hides (it used to vanish at <=1024 with the very
+            # controls it was meant to reveal).
+            try:
+                overflow.clicked.disconnect(
+                    self._show_header_overflow_menu)
+            except Exception:  # noqa: BLE001 — maybe not connected
+                pass
+            try:
+                overflow.clicked.disconnect()
+            except Exception:  # noqa: BLE001 — nothing left to drop
+                pass
+            try:
+                overflow.clicked.connect(self._show_home_more_menu)
+            except Exception:  # noqa: BLE001 — menu is a nicety
+                pass
         connect = getattr(self, "btn_connect", None)
         if connect is not None:
             connect.setParent(header)
@@ -530,6 +579,116 @@ class HomeHudMixin:
                 % (th["text_muted"], _rgba(th["surface_1"], 0.6),
                    _rgba(th["text"], 0.14), th["text"], th["accent"]))
         self._home_pill_buttons = (perm, priv, mute, rail_toggle)
+
+    def _show_home_more_menu(self):
+        """P2: the Home "more" menu — the home of the header
+        controls shed at narrow widths, plus the conversation
+        actions from the old briefing menu.
+
+        The header sheds Permissions + Connect at <=1280 and the
+        connection dot + mute pill at <=1024; each shed control
+        reappears here (only while it is hidden — a visible
+        control needs no menu duplicate), so no control ever
+        silently disappears. The overflow button itself never
+        hides, so this menu is always reachable. The mode pills
+        (quiet / private) never shed and are not in the menu.
+        The conversation actions replicate
+        ``_show_header_overflow_menu`` (window_shell_briefing.py)
+        entry for entry, same handlers.
+        """
+        menu = QMenu(self)
+
+        def _hidden(name):
+            w = getattr(self, name, None)
+            return w is not None and not w.isVisible()
+
+        if _hidden("home_permissions_pill"):
+            act = menu.addAction("Permissions")
+            act.setToolTip("Permissions — open Settings")
+            act.triggered.connect(
+                lambda: self._show_page(4)
+                if hasattr(self, "_show_page") else None)
+        if _hidden("btn_connect"):
+            act = menu.addAction("Connect")
+            act.setToolTip("Connect or disconnect the session")
+            _toggle = getattr(self, "_toggle_connection", None)
+            if callable(_toggle):
+                act.triggered.connect(_toggle)
+        if _hidden("home_mute_pill"):
+            try:
+                from voice_assistant.core.gui_facade import (
+                    audio_manager as _am)
+                _muted = bool(getattr(_am, "is_muted", False))
+            except Exception:  # noqa: BLE001
+                _muted = False
+            act = menu.addAction(
+                "Unmute microphone" if _muted else "Mute microphone")
+            act.setToolTip("Mute / unmute the microphone")
+            _mute = getattr(self, "_on_mute_pill_clicked", None)
+            if callable(_mute):
+                act.triggered.connect(_mute)
+        if _hidden("home_conn_dots"):
+            _word = None
+            try:
+                _strip = getattr(self, "vitals_strip", None)
+                if _strip is not None and hasattr(
+                        _strip, "state_word"):
+                    _word = _strip.state_word()
+            except Exception:  # noqa: BLE001
+                _word = None
+            if not _word:
+                try:
+                    _line = getattr(self, "home_state_line", None)
+                    _word = _line.text() if _line is not None else ""
+                except Exception:  # noqa: BLE001
+                    _word = ""
+            act = menu.addAction("Status: %s" % (_word or "—"))
+            act.setToolTip("Connection status")
+            act.setEnabled(False)
+        if menu.actions():
+            menu.addSeparator()
+        act_export = menu.addAction("Export chat")
+        act_export.setToolTip("Save this conversation as a readable file")
+        _export = getattr(self, "_export_chat", None)
+        if callable(_export):
+            act_export.triggered.connect(_export)
+        act_conversations = menu.addAction("Conversations…")
+        act_conversations.setToolTip("Past conversations, by day")
+        _conv = getattr(self, "_chat_open_conversations", None)
+        if callable(_conv):
+            act_conversations.triggered.connect(_conv)
+        act_screen = menu.addAction("Share screen")
+        act_screen.setToolTip("Share your screen with VYUK")
+        _screen = getattr(self, "_send_screen_capture", None)
+        if callable(_screen):
+            act_screen.triggered.connect(_screen)
+        act_voice = menu.addAction("Voice & language…")
+        act_voice.setToolTip("Switch VYUK's voice or reply language")
+        _voice = getattr(self, "_show_voice_chip_menu", None)
+        if callable(_voice):
+            act_voice.triggered.connect(_voice)
+        menu.addSeparator()
+        _health_words = {
+            "no_stream": "No stream yet",
+            "healthy": "Stream held — no drops",
+            "dropping": "Dropping sound — speech may have gaps",
+        }
+        _key = getattr(self, "_mic_health_key", "no_stream")
+        _dot = getattr(self, "mic_health_dot", None)
+        _tip = ""
+        try:
+            _tip = _dot.toolTip() if _dot is not None else ""
+        except Exception:  # noqa: BLE001 — menu must still open
+            _tip = ""
+        act_health = menu.addAction(
+            "Microphone health: %s" % _health_words.get(_key, _key))
+        act_health.setToolTip(_tip)
+        act_health.setEnabled(False)
+        _btn = getattr(self, "btn_header_overflow", None)
+        if _btn is not None:
+            menu.exec(_btn.mapToGlobal(_btn.rect().bottomLeft()))
+        else:
+            menu.exec(QCursor.pos())
 
     # -- columns ---------------------------------------------------------
     def _build_home_columns(self, stage, stage_layout, keep, th):
@@ -581,6 +740,9 @@ class HomeHudMixin:
         # Column hairlines (leg 38): 1 px QFrames at the right edge
         # of the rail / centre, inside the column widgets so the
         # column widths stay exactly at the §5 values (leg 71).
+        # P2: they are repositioned by the resize event filter on
+        # the hosts (see eventFilter) — never by a timer, so a
+        # resize never shows a stale hairline for a frame.
         for idx, host in enumerate((rail, centre)):
             rule = QFrame(host)
             rule.setObjectName("homeColumnRule-%d" % idx)
@@ -597,6 +759,10 @@ class HomeHudMixin:
                 self.home_column_rule_0 = rule
             else:
                 self.home_column_rule_1 = rule
+            try:
+                host.installEventFilter(self)
+            except Exception:  # noqa: BLE001 — rules are cosmetic
+                pass
         self._home_rule_hosts = (rail, centre)
 
     # -- left rail -------------------------------------------------------
@@ -980,13 +1146,14 @@ class HomeHudMixin:
                 child.hide()
             clay.addWidget(pace)
             self.pace_box = pace
-        # Conditional cards (setup / self-test) — stashed, NOT added
-        # to the centre column. They live as a stage-level banner
-        # above the columns (see _build_home_hud §4b): in the centre
-        # column they overfill it and zero both stretches, pushing
-        # the orb off its optical centre (leg 72). Usually hidden.
+        # Conditional cards (setup / self-test / first task) —
+        # stashed, NOT added to the centre column. They live as a
+        # stage-level banner above the columns (see _build_home_hud
+        # §4b): in the centre column they overfill it and zero both
+        # stretches, pushing the orb off its optical centre
+        # (leg 72). Usually hidden.
         self._home_setup_cards = []
-        for name in ("setup_card", "selftest_card"):
+        for name in ("setup_card", "selftest_card", "first_task_card"):
             card = keep.get(name)
             if card is not None:
                 self._home_setup_cards.append(card)
@@ -1201,7 +1368,7 @@ class HomeHudMixin:
                 btn.setToolTip(friendly)
                 try:
                     btn.setIcon(make_icon(
-                        tool_labels.tool_icon_name(name), size=18))
+                        tool_labels.tool_icon_name(name), size=20))
                 except Exception:  # noqa: BLE001 - text still works
                     pass
                 btn.setStyleSheet(
@@ -1215,24 +1382,24 @@ class HomeHudMixin:
                     self._on_galaxy_ask(n, f))
                 grid.addWidget(btn, 1)
         else:
+            # P2 (§5.1): every tile does something or is not
+            # rendered. Notes wires to the Notes page (stack 12);
+            # Money wires to the Cost ledger dialog (plan §5.1);
+            # the Home tile is deleted — it would navigate to the
+            # page the user is already on.
             tiles = [
-                ("Reminders", "bell", 1),
-                ("Email", "envelope", 9),
-                ("Calendar", "calendar", 8),
-                # A-03: these three were page=None (dead buttons).
-                # Notes is stack 12, Home is stack 0, Money
-                # (Finance) is stack 13 — verified against
-                # window_shell_sidebar._build_ui's frozen order.
-                ("Notes", "note", 12),
-                ("Home", "house", 0),
-                ("Money", "currency-dollar", 13),
+                ("Reminders", "bell", "page", 1),
+                ("Email", "envelope", "page", 9),
+                ("Calendar", "calendar", "page", 8),
+                ("Notes", "note", "page", 12),
+                ("Money", "currency-dollar", "cost", None),
             ]
-            for label, icon_name, page in tiles:
+            for label, icon_name, kind, value in tiles:
                 btn = QPushButton(label)
                 btn.setObjectName("homeTile-%s" % label.lower())
                 btn.setToolTip(label)
                 try:
-                    btn.setIcon(make_icon(icon_name, size=18))
+                    btn.setIcon(make_icon(icon_name, size=20))
                 except Exception:  # noqa: BLE001 - text still works
                     pass
                 btn.setStyleSheet(
@@ -1241,10 +1408,14 @@ class HomeHudMixin:
                     " padding: 8px 4px; font-size: 11px; }"
                     % (text, _rgba(surface_1, 0.6),
                        _rgba(text, 0.12)))
-                if page is not None:
+                if kind == "page":
                     btn.clicked.connect(
-                        lambda _c, p=page: self._show_page(p)
+                        lambda _c, p=value: self._show_page(p)
                         if hasattr(self, "_show_page") else None)
+                elif kind == "cost":
+                    btn.clicked.connect(
+                        lambda _c: self._open_cost_ledger()
+                        if hasattr(self, "_open_cost_ledger") else None)
                 grid.addWidget(btn, 1)
         blay.addLayout(grid)
         self._home_tiles_grid = grid
@@ -1408,6 +1579,12 @@ class HomeHudMixin:
                     if arc is not None:
                         arc.setGeometry(0, 0, watched.width(),
                                         watched.height())
+                elif watched in (getattr(self, "_home_left_rail", None),
+                                 getattr(self, "_home_centre", None)):
+                    # P2: the column hairlines ride the hosts'
+                    # resize synchronously — a timer-settled rule
+                    # showed a stale 1 px line for a frame.
+                    self._position_home_rules()
                 else:
                     bd = getattr(self, "_home_backdrops", {}).get(
                         id(watched))
@@ -1513,9 +1690,9 @@ class HomeHudMixin:
         try:
             vis = getattr(self, "visualizer", None)
             accent = vis.accent_color().name() if vis is not None \
-                else "#35D6FF"
+                else ACCENT
         except Exception:  # noqa: BLE001
-            accent = "#35D6FF"
+            accent = ACCENT
         line.setStyleSheet("color: %s; font-size: 13px;" % accent)
         if getattr(self, "_muted_label_active", False):
             return
@@ -1576,16 +1753,24 @@ class HomeHudMixin:
             clauses.append("%d approval%s waiting" % (
                 approvals, "s" if approvals != 1 else ""))
         if not clauses:
-            text = "Nothing scheduled today — ask me to add something."
+            # P2: the headline is a designed short form — the
+            # "— ask me to add something" tail was what pushed
+            # the zero-clause headline past the label at 1280 and
+            # forced the elision. The invitation stays in the
+            # tooltip (and in the empty-chat prompts), not in the
+            # headline.
+            text = "Nothing scheduled today."
+            tip = "Nothing scheduled today — ask me to add something."
         else:
             text = " · ".join(clauses[:3])
+            tip = text
         # The headline needs ~574 px at 20 px Orbitron but the
         # header cluster takes ~400 px of the 868 px HUD at 1280,
         # so the label only has ~445 px — elide with an ellipsis
         # instead of hard-clipping mid-word ("add sor"). The full
         # headline rides the tooltip.
         self._greeting_full = text
-        greeting.setToolTip(text)
+        greeting.setToolTip(tip)
         try:
             text = self._elide_greeting(greeting, text)
         except Exception:  # noqa: BLE001 — cosmetic
@@ -1605,18 +1790,61 @@ class HomeHudMixin:
         The full text stays in the tooltip.
         """
         from PySide6.QtGui import QFontMetrics
-        from PySide6.QtCore import Qt
         metrics = QFontMetrics(greeting.font())
         width = greeting.width()
         if width <= 0 or metrics.horizontalAdvance(full) <= width:
+            greeting.setWordWrap(False)
             return full
         short = full.split(" · ")[0]
         if " — " in short:
             short = short.split(" — ")[0] + "."
         if metrics.horizontalAdvance(short) <= width:
+            greeting.setWordWrap(False)
             return short
-        return metrics.elidedText(
-            short, Qt.TextElideMode.ElideRight, width)
+        # P2: no elided stub — at 1024/900 the label is ~201 px
+        # and even the short form ("Nothing scheduled today.",
+        # ~290 px at 20 px Orbitron) does not fit one line. The
+        # headline wraps to two lines (a designed short form,
+        # readable whole) instead of "Nothing schedule…". Word
+        # wrap grows the header by one line; the centre stretches
+        # absorb it. The full headline stays in the tooltip.
+        greeting.setWordWrap(True)
+        return short
+
+    def _schedule_home_reelide(self):
+        """P2: one debounced re-elide pass for the Home labels
+        (greeting, briefing summary, banner) after a resize burst.
+
+        A resize burst used to fire a synchronous re-elide against
+        the pre-resize widths and then a deferred one per label —
+        the user saw the text elide, then un-elide, then elide
+        again. This posts a single 0 ms pass, coalesced per burst
+        (``_home_reelide_pending``), that re-elides all three
+        labels once the layout has settled. The only timer left
+        in the resize path is the sanctioned, bounded
+        ``_verify_chat_width`` settle check (max two re-pins,
+        no-op when already correct).
+        """
+        if getattr(self, "_home_reelide_pending", False):
+            return
+        self._home_reelide_pending = True
+
+        def _run():
+            self._home_reelide_pending = False
+            for _name in ("_reelide_greeting",
+                          "_reelide_briefing_summary",
+                          "_reelide_banner"):
+                try:
+                    _fn = getattr(self, _name, None)
+                    if _fn is not None:
+                        _fn()
+                except Exception:  # noqa: BLE001 — cosmetic
+                    pass
+
+        try:
+            QTimer.singleShot(0, _run)
+        except Exception:  # noqa: BLE001 — cosmetic
+            self._home_reelide_pending = False
 
     def _reelide_greeting(self):
         """Re-apply the greeting elision against the label's
@@ -1888,7 +2116,7 @@ class HomeHudMixin:
             glyph = getattr(self, "_home_weather_glyph", None)
             if glyph is not None:
                 glyph.setPixmap(
-                    make_icon(name, size=22).pixmap(22, 22))
+                    make_icon(name, size=24).pixmap(24, 24))
                 glyph.setText("")
         except Exception:  # noqa: BLE001
             pass
@@ -2386,7 +2614,7 @@ class HomeHudMixin:
                 body.setText(_pc.MAIL_NOT_INCLUDED)
             except Exception:  # noqa: BLE001 — the fallback line
                 body.setText(
-                    "Mail reading isn't part of VYUK.")
+                    "Mail reading isn't switched on yet — connect Google.")
             return
         parts = []
         try:
@@ -2812,11 +3040,6 @@ class HomeHudMixin:
         priv = getattr(self, "home_private_pill", None)
         if priv is not None:
             priv.setChecked(private)
-        lock = getattr(self, "home_private_lock", None)
-        if lock is not None:
-            lock.setVisible(private)
-            if private and priv is not None:
-                lock.setGeometry(6, (priv.height() - 16) // 2, 16, 16)
         # Mute pill (synced with the real mute state).
         mute = getattr(self, "home_mute_pill", None)
         if mute is not None:
@@ -2845,9 +3068,9 @@ class HomeHudMixin:
             try:
                 vis = getattr(self, "visualizer", None)
                 accent = vis.accent_color().name() \
-                    if vis is not None else "#35D6FF"
+                    if vis is not None else ACCENT
             except Exception:  # noqa: BLE001
-                accent = "#35D6FF"
+                accent = ACCENT
             muted = getattr(self, "_home_conn_dots_muted", None) \
                 or accent
             try:
@@ -2865,6 +3088,10 @@ class HomeHudMixin:
             vis = getattr(self, "visualizer", None)
             if vis is not None and hasattr(vis, "set_private_mode"):
                 vis.set_private_mode(private)
+            # P9 (P7 wiring owed): the mini orb snaps to the same
+            # grey triple, or the two orbs disagree about whether
+            # VYUK is private.
+            self._forward_to_mini_orb("set_private_mode", private)
         except Exception:  # noqa: BLE001
             pass
 
@@ -2959,6 +3186,9 @@ class HomeHudMixin:
             vis = getattr(self, "visualizer", None)
             if vis is not None and hasattr(vis, "set_reduced_motion"):
                 vis.set_reduced_motion(profile.name == "Minimal")
+            # P9 (P7 wiring owed): the mini orb stills too.
+            self._forward_to_mini_orb(
+                "set_reduced_motion", profile.name == "Minimal")
         except Exception:  # noqa: BLE001
             pass
         # Private-mode quiet (leg 45): applying the profile must
@@ -3129,11 +3359,15 @@ class HomeHudMixin:
                 "color: %s; font-family: Orbitron, sans-serif;"
                 " font-size: 13px; font-weight: 600;"
                 " letter-spacing: 6px;" % th["text_muted"])
-        # Header cluster: connection dots + the four pills.
+        # Header cluster: connection dot + the four pills. The
+        # dot is a painted circle (see _build_home_header), so
+        # the theme refresh sets its background, not a text
+        # colour.
         dots = getattr(self, "home_conn_dots", None)
         if dots is not None:
             dots.setStyleSheet(
-                "color: %s; font-size: 11px;" % th["text_muted"])
+                "background-color: %s; border-radius: 4px;"
+                % th["text_muted"])
         for w in (getattr(self, "home_permissions_pill", None),
                   getattr(self, "home_private_pill", None),
                   getattr(self, "home_mute_pill", None),
@@ -3374,7 +3608,8 @@ class HomeHudMixin:
             pass
         try:
             if self.width() <= 770:
-                for name in ("setup_card", "selftest_card"):
+                for name in ("setup_card", "selftest_card",
+                             "first_task_card"):
                     card = getattr(self, name, None)
                     if card is not None:
                         card.hide()
@@ -3442,14 +3677,16 @@ class HomeHudMixin:
         collapse. Column widths are exact (leg 71)."""
         width = self.width()
         try:
-            from .breakpoints import COMPACT_WIDTH
+            from .breakpoints import RAIL_WIDTH
         except Exception:  # noqa: BLE001
-            COMPACT_WIDTH = 908
+            RAIL_WIDTH = 962
         # Sidebar: the compact pass handles labels + the rail;
-        # the §5 width overrides the 220/64 it sets.
+        # the §5 width overrides the 220/64 it sets. P2: the rail
+        # starts below RAIL_WIDTH (962, the tier boundary where
+        # the sidebar row itself becomes 64), not the old 908.
         try:
             if hasattr(self, "_apply_sidebar_compact"):
-                self._apply_sidebar_compact(width < COMPACT_WIDTH)
+                self._apply_sidebar_compact(width < RAIL_WIDTH)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -3597,24 +3834,40 @@ class HomeHudMixin:
             w = getattr(self, name, None)
             if w is not None:
                 w.setVisible(not cluster_wide)
+        # P2: at <=1024 the connection dot and the mute pill shed
+        # into the "more" menu (see _show_home_more_menu) — the
+        # overflow button itself NEVER hides, so the shed actions
+        # stay reachable. The old list hid btn_header_overflow
+        # with them, which removed the only way to reach the
+        # shed controls.
         cluster_narrow = width <= 1024
-        for name in ("home_conn_dots",
-                     "home_mute_pill"):
+        for name in ("home_conn_dots", "home_mute_pill"):
             w = getattr(self, name, None)
             if w is not None:
                 w.setVisible(not cluster_narrow)
-        # Centre the single column at 640.
+        # Centre the single column at 640. At every other width
+        # the centre must STRETCH (P2): the old AlignLeft pinned
+        # the centre to its sizeHint (~408 px) while the stage
+        # grew, pooling a ~259 px void at 1599 — the layout
+        # alignment, not a missing stretch. Clearing the
+        # alignment lets the Expanding policy + stretch=1 claim
+        # the stage, so rail + centre + right always sum to the
+        # stage width.
         cols = getattr(self, "_home_columns", None)
         if cols is not None and centre is not None:
             lay = cols.layout()
             if lay is not None:
                 try:
-                    lay.setAlignment(
-                        centre, Qt.AlignCenter if narrow else Qt.AlignLeft)
+                    if narrow:
+                        lay.setAlignment(centre, Qt.AlignCenter)
+                    else:
+                        lay.setAlignment(centre, Qt.Alignment())
                 except Exception:  # noqa: BLE001
                     pass
         self._sync_composer_placeholder()
-        QTimer.singleShot(0, self._position_home_rules)
+        # Column hairlines are placed by the resize event filter
+        # on the rule hosts (no timer) — see _build_home_columns.
+        self._position_home_rules()
 
     def _position_home_rules(self):
         """Column hairlines (leg 38): 1 px at the right edge of the
@@ -3689,6 +3942,18 @@ class HomeHudMixin:
         here), so a drag cannot survive the next resize."""
         self._apply_breakpoint_tier()
         self._pin_chat_splitter()
+        # P9 (HUD-pin exemption, P6 follow-up): in Chat mode the
+        # stage is hidden and the chat takes the full split —
+        # the §5 pin must not fight it back to 620/400 on the
+        # next resize. Outside Chat mode the stage is shown
+        # again, so leaving Chat restores Home exactly.
+        _chat_mode = bool(getattr(self, "_chat_mode", False))
+        try:
+            _stage_w = getattr(self, "_home_stage", None)
+            if _stage_w is not None:
+                _stage_w.setVisible(not _chat_mode)
+        except Exception:  # noqa: BLE001 — visibility is a nicety
+            pass
         # A drag must not survive: clear the base shell's
         # remembered dragged width, otherwise the frame's
         # _fix_chat_width (other pages) would restore it.
@@ -3714,7 +3979,9 @@ class HomeHudMixin:
         try:
             if split.orientation() == Qt.Vertical:
                 avail = split.height() - split.handleWidth()
-                stage_h = min(200, avail - 240)
+                # P9: in Chat mode the stage hides (height 0);
+                # the vertical tier otherwise keeps its floor.
+                stage_h = 0 if _chat_mode else min(200, avail - 240)
                 split.setSizes([max(stage_h, 0),
                                 avail - max(stage_h, 0)])
                 _dock_w = split.width()
@@ -3736,6 +4003,11 @@ class HomeHudMixin:
                 target = hud_chat_for(self.width())
                 floor = hud_chat_for(self.width())
                 target = max(target, min(floor, avail - stage_min))
+                # P9: Chat mode exempts the pin — the chat takes
+                # everything the splitter has (the stage is
+                # hidden above), instead of the §5 tier width.
+                if _chat_mode:
+                    target = avail
                 # Windows fix (2026-12-02): never let the stage's
                 # minimum demand more than the splitter has left
                 # after the chat target. The §5 minimums sum to
@@ -3792,19 +4064,14 @@ class HomeHudMixin:
                 self._home_chat_diag()
         except Exception:  # noqa: BLE001 — diagnostic is a nicety
             pass
+        # P2: one debounced re-elide pass per resize burst (see
+        # _schedule_home_reelide) — three separate singleShots
+        # re-elided the same labels against stale widths in turn,
+        # which is the visible re-elide flicker. The intermediate
+        # state is the previous (correct-for-the-old-width) text,
+        # never a wrongly elided one.
         try:
-            if hasattr(self, "_reelide_briefing_summary"):
-                QTimer.singleShot(0, self._reelide_briefing_summary)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if hasattr(self, "_reelide_greeting"):
-                QTimer.singleShot(0, self._reelide_greeting)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if hasattr(self, "_reelide_banner"):
-                QTimer.singleShot(0, self._reelide_banner)
+            self._schedule_home_reelide()
         except Exception:  # noqa: BLE001
             pass
 
@@ -3823,6 +4090,12 @@ class HomeHudMixin:
             width = self.width()
             if width <= 770:
                 return  # vertical tier: chat is a minimum, not fixed
+            # P9: in Chat mode the chat legitimately fills the
+            # window — the §5 target does not apply, so there is
+            # nothing to re-pin.
+            if bool(getattr(self, "_chat_mode", False)):
+                self._chat_verify_key = None
+                return
             target = hud_chat_for(width)
             panel = getattr(self, "chat_panel", None)
             if panel is None or panel.width() == target:
@@ -3873,6 +4146,7 @@ class HomeHudMixin:
                 "dpr": self.devicePixelRatio(),
                 "tier_chat": hud_chat_for(width),
                 "tier_stage_min": hud_stage_min_for(width),
+                "chat_mode": bool(getattr(self, "_chat_mode", False)),
                 "chat": panel.width() if panel is not None else None,
                 "chat_min_max": (
                     (panel.minimumWidth(), panel.maximumWidth())
@@ -3968,19 +4242,22 @@ class HomeHudMixin:
             screen.setVisible(w >= 420)
         if dictate is not None:
             dictate.setVisible(w >= 300)
-            if w < 420:
-                try:
-                    dictate.setText("")
-                except Exception:  # noqa: BLE001
-                    pass
-            else:
-                # A-04: restore the label when the dock widens
-                # again — without this it stayed icon-only
-                # permanently after one narrow pass.
-                try:
-                    dictate.setText("Dictate")
-                except Exception:  # noqa: BLE001
-                    pass
+            # Phase 10b item 26c: set the text BOTH ways. The old
+            # code only ever cleared it below 420, so once the
+            # panel had narrowed the label was gone for the life
+            # of the window — the base rule that sets it both
+            # ways never runs under this override (its super()
+            # call passes panel_w, which the base signature does
+            # not take, so it raises and is swallowed).
+            # P9: while dictating, the label is "Dictating…" at
+            # widths with room for it (>= 420) — the checked
+            # state alone is not the indicator — and the
+            # waveform allowance below is measured against
+            # that wider button, so the ribbon sheds first.
+            _dictating = bool(getattr(self, "_dictation_mode", False))
+            dictate.setText(
+                ("Dictating…" if _dictating else "Dictate")
+                if w >= 420 else "")
         # The dock waveform's fit (look-fix 2026-11-24, the
         # speaking-state "Ask" clip): the base rule now runs (the
         # no-arg super() call above, A-04 — the old call passed
@@ -4033,6 +4310,13 @@ class HomeHudMixin:
                          + _dock_w_of(waveform)
                          + (_visible + 1) * _gap + 2 * _margin)
                 self._dock_waveform_allowed = _need <= w
+                # P9 (P3 follow-up): at the panel floor the
+                # ribbon is shed outright — below 380 px the
+                # input minimum + send + mic alone leave no
+                # room for a 104 px waveform, whatever the
+                # dictate button measured as this pass.
+                if w < 380:
+                    self._dock_waveform_allowed = False
                 if not self._dock_waveform_allowed:
                     waveform.setVisible(False)
         except Exception:  # noqa: BLE001

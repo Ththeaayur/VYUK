@@ -33,6 +33,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QLabel
 
 from voice_assistant.gui.pending_approval import pending_approvals_count
+from voice_assistant.gui.style_tokens import ACCENT, BG
 
 _ICON = 18
 _BADGE_H = 16
@@ -54,7 +55,7 @@ def badge_text(count):
     return str(n)
 
 
-def make_badge(button, accent="#35D6FF", on_accent="#04090E"):
+def make_badge(button, accent=ACCENT, on_accent=BG):
     """Create the pill as a child of a nav button (hidden
     until a count is set)."""
     badge = QLabel(button)
@@ -97,8 +98,8 @@ def position_badge(badge, button, compact):
     badge.raise_()
 
 
-def set_badge(badge, button, count, compact, accent="#35D6FF",
-              on_accent="#04090E"):
+def set_badge(badge, button, count, compact, accent=ACCENT,
+              on_accent=BG):
     """Set a badge's count (hide at 0 / unknown) and position
     it. Never raises."""
     try:
@@ -153,8 +154,8 @@ def refresh_sidebar_badges(window):
         compact = bool(getattr(window, "_sidebar_compact", False))
         theme = getattr(window, "_resolved_theme", None) or {}
         accent = (theme.get("accent") if isinstance(theme, dict)
-                  else None) or "#35D6FF"
-        on_accent = "#04090E"
+                  else None) or ACCENT
+        on_accent = BG
         if activity is not None:
             try:
                 btn = next(

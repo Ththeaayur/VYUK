@@ -12,15 +12,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QStackedLayout,
-    QVBoxLayout,
     QWidget,
 )
 
+from .design_system.cards import Card, Chip, LegendBar
 from .design_system.palette import with_alpha
 from .skills_galaxy_canvas2d import Galaxy2DCanvas
 from .skills_galaxy_canvas3d import Galaxy3DWidget, _GL_AVAILABLE
-from .skills_galaxy_data import GalaxyData, build_galaxy
+from .skills_galaxy_data import GROUP_ORDER, GalaxyData, build_galaxy, group_color
 from .style import BG, RADIUS_BTN
+from .style_tokens import TYPE_BODY, TYPE_SECTION
 from .style_tokens import MONO_FONT_STACK, first_font_family
 from voice_assistant.core.gui_facade import qsettings_get, qsettings_set
 
@@ -67,9 +68,7 @@ class SkillsGalaxyWidget(QWidget):
         # Memory Web's, its own object name).
         self._chip_bar = QWidget(self)
         self._chip_bar.setObjectName("galaxyDimBar")
-        self._chip_bar.setStyleSheet(
-            f"#galaxyDimBar {{ background: {with_alpha(BG, 175)};"
-            f" border-radius: {RADIUS_BTN}px; }}")
+        self._apply_chip_bar_style(BG)
         bar_layout = QHBoxLayout(self._chip_bar)
         bar_layout.setContentsMargins(2, 2, 2, 2)
         bar_layout.setSpacing(2)
@@ -87,6 +86,14 @@ class SkillsGalaxyWidget(QWidget):
         if self._gl_unavailable:
             self._disable_3d_chip()
         self._chip_bar.adjustSize()
+        # P4 (§7 A16i): the legend/key on the graph itself — one
+        # dot + label per group, bottom-left, floating over the
+        # canvas (the chip bar holds the top-right). Group colours
+        # come from the semantic palette (red only for danger).
+        self._legend = LegendBar(
+            [(group, group_color(group)) for group in GROUP_ORDER],
+            parent=self)
+        self._theme: dict | None = None
         persisted = str(qsettings_get("skills/dimension") or "2d").lower()
         if persisted == "3d" and not self._gl_unavailable:
             # GL needs a shown window — activate on first show.
@@ -113,9 +120,75 @@ class SkillsGalaxyWidget(QWidget):
         self._chip_bar.move(max(0, self.width()
                                 - self._chip_bar.width() - 10), 10)
         self._chip_bar.raise_()
+        # P4: the legend floats bottom-left, wrapped to the
+        # container width, clear of the canvas edge.
+        legend = getattr(self, "_legend", None)
+        if legend is not None:
+            legend.setFixedWidth(max(200, self.width() - 20))
+            legend.adjustSize()
+            legend.move(10, max(0, self.height()
+                                - legend.height() - 10))
+            legend.raise_()
+
+    def _apply_chip_bar_style(self, bg: str) -> None:
+        """The one place the chip bar's sheet lives (ledger)."""
+        try:
+            self._chip_bar.setStyleSheet(
+                f"#galaxyDimBar {{ background: {with_alpha(bg, 175)};"
+                f" border-radius: {RADIUS_BTN}px; }}")
+        except Exception:  # noqa: BLE001 - theme never breaks the graph
+            pass
+
+    def set_theme(self, resolved: dict) -> None:
+        """Recolour the galaxy from a resolved theme (P4, D-LIGHT).
+        The 2D canvas, the 3D view (when built), the chip bar and
+        the legend all follow the same dict. Called by the window's
+        appearance pass where it exists; the lazy showEvent lookup
+        below covers the pages that build the galaxy before the
+        first appearance pass."""
+        try:
+            self._theme = dict(resolved or {})
+        except Exception:  # noqa: BLE001 - theme never breaks the graph
+            self._theme = None
+        if self._theme is None:
+            return
+        try:
+            self._canvas.set_theme(self._theme)
+        except Exception:  # noqa: BLE001
+            pass
+        view3d = getattr(self, "_view3d", None)
+        if view3d is not None:
+            setter = getattr(view3d, "set_theme", None)
+            if setter is not None:
+                try:
+                    setter(self._theme)
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            self._apply_chip_bar_style(self._theme.get("bg", BG))
+        except Exception:  # noqa: BLE001
+            pass
+        legend = getattr(self, "_legend", None)
+        if legend is not None:
+            try:
+                legend.set_theme(self._theme)
+            except Exception:  # noqa: BLE001
+                pass
 
     def showEvent(self, event):  # noqa: N802 (Qt naming)
         super().showEvent(event)
+        # P4: the Skills page builds the galaxy lazily and never
+        # passes its resolved theme down — walk up for the window's
+        # _resolved_theme once, so the canvases are themed from the
+        # first show instead of painting house-dark on Light.
+        if getattr(self, "_theme", None) is None:
+            window = self.window()
+            resolved = getattr(window, "_resolved_theme", None)
+            if isinstance(resolved, dict):
+                try:
+                    self.set_theme(resolved)
+                except Exception:  # noqa: BLE001
+                    pass
         if self._mode_pending == "3d":
             self._mode_pending = None
             self._set_mode("3d", persist=False)
@@ -145,6 +218,17 @@ class SkillsGalaxyWidget(QWidget):
         if self._search_text:
             widget.set_search_highlight(self._search_text)
         widget.set_font_scale(getattr(self, "_font_scale", 1.0))
+        # P4: a lazily built 3D view takes the stored theme now —
+        # otherwise it paints its dark default until the next
+        # appearance pass.
+        theme = getattr(self, "_theme", None)
+        if theme is not None:
+            setter = getattr(widget, "set_theme", None)
+            if setter is not None:
+                try:
+                    setter(theme)
+                except Exception:  # noqa: BLE001
+                    pass
         return True
 
     def _on_gl_failed(self, error: str = "") -> None:
@@ -213,7 +297,11 @@ class SkillsGalaxyWidget(QWidget):
     def _verify_gl(self):
         """First-show safety net: the 3D widget constructed fine
         but its GL context may still be unusable (VMs, remote
-        desktop, ancient drivers). If so, fall back to 2D."""
+        desktop, ancient drivers). If so, fall back to 2D. P4
+        (D-GALAXY-3D): the same fallback fires when the 3D
+        surface cannot be themed — a 3D view without set_theme
+        would ship a dark rectangle in a Light page, so it drops
+        to its 2D canvas instead."""
         if self._mode != "3d" or self._view3d is None:
             return
         view = self._view3d
@@ -223,7 +311,8 @@ class SkillsGalaxyWidget(QWidget):
         except Exception:  # noqa: BLE001
             context = None
         ok = bool(view.gl_ready) and context is not None \
-            and context.isValid()
+            and context.isValid() \
+            and hasattr(view, "set_theme")
         if not ok:
             self._gl_unavailable = True
             self._disable_3d_chip()
@@ -385,7 +474,7 @@ class SkillsGalaxyWidget(QWidget):
 # start a conversation with it.
 # ---------------------------------------------------------------------------
 
-class SkillDetailCard(QWidget):
+class SkillDetailCard(Card):
     """Shows one skill from the ONE shared detail builder
     (gui/skill_detail.build_skill_detail): friendly title, group,
     outcome description, example request, requirements
@@ -396,6 +485,12 @@ class SkillDetailCard(QWidget):
     window fills it from skill_chosen. The pin state is the same
     store the Centre's Pinned section and the Home dock read,
     and pin_changed tells the page to refresh both.
+
+    P4 (§5): the card IS the one Card now (level 1 surface) —
+    the title rides the Card sheet's #cardTitle selector and
+    the description its #cardBody selector, so the card needs
+    no stylesheet of its own. The group is a real Chip pill in
+    the group colour.
 
     UI Phase 2 fix: the Ask button used to be created inside
     set_font_scale — which referenced the __init__-local
@@ -413,8 +508,7 @@ class SkillDetailCard(QWidget):
         super().__init__(parent)
         self._settings = settings
         self._private_mode = False
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
+        layout = self.content_layout()
         layout.setSpacing(4)
         self._name = ""
         self._friendly = ""
@@ -426,12 +520,30 @@ class SkillDetailCard(QWidget):
         self._title = QLabel("")
         self._title.setObjectName("cardTitle")
         self._title.setWordWrap(True)
+        # P4 (§5): the title is a real 16px section heading, not
+        # another 13px muted label — it rides the Card sheet's
+        # #cardTitle selector; the size rides QFont here.
+        font = QFont()
+        font.setPointSizeF(TYPE_SECTION)
+        font.setWeight(QFont.Weight.DemiBold)
+        self._title.setFont(font)
         layout.addWidget(self._title)
-        self._group = QLabel("")
-        self._group.setObjectName("muted")
-        layout.addWidget(self._group)
+        # P4 (§5): the group is a real pill in the group colour
+        # (the Galaxy's semantic palette), not a muted label.
+        # Chip is a QLabel, so set_skill's setText/setVisible
+        # calls keep working unchanged.
+        self._group = Chip("", parent=self)
+        group_row = QHBoxLayout()
+        group_row.setContentsMargins(0, 0, 0, 0)
+        group_row.addWidget(self._group)
+        group_row.addStretch(1)
+        layout.addLayout(group_row)
         self._description = QLabel("")
+        self._description.setObjectName("cardBody")
         self._description.setWordWrap(True)
+        font = self._description.font()
+        font.setPointSizeF(TYPE_BODY)
+        self._description.setFont(font)
         layout.addWidget(self._description)
         self._example = QLabel("")
         self._example.setObjectName("muted")
@@ -539,6 +651,10 @@ class SkillDetailCard(QWidget):
         self._title.setText(self._friendly)
         self._title.setVisible(True)
         self._group.setText(group or "")
+        try:
+            self._group.set_chip_color(group_color(group or ""))
+        except Exception:  # noqa: BLE001 - the pill keeps its colour
+            pass
         self._group.setVisible(bool(group))
         self._description.setText(description or "")
         self._description.setVisible(bool(description))

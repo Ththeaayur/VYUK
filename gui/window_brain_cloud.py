@@ -18,41 +18,10 @@ from voice_assistant.core.gui_facade import config
 class BrainCloudMixin:
 
     def _save_api_key(self):
-        key = self.input_api_key.text().strip()
-        if key:
-            # Phase 4 (D-P4-33): remember what was attempted,
-            # so the truth line can say the save didn't land.
-            self._api_key_save_attempt = key
-            config.save_api_key(key)
-            if self._brain_engine() == "local":
-                # Brain audit round 2, defect 7 named this seam;
-                # v5.29 closes it. Saving a cloud key while she is
-                # set to think on this PC used to end with a notice
-                # that was easy to miss — and Connect then ran the
-                # on-PC brain, which reads exactly like "the key
-                # doesn't work" (field, 2026-10-22: it cost the
-                # owner three evenings). Now the save OFFERS the
-                # switch, in the open, and only an explicit yes
-                # changes anything.
-                if self._offer_cloud_switch():
-                    self._switch_engine_to("gemini")
-                    self._notify(
-                        "Key saved, and she's now set to think "
-                        "with Gemini in the cloud. You're ready to "
-                        "Connect.")
-                else:
-                    self._notify(
-                        "Key saved. Right now she's set to think on this PC, "
-                        "so Connect will use the on-PC brain — the cloud key "
-                        "works once she's set to think in the Cloud "
-                        "(Settings → “How VYUK thinks”).")
-            else:
-                self._notify("Key saved. You're ready to Connect.")
-            self._sync_test_key_button()
-            # Phase 4 (D-P4-33): the truth lines re-read the file.
-            self._refresh_brain_truth()
-        else:
-            self._notify("Enter your Gemini API key first.")
+        # Thin wrapper over the generic save (the Gemini legacy
+        # path inside it is unchanged); kept so existing callers
+        # keep working after the key box moved into the BYOK card.
+        self._save_provider_key("gemini")
 
     def _offer_cloud_switch(self) -> bool:
         """v5.29: the modal switch offer after a key save on the
@@ -141,6 +110,21 @@ class BrainCloudMixin:
             value = combo.itemData(combo.currentIndex())
             if value in ("gemini", "groq"):
                 return str(value)
+            # Fix-up (11-7, D-A36): the two-provider literal
+            # above silently dropped every BYOK pick — a switch
+            # to Claude (or any table provider) fell through to
+            # the stored value, so the picker never switched the
+            # cloud service. Any provider in the table is a real
+            # pick now; an unknown value still falls back to the
+            # stored setting, never to a guess.
+            try:
+                from voice_assistant.core.gui_facade import (
+                    TEXT_PROVIDER_TABLE as _table)
+
+                if value in _table:
+                    return str(value)
+            except Exception:  # noqa: BLE001 — fall back to stored
+                pass
         return str(getattr(config, "cloud_provider", "gemini")
                    or "gemini").strip().lower()
 
@@ -158,121 +142,565 @@ class BrainCloudMixin:
         self._refresh_brain_truth()
 
     def _sync_cloud_provider(self):
-        provider = self._cloud_provider()
+        # Wave 2 Track A (Phase 11, 11-7): the provider picker +
+        # key boxes moved out of the think card into the Advanced
+        # BYOK card — the think card keeps only the Google
+        # sign-in box, which is provider-independent (the sign-in
+        # is for the free Gemini brain whatever the picked cloud
+        # service is). The picker lives in the BYOK card now and
+        # still carries the combo_cloud_provider attribute, so
+        # _cloud_provider() above keeps reading it.
         gemini_box = getattr(self, "think_gemini_box", None)
         if gemini_box is not None:
-            gemini_box.setVisible(provider == "gemini")
-        groq_box = getattr(self, "think_groq_box", None)
-        if groq_box is not None:
-            groq_box.setVisible(provider == "groq")
+            gemini_box.setVisible(True)
 
-    def _save_groq_key(self):
-        key = self.input_groq_key.text().strip()
-        if key:
-            # Phase 4 (D-P4-33): remember what was attempted,
-            # so the truth line can say the save didn't land.
-            self._groq_key_save_attempt = key
-            config.groq_api_key = key
+    # --------------------------------------- BYOK providers (Phase 11, 11-7)
+    # One generic save/test/remove per provider, driven by the
+    # provider table — the old per-provider methods at the end of
+    # this section are thin wrappers over these, kept so existing
+    # callers keep working.
+
+    @staticmethod
+    def _byok_table():
+        """The provider table, through the facade (GUI never imports
+        core directly). A missing table reads as empty — the card
+        simply builds no rows, never a crash."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                TEXT_PROVIDER_TABLE as _table)
+
+            return dict(_table)
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _byok_display(self, provider: str) -> str:
+        if provider == "gemini":
+            return "Gemini"
+        row = self._byok_table().get(provider)
+        return str(row["display"]) if row else provider
+
+    def _byok_row(self, provider: str) -> dict:
+        rows = getattr(self, "_byok_rows", None)
+        if isinstance(rows, dict):
+            return rows.get(provider, {}) or {}
+        return {}
+
+    def _byok_notify(self, text: str):
+        """A notify that never breaks the caller (a bare mixin in
+        tests has no strip to write to)."""
+        try:
+            self._notify(text)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _byok_refresh_truth(self):
+        refresh = getattr(self, "_refresh_brain_truth", None)
+        if callable(refresh):
             try:
-                from voice_assistant.core.gui_facade import save_env_setting
-                save_env_setting("GROQ_API_KEY", key)
+                refresh()
             except Exception:  # noqa: BLE001
                 pass
-            # Same two-halves honesty as the Gemini key (v5.22):
-            # the Groq key only drives Connect when she's thinking
-            # in the cloud AND Groq is the selected cloud provider.
-            if self._brain_engine() == "local":
-                self._notify(
-                    "Groq key saved. Right now she's set to think on "
-                    "this PC, so Connect will use the local brain — "
-                    "the Groq key applies when she's set to Cloud "
-                    "with Groq as the cloud service in “How VYUK "
-                    "thinks”.")
-            elif self._cloud_provider() != "groq":
-                self._notify(
-                    "Groq key saved. Gemini is the selected cloud "
-                    "service right now — the Groq key applies when "
-                    "Groq is picked in “How VYUK thinks”.")
+
+    def _save_provider_key(self, provider, field=None, label=None):
+        """Save one typed key. Gemini keeps its legacy path
+        (config.save_api_key + the cloud-switch offer); a BYOK
+        provider goes through save_provider_key (vault-first,
+        the result names the backend). The field is cleared on
+        a successful save — a key never sits in a widget after
+        it is stored. Never raises: a failed save says so in
+        the label instead."""
+        provider = str(provider or "").strip().lower()
+        display = self._byok_display(provider)
+        row = self._byok_row(provider)
+        if field is None:
+            field = row.get("field")
+        if field is None and provider == "gemini":
+            field = getattr(self, "input_api_key", None)
+        if field is None and provider == "groq":
+            field = getattr(self, "input_groq_key", None)
+        if label is None:
+            label = row.get("status_label")
+        if label is None and provider == "gemini":
+            label = getattr(self, "key_test_label", None)
+        if label is None and provider == "groq":
+            label = getattr(self, "groq_key_test_label", None)
+        key = ""
+        if field is not None:
+            try:
+                key = field.text().strip()
+            except Exception:  # noqa: BLE001
+                key = ""
+        if not key:
+            if label is not None:
+                label.setText(
+                    "Paste a key first — there's nothing to save yet.")
+            return
+        try:
+            engine = self._brain_engine()
+        except Exception:  # noqa: BLE001
+            engine = "local"
+        if provider == "gemini":
+            # Legacy path, unchanged: remember the attempt (the
+            # truth line can say the save didn't land), save, and
+            # offer the cloud switch when she's on the local brain.
+            self._api_key_save_attempt = key
+            try:
+                config.save_api_key(key)
+            except Exception as exc:  # noqa: BLE001
+                if label is not None:
+                    label.setText(f"Couldn't save that key — {exc}")
+                return
+            if field is not None:
+                field.clear()
+            if engine == "local":
+                if self._offer_cloud_switch():
+                    self._switch_engine_to("gemini")
+                    self._byok_notify(
+                        "Key saved, and she's now set to think "
+                        "with Gemini in the cloud. You're ready to "
+                        "Connect.")
+                else:
+                    self._byok_notify(
+                        "Key saved. Right now she's set to think on "
+                        "this PC, so Connect will use the on-PC brain "
+                        "— the cloud key works once she's set to think "
+                        "in the Cloud (Settings → “How VYUK thinks”).")
             else:
-                self._notify("Groq key saved. You're ready to Connect.")
-            # Phase 4 (D-P4-33): the truth lines re-read the file.
-            self._refresh_brain_truth()
-            self._sync_test_groq_button()
+                self._byok_notify("Key saved. You're ready to Connect.")
+            self._sync_test_key_button()
+            self._byok_refresh_truth()
+            self._refresh_byok_row("gemini")
+            return
+        # BYOK provider: vault-first, honestly labelled.
+        try:
+            from voice_assistant.core.gui_facade import (
+                save_provider_key as _save)
+
+            result = _save(provider, key)
+        except Exception as exc:  # noqa: BLE001
+            result = {"ok": False, "reason": str(exc),
+                      "provider": provider}
+        if not (isinstance(result, dict) and result.get("ok")):
+            reason = (result.get("reason", "could not store the key")
+                      if isinstance(result, dict)
+                      else "could not store the key")
+            if label is not None:
+                label.setText(f"Couldn't save that key — {reason}")
+            return
+        if field is not None:
+            field.clear()
+        source = result.get("source", "keyring")
+        if source == "keyring":
+            saved_line = f"{display} key saved in your OS vault."
         else:
-            self._notify("Enter your Groq API key first.")
+            saved_line = (f"{display} key saved — stored in the app's "
+                          "settings file, not the OS vault.")
+        warning = result.get("warning")
+        if warning:
+            saved_line += f" {warning}"
+        # The two-halves honesty the old Groq save had: the key
+        # only drives Connect when she's thinking in the cloud
+        # AND this provider is the selected cloud service.
+        try:
+            selected = self._cloud_provider()
+        except Exception:  # noqa: BLE001
+            selected = "gemini"
+        if engine == "local":
+            self._byok_notify(
+                saved_line + " Right now she's set to think on this "
+                "PC, so Connect will use the on-PC brain — the key "
+                "applies when she's set to Cloud with "
+                f"{display} as the cloud service (Settings → "
+                "Advanced → Your own model keys).")
+        elif selected != provider:
+            current = self._byok_display(selected)
+            self._byok_notify(
+                saved_line + f" {current} is the selected cloud "
+                "service right now — the key applies when "
+                f"{display} is picked in Settings → Advanced.")
+        else:
+            self._byok_notify(saved_line + " You're ready to Connect.")
+        self._byok_refresh_truth()
+        self._refresh_byok_row(provider)
 
-    def _sync_test_groq_button(self):
-        btn = getattr(self, "btn_test_groq_key", None)
-        if btn is None:
-            return
-        if getattr(self, "_groq_key_testing", False):
-            btn.setEnabled(False)
-            btn.setText("Testing…")
-            return
-        btn.setText("Test key")
-        field = ""
-        if hasattr(self, "input_groq_key"):
-            field = self.input_groq_key.text().strip()
-        btn.setEnabled(bool(field
-                            or str(getattr(config, "groq_api_key", "")
-                                   or "").strip()))
+    def _remove_provider_key(self, provider):
+        """Delete one provider key from both backends (verified
+        scan) and refresh the row. The provider choice is
+        untouched — the provider simply becomes unservable."""
+        provider = str(provider or "").strip().lower()
+        display = self._byok_display(provider)
+        try:
+            from voice_assistant.core.gui_facade import (
+                delete_provider_key as _delete)
 
-    def _test_groq_key(self):
-        if getattr(self, "_groq_key_testing", False):
+            result = _delete(provider)
+        except Exception as exc:  # noqa: BLE001
+            result = {"ok": False, "reason": str(exc),
+                      "provider": provider}
+        if isinstance(result, dict) and result.get("ok"):
+            self._byok_notify(f"Removed the {display} key.")
+        else:
+            reason = (result.get("reason", "could not remove the key")
+                      if isinstance(result, dict)
+                      else "could not remove the key")
+            self._byok_notify(
+                f"Couldn't remove the {display} key — {reason}")
+        self._byok_refresh_truth()
+        self._refresh_byok_row(provider)
+
+    def _save_byok_cap(self, provider, field=None):
+        """Save one provider's monthly cap (USD). Empty clears
+        it (no cap — BYOK use stays blocked until one is set);
+        a non-number leaves the saved cap untouched and says so."""
+        provider = str(provider or "").strip().lower()
+        table = self._byok_table()
+        prow = table.get(provider)
+        if prow is None:
+            return
+        row = self._byok_row(provider)
+        if field is None:
+            field = row.get("cap_field")
+        if field is None:
+            return
+        raw = ""
+        try:
+            raw = field.text().strip()
+        except Exception:  # noqa: BLE001
+            raw = ""
+        display = self._byok_display(provider)
+        cap_field = prow["model_field"].replace(
+            "_model", "_monthly_cap_usd")
+        cap_env = prow["model_env"].replace(
+            "_MODEL", "_MONTHLY_CAP_USD")
+        try:
+            from voice_assistant.core.gui_facade import (
+                save_env_setting as _save_env)
+        except Exception:  # noqa: BLE001
+            self._byok_notify(
+                f"Couldn't save the {display} cap — the settings "
+                "store isn't available.")
+            return
+        if not raw:
+            try:
+                setattr(config, cap_field, None)
+                _save_env(cap_env, "")
+            except Exception as exc:  # noqa: BLE001
+                self._byok_notify(
+                    f"Couldn't clear the {display} cap — {exc}")
+                return
+            self._refresh_byok_row(provider)
+            return
+        try:
+            value = float(raw)
+        except ValueError:
+            self._byok_notify(
+                f"'{raw}' isn't a number of dollars — the {display} "
+                "cap is unchanged.")
+            self._refresh_byok_row(provider)
+            return
+        if value <= 0:
+            self._byok_notify(
+                f"The {display} cap has to be more than $0 a month — "
+                "the cap is unchanged.")
+            self._refresh_byok_row(provider)
+            return
+        try:
+            setattr(config, cap_field, value)
+            _save_env(cap_env, str(value))
+        except Exception as exc:  # noqa: BLE001
+            self._byok_notify(
+                f"Couldn't save the {display} cap — {exc}")
+            return
+        self._refresh_byok_row(provider)
+
+    def _on_byok_model_picked(self, provider):
+        """The model picker writes the ACTIVE model (the
+        <provider>_model field the session reads per turn) —
+        the default id or the fast id (D-A28). The fast-model
+        field itself is the fast path's model and is not
+        rewritten by this pick."""
+        provider = str(provider or "").strip().lower()
+        table = self._byok_table()
+        prow = table.get(provider)
+        row = self._byok_row(provider)
+        combo = row.get("model_combo")
+        if prow is None or combo is None:
+            return
+        try:
+            model = combo.currentData()
+        except Exception:  # noqa: BLE001
+            return
+        if not model:
+            return
+        try:
+            setattr(config, prow["model_field"], str(model))
+            from voice_assistant.core.gui_facade import (
+                save_env_setting as _save_env)
+
+            _save_env(prow["model_env"], str(model))
+        except Exception as exc:  # noqa: BLE001
+            self._byok_notify(
+                f"Couldn't save the {self._byok_display(provider)} "
+                f"model — {exc}")
+
+    def _sync_byok_model_combo(self, provider):
+        """Point the model picker at the stored active model. A
+        stored id that is neither the default nor the fast id is
+        kept as a '(current)' item — never silently overwritten."""
+        table = self._byok_table()
+        prow = table.get(provider)
+        row = self._byok_row(provider)
+        combo = row.get("model_combo")
+        if prow is None or combo is None:
+            return
+        try:
+            current = str(getattr(
+                config, prow["model_field"], "") or "").strip() \
+                or prow["default_model"]
+        except Exception:  # noqa: BLE001
+            current = prow["default_model"]
+        for _i in range(combo.count()):
+            if combo.itemData(_i) == current:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(_i)
+                combo.blockSignals(False)
+                return
+        combo.blockSignals(True)
+        combo.addItem(f"{current} — current", current)
+        combo.setCurrentIndex(combo.count() - 1)
+        combo.blockSignals(False)
+
+    def _byok_meter_line(self, provider) -> str:
+        """One plain-words meter line for the card, from
+        byok_spend_meter (all figures ESTIMATE — the meter says
+        so). No cap set reads as blocked, never as $0 spent."""
+        display = self._byok_display(provider)
+        try:
+            from voice_assistant.core.gui_facade import (
+                byok_spend_meter as _meter)
+
+            meter = _meter(provider)
+        except Exception as exc:  # noqa: BLE001
+            return (f"Couldn't read this month's {display} spend — "
+                    f"{exc}")
+        if not isinstance(meter, dict) or meter.get("error"):
+            detail = (meter.get("error") if isinstance(meter, dict)
+                      else "no meter")
+            return (f"Couldn't read this month's {display} spend — "
+                    f"{detail}")
+        spent = meter.get("spent_usd")
+        cap = meter.get("cap_usd")
+        remaining = meter.get("remaining_usd")
+        projected = meter.get("projected_usd")
+        if cap is None:
+            return (f"No monthly cap set — set one above to use "
+                    f"{display}.")
+        if spent is None or remaining is None or projected is None:
+            return (f"Couldn't read this month's {display} spend — "
+                    "the meter came back incomplete.")
+        stale = (" (prices checked a while ago — see Doctor)"
+                 if meter.get("price_table_stale") else "")
+        return (f"Spent ${spent:.2f} of ${cap:.2f} this month "
+                f"(estimate) — ${remaining:.2f} left. Projected "
+                f"${projected:.2f}.{stale}")
+
+    def _sync_byok_test_button(self, provider):
+        """Test is enabled exactly when there's a key to test —
+        the field's current text. The saved key is never pulled
+        into the field to test it (D-A33): it is proven when you
+        connect, not from a widget."""
+        row = self._byok_row(provider)
+        button = row.get("test_button")
+        if button is None:
+            if provider == "groq":
+                button = getattr(self, "btn_test_groq_key", None)
+            if button is None:
+                return
+        testing = getattr(self, "_byok_key_testing", None)
+        if isinstance(testing, dict) and testing.get(provider):
+            button.setEnabled(False)
+            button.setText("Testing…")
+            return
+        button.setText("Test key")
+        field = row.get("field")
+        if field is None and provider == "groq":
+            field = getattr(self, "input_groq_key", None)
+        text = ""
+        if field is not None:
+            try:
+                text = field.text().strip()
+            except Exception:  # noqa: BLE001
+                text = ""
+        button.setEnabled(bool(text))
+
+    def _test_provider_key(self, provider, field=None, label=None):
+        """One cheap validation call per provider, off the UI
+        thread (the Groq Test-key shape). Tests the TYPED key
+        only — the saved key is never read into the GUI for a
+        test (D-A33). The result lands via
+        byok_key_test_completed."""
+        provider = str(provider or "").strip().lower()
+        display = self._byok_display(provider)
+        row = self._byok_row(provider)
+        if field is None:
+            field = row.get("field")
+        if field is None and provider == "groq":
+            field = getattr(self, "input_groq_key", None)
+        if label is None:
+            label = row.get("status_label")
+        if label is None and provider == "groq":
+            label = getattr(self, "groq_key_test_label", None)
+        testing = getattr(self, "_byok_key_testing", None)
+        if not isinstance(testing, dict):
+            testing = {}
+            self._byok_key_testing = testing
+        if testing.get(provider):
             return
         key = ""
-        if hasattr(self, "input_groq_key"):
-            key = self.input_groq_key.text().strip()
-        if not key:
-            key = str(getattr(config, "groq_api_key", "") or "").strip()
-        label = getattr(self, "groq_key_test_label", None)
+        if field is not None:
+            try:
+                key = field.text().strip()
+            except Exception:  # noqa: BLE001
+                key = ""
         if not key:
             if label is not None:
                 label.setText(
-                    "Paste a Groq key first — there's nothing to test yet.")
+                    "Paste a key first — there's nothing to test yet.")
             return
-        module = self._cloud_text_module()
-        helper = (getattr(module, "validate_groq_key", None)
-                  if module is not None else None)
-        if helper is None:
+        try:
+            from voice_assistant.core.gui_facade import (
+                validate_provider_key as _validate)
+        except Exception:  # noqa: BLE001
             if label is not None:
                 label.setText(
-                    "The Groq check isn't available in this build — "
+                    "The key check isn't available in this build — "
                     "the key will be checked when you connect.")
             return
-        self._groq_key_testing = True
-        self._sync_test_groq_button()
+        testing[provider] = True
+        self._sync_byok_test_button(provider)
         if label is not None:
-            label.setText("Testing the key with Groq…")
+            label.setText(f"Testing the key with {display}…")
 
         def run():
             try:
-                _ok, kind, message = helper(key)
+                _ok, kind, message = _validate(provider, key)
             except Exception as exc:  # noqa: BLE001
                 kind, message = "unknown", str(exc)
-            self.signals.groq_key_test_completed.emit(
-                str(kind), str(message))
+            try:
+                self.signals.byok_key_test_completed.emit(
+                    provider, str(kind), str(message))
+            except Exception:  # noqa: BLE001 — no signal bus here
+                pass
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _on_groq_key_test_completed(self, kind: str, message: str):
-        self._groq_key_testing = False
-        self._sync_test_groq_button()
-        label = getattr(self, "groq_key_test_label", None)
+    def _on_byok_key_test_completed(self, provider, kind, message):
+        testing = getattr(self, "_byok_key_testing", None)
+        if isinstance(testing, dict):
+            testing.pop(provider, None)
+        self._sync_byok_test_button(provider)
+        row = self._byok_row(provider)
+        label = row.get("status_label")
+        if label is None and provider == "groq":
+            label = getattr(self, "groq_key_test_label", None)
         if label is None:
             return
+        display = self._byok_display(provider)
         if kind == "ok":
-            label.setText(f"✓ {message}")
+            label.setText((message or "").strip()
+                          or f"{display} answered — key works.")
         elif kind == "auth":
             label.setText(
-                "Groq rejected that key — check it for typos, or "
-                "make a fresh one at console.groq.com.")
+                f"{display} rejected that key — check it for typos, "
+                "or make a new one.")
         elif kind == "network":
             label.setText(
-                "Couldn't reach Groq — check the internet connection "
-                "and try again.")
+                f"Couldn't reach {display} — check the internet "
+                "connection and try again.")
         else:
-            label.setText(f"Groq answered unexpectedly: {message}")
+            label.setText(
+                f"{display} answered unexpectedly: {message}")
+
+    def _refresh_byok_row(self, provider):
+        """Re-read one BYOK row's live state: key presence (+
+        backend), test-button enablement, cap field, model picker,
+        meter line. Never raises — a row that cannot be read
+        keeps its last text."""
+        row = self._byok_row(provider)
+        if not row:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                _provider_key_source as _source)
+
+            source = _source(provider)
+        except Exception:  # noqa: BLE001
+            source = "missing"
+        label = row.get("status_label")
+        if label is not None:
+            if source == "keyring":
+                label.setText("Key saved in your OS vault.")
+            elif source == "envelope":
+                label.setText(
+                    "Key saved — stored in the app's settings file, "
+                    "not the OS vault.")
+            else:
+                label.setText("No key saved.")
+        # Gemini's Test button is owned by _sync_test_key_button
+        # (it also enables on a SAVED key); the generic sync only
+        # enables on typed text, so it must not touch that button.
+        if provider != "gemini":
+            self._sync_byok_test_button(provider)
+        cap_field = row.get("cap_field")
+        if cap_field is not None:
+            table = self._byok_table()
+            prow = table.get(provider)
+            if prow is not None:
+                try:
+                    cap = getattr(config, prow["model_field"].replace(
+                        "_model", "_monthly_cap_usd"), None)
+                except Exception:  # noqa: BLE001
+                    cap = None
+                try:
+                    # Fix-up (11-7, D-A37): a whole-dollar cap
+                    # shows as "25", not the float repr "25.0"
+                    # — the field echoes dollars the user typed,
+                    # never a Python float spelling. %g keeps
+                    # fractional caps ("25.5") intact.
+                    cap_field.setText(
+                        "" if cap is None else "%g" % float(cap))
+                except Exception:  # noqa: BLE001
+                    pass
+        meter = row.get("meter_label")
+        if meter is not None:
+            try:
+                meter.setText(self._byok_meter_line(provider))
+            except Exception:  # noqa: BLE001
+                pass
+        self._sync_byok_model_combo(provider)
+
+    def _refresh_byok_rows(self):
+        rows = getattr(self, "_byok_rows", None)
+        if not isinstance(rows, dict):
+            return
+        for provider in list(rows):
+            self._refresh_byok_row(provider)
+
+    # --- thin wrappers over the generic handlers (kept so
+    # existing callers keep working after the move).
+    def _save_groq_key(self):
+        self._save_provider_key("groq")
+
+    def _sync_test_groq_button(self):
+        self._sync_byok_test_button("groq")
+
+    def _test_groq_key(self):
+        self._test_provider_key("groq")
+
+    def _on_groq_key_test_completed(self, kind: str, message: str):
+        # Kept for the groq signal (window_shell_frame connects
+        # it); forwards to the generic handler.
+        self._on_byok_key_test_completed("groq", kind, message)
 
     # --------------------------------------- cloud key test (v3.2)
     @staticmethod

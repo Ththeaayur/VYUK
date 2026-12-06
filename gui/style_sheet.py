@@ -67,20 +67,12 @@ QFrame#sidebar {
     background-color: rgba(255, 255, 255, 4);
     border-right: 1px solid ${BORDER_FAINT};
 }
-QLabel#brandMark {
-    background: ${ACCENT};
-    border: 1px solid ${PRIMARY_RIM};
-    color: ${BG};
-    font-size: 15px;
-    font-weight: 700;
-    border-radius: ${RADIUS_BTN}px;
-}
 QLabel#brandName { font-size: 16px; font-weight: 600; font-family: ${DISPLAY_FONT_STACK}; }
 QPushButton#navBtn {
     background: transparent;
     border: none;
     border-left: 3px solid transparent;
-    border-radius: ${RADIUS_BTN}px;
+    border-radius: ${RADIUS_MD}px;
     padding: 8px 12px 8px 9px;
     text-align: left;
     color: ${TEXT_MUTED};
@@ -109,10 +101,10 @@ QFrame#privacyCard {
         stop:0 rgba(61, 139, 255, 26), stop:1 rgba(61, 139, 255, 12));
     border: 1px solid rgba(61, 139, 255, 44);
     border-top: 1px solid rgba(61, 139, 255, 90);
-    border-radius: ${RADIUS_CARD}px;
+    border-radius: ${RADIUS_LG}px;
 }
 QLabel#privacyTitle {
-    color: ${ACCENT_2}; font-weight: 600; font-size: ${TYPE_CARD_TITLE}px;
+    color: ${ACCENT_2}; font-weight: 600; font-size: ${TYPE_SECTION}px;
 }
 QLabel#privacyBody { color: ${TEXT_MUTED}; font-size: 11px; }
 
@@ -124,7 +116,7 @@ QLabel#pageTitle { font-size: ${TYPE_TITLE}px; font-weight: 600; font-family: ${
    the size steps down to the title rung. */
 QLabel#homeGreeting { font-size: ${TYPE_TITLE}px; font-weight: 600; font-family: ${DISPLAY_FONT_STACK}; color: ${TEXT}; }
 QLabel#sectionTitle {
-    font-size: ${TYPE_CARD_TITLE}px; font-weight: 600; color: ${TEXT};
+    font-size: ${TYPE_SECTION}px; font-weight: 600; color: ${TEXT};
 }
 QLabel#muted { color: ${TEXT_MUTED}; }
 QLabel#smallMuted { color: ${TEXT_FAINT}; font-size: 11px; }
@@ -202,8 +194,8 @@ QLabel#statusPill {
 QPushButton {
     background-color: ${SURFACE_2};
     border: 1px solid ${LINE_SUBTLE};
-    border-radius: ${RADIUS_BTN}px;
-    padding: 8px 16px;
+    border-radius: ${RADIUS_MD}px;
+    padding: ${SPACING_SM}px ${SPACING_LG}px;
     color: ${TEXT};
 }
 QPushButton:hover {
@@ -225,7 +217,7 @@ QPushButton#primaryBtn {
     background: transparent;
     color: ${TEXT};
     border: 1px solid ${ACCENT};
-    border-radius: ${RADIUS_PILL}px;
+    border-radius: ${RADIUS_LG}px;
     padding: 8px 20px;
     font-weight: 600;
 }
@@ -242,7 +234,7 @@ QPushButton#dangerBtn {
     color: ${DANGER_TEXT};
     border: 1px solid rgba(255, 84, 104, 64);
     border-top: 1px solid rgba(255, 84, 104, 110);
-    border-radius: ${RADIUS_PILL}px;
+    border-radius: ${RADIUS_LG}px;
     padding: 8px 20px;
     font-weight: 600;
 }
@@ -250,15 +242,15 @@ QPushButton#dangerBtn:hover { background-color: rgba(255, 84, 104, 48); }
 QPushButton#dangerBtn:pressed { background-color: rgba(255, 84, 104, 64); }
 QPushButton#dangerBtn:focus { border: 1px solid ${DANGER}; }
 
-/* The hero mic wears the same outline treatment as the primary
-   action; while live it fills solid accent so the state reads at a
-   glance. (Phase D rebuilds the mic as a ringed mic with level
-   segments; this is the Phase B palette step, not that rebuild.) */
+/* P3 (§4.1): the mic is 42px now — the same size as send inside
+   the pill (the pill provides the elevation, so the drop shadow
+   is gone from code too). The hero-mic treatment stays: outline
+   at rest, solid accent while live. */
 QPushButton#micBtn {
     background: transparent;
     color: ${TEXT};
     border: 1px solid ${ACCENT};
-    border-radius: ${RADIUS_PILL_MIC}px;
+    border-radius: ${RADIUS_PILL_ICON}px;
     font-size: 21px;
 }
 QPushButton#micBtn:hover { background: ${PRIMARY_WASH}; }
@@ -268,14 +260,28 @@ QPushButton#micBtn[active="true"] {
     border: 1px solid ${ACCENT};
 }
 QPushButton#micBtn:pressed { background: ${PRIMARY_WASH_PRESSED}; }
-/* Phase 2 (chatbox #2): the composer's send button — same accent
-   family as the mic; greyed flat while the composer is empty. */
+/* P3 (§4.1): the composer's send button — 42px, the same size as
+   the mic inside the pill. Outline accent at rest; filled accent
+   when the composer is non-empty ([filled="true"], icon swapped
+   to BG in code); filled danger while a reply is streaming
+   ([stop="true"], icon swapped to TEXT in code). Never disabled —
+   an empty send shakes instead (see window_shell_assistant). */
 QPushButton#sendBtn {
     background: transparent;
     border: 1px solid ${ACCENT};
-    border-radius: 22px;
+    border-radius: ${RADIUS_PILL_ICON}px;
 }
 QPushButton#sendBtn:hover { background: ${PRIMARY_WASH}; }
+QPushButton#sendBtn[filled="true"] {
+    background: ${ACCENT};
+    border: 1px solid ${ACCENT};
+}
+QPushButton#sendBtn[filled="true"]:hover { background: ${ACCENT_2}; }
+QPushButton#sendBtn[stop="true"] {
+    background: ${DANGER};
+    border: 1px solid ${DANGER};
+}
+QPushButton#sendBtn[stop="true"]:hover { background: ${DANGER}; }
 QPushButton#sendBtn:disabled {
     background: rgba(255, 255, 255, 10);
     border: 1px solid rgba(255, 255, 255, 12);
@@ -284,7 +290,7 @@ QPushButton#micBtn:focus { border: ${FOCUS_BORDER}; }
 
 /* Chips and pills: glass at rest, the accent family when chosen. */
 QPushButton#chipBtn {
-    border-radius: ${RADIUS_CHIP}px; padding: 8px 14px; font-size: 12px;
+    border-radius: ${RADIUS_LG}px; padding: 8px 14px; font-size: 12px;
 }
 QPushButton#chipBtn:hover { background-color: ${SURFACE_3}; }
 QPushButton#chipBtn:pressed { background-color: ${PRIMARY_WASH}; }
@@ -298,7 +304,7 @@ QPushButton#chipBtn:checked {
 QPushButton#chipSuggest {
     background-color: ${SURFACE_2};
     border: 1px solid ${LINE_SUBTLE};
-    border-radius: ${RADIUS_CHIP}px;
+    border-radius: ${RADIUS_LG}px;
     color: ${TEXT_MUTED}; font-size: 12.5px; padding: 8px 14px;
 }
 QPushButton#chipSuggest:hover {
@@ -310,7 +316,7 @@ QPushButton#chipSuggest:focus { border: ${FOCUS_BORDER}; }
 QPushButton#cmdPill {
     background-color: ${SURFACE_2};
     border: 1px solid ${LINE_SUBTLE};
-    border-radius: ${RADIUS_PILL_SM}px;
+    border-radius: ${RADIUS_SM}px;
     color: ${TEXT_MUTED}; font-size: 12px; padding: 4px 12px;
     text-align: left;
 }
@@ -351,8 +357,8 @@ QPushButton#themeSwatch:focus { border: 2px solid ${ACCENT}; }
 QLineEdit, QComboBox, QSpinBox, QDateTimeEdit, QTimeEdit, QDateEdit {
     background-color: ${INPUT_BG};
     border: 1px solid ${BORDER};
-    border-radius: ${RADIUS_INPUT}px;
-    padding: 8px 12px;
+    border-radius: ${RADIUS_MD}px;
+    padding: ${SPACING_SM}px ${SPACING_MD}px;
     color: ${TEXT};
     selection-background-color: ${SELECTION_BG};
     selection-color: #FFFFFF;
@@ -372,14 +378,19 @@ QDateTimeEdit:disabled, QTimeEdit:disabled, QDateEdit:disabled {
     background-color: ${INPUT_BG_DISABLED};
     border: 1px solid ${INPUT_BORDER_DISABLED};
 }
+/* P3 (§4.1): the composer field sits INSIDE the pill, so it is
+   transparent and borderless — the pill container provides the
+   chrome. 15px, the chat body size. The find input shares this
+   objectName and is correct inside the overlay pill for the same
+   reason. */
 #dockInput {
-    background-color: rgba(255, 255, 255, 7);
-    border: 1px solid ${BORDER_STRONG};
-    border-radius: ${RADIUS_DOCK}px; padding: 12px 16px; font-size: 13px;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px; padding: 0px; font-size: 15px;
 }
 #dockInput:focus {
-    border: ${FOCUS_BORDER};
-    background-color: ${INPUT_BG_FOCUS};
+    border: none;
+    background-color: transparent;
 }
 QLineEdit#paletteInput {
     background-color: transparent; border: none;
@@ -405,13 +416,13 @@ QComboBox QAbstractItemView::item { padding: 6px 10px; }
 QFrame#card, QFrame#homeCard, QFrame#settingsCard {
     background: ${SURFACE_2};
     border: 1px solid ${LINE_SUBTLE};
-    border-radius: ${RADIUS_CARD}px;
+    border-radius: ${RADIUS_LG}px;
 }
 QFrame#resultCard {
     background: ${SURFACE_2};
     border: 1px solid ${LINE_SUBTLE};
     border-left: 3px solid ${ACCENT};
-    border-radius: ${RADIUS_CARD}px;
+    border-radius: ${RADIUS_LG}px;
 }
 QLabel#resultTitle { color: ${TEXT}; font-size: 11px; font-weight: 600; }
 QLabel#resultBody { font-size: ${TYPE_BODY}px; }
@@ -419,41 +430,54 @@ QLabel#resultBody { font-size: ${TYPE_BODY}px; }
 /* ================= chat ================= */
 QScrollArea { border: none; background: transparent; }
 QWidget#chatContent { background: transparent; }
-/* UI rethink Build 1 (D-R28): a message is a quiet tonal fill —
-   one surface step above the background, no border. The border
-   was the problem, not the fill: a stack of bordered boxes reads
-   as a stack of boxes, a transcript reads as a transcript. The
-   resting border stays 1 px transparent so the focus rule below
+/* P3 (§4.2): the two speakers are distinct fills. The user
+   bubble is the accent at 14% — LINE_SUBTLE's value IS the accent
+   tint, so the line token is the fill here. The assistant bubble
+   is one surface step (L1). 16px radius with one 4px corner cut.
+   The resting border stays 1 px transparent so the focus rule
    (border colour only) never moves the layout. */
 QFrame#bubbleUser {
-    background: ${SURFACE_2};
+    background: ${LINE_SUBTLE};
     border: 1px solid transparent;
-    border-radius: ${RADIUS_CARD}px;
+    border-radius: ${RADIUS_LG}px;
     border-bottom-right-radius: 4px;
 }
 QFrame#bubbleNova {
-    background: ${SURFACE_2};
+    background: ${SURFACE_L1};
     border: 1px solid transparent;
-    border-radius: ${RADIUS_CARD}px;
+    border-radius: ${RADIUS_LG}px;
     border-bottom-left-radius: 4px;
 }
-/* UI a11y foundations: a keyboard-focused bubble shows focus
-   the same way buttons do — border colour only, so the 1 px
-   width (and therefore the layout) never moves. */
-QFrame#bubbleUser:focus, QFrame#bubbleNova:focus {
+/* P3 (§4.2): the focus ring lives on the outer wrapper
+   (chatBubble) — the inner bubble frames are never focused. */
+QFrame#chatBubble {
+    background: transparent;
+    border: 1px solid transparent;
+}
+QFrame#chatBubble:focus {
     border-color: ${ACCENT};
 }
 /* UI rethink Build 1: the sender label is 10.5 mono caps, muted —
    on the first message of a run only (the grouping is in code). */
 QLabel#bubbleWho { color: ${TEXT_FAINT}; font-size: ${TYPE_MICRO}px; font-family: ${MONO_FONT_STACK}; }
-/* v5.51 item 12: the hover-actions row is a solid chip in the
-   popup step colour, so message text never shows through it. */
+/* P3 (§4.2): the hover-actions bar is a layout item ABOVE the
+   bubble now (it never covers text) — a 32px L2 pill, and the
+   buttons inside it are 28px rounds. */
 QWidget#bubbleActions {
-    background-color: ${SURFACE_2};
+    background-color: ${SURFACE_L2};
     border: 1px solid ${LINE_SUBTLE};
-    border-radius: ${RADIUS_BTN}px;
+    border-radius: ${RADIUS_LG}px;
 }
-QLabel#bubbleText { font-size: ${TYPE_BODY}px; }
+QPushButton#bubbleAction {
+    border: none;
+    background: transparent;
+    border-radius: 14px;
+    color: ${TEXT_MUTED};
+}
+QPushButton#bubbleAction:hover { background-color: ${SURFACE_3}; }
+QPushButton#bubbleAction:pressed { background-color: ${PRIMARY_WASH}; }
+QPushButton#bubbleAction:focus { border: ${FOCUS_BORDER}; }
+QLabel#bubbleText { font-size: ${TYPE_CHAT_BODY}px; }
 /* Chat UI (2026-11-16): the quote anchor above a reply is a flat
    button whose text reads left, like the message under it. UI
    rethink Build 1: it sits indented under its message with a
@@ -462,16 +486,64 @@ QLabel#bubbleText { font-size: ${TYPE_BODY}px; }
 QPushButton#bubbleQuote { text-align: left; padding-left: 8px; border-left: 1px solid ${LINE_SUBTLE}; }
 QLabel#chatMsgTime { color: ${TEXT_FAINT}; font-size: ${TYPE_MICRO}px; font-family: ${MONO_FONT_STACK}; }
 QLabel#systemLine { color: ${TEXT_FAINT}; font-size: 12px; }
+/* P3 (§4.2): system lines, four treatments. The day divider is a
+   row — a mono caps label with 1px rules either side. */
+QLabel#chatDivider { color: ${TEXT_FAINT}; font-size: ${TYPE_MICRO}px; font-family: ${MONO_FONT_STACK}; }
+QFrame#chatDividerRule { background: ${LINE_SUBTLE}; border: none; }
+QLabel#newSincePill {
+    background: ${LINE_SUBTLE}; color: ${ACCENT};
+    font-size: ${TYPE_MICRO}px; font-weight: 600;
+    border-radius: 11px; padding: 3px 10px;
+}
+QLabel#systemLineError {
+    background: rgba(255, 84, 104, 32); color: ${DANGER};
+    font-size: 12px; border-radius: 8px; padding: 4px 10px;
+}
+QLabel#systemLineStopped {
+    background: ${SURFACE_L2}; color: ${TEXT_FAINT};
+    font-size: 12px; border-radius: 11px; padding: 3px 10px;
+}
+/* P3 (§4.2): the in-bubble status treatments — "Stopped." is a
+   muted pill, a failed send is inline (danger wash + danger
+   text). */
+QLabel#bubbleStatusStopped {
+    background: ${SURFACE_L2}; color: ${TEXT_FAINT};
+    font-size: 12px; border-radius: 11px; padding: 2px 8px;
+}
+QLabel#bubbleStatusFailed {
+    background: rgba(255, 84, 104, 32); color: ${DANGER};
+    font-size: 12px; border-radius: 8px; padding: 2px 8px;
+}
+/* P3 (§4.2): the find bar is an overlay pill on the transcript,
+   and the "new messages" pill is the accent pill that appears
+   when the transcript is scrolled up while messages arrive. */
+QWidget#findBar {
+    background: ${SURFACE_L2};
+    border: 1px solid ${LINE_SUBTLE};
+    border-radius: ${RADIUS_LG}px;
+}
+QPushButton#newMsgPill {
+    background: ${SURFACE_L2}; color: ${ACCENT};
+    border: 1px solid ${LINE_SUBTLE};
+    border-radius: 11px; padding: 4px 12px; font-size: 12px;
+}
 QFrame#codeBlock {
     background: ${CODE_BG};
     border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 2px;
+    border-radius: ${RADIUS_MD}px;
 }
 QLabel#codeHead { color: ${TEXT_FAINT}; font-size: 10.5px; font-weight: 600; }
-QPlainTextEdit#codeText {
+/* P3 (§4.2): the code text is a QTextEdit now (commit 1 made it
+   editable for line-number sync), so the selector follows it. */
+QTextEdit#codeText {
     background: transparent; border: none;
     font-family: ${MONO_FONT_STACK}; font-size: 12.5px;
     color: #D7F0DC;
+}
+QPlainTextEdit#codeGutter {
+    background: transparent; border: none;
+    font-family: ${MONO_FONT_STACK}; font-size: 11.5px;
+    color: ${TEXT_FAINT};
 }
 
 /* ================= lists ================= */
@@ -481,7 +553,7 @@ QListWidget {
     outline: none;
 }
 QListWidget::item {
-    padding: 8px 12px;
+    padding: ${SPACING_SM}px ${SPACING_MD}px;
     border-bottom: 1px solid rgba(255, 255, 255, 10);
     color: ${TEXT};
 }
@@ -512,7 +584,7 @@ QScrollBar:vertical {
     background: transparent; width: 8px; margin: 2px 0px;
 }
 QScrollBar::handle:vertical {
-    background: ${SCROLL_REST}; border-radius: 4px; min-height: 32px;
+    background: ${SCROLL_REST}; border-radius: ${RADIUS_XS}px; min-height: 32px;
 }
 QScrollBar::handle:vertical:hover { background: ${SCROLL_HOVER}; }
 QScrollBar::handle:vertical:pressed { background: ${SCROLL_PRESSED}; }
@@ -521,7 +593,7 @@ QScrollBar:horizontal {
     background: transparent; height: 8px; margin: 0px 2px;
 }
 QScrollBar::handle:horizontal {
-    background: ${SCROLL_REST}; border-radius: 4px; min-width: 32px;
+    background: ${SCROLL_REST}; border-radius: ${RADIUS_XS}px; min-width: 32px;
 }
 QScrollBar::handle:horizontal:hover { background: ${SCROLL_HOVER}; }
 QScrollBar::handle:horizontal:pressed { background: ${SCROLL_PRESSED}; }
@@ -553,7 +625,7 @@ QSlider::handle:horizontal:pressed { background: ${ACCENT}; }
 QSlider::sub-page:horizontal { background: ${ACCENT}; border-radius: 2px; }
 QCheckBox { spacing: 8px; }
 QCheckBox::indicator {
-    width: 38px; height: 21px; border-radius: ${RADIUS_BTN}px;
+    width: 38px; height: 21px; border-radius: ${RADIUS_SM}px;
     background: rgba(255, 255, 255, 22);
     border: 1px solid ${BORDER_STRONG};
 }
@@ -592,7 +664,7 @@ QRadioButton::indicator:disabled {
 QMenu {
     background-color: ${SURFACE_2};
     border: 1px solid ${LINE_STRONG};
-    border-radius: 2px;
+    border-radius: ${RADIUS_SM}px;
     padding: 4px;
 }
 QMenu::item {
@@ -613,7 +685,7 @@ QMenu::separator {
 QToolTip {
     background-color: ${SURFACE_2};
     border: 1px solid ${LINE_STRONG};
-    border-radius: 2px;
+    border-radius: ${RADIUS_SM}px;
     color: ${TEXT};
     font-family: ${MONO_FONT_STACK};
     font-size: 11px;
@@ -631,6 +703,10 @@ QHeaderView::section {
    double-draw under HudPanel. */
 QFrame#hudPanel { background: transparent; border: none; }
 
+/* HudPanel eyebrow (design_system/panels.py): mono micro caps,
+   themed — the panel never sets its own stylesheet for this. */
+QLabel#hudEyebrow { color: ${TEXT_FAINT}; font-size: ${TYPE_MICRO}px; font-family: ${MONO_FONT_STACK}; }
+
 /* ================= dialogs ================= */
 /* Dialogs float one solid step above the window; the palette floats
    one more, with the raised-surface edge treatment. */
@@ -639,7 +715,7 @@ QDialog#palette {
     background-color: ${SURFACE_2};
     border: 1px solid ${BORDER_STRONG};
     border-top: 1px solid ${BORDER_TOP};
-    border-radius: ${RADIUS_DIALOG}px;
+    border-radius: ${RADIUS_LG}px;
 }
 QLabel#paletteHint { color: ${TEXT_FAINT}; font-size: ${TYPE_CAPTION}px; }
 QLabel:disabled { color: ${TEXT_DISABLED}; }
@@ -679,7 +755,7 @@ QDialog QListWidget, QDialog QPlainTextEdit {
 QDialog QPlainTextEdit { font-family: ${MONO_FONT_STACK}; }
 QDialog QPushButton {
     background-color: ${SURFACE_2}; border: 1px solid ${LINE_SUBTLE};
-    border-radius: ${RADIUS_BTN}px; padding: 8px 16px; color: ${TEXT};
+    border-radius: ${RADIUS_MD}px; padding: 8px 16px; color: ${TEXT};
 }
 QDialog QPushButton:hover { background-color: ${SURFACE_3}; }
 QDialog QPushButton:pressed { background-color: ${PRIMARY_WASH}; }
@@ -688,7 +764,7 @@ QDialog QPushButton:disabled {
     border: 1px solid rgba(255, 255, 255, 10);
 }
 QDialog QPushButton#chipBtn {
-    border-radius: ${RADIUS_CHIP}px; padding: 8px 14px; font-size: 12px;
+    border-radius: ${RADIUS_LG}px; padding: 8px 14px; font-size: 12px;
 }
 QDialog QCheckBox { color: ${TEXT}; }
 """).substitute(_TOKENS)

@@ -16,13 +16,20 @@ Boundaries, stated plainly:
   decision. Showing the dialog approves nothing — only the
   explicit Allow click resolves, and only through the
   coordinator's ``resolve_pending``.
-* Silence is denial: the dialog carries a 60 s timer
-  (``core.confirm_gate.DEFAULT_TIMEOUT_S``, the gate's own
-  source) that rejects on expiry. HudDialog itself has no
-  countdown (see gui/design_system/DECISIONS.md — the 60 s
-  default-deny lives in confirm_gate + the handler thread
-  wait, not in the dialog); the timer here is the pending
-  path's equivalent, owned by the presenter, not the dialog.
+* Silence is denial — and a record: the dialog carries a
+  risk-scaled timer (low-risk asks 180 s, everything else
+  the gate's 60 s) with a visible countdown and the
+  consequence of expiry shown from the first paint. On
+  expiry the approval is denied AND recorded in the Missed
+  list (gui/pending_approval.record_missed_approval), so
+  it stays findable and re-askable — never silently
+  denied-and-forgotten. A high-risk Allow gets a second
+  confirmation before it counts. HudDialog itself has no
+  countdown of its own (see gui/design_system/DECISIONS.md
+  — the 60 s default-deny lives in confirm_gate + the
+  handler thread wait, not in the dialog); the P8 countdown
+  is attached by the presenter via HudDialog.
+  attach_countdown, owned by the presenter, not the dialog.
 * Voice never resolves: no voice path into
   ``resolve_pending`` exists anywhere in this module, and the
   suite pins that the voice hook (window_services'
@@ -157,7 +164,344 @@ def pending_approvals_count(ledger=None):
         return 0
 
 
-def present_pending_dialog(window, pending, *, timeout_s=None):
+def approval_risk(pending):
+    """The risk tier of a pending approval (P8, D-TIMEOUT).
+
+    Pure, stdlib-only. "high" for irreversible actions —
+    deleting, sending, spending, publishing, sharing — read
+    from the tool / label / sentence / confirm flag;
+    "low" for read-only asks (read, list, view, search,
+    preview); everything else is "medium". The tier drives
+    the timeout length and the second confirmation, never
+    the outcome: no tier is ever silently denied faster.
+    """
+    import re
+
+    pending = pending if isinstance(pending, dict) else {}
+    text = " ".join(str(pending.get(key) or "") for key in
+                    ("tool", "label", "sentence", "confirm_arg")).lower()
+    # Split on anything that is not a letter first: tool ids
+    # use underscores ("delete_file", "send_email"), and a
+    # word-boundary regex never matches inside them.
+    text = re.sub(r"[^a-z]+", " ", text)
+    if re.search(
+            r"\b(delete|remove|erase|wipe|uninstall|format|send|"
+            r"purchase|buy|spend|pay|transfer|publish|share|"
+            r"upload|grant)\b", text):
+        return "high"
+    if re.search(
+            r"\b(read|list|view|open|search|show|fetch|check|"
+            r"preview|look)\b", text):
+        return "low"
+    return "medium"
+
+
+def approval_timeout_s(pending):
+    """The risk-scaled timeout for a pending approval (P8).
+
+    Low-risk confirmations get longer (180 s); every other
+    tier keeps the gate's 60 s default — a high-risk action
+    never gets a *shorter* silent window, it gets the same
+    60 s countdown plus a second confirmation on Allow
+    (see present_pending_dialog). ``timeout_s`` passed
+    explicitly by a caller still wins; this is the default.
+    """
+    try:
+        from voice_assistant.core.gui_facade import confirm_gate
+        default = float(confirm_gate.DEFAULT_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 — one timeout source
+        default = 60.0
+    if approval_risk(pending) == "low":
+        return 180.0
+    return default
+
+
+def approval_timeout_consequence(pending, timeout_s):
+    """The plain-language consequence of an approval expiring.
+
+    Shown on the countdown from the first paint, so expiry
+    is never a surprise: a denial is recorded in the Missed
+    list (findable, re-askable), never silently forgotten.
+    """
+    seconds = int(float(timeout_s))
+    risk = approval_risk(pending)
+    if risk == "high":
+        return (
+            f"If you don't answer in {seconds}s, nothing happens "
+            "— this is denied and listed under Missed approvals, "
+            "and allowing it asks you twice.")
+    return (
+        f"If you don't answer in {seconds}s, this is denied and "
+        "listed under Missed approvals so you can ask again.")
+
+
+# -- Missed approvals (P8, §7 A13 / D-TIMEOUT) -----------------------
+#
+# An approval that times out is denied AND recorded: the
+# record is the proof nothing was silently denied-and-
+# forgotten. The store is one small JSON file under the
+# app data dir (the ledger stays the task truth — a Missed
+# entry is a pointer at a still-paused task, and the Review
+# queue still offers it from list_interrupted). Every
+# function is best-effort and never raises: a broken store
+# reads as empty, and a failed write keeps the in-memory
+# entry for the life of the process only. Entries are
+# keyed by task id (one per task — a re-timeout replaces
+# the older entry for the same task).
+
+_MISSED_FILENAME = "missed_approvals.json"
+
+
+def _missed_store_path(data_dir=None):
+    """The Missed store path, or None when it cannot be found."""
+    from pathlib import Path
+
+    if data_dir is not None:
+        try:
+            return Path(str(data_dir)) / _MISSED_FILENAME
+        except Exception:  # noqa: BLE001 — no store then
+            return None
+    try:
+        from voice_assistant.core.gui_facade import (
+            config_module as _cfg_mod)
+        return Path(str(_cfg_mod.DATA_DIR)) / _MISSED_FILENAME
+    except Exception:  # noqa: BLE001 — no store then
+        return None
+
+
+def _missed_read(data_dir=None):
+    """The stored Missed entries (a list), or [] when unreadable."""
+    import json
+
+    path = _missed_store_path(data_dir=data_dir)
+    if path is None:
+        return []
+    try:
+        if not path.exists():
+            return []
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — a broken store reads empty
+        return []
+    if not isinstance(entries, list):
+        return []
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def _missed_write(entries, data_dir=None):
+    """Persist the Missed entries; False when unwritable."""
+    import json
+
+    path = _missed_store_path(data_dir=data_dir)
+    if path is None:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(entries, indent=2),
+                        encoding="utf-8")
+        return True
+    except Exception:  # noqa: BLE001 — a failed write keeps the
+        return False  # entry in memory for this process only.
+
+
+def record_missed_approval(task_id, pending, *, kind="approval",
+                           outcome="timeout", timeout_s=None,
+                           data_dir=None):
+    """Record an expired approval/question/decision (P8).
+
+    ``kind`` is "approval", "question", "reconcile",
+    "recovery" or "plan". The entry carries the task id,
+    the tool/label/sentence (so the Missed list can show
+    what was asked without re-reading the ledger), the
+    risk tier and timeout for approvals, and the UTC time
+    it expired. Returns the entry dict. Never raises.
+    """
+    import datetime
+
+    pending = pending if isinstance(pending, dict) else {}
+    tool, summary = pending_approval_summary(pending) \
+        if kind == "approval" else (
+            str(pending.get("tool") or ""),
+            str(pending.get("label") or pending.get("tool") or ""))
+    try:
+        recorded_at = datetime.datetime.now(
+            datetime.timezone.utc).isoformat()
+    except Exception:  # noqa: BLE001 — an undated entry still counts
+        recorded_at = ""
+    entry = {
+        "task_id": str(task_id or pending.get("task_id") or ""),
+        "kind": str(kind or "approval"),
+        "tool": tool,
+        "label": str(pending.get("label") or tool),
+        "summary": summary,
+        "outcome": str(outcome or "timeout"),
+        "risk": approval_risk(pending) if kind == "approval" else "",
+        "timeout_s": (None if timeout_s is None
+                      else float(timeout_s)),
+        "recorded_at": recorded_at,
+    }
+    entries = _missed_read(data_dir=data_dir)
+    entries = [e for e in entries
+               if str(e.get("task_id") or "")
+               != str(entry["task_id"] or "")
+               or not entry["task_id"]]
+    entries.append(entry)
+    _missed_write(entries, data_dir=data_dir)
+    return entry
+
+
+def list_missed_approvals(data_dir=None):
+    """The Missed entries, oldest first. Never raises."""
+    try:
+        return list(_missed_read(data_dir=data_dir))
+    except Exception:  # noqa: BLE001 — a broken store reads empty
+        return []
+
+
+def missed_approvals_count(data_dir=None):
+    """The ONE Missed count. Never raises."""
+    try:
+        return len(list_missed_approvals(data_dir=data_dir))
+    except Exception:  # noqa: BLE001 — a count never breaks a page
+        return 0
+
+
+def clear_missed_approval(task_id, data_dir=None):
+    """Drop one Missed entry. True when one was dropped."""
+    task_id = str(task_id or "")
+    if not task_id:
+        return False
+    entries = _missed_read(data_dir=data_dir)
+    kept = [e for e in entries
+            if str(e.get("task_id") or "") != task_id]
+    if len(kept) == len(entries):
+        return False
+    _missed_write(kept, data_dir=data_dir)
+    return True
+
+
+def clear_all_missed_approvals(data_dir=None):
+    """Drop every Missed entry (user-initiated only)."""
+    _missed_write([], data_dir=data_dir)
+
+
+def build_missed_approvals_dialog(window, entries=None, *,
+                                  data_dir=None):
+    """Build the Missed approvals dialog (no exec — testable).
+
+    Lists every expired approval/question/decision with what
+    was asked and when it expired. Each entry carries
+    "Ask again" (re-present the dialog — Approve/Deny stay
+    usable after the countdown ends) and "Deny" (resolve
+    the denial now); the dialog itself decides nothing — it
+    returns the chosen (task_id, action) in
+    ``_missed_outcome`` and the caller resolves it through
+    the normal resolve paths. An empty list shows the §4.4
+    empty state, never a bare sentence. The dialog carries
+    ``_missed_entries`` and ``_missed_outcome`` for tests.
+    Raises on a build failure (the caller treats that as
+    "error", never as a decision).
+    """
+    from PySide6.QtWidgets import (
+        QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    )
+
+    from .design_system.dialogs import HudDialog
+    from .design_system.empty import EmptyState
+    from .style import TEXT_MUTED
+
+    entries = list(entries if entries is not None
+                   else list_missed_approvals(data_dir=data_dir))
+    dlg = HudDialog(window, title="VYUK — approvals you missed")
+    layout = dlg.content_layout()
+    dlg.add_title("Approvals you missed",
+                  eyebrow="MISSED — NOTHING WAS SILENTLY DENIED")
+    dlg.add_body(
+        "These expired unanswered — nothing was allowed, and "
+        "nothing was forgotten. Ask again to answer one now, "
+        "or Deny to refuse it. The task stays paused until "
+        "you decide.")
+    if not entries:
+        empty = EmptyState(
+            headline="Nothing missed",
+            sentence="When an approval expires unanswered, it "
+                     "shows up here — nothing is silently denied.",
+            icon="check")
+        layout.addWidget(empty)
+    else:
+        for entry in entries:
+            task_id = str(entry.get("task_id") or "")
+            kind = str(entry.get("kind") or "approval")
+            label = str(entry.get("label") or entry.get("tool")
+                        or "Approval")
+            when = str(entry.get("recorded_at") or "")
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(8)
+            left = QVBoxLayout()
+            left.setContentsMargins(0, 0, 0, 0)
+            left.setSpacing(2)
+            head = QLabel(f"{label} ({kind})")
+            head.setStyleSheet("font-size: 13px; font-weight: 600;")
+            head.setWordWrap(True)
+            left.addWidget(head)
+            sub = QLabel(
+                (f"Expired {when} — task {task_id}" if when
+                 else f"Task {task_id}") if task_id
+                else "Expired unanswered")
+            sub.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
+            sub.setWordWrap(True)
+            left.addWidget(sub)
+            row_layout.addLayout(left, 1)
+
+            def _choose(action, _task_id=task_id):
+                dlg._missed_outcome = (_task_id, action)
+                dlg.accept()
+
+            btn_ask = QPushButton("Ask again")
+            btn_ask.clicked.connect(lambda: _choose("reask"))
+            row_layout.addWidget(btn_ask)
+            btn_deny = QPushButton("Deny")
+            btn_deny.clicked.connect(lambda: _choose("deny"))
+            row_layout.addWidget(btn_deny)
+            layout.addWidget(row)
+    row = QHBoxLayout()
+    row.addStretch(1)
+    btn_close = QPushButton("Close")
+    btn_close.clicked.connect(dlg.accept)
+    row.addWidget(btn_close)
+    layout.addLayout(row)
+    dlg._missed_entries = entries
+    dlg._missed_outcome = None
+    return dlg
+
+
+def present_missed_approvals_dialog(window, *, data_dir=None):
+    """Show the Missed approvals dialog, GUI thread only.
+
+    Returns (task_id, "reask" | "deny") for an explicit
+    per-entry choice, or None for Close / window close /
+    dialog failure. This function presents ONLY — the
+    caller resolves the choice (re-ask re-presents the
+    approval dialog; deny resolves through
+    resolve_pending_answer with approved=False).
+    """
+    from PySide6.QtWidgets import QDialog
+
+    try:
+        dlg = build_missed_approvals_dialog(window, data_dir=data_dir)
+    except Exception:  # noqa: BLE001 — a broken popup decides nothing
+        return None
+    try:
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+    except Exception:  # noqa: BLE001 — a broken popup decides nothing
+        return None
+    return getattr(dlg, "_missed_outcome", None)
+
+
+def present_pending_dialog(window, pending, *, timeout_s=None,
+                           task_id=None):
     """Show the EXISTING confirm dialog for one pending record.
 
     GUI thread only. Returns True for an explicit "Allow once"
@@ -167,19 +511,23 @@ def present_pending_dialog(window, pending, *, timeout_s=None):
     rule as ``_on_confirm_requested``: designed builder first,
     plain builder on failure, deny if both fail).
 
+    P8: the dialog carries a visible countdown (risk-scaled
+    timeout — low-risk asks get 180 s, everything else the
+    gate's 60 s) with the consequence of expiry shown from
+    the first paint; an expiry is denied AND recorded in
+    the Missed list (see record_missed_approval), so it
+    stays findable and re-askable. A high-risk Allow gets a
+    second confirmation before it counts — Enter on that
+    second dialog denies, per the deny-default rule.
+
     This function presents ONLY — it never calls
     ``resolve_pending``. The caller resolves the returned bool
     (on a worker thread, via :func:`resolve_pending_answer`).
     """
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QDialog
 
     if timeout_s is None:
-        try:
-            from voice_assistant.core.gui_facade import confirm_gate
-            timeout_s = float(confirm_gate.DEFAULT_TIMEOUT_S)
-        except Exception:  # noqa: BLE001 — one timeout source
-            timeout_s = 60.0
+        timeout_s = approval_timeout_s(pending)
     # D-16: normalise before the crop read — a non-dict pending
     # raised AttributeError here instead of denying cleanly.
     pending = pending if isinstance(pending, dict) else {}
@@ -199,13 +547,8 @@ def present_pending_dialog(window, pending, *, timeout_s=None):
                 tool, summary, **crop_kw)
         except Exception:  # noqa: BLE001 — a broken popup
             return False  # denies, never allows.
-    timer = QTimer(dlg)
-    timer.setSingleShot(True)
-    timer.timeout.connect(dlg.reject)
-    try:
-        timer.start(int(float(timeout_s) * 1000))
-    except Exception:  # noqa: BLE001 — a timer failure must
-        pass  # not break the dialog itself.
+    timer = _attach_approval_countdown(
+        dlg, pending, timeout_s, task_id=task_id)
     try:
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup denies.
@@ -215,7 +558,86 @@ def present_pending_dialog(window, pending, *, timeout_s=None):
             timer.stop()
         except Exception:  # noqa: BLE001 — teardown never raises.
             pass
-    return bool(accepted)
+    if not accepted:
+        return False
+    if approval_risk(pending) == "high":
+        # Second confirmation for irreversible actions (P8,
+        # A13c): the countdown plus a second ask, never a
+        # shorter silent window. The confirm dialog is
+        # deny-default — No holds initial focus, so Enter
+        # denies here too.
+        from .design_system.dialogs import HudDialog
+
+        try:
+            sure = HudDialog.confirm(
+                window, "VYUK — are you sure?",
+                f"This {tool or 'action'} can't be undone. "
+                "Allow it for real?",
+                destructive=True)
+        except Exception:  # noqa: BLE001 — a broken second
+            sure = False  # ask denies, never allows.
+        if not sure:
+            return False
+    return True
+
+
+def attach_timed_dialog(dlg, timeout_s, consequence, on_expire):
+    """Attach a visible countdown to any timed HudDialog (P8).
+
+    Shared by the approval/question/reconcile/recovery/plan
+    presenters: the dialog shows the countdown label + bar
+    with ``consequence`` from the first paint; on expiry
+    ``on_expire`` runs (it rejects the dialog). Returns the
+    timer (stopped by the caller in teardown). A dialog
+    without attach_countdown (an older builder or a test
+    stub) falls back to a bare single-shot timer, which
+    still runs ``on_expire``.
+    """
+    from PySide6.QtCore import QTimer
+
+    attach = getattr(dlg, "attach_countdown", None)
+    if callable(attach):
+        try:
+            return attach(timeout_s, consequence, on_expire=on_expire)
+        except Exception:  # noqa: BLE001 — fall through to the
+            pass  # bare timer below.
+    timer = QTimer(dlg)
+    timer.setSingleShot(True)
+    timer.timeout.connect(on_expire)
+    try:
+        timer.start(int(float(timeout_s) * 1000))
+    except Exception:  # noqa: BLE001 — a timer failure must
+        pass  # not break the dialog itself.
+    return timer
+
+
+def _attach_approval_countdown(dlg, pending, timeout_s, *,
+                               task_id=None):
+    """Attach the P8 countdown to a built approval dialog.
+
+    Returns the timer (stopped by the caller in teardown).
+    On expiry the approval is recorded in the Missed list
+    and the dialog rejects — the denial is findable, never
+    silent. A dialog without attach_countdown (an older
+    builder or a test stub) falls back to the pre-P8 bare
+    timer, which still records the Missed entry on expiry.
+    """
+    def _on_expire():
+        try:
+            record_missed_approval(
+                task_id, pending, kind="approval",
+                outcome="timeout", timeout_s=timeout_s)
+        except Exception:  # noqa: BLE001 — a failed record
+            pass  # never breaks the dialog itself.
+        try:
+            dlg.reject()
+        except Exception:  # noqa: BLE001 — teardown never raises
+            pass
+
+    return attach_timed_dialog(
+        dlg, timeout_s,
+        approval_timeout_consequence(pending, timeout_s),
+        _on_expire)
 
 
 _REVIEW_CANCEL_CODE = 2  # QDialog custom result code for
@@ -225,7 +647,7 @@ _REVIEW_CANCEL_CODE = 2  # QDialog custom result code for
 
 
 def present_pending_dialog_with_cancel(window, pending, *,
-                                       timeout_s=None):
+                                       timeout_s=None, task_id=None):
     """Show the Review dialog WITH a "Cancel task" button.
 
     GUI thread only. Returns "allow" for an explicit "Allow
@@ -250,17 +672,12 @@ def present_pending_dialog_with_cancel(window, pending, *,
     cancels the returned outcome (on a worker thread, via
     resolve_pending_answer / cancel_pending_answer).
     """
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import (QHBoxLayout, QLabel,
                                    QPushButton, QDialog)
     from .style import TEXT_MUTED
 
     if timeout_s is None:
-        try:
-            from voice_assistant.core.gui_facade import confirm_gate
-            timeout_s = float(confirm_gate.DEFAULT_TIMEOUT_S)
-        except Exception:  # noqa: BLE001 — one timeout source
-            timeout_s = 60.0
+        timeout_s = approval_timeout_s(pending)
     # D-16: normalise before the crop read — a non-dict pending
     # raised AttributeError here instead of denying cleanly.
     pending = pending if isinstance(pending, dict) else {}
@@ -301,13 +718,8 @@ def present_pending_dialog_with_cancel(window, pending, *,
     except Exception:  # noqa: BLE001 — a Review dialog
         raise RuntimeError(  # without its cancel affordance
             "Review dialog cannot carry the cancel button")
-    timer = QTimer(dlg)
-    timer.setSingleShot(True)
-    timer.timeout.connect(dlg.reject)
-    try:
-        timer.start(int(float(timeout_s) * 1000))
-    except Exception:  # noqa: BLE001 — a timer failure must
-        pass  # not break the dialog itself.
+    timer = _attach_approval_countdown(
+        dlg, pending, timeout_s, task_id=task_id)
     try:
         result = dlg.exec()
     except Exception:  # noqa: BLE001 — a broken popup denies.
@@ -320,6 +732,21 @@ def present_pending_dialog_with_cancel(window, pending, *,
     if result == _REVIEW_CANCEL_CODE:
         return "cancel"
     if result == QDialog.DialogCode.Accepted:
+        if approval_risk(pending) == "high":
+            # Second confirmation for irreversible actions
+            # (P8, A13c) — same rule as present_pending_dialog.
+            from .design_system.dialogs import HudDialog
+
+            try:
+                sure = HudDialog.confirm(
+                    window, "VYUK — are you sure?",
+                    f"This {tool or 'action'} can't be undone. "
+                    "Allow it for real?",
+                    destructive=True)
+            except Exception:  # noqa: BLE001 — a broken second
+                sure = False  # ask denies, never allows.
+            if not sure:
+                return "deny"
         return "allow"
     return "deny"
 
@@ -489,7 +916,8 @@ def review_pending_queue(window, queue, *, live_coordinator=None,
         return
     task_id, pending = queue[0]
     try:
-        outcome = present_pending_dialog_with_cancel(window, pending)
+        outcome = present_pending_dialog_with_cancel(
+            window, pending, task_id=task_id)
     except Exception:  # noqa: BLE001 — a broken Review dialog
         outcome = "error"  # decides nothing: neither deny
         # nor cancel is invented for an offer never shown.

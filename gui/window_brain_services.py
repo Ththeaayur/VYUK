@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -368,9 +367,13 @@ class BrainServicesMixin:
                 Path.home() / "vyuk-audit-export.jsonl")
         except Exception:  # noqa: BLE001
             default_path = "vyuk-audit-export.jsonl"
-        path, _chosen = QFileDialog.getSaveFileName(
-            self, "Export audit log", default_path,
-            "Audit log (*.jsonl *.txt);;All files (*)")
+        path = HudDialog.pick_file(
+            self, "Export audit log",
+            "Choose where to save the audit log. It is written "
+            "outside VYUK's own data folder, so an export never "
+            "lands back inside the app's own state.",
+            "Audit log (*.jsonl *.txt);;All files (*)",
+            save=True, initial=default_path)
         if not path:
             return
         label = getattr(self, "audit_status_label", None)
@@ -721,9 +724,9 @@ class BrainServicesMixin:
         # "paste your codes from Google Cloud Console" chore. They
         # live behind an Advanced toggle, collapsed by default.
         # The toggle is the only way in: with your own Google
-        # Cloud project, mail reading works today (the free
-        # one-tap sign-in covers calendar and sending mail, not
-        # reading mail). The Connect button below stays in the
+        # Cloud project, mail reading works today (the one-tap
+        # sign-in covers calendar, mail reading and sending mail
+        # since Phase 14, 14a — in Testing). The Connect button below stays in the
         # normal UI — it runs the one-tap VYUK sign-in
         # (commercial Phase 1), no codes needed. The Advanced
         # box has its own connect for the own-project path.
@@ -762,12 +765,19 @@ class BrainServicesMixin:
             "start a project. 2) Turn on Gmail and Calendar. "
             "3) Create a 'Desktop app' sign-in for VYUK. 4) Copy "
             "its two codes into the boxes above. Mail reading "
-            "works only through your own project — the free "
-            "one-tap sign-in covers calendar and sending "
-            "mail, not reading mail.")
+            "works with the free one-tap sign-in while the app is "
+            "in Testing, and through your own project too.")
         guide.setObjectName("cardHint")
         guide.setWordWrap(True)
         _adv.addWidget(guide)
+        # Phase 18 §5d (D-KEY-2): the Advanced page says which
+        # secrets backend is active — the label is refreshed with
+        # the card status, so a migration (envelope file to
+        # keyring) shows up here without a restart.
+        self.world_backend_label = QLabel("")
+        self.world_backend_label.setObjectName("cardHint")
+        self.world_backend_label.setWordWrap(True)
+        _adv.addWidget(self.world_backend_label)
         self.btn_google_save = QPushButton("Save codes")
         self.btn_google_save.clicked.connect(self._save_google_codes)
         _adv.addWidget(self.btn_google_save)
@@ -811,12 +821,48 @@ class BrainServicesMixin:
         """World card status line, from core.google_services. Called
         when the card is built, after every action, and each time a
         page is shown (the _show_page refresh pattern)."""
+        self._refresh_world_backend()
         label = getattr(self, "world_status_label", None)
         if label is None or not getattr(self, "_world_available", False):
             return
         label.setText(
             "Connected — VYUK can read your calendar and send mail."
             if self._google_connected() else "Not connected")
+
+    def _refresh_world_backend(self):
+        """Secrets-backend line for the Advanced box (Phase 18 §5d,
+        D-KEY-2): which backend protects the secrets on this
+        machine, and where the Google sign-in lives. Plain words —
+        "keyring unavailable" is the labelled fallback, never a
+        silent one. Never raises: a backend that cannot be read
+        leaves the line blank rather than breaking the card."""
+        label = getattr(self, "world_backend_label", None)
+        if label is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                google_services_token as _gst, secrets_store as _ss)
+
+            backend = _ss.active_backend_name()
+            parts = []
+            if backend == "none-plaintext":
+                parts.append("Secrets backend: none — your API keys "
+                             "and Google token are stored in PLAINTEXT "
+                             "on this machine.")
+            else:
+                parts.append(f"Secrets backend: {backend}.")
+            for slot, name in (("Google sign-in", "google_token.json"),
+                               ("Gemini sign-in", "gemini_token.json")):
+                where = _gst.token_store_location(name)
+                if where == "keyring":
+                    parts.append(f"{slot}: keyring.")
+                elif where == "envelope-file":
+                    parts.append(f"{slot}: envelope file (keyring "
+                                 "unavailable — the file is the "
+                                 "fallback).")
+            label.setText(" ".join(parts))
+        except Exception:  # noqa: BLE001 — a missing backend module
+            pass  # leaves the line as it was; the card still works
 
     def _save_google_codes(self):
         """Save the BYOK Google codes — non-empty fields only,
@@ -886,9 +932,8 @@ class BrainServicesMixin:
         except Exception:  # noqa: BLE001 — no address = no warning
             current = None
         if current:
-            # Tier 8 fixes Group C: stock dialog replaced with the
-            # HUD confirm (Command Deck guard — the Tier 2
-            # pattern, HudDialog.confirm, default No).
+            # P9: the replace-account warning is an in-theme
+            # confirm now, not a stock message box.
             if not HudDialog.confirm(
                     self, "Connect Google",
                     f"VYUK is already connected to Google as {current}.\n\n"
@@ -956,17 +1001,31 @@ class BrainServicesMixin:
         threading.Thread(target=run, daemon=True).start()
 
     def _disconnect_google(self):
-        module = self._google_services()
-        if module is None:
-            self.world_feedback_label.setText(
-                "Google services are unavailable in this build.")
+        # Phase 18 §5d (D-TOK-4): "Disconnect Google" wipes BOTH
+        # tokens (Calendar/Mail + Gemini) through the verified
+        # delete — a half-disconnect that leaves the Gemini token
+        # live is not a disconnect. The per-token disconnects
+        # stay where the user picks one (the onboarding sign-in
+        # page signs out Gemini only). No fallback to the
+        # single-token disconnect: a degraded half-disconnect
+        # would be exactly the state this rule forbids.
+        signin = self._google_signin()
+        if signin is None:
             return
         self._set_world_busy(True)
         self.world_feedback_label.setText("Disconnecting…")
 
         def run():
             try:
-                result = module.disconnect()
+                result = signin.disconnect_all()
+                # Phase 18 §5e (D-EXP-1): the disconnect is where
+                # an account product would show "sign in to sync"
+                # — say the no-account promise here instead, with
+                # its limit: the folder is the recovery, and it
+                # does not carry the sign-in.
+                from voice_assistant.core.gui_facade import privacy_copy
+                result = "%s %s" % (result,
+                                    privacy_copy.DATA_IS_A_FOLDER)
             except Exception as exc:  # noqa: BLE001
                 result = f"Couldn't disconnect: {exc}"
             self.signals.world_status.emit(str(result))

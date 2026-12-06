@@ -655,6 +655,22 @@ class MemoryActivityMixin:
         # A record with its own approval/question offer is
         # never counted here (the queues never mix).
         self._update_activity_recovery_offer(records)
+        # P9: the Missed offer's visibility + count, same shape
+        # as the approvals offer. Hidden while nothing is
+        # missed. The count is the P8 store's count — one read,
+        # never a second ledger read.
+        try:
+            from voice_assistant.gui.pending_approval import (
+                missed_approvals_count)
+            _n_missed = missed_approvals_count()
+        except Exception:  # noqa: BLE001 — a count never
+            _n_missed = 0  # breaks the page.
+        _missed_btn = getattr(self, "_activity_missed_btn", None)
+        if _missed_btn is not None:
+            _missed_btn.setVisible(_n_missed > 0)
+            _missed_btn.setText(
+                f"Review missed approvals ({_n_missed})"
+                if _n_missed else "Review missed approvals")
         # UI rethink Build 2: the pending row is quiet text —
         # every visible queue is the same kind of thing, so none
         # shouts. The first queue in the fixed order (approval,
@@ -665,7 +681,8 @@ class MemoryActivityMixin:
         # would read every button as hidden then.
         _pending_order = [
             _pending_btn, _question_btn, _reconcile_btn,
-            getattr(self, "_activity_recovery_btn", None)]
+            getattr(self, "_activity_recovery_btn", None),
+            _missed_btn]
         for _btn in _pending_order:
             if _btn is None:
                 continue
@@ -1356,6 +1373,221 @@ class MemoryActivityMixin:
             live_coordinator=getattr(self, "_task_coordinator", None),
             ledger=ledger,
             refresh=self._refresh_activity_tabs)
+
+    def _review_missed_approvals(self):
+        """Offer each Missed entry its Ask again / Deny choice
+        (P9 — the P8 Missed store's first surface).
+
+        The dialog lists every expired approval/question/
+        decision with what was asked and when it expired, and
+        returns one (task_id, action) choice per open — the
+        button stays visible with the remaining count until
+        the list is empty. Deny resolves through the normal
+        resolve paths on a worker thread (the GUI thread stays
+        free, mirroring review_pending_queue); Ask again
+        re-presents the original dialog from a fresh ledger
+        read. A plan entry cannot be re-presented — its steps
+        were never stored — so Ask again on a plan only clears
+        the entry. An entry whose task already moved on clears
+        without re-offering.
+        """
+        try:
+            from voice_assistant.core.gui_facade import TaskLedger  # Phase 3 B1a-2: moved to core/brain/
+            from voice_assistant.gui.pending_approval import (
+                list_missed_approvals,
+                present_missed_approvals_dialog)
+            entries = list_missed_approvals()
+            outcome = present_missed_approvals_dialog(self)
+        except Exception:  # noqa: BLE001 — the offer is a
+            return  # courtesy; a broken dialog never breaks chat.
+        if outcome is None:
+            return
+        task_id, action = outcome
+        entry = next(
+            (e for e in entries
+             if str(e.get("task_id") or "") == str(task_id or "")),
+            None)
+        if entry is None:
+            return
+        kind = str(entry.get("kind") or "approval")
+        ledger = TaskLedger()
+        live = getattr(self, "_task_coordinator", None)
+        if action == "reask":
+            self._reask_missed(task_id, kind, ledger, live)
+        else:
+            self._deny_missed(task_id, kind, ledger, live)
+
+    def _reask_missed(self, task_id, kind, ledger, live):
+        """Re-present one Missed entry's original dialog (P9).
+
+        The queue is re-read fresh from the ledger at click
+        time and filtered to this task, so an answer given
+        elsewhere cannot be re-offered. The entry is cleared
+        first — the moment the user chose Ask again the task
+        is pending again, not missed; if the re-presented
+        dialog is then dismissed, the offer stays live in its
+        own pending queue instead of returning to Missed.
+        A plan has no stored steps to re-present, and a task
+        that already moved on has no queue entry: both clear
+        the entry and refresh, nothing else.
+        """
+        from voice_assistant.gui.pending_approval import (
+            clear_missed_approval)
+        clear_missed_approval(task_id)
+        try:
+            if kind == "approval":
+                from voice_assistant.gui.pending_approval import (
+                    interrupted_pending_approvals,
+                    review_pending_queue)
+                queue = [q for q in interrupted_pending_approvals(
+                    ledger.list_interrupted())
+                    if str(q[0]) == str(task_id)]
+                if not queue:
+                    self._refresh_activity_tabs()
+                    return
+                review_pending_queue(
+                    self, queue, live_coordinator=live, ledger=ledger,
+                    refresh=self._refresh_activity_tabs)
+            elif kind == "question":
+                from voice_assistant.gui.pending_question import (
+                    interrupted_pending_questions,
+                    review_question_queue)
+                queue = [q for q in interrupted_pending_questions(
+                    ledger.list_interrupted())
+                    if str(q[0]) == str(task_id)]
+                if not queue:
+                    self._refresh_activity_tabs()
+                    return
+                review_question_queue(
+                    self, queue, live_coordinator=live, ledger=ledger,
+                    refresh=self._refresh_activity_tabs)
+            elif kind == "reconcile":
+                from voice_assistant.gui.pending_reconcile import (
+                    interrupted_pending_reconciles,
+                    review_reconcile_queue)
+                queue = [q for q in interrupted_pending_reconciles(
+                    ledger.list_interrupted())
+                    if str(q[0]) == str(task_id)]
+                if not queue:
+                    self._refresh_activity_tabs()
+                    return
+                review_reconcile_queue(
+                    self, queue, live_coordinator=live, ledger=ledger,
+                    refresh=self._refresh_activity_tabs)
+            elif kind == "recovery":
+                from voice_assistant.gui.pending_recovery import (
+                    review_recovery_queue, startup_recovery_check)
+                queue = [o for o in startup_recovery_check(ledger)
+                         if str(o.get("id") or "") == str(task_id)]
+                if not queue:
+                    self._refresh_activity_tabs()
+                    return
+                review_recovery_queue(
+                    self, queue, live_coordinator=live, ledger=ledger,
+                    refresh=self._refresh_activity_tabs)
+            else:  # "plan" (and any unknown kind): the plan's
+                # steps were never stored, so there is no dialog
+                # to re-present — the entry is already cleared.
+                self._refresh_activity_tabs()
+        except Exception:  # noqa: BLE001 — a broken re-ask
+            self._refresh_activity_tabs()  # never breaks chat.
+
+    def _deny_missed(self, task_id, kind, ledger, live):
+        """Resolve one Missed entry's Deny on a worker thread
+        (P9 — mirroring review_pending_queue's shape).
+
+        Approval resolves False through the normal approval
+        path; a reconcile resolves applied=False. A question
+        has no deny answer — an empty answer resolves nothing
+        — so Deny ends the task instead (live-held: cancel
+        the held task; otherwise abandon the ledger record),
+        the same ending as abandoning a recovery offer; a
+        recovery Deny abandons its offer, and a plan Deny
+        ends the task the same way. The entry clears only
+        once the worker lands, then the page refreshes.
+        """
+        import threading
+
+        from PySide6.QtCore import QTimer
+
+        done = threading.Event()
+
+        def _work():
+            try:
+                if kind == "approval":
+                    from voice_assistant.gui.pending_approval import (
+                        resolve_pending_answer)
+                    resolve_pending_answer(
+                        task_id, False, live_coordinator=live,
+                        ledger=ledger)
+                elif kind == "reconcile":
+                    from voice_assistant.gui.pending_reconcile import (
+                        resolve_reconcile_answer)
+                    resolve_reconcile_answer(
+                        task_id, False, live_coordinator=live,
+                        ledger=ledger)
+                elif kind == "recovery":
+                    from voice_assistant.gui.pending_recovery import (
+                        abandon_recovery_offer,
+                        startup_recovery_check)
+                    offers = [o for o in startup_recovery_check(ledger)
+                              if str(o.get("id") or "") == str(task_id)]
+                    if offers:
+                        abandon_recovery_offer(
+                            offers[0], live_coordinator=live,
+                            ledger=ledger)
+                    else:
+                        self._end_missed_task(task_id, ledger, live)
+                else:  # "question", "plan", unknown: end the task.
+                    self._end_missed_task(task_id, ledger, live)
+            except Exception:  # noqa: BLE001 — the worker never
+                pass  # breaks the GUI; the refresh shows truth.
+            finally:
+                done.set()
+
+        threading.Thread(target=_work, daemon=True).start()
+        timer = QTimer(self)
+        timer.setSingleShot(False)
+
+        def _tick():
+            if done.is_set():
+                try:
+                    timer.stop()
+                except Exception:  # noqa: BLE001 — teardown
+                    pass  # never raises.
+                try:
+                    from voice_assistant.gui.pending_approval import (
+                        clear_missed_approval)
+                    clear_missed_approval(task_id)
+                except Exception:  # noqa: BLE001 — a missed
+                    pass  # clear never breaks the page.
+                self._refresh_activity_tabs()
+
+        timer.timeout.connect(_tick)
+        timer.start(500)
+
+    def _end_missed_task(self, task_id, ledger, live):
+        """End a Missed task whose Deny has no resolve path
+        (P9): a live-held task is cancelled; otherwise the
+        ledger record is abandoned. Never raises."""
+        try:
+            if live is not None:
+                try:
+                    held = live.get_task(task_id)
+                except Exception:  # noqa: BLE001 — a broken
+                    held = None  # live lookup abandons nothing.
+                if held is not None:
+                    from voice_assistant.gui.pending_approval import (
+                        cancel_held_task)
+                    cancel_held_task(task_id, live_coordinator=live)
+                    return
+            if ledger is not None:
+                try:
+                    ledger.abandon_record(task_id)
+                except Exception:  # noqa: BLE001 — a failed
+                    pass  # abandon abandons nothing.
+        except Exception:  # noqa: BLE001 — ending a missed task
+            pass  # never breaks the page.
 
     def _update_activity_recovery_offer(self, records) -> None:
         """Recovery offer button + count from one ledger read.

@@ -110,6 +110,143 @@ class MemoryLearnedMixin:
         layout.addWidget(card)
         self.btn_forget_all_learned.clicked.connect(self._forget_all_learned)
         self._refresh_learned_facts()
+        # 10e (R7): the "Learned workflows" card rides with the
+        # learned-facts card — same page, no new surface. It lists
+        # playbook lessons (name, proven/unproven, proof, failure
+        # note, step count) with a per-row Forget.
+        self._build_learned_workflows_section(layout)
+
+    def _playbook(self):
+        """10e (R7): the playbook store, loaded fresh from disk
+        for the page read (the learned-fact rows read the store
+        fresh the same way). None when the module is missing —
+        the card then says so, never crashes."""
+        try:
+            from voice_assistant.core.gui_facade import playbook_store
+
+            _notes, book = playbook_store.load_playbook()
+            return book
+        except Exception:  # noqa: BLE001 — no playbook, no rows
+            return None
+
+    def _build_learned_workflows_section(self, layout):
+        """The 'Learned workflows' card on the Memory page."""
+        card = QFrame()
+        card.setObjectName("card")
+        c_layout = QVBoxLayout(card)
+        c_layout.setContentsMargins(16, 12, 16, 12)
+        header = QHBoxLayout()
+        title = QLabel("Learned workflows")
+        title.setObjectName("sectionTitle")
+        header.addWidget(title)
+        header.addStretch()
+        c_layout.addLayout(header)
+        self.workflows_layout = QVBoxLayout()
+        self.workflows_layout.setSpacing(6)
+        c_layout.addLayout(self.workflows_layout)
+        self.workflows_card = card
+        layout.addWidget(card)
+        self._refresh_learned_workflows()
+
+    def _refresh_learned_workflows(self):
+        """Rebuild the learned-workflow rows from the playbook.
+        Private mode blanks them like the learned facts (M-01):
+        a workflow is learned behaviour, and private mode learns
+        nothing — including showing what was learned before."""
+        layout = getattr(self, "workflows_layout", None)
+        if layout is None:
+            return
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+            elif item.layout() is not None:
+                ChatMixin._delete_layout_items(item.layout())
+        if self._mem_private_on():
+            note = QLabel("Private mode is on")
+            note.setObjectName("muted")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            return
+        book = self._playbook()
+        if book is None:
+            note = QLabel("Workflows aren't available in this build.")
+            note.setObjectName("muted")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            return
+        try:
+            from voice_assistant.core.gui_facade import task_learning
+
+            lessons = task_learning.list_lessons(book)
+        except Exception:  # noqa: BLE001 — a broken read is zero rows
+            lessons = []
+        if not lessons:
+            empty = QLabel(
+                "Nothing learned yet — when a task works the same way "
+                "twice, VYUK remembers how to do it and lists it here. "
+                "Unproven routines never appear as learned.")
+            empty.setObjectName("muted")
+            empty.setWordWrap(True)
+            layout.addWidget(empty)
+            return
+        for lesson in lessons:
+            if isinstance(lesson, dict):
+                layout.addWidget(self._learned_workflow_row(lesson))
+
+    def _learned_workflow_row(self, lesson: dict) -> QWidget:
+        name = str(lesson.get("name", "") or "").strip()
+        proven = bool(lesson.get("proven"))
+        steps = int(lesson.get("steps") or 0)
+        failure = str(lesson.get("failure", "") or "").strip()
+        proof = str(lesson.get("proof_job_id", "") or "").strip()
+        wrap = QWidget()
+        v = QVBoxLayout(wrap)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(8)
+        status = "Proven" if proven else "Unproven — not reused yet"
+        lbl = QLabel(f"{name} — {status} ({steps} step(s))")
+        lbl.setWordWrap(True)
+        top.addWidget(lbl, 1)
+        btn_forget = QPushButton("Forget")
+        btn_forget.setObjectName("chipBtn")
+        btn_forget.clicked.connect(
+            lambda _=False, n=name: self._forget_learned_workflow(n))
+        top.addWidget(btn_forget)
+        v.addLayout(top)
+        detail = ""
+        if proof:
+            detail += f"Proof: {proof}. "
+        if failure:
+            detail += f"Note: {failure}"
+        if detail:
+            sub = QLabel(detail.strip())
+            sub.setObjectName("muted")
+            sub.setWordWrap(True)
+            v.addWidget(sub)
+        return wrap
+
+    def _forget_learned_workflow(self, name: str):
+        book = self._playbook()
+        ok = False
+        if book is not None:
+            try:
+                from voice_assistant.core.gui_facade import task_learning
+
+                ok = bool(task_learning.forget_lesson(
+                    book, name=name).get("forgotten"))
+            except Exception:  # noqa: BLE001
+                ok = False
+        self._refresh_learned_workflows()
+        self._refresh_memories()
+        if ok:
+            self._add_system(
+                f"Forgot — I'll no longer remember how to do {name}.")
 
     def _learned_seen_ids(self) -> set:
         """Ids the user has already seen on the Memory page — stored
@@ -161,6 +298,10 @@ class MemoryLearnedMixin:
         layout = getattr(self, "learned_layout", None)
         if layout is None:
             return
+        # 10e (R7): the workflows card refreshes with the facts —
+        # the page show re-reads both stores, so a lesson learned
+        # or forgotten elsewhere shows up here without a rebuild.
+        self._refresh_learned_workflows()
         while layout.count():
             item = layout.takeAt(0)
             widget = item.widget()

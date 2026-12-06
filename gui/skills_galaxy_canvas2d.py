@@ -26,6 +26,7 @@ from .skills_galaxy_data import (
     GalaxyData,
     GalaxyNode,
     _BACKDROP,
+    _LABEL_HALO,
     _LABEL_HUB_PX,
     _LABEL_STAR_PX,
     _TEXT_MAIN,
@@ -52,11 +53,20 @@ class Galaxy2DCanvas(QWidget):
     skill_chosen = Signal(str)           # tool name
     selection_cleared = Signal()
 
-    LABEL_ZOOM = 1.15                    # star labels at/above this
+    LABEL_ZOOM = 1.0                     # star labels at/above this
+    # P4 (§7 A16j): star labels read at the default fit zoom — the
+    # old 1.15 hid every star label until the user zoomed in, so the
+    # map opened as coloured dots with no names. The planner still
+    # drops colliding labels; hubs are always labelled.
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMouseTracking(True)
+        # P4 (§7 A16i/A16j): the canvas follows the resolved theme
+        # — the old _BACKDROP fill was a dark rectangle on a Light
+        # page. Set by SkillsGalaxyWidget.set_theme (and the lazy
+        # showEvent lookup); dark house values until then.
+        self._theme: dict | None = None
         # Galaxy looks round (2026-11-25): the canvas gets room
         # to be the dominant element — 360 px tall at minimum, so
         # the container matches the catalogue card's ~375 px at
@@ -105,6 +115,26 @@ class Galaxy2DCanvas(QWidget):
     @property
     def galaxy(self) -> GalaxyData:
         return self._data
+
+    def set_theme(self, resolved: dict) -> None:
+        """Recolour the canvas from a resolved theme (P4). The
+        backdrop fill and label ink follow the theme's bg / text /
+        text_muted instead of the dark-only module constants; a
+        Light page gets a light map, not a dark rectangle."""
+        try:
+            self._theme = dict(resolved or {})
+        except Exception:  # noqa: BLE001 - theme never breaks paint
+            self._theme = None
+        self.update()
+
+    def _theme_colour(self, key, default):
+        """Theme value for ``key`` (``default`` when unthemed)."""
+        if self._theme:
+            try:
+                return QColor(self._theme.get(key, default))
+            except Exception:  # noqa: BLE001 - fall back to default
+                pass
+        return QColor(default)
 
     def set_font_scale(self, scale: float) -> None:
         """Scale the painted star labels / empty state."""
@@ -261,18 +291,32 @@ class Galaxy2DCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        painter.fillRect(self.rect(), _BACKDROP)
+        painter.fillRect(self.rect(),
+                         self._theme_colour("bg", _BACKDROP.name()))
         data = self._data
         self._paint_starfield(painter)
         if not data.nodes:
-            painter.setPen(_TEXT_MUTED)
+            # P4 (§4.4): the empty state is a headline + one
+            # sentence, not a single grey line at the middle.
+            cx = self.width() / 2.0
+            cy = self.height() / 2.0
+            painter.setPen(self._theme_colour("text", _TEXT_MAIN.name()))
             font = QFont()
-            font.setPixelSize(max(1, round(12 * self._font_scale)))
+            font.setPixelSize(max(1, round(16 * self._font_scale)))
+            font.setWeight(QFont.Weight.DemiBold)
             painter.setFont(font)
             painter.drawText(
-                QRectF(0, self.height() / 2.0 - 10, self.width(), 20),
+                QRectF(0, cy - 26, self.width(), 22),
                 Qt.AlignmentFlag.AlignHCenter,
                 "No skills to chart yet.")
+            painter.setPen(self._theme_colour("text_muted", _TEXT_MUTED.name()))
+            font = QFont()
+            font.setPixelSize(max(1, round(13 * self._font_scale)))
+            painter.setFont(font)
+            painter.drawText(
+                QRectF(0, cy + 2, self.width(), 20),
+                Qt.AlignmentFlag.AlignHCenter,
+                "Ask VYUK to do something, and it appears here.")
             return
         _matched, dimmed = search_sets(data, self._search)
         focus = self._hover or self._selected
@@ -437,8 +481,10 @@ class Galaxy2DCanvas(QWidget):
                 "force": force, "sticky": sticky,
                 "group": node.group,
             })
-            colour = QColor(_TEXT_MAIN if node.kind == "hub"
-                            else _TEXT_MUTED)
+            colour = self._theme_colour(
+                "text" if node.kind == "hub" else "text_muted",
+                _TEXT_MAIN.name() if node.kind == "hub"
+                else _TEXT_MUTED.name())
             colour.setAlpha(int(255 * node_alpha(node)))
             label_info[node.id] = (label, font, colour)
         # Hunt fix (c) item 5: every node disc is an obstacle
@@ -471,7 +517,9 @@ class Galaxy2DCanvas(QWidget):
                                       rect.height())
         for node_id, rect in planned.items():
             label, font, _c = label_info[node_id]
-            _draw_label_halo(painter, rect, label, font)
+            _draw_label_halo(
+                painter, rect, label, font,
+                self._theme_colour("bg", _LABEL_HALO.name()))
         for node_id, rect in planned.items():
             label, font, colour = label_info[node_id]
             _draw_label_text(painter, rect, label, font, colour)

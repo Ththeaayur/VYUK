@@ -77,7 +77,7 @@ SETTING_EXPLANATIONS = (
         "keyboard_shortcuts", "Keyboard shortcuts",
         "The keys VYUK listens for. Press ? anywhere (not "
         "while typing) to see them.",
-        "Settings → Advanced → Keyboard shortcuts",
+        "Settings → Voice & language → Keyboard shortcuts",
         ""),
     SettingExplanation(
         "system_status", "System status",
@@ -224,7 +224,7 @@ class ShortcutsWidget(QWidget):
             card_layout.addWidget(_status_label(
                 f"{problem} Next step: press ? (outside a "
                 "text box) to open the shortcuts sheet, or "
-                "open Settings → Advanced → Keyboard "
+                "open Settings → Voice & language → Keyboard "
                 "shortcuts."))
         else:
             for keys, what in rows:

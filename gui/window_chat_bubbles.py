@@ -857,8 +857,8 @@ class ChatBubblesMixin:
         title_row.setSpacing(6)
         try:
             pix = make_icon(
-                _tool_icon_name(tool_name or title), ACCENT_2, 14
-            ).pixmap(QSize(14, 14))
+                _tool_icon_name(tool_name or title), ACCENT_2, 16
+            ).pixmap(QSize(16, 16))
             icon_lbl = QLabel()
             icon_lbl.setPixmap(pix)
             title_row.addWidget(icon_lbl)

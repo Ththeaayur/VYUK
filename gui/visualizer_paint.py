@@ -243,7 +243,10 @@ class OrbPaintMixin:
         dim = self._is("DISCONNECTED")
 
         # -- ambient glow (same recipe family as the big styles) --------
-        glow_r = half * 0.99
+        # P7 (§7 A8): degrade levels 2-3 halve the glow radius —
+        # the layer stays present, smaller.
+        glow_r = half * 0.99 * getattr(
+            self, "_degrade_glow_scale", 1.0)
         glow = QRadialGradient(cx, cy, glow_r)
         a = int((self._glow_alpha + energy * 55) * (0.55 if dim else 1.0))
         glow.setColorAt(0.0, QColor(mid.red(), mid.green(), mid.blue(), a))
@@ -266,11 +269,11 @@ class OrbPaintMixin:
         # The body must READ teal by eye (parent by-eye fix,
         # 2026-11-24): pixel sampling showed the body was a
         # deep teal (32,82,93) that reads as dark navy, not
-        # teal — the bright rim #52C5CC covered too little of
+        # teal — the bright rim (82,197,204) covered too little of
         # the sphere. The gradient is shifted one step
-        # brighter: the bright rim #52C5CC now covers the
-        # sphere out to 0.70, a mid teal #2F8FA0 (47,143,160)
-        # at 0.88, and the measured body #227084 (34,112,132)
+        # brighter: the bright rim (82,197,204) now covers the
+        # sphere out to 0.70, a mid teal (47,143,160)
+        # at 0.88, and the measured body (34,112,132)
         # is the outer edge — so the whole sphere is a
         # clearly-teal body with a bright core, not a dark ball.
         deep = QColor(34, 112, 132)
@@ -497,6 +500,9 @@ class OrbPaintMixin:
         atm_r = min(R * 1.60,
                     max(R, min(self.width(), self.height()) / 2.0
                         - _ORB_EDGE_INSET))
+        # P7 (§7 A8): degrade levels 2-3 halve the glow radius —
+        # the layer stays present, smaller. The orb never freezes.
+        atm_r *= getattr(self, "_degrade_glow_scale", 1.0)
         atm = QRadialGradient(cx, cy, atm_r)
         # F6: the CONNECTING swell lifts the whole atmosphere a
         # touch as the wave passes through the core below.
@@ -532,10 +538,10 @@ class OrbPaintMixin:
         # (x0.50 centre, x0.14 at 0.85, near-black (6,8,12) at
         # the rim) — a dark navy ball with only a bright core,
         # so the orb read dark navy, not teal. The body is now
-        # the measured teal ramp: bright rim #52C5CC at the
-        # centre (under the living core), mid teal #2F8FA0 at
-        # 0.55, measured body #227084 at 0.85, and the darker
-        # measured body #204A56 at the rim — a clearly-teal
+        # the measured teal ramp: bright rim (82,197,204) at the
+        # centre (under the living core), mid teal (47,143,160) at
+        # 0.55, measured body (34,112,132) at 0.85, and the darker
+        # measured body (32,74,86) at the rim — a clearly-teal
         # sphere, not a dark one.
         body = QRadialGradient(QPointF(cx, cy), R * 1.05,
                                QPointF(cx, cy - R * 0.26))

@@ -29,7 +29,7 @@ except Exception:  # noqa: BLE001
     QOpenGLWidget = None  # type: ignore[assignment]
     _GL_AVAILABLE = False
 
-from .skills_galaxy_data import (GalaxyData, GalaxyNode, _BACKDROP, _LABEL_HUB_PX,
+from .skills_galaxy_data import (GalaxyData, GalaxyNode, _BACKDROP, _LABEL_HALO, _LABEL_HUB_PX,
     _LABEL_STAR_PX, _TEXT_MAIN, _TEXT_MUTED, _draw_label_halo, _draw_label_text,
     _node_tooltip, _plan_label_rects, group_color, layout_positions_3d, search_sets)
 from .skills_galaxy_gl import (_GL_BLEND, _GL_COLOR_BUFFER_BIT, _GL_DEPTH_BUFFER_BIT,
@@ -73,6 +73,13 @@ if _GL_AVAILABLE:
             # star labels + empty state scale with the appearance
             # font scale. Driven by SkillsGalaxyWidget.set_font_scale.
             self._font_scale = 1.0
+            # P4 (§7 A16i): the GL clear colour + overlay ink
+            # follow the resolved theme — the old hardcoded
+            # glClearColor(0.043, 0.051, 0.070) was a dark
+            # rectangle on a Light page. Set by set_theme; the
+            # dark house values are the default until then.
+            self._theme: dict | None = None
+            self._clear_color = (0.043, 0.051, 0.070, 1.0)
             self._timer = QTimer(self)
             self._timer.setInterval(16)
             self._timer.timeout.connect(self._on_tick)
@@ -121,6 +128,44 @@ if _GL_AVAILABLE:
             # the new extent before the next frame.
             self._clamp_target()
             self.update()
+
+        def set_theme(self, resolved: dict) -> None:
+            """Recolour the 3D scene from a resolved theme (P4).
+            The GL clear colour follows the theme's bg (the old
+            hardcoded dark clear was a dark rectangle on a Light
+            page); the overlay ink follows text / text_muted. The
+            resolved dict may also carry an explicit ``bg_rgb``
+            triple of 0..1 floats — used as-is when present."""
+            try:
+                self._theme = dict(resolved or {})
+            except Exception:  # noqa: BLE001 - theme never breaks GL
+                self._theme = None
+            bg_rgb = None
+            if self._theme:
+                bg_rgb = self._theme.get("bg_rgb")
+            if bg_rgb is None and self._theme:
+                try:
+                    bg = QColor(self._theme.get("bg", _BACKDROP.name()))
+                    bg_rgb = (bg.redF(), bg.greenF(), bg.blueF())
+                except Exception:  # noqa: BLE001 - keep the default
+                    bg_rgb = None
+            if bg_rgb is not None:
+                try:
+                    self._clear_color = (
+                        float(bg_rgb[0]), float(bg_rgb[1]),
+                        float(bg_rgb[2]), 1.0)
+                except Exception:  # noqa: BLE001 - keep the default
+                    pass
+            self.update()
+
+        def _theme_colour(self, key, default):
+            """Theme value for ``key`` (``default`` when unthemed)."""
+            if self._theme:
+                try:
+                    return QColor(self._theme.get(key, default))
+                except Exception:  # noqa: BLE001 - fall back
+                    pass
+            return QColor(default)
 
         def set_font_scale(self, scale: float) -> None:
             """Scale the painted star labels / empty state.
@@ -524,7 +569,7 @@ if _GL_AVAILABLE:
                     dpr = self.devicePixelRatioF()
                     gl.glViewport(0, 0, int(self.width() * dpr),
                                   int(self.height() * dpr))
-                    gl.glClearColor(0.043, 0.051, 0.070, 1.0)
+                    gl.glClearColor(*self._clear_color)
                     gl.glClear(_GL_COLOR_BUFFER_BIT
                                | _GL_DEPTH_BUFFER_BIT)
                     gl.glEnable(_GL_DEPTH_TEST)
@@ -684,8 +729,10 @@ if _GL_AVAILABLE:
                     "force": force, "sticky": sticky,
                     "extra_rects": extra,
                 })
-                colour = QColor(_TEXT_MAIN if node.kind == "hub"
-                                else _TEXT_MUTED)
+                colour = self._theme_colour(
+                    "text" if node.kind == "hub" else "text_muted",
+                    _TEXT_MAIN.name() if node.kind == "hub"
+                    else _TEXT_MUTED.name())
                 colour.setAlpha(int(255 * node_alpha(node)))
                 label_info[node.id] = (label, font, colour)
             return entries, obstacles, label_info
@@ -695,6 +742,32 @@ if _GL_AVAILABLE:
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
             data = self._data
             if not data.nodes:
+                # P4 (§7 A16i): the empty state is REACHABLE in 3D —
+                # the old early return left a bare themed rectangle
+                # with nothing on it. Headline + one sentence,
+                # centred, in the theme's ink.
+                cx = self.width() / 2.0
+                cy = self.height() / 2.0
+                painter.setPen(self._theme_colour("text", _TEXT_MAIN.name()))
+                font = QFont()
+                font.setPixelSize(
+                    max(1, round(16 * self._font_scale)))
+                font.setWeight(QFont.Weight.DemiBold)
+                painter.setFont(font)
+                painter.drawText(
+                    QRectF(0, cy - 26, self.width(), 22),
+                    Qt.AlignmentFlag.AlignHCenter,
+                    "No skills to chart yet.")
+                painter.setPen(
+                    self._theme_colour("text_muted", _TEXT_MUTED.name()))
+                font = QFont()
+                font.setPixelSize(
+                    max(1, round(13 * self._font_scale)))
+                painter.setFont(font)
+                painter.drawText(
+                    QRectF(0, cy + 2, self.width(), 20),
+                    Qt.AlignmentFlag.AlignHCenter,
+                    "Ask VYUK to do something, and it appears here.")
                 return
             focus = self._hover or self._selected
 
@@ -702,13 +775,16 @@ if _GL_AVAILABLE:
             planned = _plan_label_rects(entries, obstacles=obstacles)
             for node_id, rect in planned.items():
                 label, font, _c = label_info[node_id]
-                _draw_label_halo(painter, rect, label, font)
+                _draw_label_halo(
+                    painter, rect, label, font,
+                    self._theme_colour("bg", _LABEL_HALO.name()))
             for node_id, rect in planned.items():
                 label, font, colour = label_info[node_id]
                 _draw_label_text(painter, rect, label, font, colour)
 
             if focus is None and not data.stars:
-                painter.setPen(_TEXT_MUTED)
+                painter.setPen(self._theme_colour(
+                    "text_muted", _TEXT_MUTED.name()))
                 font = QFont()
                 font.setPixelSize(max(1, round(12 * self._font_scale)))
                 painter.setFont(font)

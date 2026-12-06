@@ -199,12 +199,38 @@ def dispatch_allowed(failsafe_tripped: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 try:
-    from PySide6.QtCore import Qt, Signal
-    from PySide6.QtWidgets import (QLineEdit, QListWidget, QListWidgetItem,
+    from PySide6.QtCore import QSize, QShortcut, Qt, Signal
+    from PySide6.QtGui import QColor, QKeySequence
+    from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit,
+                                   QListWidget, QListWidgetItem,
                                    QVBoxLayout, QWidget)
+
+    from .icons import make_icon
+    from .orb_mark import OrbMark
+    from .style import (ACCENT, LINE_STRONG, LINE_SUBTLE, SURFACE_L1,
+                        SURFACE_L2, TEXT, TEXT_MUTED)
     _QT_AVAILABLE = True
 except Exception:  # pragma: no cover - Qt absent
     _QT_AVAILABLE = False
+
+
+# Section headers and their kind icons (§5.7): recents first, then
+# tools, then screens — the same order with a query as without one.
+_SUMMON_SECTIONS = (
+    ("recent", "RECENT", "clock"),
+    ("tool", "TOOLS", "shapes"),
+    ("screen", "SCREENS", "monitor"),
+)
+
+
+def _hex_rgba(hex_color: str, alpha: float) -> str:
+    """``#RRGGBB`` + alpha → ``rgba(r, g, b, a)`` for QSS."""
+    try:
+        colour = QColor(hex_color)
+        return ("rgba(%d, %d, %d, %s)"
+                % (colour.red(), colour.green(), colour.blue(), alpha))
+    except Exception:  # noqa: BLE001 — a bad colour never breaks chrome
+        return _hex_rgba(ACCENT, alpha)  # ACCENT is a valid hex
 
 
 if _QT_AVAILABLE:
@@ -215,6 +241,13 @@ if _QT_AVAILABLE:
         owner must gate it through :func:`dispatch_allowed` /
         ``core.failsafe`` before executing anything. ``rejected``
         fires when a dispatch was asked for while tripped.
+
+        P2 (§5.7): the surface is styled — L2 floating chrome
+        with the orb mark left of the input, one pill input with
+        a visible hint, results as icon + title + one-line
+        description grouped under RECENT / TOOLS / SCREENS
+        section headers, and a keyboard hint footer. Geometry,
+        the model, and the failsafe gate are untouched.
         """
 
         dispatch_requested = Signal(object)
@@ -228,29 +261,148 @@ if _QT_AVAILABLE:
             self.setWindowFlags(Qt.WindowType.Tool
                                 | Qt.WindowType.FramelessWindowHint
                                 | Qt.WindowType.WindowStaysOnTopHint)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.setObjectName("summonWindow")
             self.setFixedSize(SUMMON_WIDTH, SUMMON_HEIGHT)
             layout = QVBoxLayout(self)
+            layout.setContentsMargins(12, 12, 12, 8)
+            layout.setSpacing(8)
+            search_row = QHBoxLayout()
+            search_row.setContentsMargins(0, 0, 0, 0)
+            search_row.setSpacing(8)
+            search_row.addWidget(OrbMark(24))
             self.search = QLineEdit(self)
-            self.search.setPlaceholderText("Search tools, recents, screens…")
+            self.search.setObjectName("summonSearch")
+            self.search.setFixedHeight(36)
+            self.search.setPlaceholderText(
+                "Ask VYUK…  ↑↓ to choose · Enter to run · Esc to close")
             self.search.textChanged.connect(self._refresh)
+            search_row.addWidget(self.search, stretch=1)
+            layout.addLayout(search_row)
             self.list_widget = QListWidget(self)
+            self.list_widget.setObjectName("summonList")
+            self.list_widget.setFrameShape(QListWidget.Shape.NoFrame)
+            self.list_widget.setSpacing(2)
             self.list_widget.itemActivated.connect(self._on_activated)
-            layout.addWidget(self.search)
-            layout.addWidget(self.list_widget)
+            layout.addWidget(self.list_widget, stretch=1)
+            hint = QLabel("↑↓ to choose · Enter to run · Esc to close")
+            hint.setObjectName("summonHint")
+            layout.addWidget(hint)
+            self._apply_theme()
             self._refresh("")
+            # UI P6: Ctrl+K works here too — one palette
+            # everywhere. The summon hides and the main
+            # window's palette opens; the summon's own
+            # surface (P2-styled) is untouched.
+            try:
+                self._palette_shortcut = QShortcut(
+                    QKeySequence("Ctrl+K"), self)
+                self._palette_shortcut.activated.connect(
+                    self._open_command_palette)
+            except Exception:  # noqa: BLE001 — shortcut is a nicety
+                self._palette_shortcut = None
+
+        def _open_command_palette(self):
+            """UI P6: open the main window's command palette from
+            the summon window (Ctrl+K everywhere). The summon
+            hides first so the palette is the one surface on
+            screen. A parent that cannot open a palette just
+            leaves the summon where it is."""
+            try:
+                parent = self.parent()
+                show = getattr(parent, "_show_command_palette", None)
+                if not callable(show):
+                    return
+                self.hide()
+                show()
+            except Exception:  # noqa: BLE001 — shortcut never breaks
+                pass
+
+        def _resolved_theme(self) -> dict:
+            """Nearest ancestor window's resolved theme, if any."""
+            widget = self.parent()
+            while widget is not None:
+                resolved = getattr(widget, "_resolved_theme", None)
+                if isinstance(resolved, dict) and resolved:
+                    return resolved
+                widget = widget.parent()
+            return {}
+
+        def _apply_theme(self) -> None:
+            """Style the window from the resolved theme (P1 tokens
+            as the fallback when the window is standalone)."""
+            th = self._resolved_theme()
+            surface_l2 = th.get("surface_l2", SURFACE_L2)
+            surface_l1 = th.get("surface_l1", SURFACE_L1)
+            text = th.get("text", TEXT)
+            muted = th.get("text_muted", TEXT_MUTED)
+            accent = th.get("accent", ACCENT)
+            line_strong = th.get("line_strong", LINE_STRONG)
+            line_subtle = th.get("line_subtle", LINE_SUBTLE)
+            self.setStyleSheet(
+                "QWidget#summonWindow { background: %s;"
+                " border: 1px solid %s; border-radius: 16px; }"
+                " QLineEdit#summonSearch { background: %s; color: %s;"
+                " border: 1px solid %s; border-radius: 18px;"
+                " padding: 0 12px; font-size: 13px; }"
+                " QListWidget#summonList { background: transparent;"
+                " border: none; outline: none; }"
+                " QListWidget#summonList::item { border-radius: 8px;"
+                " padding: 2px 8px; color: %s; }"
+                " QListWidget#summonList::item:selected {"
+                " background: %s; color: %s; }"
+                " QLabel#summonHint { color: %s; font-size: 11px; }"
+                % (surface_l2, line_strong, surface_l1, text,
+                   line_subtle, text, _hex_rgba(accent, 0.14), text,
+                   muted))
 
         def _refresh(self, query: str) -> None:
             self.list_widget.clear()
-            for item in self.model.filter(query):
-                row = QListWidgetItem(
-                    f"{item.title} — {item.subtitle}" if item.subtitle
-                    else item.title)
-                row.setData(Qt.ItemDataRole.UserRole, item)
-                self.list_widget.addItem(row)
+            matches = self.model.filter(query)
+            for kind, header, icon_name in _SUMMON_SECTIONS:
+                group = [i for i in matches if i.kind == kind]
+                if not group:
+                    continue
+                head = QListWidgetItem(header)
+                head.setFlags(Qt.ItemFlag.NoItemFlags)
+                head.setSizeHint(QSize(0, 22))
+                try:
+                    head.setForeground(QColor(
+                        self._resolved_theme().get(
+                            "text_muted", TEXT_MUTED)))
+                except Exception:  # noqa: BLE001 — header still renders
+                    pass
+                self.list_widget.addItem(head)
+                for item in group:
+                    row = QListWidgetItem(
+                        f"{item.title}\n{item.subtitle}"
+                        if item.subtitle else item.title)
+                    row.setData(Qt.ItemDataRole.UserRole, item)
+                    row.setSizeHint(QSize(0, 44))
+                    try:
+                        row.setIcon(make_icon(
+                            icon_name,
+                            self._resolved_theme().get(
+                                "text_muted", TEXT_MUTED), 16))
+                    except Exception:  # noqa: BLE001 - text still works
+                        pass
+                    self.list_widget.addItem(row)
+            if self.list_widget.count():
+                first = self.list_widget.item(0)
+                self.list_widget.setCurrentRow(
+                    1 if first is not None and not first.flags() else 0)
 
         def _on_activated(self, row) -> None:
             item = row.data(Qt.ItemDataRole.UserRole)
+            if item is None:  # section headers carry no item
+                return
             self.request_dispatch(item)
+
+        def keyPressEvent(self, event):  # noqa: N802 (Qt naming)
+            if event.key() == Qt.Key.Key_Escape:
+                self.hide()
+                return
+            super().keyPressEvent(event)
 
         def request_dispatch(self, item: SummonItem) -> bool:
             """Ask to dispatch ``item``; returns False when refused.
@@ -281,6 +433,7 @@ if _QT_AVAILABLE:
                 return result
             x, y, _w, _h = result["rect"]
             self.move(x, y)
+            self._apply_theme()
             self.show()
             self.raise_()
             return result

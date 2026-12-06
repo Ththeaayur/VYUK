@@ -12,14 +12,27 @@ from .style_tokens import (
     ACCENT,
     ACCENT_2,
     BG,
+    HIGHLIGHT_PALE,
     INPUT_BG,
     INPUT_BG_DISABLED,
     INPUT_BORDER_DISABLED,
+    LIGHT_ACCENT,
+    LIGHT_ACCENT_2,
+    LIGHT_BG,
+    LIGHT_SURFACE_2,
+    LIGHT_SURFACE_L1,
+    LIGHT_SURFACE_L2,
+    LIGHT_TEXT,
+    LIGHT_TEXT_FAINT,
+    LIGHT_TEXT_MUTED,
     SURFACE_1,
     SURFACE_2,
+    SURFACE_L1,
+    SURFACE_L2,
     TEXT,
     TEXT_FAINT,
     TEXT_MUTED,
+    WHITE,
 )
 
 # ------------------------------------------------------------- accent themes
@@ -124,17 +137,19 @@ THEMES: dict[str, dict] = {
     # accent is a deepened Aura blue (the dark themes' cyan cannot
     # read on white); accent_2 is deepened further so it still
     # passes 4.5:1 as text (privacyTitle / card titles use it as
-    # a text colour: #2563EB is 4.90 on the bg, 5.17 on white).
+    # a text colour: LIGHT_ACCENT_2 is 4.90 on the bg, 5.17 on white).
     # Every text-on-surface pair is >= 4.5:1 by computation
     # (text 16.86, muted 7.14, faint 5.14 on the bg; accent as
     # text 4.52, brand mark BG-on-accent 4.52, solid-accent
     # selection with white text 4.77).
-    "Light": {"accent": "#1D6FE0", "accent_2": "#2563EB",
-              "highlight": "#E3F0FF",
-              "bg": "#F7F9FC", "surface_1": "#FFFFFF",
-              "surface_2": "#EDF1F7",
-              "text": "#101826", "text_muted": "#4A5568",
-              "text_faint": "#5F6B7A"},
+    # Phase 10b item 26a: the palette lives in style_tokens now —
+    # same values, named.
+    "Light": {"accent": LIGHT_ACCENT, "accent_2": LIGHT_ACCENT_2,
+              "highlight": HIGHLIGHT_PALE,
+              "bg": LIGHT_BG, "surface_1": WHITE,
+              "surface_2": LIGHT_SURFACE_2,
+              "text": LIGHT_TEXT, "text_muted": LIGHT_TEXT_MUTED,
+              "text_faint": LIGHT_TEXT_FAINT},
 }
 
 # White-alpha washes (hover / press feedback, hairlines, the
@@ -216,7 +231,7 @@ def _resolve_theme(theme: dict) -> dict:
     # Light chrome (bg luminance > 0.5) needs two token values
     # the dark themes never did: a solid selection background
     # (the accent wash at 38% over a light surface is too pale
-    # for the white selection text — white on solid #1D6FE0 is
+    # for the white selection text — white on solid LIGHT_ACCENT is
     # 4.77:1) and a disabled-text colour that follows the theme
     # text (the house near-white at 45% would vanish on light).
     # Look-fix 2 (2026-11-24): the input wells need the same
@@ -246,6 +261,16 @@ def _resolve_theme(theme: dict) -> dict:
     return {
         "accent": accent,
         "accent_2": accent_2,
+        # P1 v2 levels (§3.1): monotonic L0/L1/L2. Light themes
+        # take the Light L-values; dark themes the house ones.
+        # Extra keys beyond RESOLVED_KEYS are ignored by the
+        # INV-11 proof (it compares only RESOLVED_KEYS), so
+        # adding them cannot break the byte-identity proof.
+        "surface_l0": bg,
+        "surface_l1": (
+            LIGHT_SURFACE_L1 if light else SURFACE_L1),
+        "surface_l2": (
+            LIGHT_SURFACE_L2 if light else SURFACE_L2),
         "accent_hover": theme.get("accent_hover")
         or (_mix(accent, "#000000", 0.12) if light
             else _mix(accent, "#FFFFFF", 0.20)),
@@ -300,6 +325,14 @@ def _resolve_theme(theme: dict) -> dict:
 
 def _remap_colors(sheet: str, resolved: dict) -> str:
     """Rewrite the house colour spellings to the theme's, once.
+
+    DEPRECATED (P1, §3.8): theming-as-regex is the pre-v2 path.
+    The v2 path resolves a ``gui.theme.Theme`` first and
+    substitutes its tokens; this function survives ONLY because
+    core/tokens_outputs.py mirrors it for the INV-11 proof and
+    existing themed builds must stay byte-identical. New code
+    must not call it; deletion is a named P9 follow-up once the
+    QSS is fully tokenised and core's mirror is updated.
 
     Single-pass alternation: a replacement is never rescanned, so a
     theme colour that equals another house spelling (Violet's
@@ -363,6 +396,13 @@ _PX_RE = re.compile(r"(\d+(?:\.\d+)?)px")
 
 
 def _scale_fonts(sheet: str, scale: float) -> str:
+    """DEPRECATED (P1, §3.8): font scale is a token multiplier
+    applied BEFORE substitution in the v2 path
+    (``gui.theme.resolve_theme`` scales TYPE_* tokens). Kept
+    because test_audit2s1 pins the name and w9_wiring_theme
+    calls it; build_stylesheet below still uses it for the
+    legacy literal font-sizes in _QSS until the sheet is fully
+    tokenised (P9 follow-up)."""
     def repl(m: re.Match) -> str:
         return (m.group(1)
                 + _format_px(float(m.group(2)) * scale)
@@ -371,6 +411,10 @@ def _scale_fonts(sheet: str, scale: float) -> str:
 
 
 def _apply_density(sheet: str, factor: float) -> str:
+    """DEPRECATED (P1, §3.4): density is a grid multiplier
+    applied BEFORE substitution in the v2 path
+    (``style_tokens.scaled_spacing``). Kept for the same legacy
+    reasons as _scale_fonts; see its note."""
     def repl(m: re.Match) -> str:
         scaled = _PX_RE.sub(
             lambda n: _format_px(float(n.group(1)) * factor) + "px",
@@ -379,15 +423,82 @@ def _apply_density(sheet: str, factor: float) -> str:
     return _PADDING_RE.sub(repl, sheet)
 
 
+def _build_from_theme(theme) -> str:
+    """Render the sheet from a resolved ``gui.theme.Theme``.
+
+    Token multipliers (font scale on TYPE_*, density on
+    SPACING_*) were applied BEFORE substitution, inside
+    ``gui.theme.resolve_theme`` — this function substitutes the
+    Theme's tokens into _QSS once and then applies the legacy
+    colour remap for the literal accent spellings the template
+    still carries (rgba triplets etc.). It does NOT run the
+    regex font/padding passes: at font_scale 1.0 / comfortable
+    density the result is byte-identical to the legacy build
+    for the same theme name (proven by the P1 test); at other
+    scales it intentionally scales type tokens only, per §3.8.
+    """
+    tokens = dict(_TOKENS)
+    theme_tokens = theme.tokens()
+    for key, value in theme_tokens.items():
+        if key.startswith("TYPE_"):
+            tokens[key] = _format_px(float(value))
+        elif key.startswith("SPACING_"):
+            tokens[key] = str(int(value))
+        else:
+            tokens[key] = value
+    # The template still spells a few legacy tokens; keep them
+    # from the resolved theme so a Light Theme renders every
+    # token (no unmapped surfaces, §8 P1 exit).
+    tokens["TYPE_CARD_TITLE"] = _format_px(
+        float(theme_tokens.get("TYPE_SECTION", 16)))
+    # The QSS still spells the legacy raised surface in hover
+    # rules; on LIGHT themes the Theme path maps it to the L2
+    # level (the Light L2 — the one unmapped-surface fix the
+    # Theme path can make without touching the INV-11-pinned
+    # legacy build). On Dark it stays the house value, so the
+    # Theme path stays byte-identical to the legacy build.
+    if theme.is_light():
+        tokens["SURFACE_3"] = theme.surface_l2
+    resolved_pre = _resolve_theme({
+        "accent": theme.accent_hex,
+        "accent_2": theme.accent_2,
+        "highlight": theme.highlight,
+        "bg": theme.bg,
+        "surface_1": theme.surface_1,
+        "surface_2": theme.surface_2,
+        "text": theme.text,
+        "text_muted": theme.text_muted,
+        "text_faint": theme.text_faint,
+        "focus_border": theme.focus_border,
+    })
+    # Input wells / selection / disabled text follow the resolved
+    # theme (mirrors the legacy build — Light needs the surface
+    # well, not the house black well).
+    if resolved_pre["focus_border"]:
+        tokens["FOCUS_BORDER"] = resolved_pre["focus_border"]
+    tokens["SELECTION_BG"] = resolved_pre["selection_bg"]
+    tokens["TEXT_DISABLED"] = resolved_pre["text_disabled"]
+    tokens["INPUT_BG"] = resolved_pre["input_bg"]
+    tokens["INPUT_BG_DISABLED"] = resolved_pre["input_bg_disabled"]
+    tokens["INPUT_BORDER_DISABLED"] = resolved_pre["input_border_disabled"]
+    sheet = _QSS.substitute(tokens)
+    resolved = resolved_pre
+    return _remap_colors(sheet, resolved)
+
+
 def build_stylesheet(theme=None, font_scale: float = 1.0,
                      density: str = "comfortable") -> str:
     """The premium stylesheet, optionally themed / scaled.
 
-    theme: None (the house sheet), a THEMES name, or a theme dict
-    as returned by derive_theme(). A themed build recolours the
-    accent family. (Phase C: the old glass card treatment is
-    retired — card rules are solid surfaces, so themed builds
-    carry the glass keys but no rule uses them.)
+    theme: None (the house sheet), a THEMES name, a theme dict
+    as returned by derive_theme(), or a ``gui.theme.Theme``
+    (the v2 resolve-once object — its font_scale/density are
+    already applied to its tokens, so font_scale/density
+    arguments must be the defaults when a Theme is passed).
+    A themed build recolours the accent family. (Phase C: the old
+    glass card treatment is retired — card rules are solid
+    surfaces, so themed builds carry the glass keys but no rule
+    uses them.)
     font_scale multiplies every font-size value (1.0 = as designed;
     the Settings choices are 1.0 / 1.15 / 1.3 / 1.5, and older
     stored values 0.9 / 1.1 / 1.2 stay valid). density is
@@ -411,6 +522,15 @@ def build_stylesheet(theme=None, font_scale: float = 1.0,
         raise ValueError(
             f"density must be one of {sorted(_DENSITY_FACTORS)}, "
             f"got {density!r}")
+
+    # v2 path: a resolved Theme carries its own scale/density.
+    if hasattr(theme, "tokens") and hasattr(theme, "accent_hex"):
+        if scale != 1.0 or density != "comfortable":
+            raise ValueError(
+                "a Theme already carries font_scale/density — "
+                "resolve it with gui.theme.resolve_theme() instead "
+                "of passing scale/density here")
+        return _build_from_theme(theme)
 
     resolved = None
     if theme is not None:
