@@ -120,6 +120,7 @@ jobs:
           done
           if [ ! -s assets/whisper/model.bin ]; then echo "Whisper model.bin missing after staging"; exit 1; fi
           du -sh assets/whisper
+      
       - name: Stage the Tesseract binary into assets/ocr
         run: |
           # D-MAC-8 (bundle the binary): the runtime resolves a
@@ -237,6 +238,7 @@ jobs:
           TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --version
           TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --list-langs
           ls -la assets/ocr/
+      
       - name: Gate the staged Mac pack (Group A check)
         run: python installer/check_mac_pack.py --require --verify-sha
 
@@ -334,6 +336,7 @@ jobs:
           if [ ! -s "$found/whisper/model.bin" ]; then echo "FAIL: staged Whisper snapshot missing model.bin under $found/whisper — the freeze ran without the staged pack"; exit 1; fi
           if [ ! -x "$found/ocr/tesseract" ]; then echo "FAIL: staged Tesseract binary missing or not executable at $found/ocr/tesseract"; exit 1; fi
           echo ".app layout OK: binary + bundled OAuth codes + assets with Whisper + Tesseract present"
+      
       - name: Check the binary is universal2 (D-MAC-2)
         run: |
           # One download covers Intel and Apple Silicon. lipo
