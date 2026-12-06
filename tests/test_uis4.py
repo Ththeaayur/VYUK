@@ -3,9 +3,10 @@
 be imported or driven in this lab. This suite proves structure +
 grouping + single-writer + label presence over the real files, NOT
 rendered appearance. Field proof on real Windows is still owed:
-everyday groups show only the five groups; Advanced collapsed by
-default; every former duplicate resolves to one control; every label
-reads as user value; safety settings findable without hunting.
+everyday sections show only their cards; Advanced a first-class
+section, not a collapsed drawer; every former duplicate resolves
+to one control; every label reads as user value; safety settings
+findable without hunting.
 """
 
 import ast
@@ -32,8 +33,9 @@ WS = WS_FILES
 PF = TREE / "gui" / "pf_surfaces.py"  # INTENTIONAL (Phase 2 B6 rename): path load follows the renamed module (was "pf_v564.py").
 BRAIN = TREE / "gui" / "window_brain_services.py"  # GUI split #4 INTENTIONAL: _build_world_card moved verbatim here (was "window_brain.py").
 
-GROUPS = ["Voice & language", "Privacy & permissions", "Appearance",
-          "Notifications", "Connections"]
+SECTIONS = ["Voice & language", "Privacy & permissions", "Appearance",
+            "Notifications", "Connections", "Usage & cost", "Devices",
+            "Advanced"]
 
 # Card title -> layout variable in _build_settings_page. This table IS
 # the S4 inventory: any card added later without an assignment here
@@ -62,20 +64,24 @@ EXPECTED = {
     "Browser control": "_g_privacy",
     "Audit": "_g_privacy",
     "Remembered approvals": "_g_privacy",
-    "Local brain": "more_layout",
-    "Your settings file": "more_layout",
-    "Backup passphrase": "more_layout",
-    "Keyboard shortcuts": "more_layout",
-    "Settings store": "more_layout",
-    "System status": "more_layout",
-    "Doctor": "more_layout",
-    "Feedback & crash reports": "more_layout",
-    "Report a problem": "more_layout",
-    "Data portability": "more_layout",
-    "Models & storage": "more_layout",
-    "What's new": "more_layout",
-    "Power & network": "more_layout",
-    "About": "more_layout",
+    "Local brain": "_g_advanced",
+    "Your own model keys": "_g_advanced",
+    "Your settings file": "_g_privacy",
+    "Backup passphrase": "_g_privacy",
+    "Keyboard shortcuts": "_g_voice",
+    "Settings store": "_g_advanced",
+    "System status": "_g_advanced",
+    "Doctor": "_g_advanced",
+    "Feedback & crash reports": "_g_privacy",
+    "Report a problem": "_g_advanced",
+    "Data portability": "_g_privacy",
+    "Models & storage": "_g_advanced",
+    "What's new": "_g_advanced",
+    "Power & network": "_g_cost",
+    "Usage & cost": "_g_cost",
+    "Devices": "_g_devices",
+    "Help": "_g_advanced",
+    "About": "_g_advanced",
 }
 
 # Cards whose purpose is self-evident without a hint line (name/version
@@ -114,32 +120,50 @@ def settings_card_calls(path):
     return out
 
 
-def group_titles(path):
-    """Titles passed to the _group(...) helper, in call order."""
-    out = []
-    for p in _as_paths(path):
-        tree = ast.parse(Path(p).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) \
-                    and isinstance(node.func, ast.Name) \
-                    and node.func.id == "_group" \
-                    and node.args and isinstance(node.args[0], ast.Constant):
-                out.append(node.args[0].value)
-    return out
+def section_names(path):
+    """Section names from the _SETTINGS_SECTIONS registry in
+    window_settings.py, in rail order (UI P6 — the _group
+    helper is gone). The registry is an annotated assignment,
+    so AnnAssign counts too."""
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) \
+                and isinstance(node.target, ast.Name):
+            targets = [node.target]
+            value = node.value
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) \
+                    and target.id == "_SETTINGS_SECTIONS":
+                return [name for name, _desc in
+                        ast.literal_eval(value)]
+    raise AssertionError("_SETTINGS_SECTIONS not found")
 
 
 class TestS4Groups(unittest.TestCase):
-    def test_five_groups_exist_in_order(self):
-        self.assertEqual(group_titles(WS), GROUPS)
+    def test_eight_sections_exist_in_order(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): eight sections
+        # behind a left rail, in this order — Advanced last, a
+        # first-class section, not a collapsed drawer.
+        self.assertEqual(
+            section_names(TREE / "gui" / "window_settings.py"),
+            SECTIONS)
 
-    def test_group_headers_are_not_section_titles(self):
+    def test_section_headers_are_not_section_titles(self):
+        # UI P6: the section title above the scroll area wears
+        # the pageTitle rule, and the rail rows are navBtn —
+        # neither mints a "sectionTitle" label, or Settings
+        # search + the palette would treat headers as cards.
         src = _ws_text(WS)
-        self.assertIn('setObjectName("settingsGroupTitle")', src)
-        # The _group helper must not mint sectionTitle labels, or
-        # Settings search + the palette would treat headers as cards.
-        block = src[src.index("def _group(title):"):src.index(
-            "def _group(title):") + 800]
-        self.assertNotIn("sectionTitle", block)
+        self.assertIn('setObjectName("pageTitle")', src)
+        self.assertIn("_settings_rail_buttons", src)
+        build = src[src.index("def _build_settings_page"):]
+        self.assertIn('_SETTINGS_SECTION_ICONS.get(_name, "sliders")',
+                      build)
 
     def test_every_card_assigned(self):
         found = {}
@@ -159,12 +183,18 @@ class TestS4Groups(unittest.TestCase):
         brain = [t for t, _l, _h in settings_card_calls(BRAIN)]
         self.assertIn("Your world", brain)
 
-    def test_advanced_hidden_by_default(self):
+    def test_advanced_is_a_first_class_section(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the Advanced
+        # drawer is gone — no more_container, no "Advanced ▸"
+        # toggle. Advanced is the last rail item and its cards
+        # join _g_advanced directly.
         src = _ws_text(WS)
-        self.assertIn("self.more_container.setVisible(False)", src)
-        self.assertIn('QPushButton("Advanced ▸")', src)
-        self.assertNotIn('"More settings ▸"', src)
-        self.assertNotIn('"More settings ▾"', src)
+        self.assertNotIn("more_container", src)
+        self.assertNotIn('QPushButton("Advanced ▸")', src)
+        self.assertNotIn("def _on_more_toggled", src)
+        self.assertIn('"Advanced"', src)
+        self.assertIn("self._build_adv_brain_cards(_g_advanced)", src)
+        self.assertIn("self._build_byok_card(_g_advanced)", src)
 
     def test_local_brain_renamed(self):
         titles = [t for t, _l, _h in settings_card_calls(WS)]
@@ -250,13 +280,18 @@ class TestS4SafetyAndLabels(unittest.TestCase):
 
 
 class TestS4Search(unittest.TestCase):
-    def test_search_covers_group_headers(self):
+    def test_search_covers_sections(self):
+        # UI P6: the results view groups rows by section (title
+        # -> section map), so a search result names the section
+        # it jumps to.
         src = _ws_text(WS)
         self.assertIn("self.settings_search = QLineEdit()", src)
-        self.assertIn("_settings_group_headers", src)
+        self.assertIn("_settings_card_sections", src)
+        self.assertIn("_settings_card_titles", src)
         search_fn = src[src.index("def _on_settings_search"):]
-        search_fn = search_fn[:search_fn.index("def show_settings_card")]
-        self.assertIn("_settings_group_headers", search_fn)
+        search_fn = search_fn[:search_fn.index(
+            "def _render_settings_search_results")]
+        self.assertIn("rank_cards", search_fn)
 
     def test_explanation_locations_follow_the_move(self):
         # GUI split #3 INTENTIONAL: the explanation strings moved verbatim
@@ -264,7 +299,8 @@ class TestS4Search(unittest.TestCase):
         pf = (TREE / "gui" / "pf_settings_help.py").read_text(encoding="utf-8")
         self.assertNotIn("More settings →", pf)
         self.assertIn('"Settings → Privacy & security",', pf)
-        self.assertIn('"Settings → Advanced → Keyboard shortcuts",', pf)
+        self.assertIn('"Settings → Voice & language → Keyboard shortcuts",',
+                      pf)
         self.assertIn('"Settings → Advanced → Doctor",', pf)
 
     def test_no_more_settings_user_strings(self):
@@ -315,8 +351,12 @@ class TestS4Search(unittest.TestCase):
         for fn in ("def _on_autostart_toggled", "def _on_motion_selected",
                    "def _on_engine_segment_clicked",
                    "def _on_settings_search", "def show_settings_card",
-                   "def _on_more_toggled"):
+                   "def _select_settings_section",
+                   "def _on_settings_rail_clicked"):
             self.assertIn(fn, src)
+        # UI P6: the Advanced drawer toggle is gone with the
+        # drawer — nothing may call it anymore.
+        self.assertNotIn("def _on_more_toggled", src)
 
 
 if __name__ == "__main__":

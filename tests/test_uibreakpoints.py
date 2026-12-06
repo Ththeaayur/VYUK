@@ -1,39 +1,47 @@
 """UI programme — breakpoints slice (2026-10-30).
 
 Width tiers + scroll-safe minimums + default-size clamp, decided on
-the audit slice 1 measurements (not taste):
-- Comfort >= 1008 px keeps the S5 floors exactly (220 + 56 + 420 +
-  12 + 300 = 1008).
-- Narrow < 1008 px relaxes the stage floor 420 -> 320 (hero 400 ->
-  320, the orb visualizer's own floor): 220 + 56 + 320 + 12 + 300
-  = 908, fitting the 200%-on-1080p logical width (960).
+the audit slice 1 measurements (not taste), remapped in P2 (UI
+master plan §6.5/A4) onto the ONE layout table in
+``gui/breakpoints.py`` (boundaries 1600/1152/962/770 — the HUD §5
+tiers; the old shell 908/1008 system is deleted, not kept as a
+second system):
+- Ultrawide >= 1600 px: sidebar 220, chat 620, stage floor 1060.
+- Wide 1152–1599: sidebar 170, chat 400, stage floor 698 — the
+  centre expands past its 348 minimum into whatever the stage
+  has left, so the columns sum to the stage width at every
+  width in the tier (no pooled void); the chat stays pinned.
+- Standard 962–1151: sidebar 200, chat 400, stage floor 424.
+- Narrow 770–961: sidebar 64 (icon rail), chat 400, stage 436.
+- Compact < 770: sidebar 64, chat 400 (a minimum — the splitter
+  is vertical here), stage floor 176; 64 + 56 + 176 + 12 + 240
+  = 548 <= 640.
+- The sidebar becomes the 64 px icon rail below RAIL_WIDTH
+  (962), not below the old 908; the vertical orientation switch
+  stays at the compact boundary (770).
 - Window minimum (640, 500) fits both measured compact work areas
-  (1366x768@125% ~1092x576, 200%@1080p ~960x516) — Stage 0
-  features batch 5 moved it from (908, 500): the compact tier
-  below 908 collapses the sidebar to a 64 px icon rail, relaxes
-  the stage floor 320 -> 240, the hero 320 -> 240 and the chat
-  floor 300 -> 240, so 64 + 56 + 240 + 12 + 240 = 612 <= 640.
+(1366x768@125% ~1092x576, 200%@1080p ~960x516) — Stage 0
+features batch 5 moved it from (908, 500).
 - Default size clamps to the available geometry, so the owner's
   1920x1080@125% machine still opens at exactly 1108x750.
 - NO DRAWER: every measured failure is solved by the tiered
   floors + scroll-safe pages, so the drawer decision (delegated
-  on measurements) is no drawer — the sidebar stays fixed at 220
-  at comfort and narrow widths; below 908 it is the 64 px icon
-  rail (labels hidden, tooltips carry the names), which IS the
-  navigation at compact widths, not an overlay drawer: every
-  page stays one click away.
+  on measurements) is no drawer — the sidebar stays fixed at its
+  tier width; below 962 it is the 64 px icon rail (labels hidden,
+  tooltips carry the names), which IS the navigation at compact
+  widths, not an overlay drawer: every page stays one click away.
 - Composer floors (UI rethink Build 1 + Chat UI Dictate): input
-  min 120 px, Dictate collapses to icon-only below 420 px panel
-  width, the dock waveform only shows when it fits, the screen
-  button hides below 420 px panel width (E-F103, 2026-11-20 —
-  was 380: at the 400 px default panel it took the room the
-  shortened placeholder needs), and Dictate hides entirely below
-  380 px (E-F103: at the 300 floor even its 48 px icon-only form
-  leaves the input at its minimum). At the 300 floor the dock
-  needs 244 (input min + send + mic + two gaps, no screen, no
-  Dictate, no waveform) — it fits with 56 px to spare, so the
-  mic stays fully visible. Palette cap/clamp and the Doctor
-  scroll wrapper are re-pinned, not redone.
+min 120 px, Dictate collapses to icon-only below 420 px panel
+width, the dock waveform only shows when it fits, the screen
+button hides below 420 px panel width (E-F103, 2026-11-20 —
+was 380: at the 400 px default panel it took the room the
+shortened placeholder needs), and Dictate hides entirely below
+380 px (E-F103: at the 300 floor even its 48 px icon-only form
+leaves the input at its minimum). At the 300 floor the dock
+needs 244 (input min + send + mic + two gaps, no screen, no
+Dictate, no waveform) — it fits with 56 px to spare, so the
+mic stays fully visible. Palette cap/clamp and the Doctor
+scroll wrapper are re-pinned, not redone.
 
 Lab honesty: the shell imports frozen voice_assistant.* names and
 cannot be imported here, so tiers + wiring are proved by AST over
@@ -108,58 +116,82 @@ def _fn_src(tree_text, name):
 # ---------------------------------------------------------------- pure
 class TestTierArithmetic(unittest.TestCase):
     def test_tier_boundary(self):
-        self.assertEqual(BP.tier_for(1007), "narrow")
-        self.assertEqual(BP.tier_for(1008), "comfort")
-        self.assertEqual(BP.tier_for(960), "narrow")
-        self.assertEqual(BP.tier_for(1920), "comfort")
-        # Stage 0 features batch 5: the compact tier below 908.
-        self.assertEqual(BP.tier_for(907), "compact")
-        self.assertEqual(BP.tier_for(908), "narrow")
+        # P2: the one table (boundaries 1600/1152/962/770).
         self.assertEqual(BP.tier_for(640), "compact")
+        self.assertEqual(BP.tier_for(769), "compact")
+        self.assertEqual(BP.tier_for(770), "narrow")
+        self.assertEqual(BP.tier_for(907), "narrow")
+        self.assertEqual(BP.tier_for(908), "narrow")
+        self.assertEqual(BP.tier_for(961), "narrow")
+        self.assertEqual(BP.tier_for(962), "standard")
+        self.assertEqual(BP.tier_for(1007), "standard")
+        self.assertEqual(BP.tier_for(1008), "standard")
+        self.assertEqual(BP.tier_for(1151), "standard")
+        self.assertEqual(BP.tier_for(1152), "wide")
+        self.assertEqual(BP.tier_for(1599), "wide")
+        self.assertEqual(BP.tier_for(1600), "ultrawide")
+        self.assertEqual(BP.tier_for(1920), "ultrawide")
 
     def test_floor_derivations(self):
-        # S5 comfort derivation, unchanged; narrow derivation, new.
-        self.assertEqual(220 + 56 + 420 + 12 + 300, 1008)
-        self.assertEqual(220 + 56 + 320 + 12 + 300, 908)
-        # Stage 0 features batch 5: compact derivation — the
-        # shell minimum 612 fits the 640 window with slack.
-        self.assertEqual(64 + 56 + 240 + 12 + 240, 612)
+        # P2: every floor is the one table's column sum / centre.
+        # Ultrawide 220 + 1060 + 620 + 12 = 1912; wide
+        # 170 + 698 + 400 + 12 = 1280.
+        self.assertEqual(220 + 1060 + 620 + 12, 1912)
+        self.assertEqual(170 + 698 + 400 + 12, 1280)
+        # Compact derivation — the shell minimum 548 fits the
+        # 640 window with slack.
+        self.assertEqual(64 + 56 + 176 + 12 + 240, 548)
         self.assertEqual(BP.WINDOW_MINIMUM, (640, 500))
-        self.assertEqual(BP.COMFORT_WIDTH, 1008)
+        self.assertEqual(BP.COMPACT_WIDTH, 770)
+        self.assertEqual(BP.RAIL_WIDTH, 962)
+        self.assertFalse(hasattr(BP, "COMFORT_WIDTH"))
         self.assertEqual(BP.CHAT_FLOOR, 300)
         self.assertEqual(BP.CHAT_FLOOR_COMPACT, 240)
-        self.assertEqual(BP.stage_floor_for(1008), 420)
-        self.assertEqual(BP.stage_floor_for(1007), 320)
-        self.assertEqual(BP.stage_floor_for(640), 240)
-        self.assertEqual(BP.hero_min_width_for(1008), 400)
-        self.assertEqual(BP.hero_min_width_for(1007), 320)
-        self.assertEqual(BP.hero_min_width_for(640), 240)
+        self.assertEqual(BP.stage_floor_for(1920), 1060)
+        self.assertEqual(BP.stage_floor_for(1280), 698)
+        self.assertEqual(BP.stage_floor_for(1008), 424)
+        self.assertEqual(BP.stage_floor_for(960), 436)
+        self.assertEqual(BP.stage_floor_for(640), 176)
+        self.assertEqual(BP.hero_min_width_for(1920), 600)
+        self.assertEqual(BP.hero_min_width_for(1280), 348)
+        self.assertEqual(BP.hero_min_width_for(1008), 260)
+        self.assertEqual(BP.hero_min_width_for(640), 176)
         self.assertEqual(BP.chat_floor_for(640), 240)
         self.assertEqual(BP.chat_floor_for(908), 300)
+        # The HUD §5 rows and the one table agree everywhere.
+        for w in (640, 770, 900, 962, 1024, 1152, 1280, 1600, 1920):
+            rail, centre, right = BP.hud_columns_for(w)
+            self.assertEqual(BP.stage_floor_for(w),
+                             (rail or 0) + centre + right)
+            self.assertEqual(BP.hero_min_width_for(w), centre)
 
     def test_chat_target_preserves_s5_at_comfort(self):
-        # At the old minimum the guard still yields chat 300.
+        # P2: the stage floor is the table's column sum (424 at
+        # 1008–1151), so the same avails clamp slightly lower.
         self.assertEqual(BP.chat_target(720, 400, 1108), 300)
         self.assertEqual(BP.chat_target(720, 400, 1008), 300)
-        self.assertEqual(BP.chat_target(764, 400, 1052), 344)
+        self.assertEqual(BP.chat_target(764, 400, 1052), 340)
         # Frozen shape at/above the default width.
-        self.assertEqual(BP.chat_target(820, 400, 1108), 400)
+        self.assertEqual(BP.chat_target(820, 400, 1108), 396)
 
     def test_chat_target_narrow_floors(self):
-        # Narrow first-show: chat never below 300, stage never
-        # below 320 (avail = stage + chat by construction).
-        self.assertEqual(BP.chat_target(620, 400, 908), 300)
-        self.assertEqual(BP.chat_target(672, 400, 960), 352)
-        self.assertEqual(620 - 300, 320)  # stage at the 908 floor
-        self.assertEqual(672 - 352, 320)  # stage at the 960 first-show
+        # P2 narrow first-show: chat never below 300, stage never
+        # below the tier floor 436 (avail = stage + chat by
+        # construction; avail here uses the 64 px rail).
+        self.assertEqual(BP.chat_target(776, 400, 908), 340)
+        self.assertEqual(BP.chat_target(828, 400, 960), 392)
+        self.assertEqual(776 - 340, 436)  # stage at the 908 floor
+        self.assertEqual(828 - 392, 436)  # stage at the 960 first-show
 
     def test_chat_target_no_cliff_across_boundary(self):
-        # A drag down through 1008 keeps the chat width while the
-        # stage shrinks continuously: 300 at 1007 AND at 1008.
-        self.assertEqual(BP.chat_target(719, 300, 1007), 300)
-        self.assertEqual(BP.chat_target(720, 300, 1008), 300)
-        self.assertEqual(719 - 300, 419)  # stage 419, not a jump
-        self.assertEqual(720 - 300, 420)
+        # P2: a drag down through the 962 boundary keeps the chat
+        # width — 300 at 961 AND at 962. (The STAGE absorbs the
+        # sidebar's 64 -> 200 jump at that boundary by design;
+        # the chat is what must not cliff.)
+        self.assertEqual(BP.chat_target(829, 300, 961), 300)
+        self.assertEqual(BP.chat_target(694, 300, 962), 300)
+        self.assertEqual(829 - 300, 529)
+        self.assertEqual(694 - 300, 394)
 
     def test_default_size_clamp(self):
         # Owner's machine: unchanged, exactly the frozen default.
@@ -190,10 +222,13 @@ class TestTierArithmetic(unittest.TestCase):
         self.assertLessEqual(920, 960)
         self.assertLessEqual(500, 516)  # clamped default height
         # Physical minimum now fits both displays (the old
-        # 2016x1240 / 1260x775 did not).
-        self.assertLessEqual(908 * 2, 1920)
+        # 2016x1240 / 1260x775 did not). The compact derivation
+        # (548) is the number that must fit the 640 window, and
+        # the rail boundary (962) is a tier switch, not a
+        # minimum — at 200% on a 1920 display the logical width
+        # is 960, i.e. rail mode by design.
+        self.assertLessEqual(548, 640)
         self.assertLessEqual(500 * 2, 1080)
-        self.assertLessEqual(908 * 1.25, 1366)
         self.assertLessEqual(500 * 1.25, 768)
 
     def test_composer_floors_build1(self):
@@ -245,10 +280,10 @@ class TestBreakpointsWiring(unittest.TestCase):
         self.assertIn('"_stage_widget"', tier)
         self.assertIn("setMinimumWidth", tier)
         # Stage 0 features batch 5: the tier DOES touch the
-        # sidebar now — below 908 it collapses to the 64 px icon
-        # rail via _apply_sidebar_compact (the parent ruling
-        # supersedes the old "sidebar fixed 220 at every tier"
-        # note); there is still no overlay drawer.
+        # sidebar now — below RAIL_WIDTH (962, P2) it collapses
+        # to the 64 px icon rail via _apply_sidebar_compact (the
+        # parent ruling supersedes the old "sidebar fixed 220 at
+        # every tier" note); there is still no overlay drawer.
         tier_body = tier.split('"""')[-1]
         self.assertIn("_apply_sidebar_compact", tier_body)
         fix = _fn_src(shell, "_fix_chat_width")
@@ -257,8 +292,9 @@ class TestBreakpointsWiring(unittest.TestCase):
         self.assertNotIn("avail - 420", fix)
 
     def test_s5_geometry_still_present_at_build(self):
-        # Build-time floors are the comfort tier; the tier switch
-        # only relaxes them at runtime below 1008 px. Chat pass
+        # Build-time floors are the pre-tier defaults; the tier
+        # switch only relaxes them at runtime (P2: the one table).
+        # Chat pass
         # (2026-11-17): the chat panel's build-time floor is 300
         # again — the Build 1 raise to 380 and its compact tier
         # are reverted. The Dictate collapse, input minimum and
@@ -289,11 +325,11 @@ class TestBreakpointsWiring(unittest.TestCase):
         # The NO-DRAWER decision pinned as mechanism, not as a
         # word search (the decision itself is recorded in the
         # tier module's docstring): the sidebar is fixed-width at
-        # comfort/narrow (220), and below 908 it is the 64 px
-        # icon rail — the navigation itself, not an overlay
-        # drawer. Stage 0 features batch 5 supersedes the old
-        # "tier never touches the sidebar" pin: the tier now
-        # collapses the rail via _apply_sidebar_compact.
+        # its tier width, and below RAIL_WIDTH (962, P2) it is
+        # the 64 px icon rail — the navigation itself, not an
+        # overlay drawer. Stage 0 features batch 5 supersedes
+        # the old "tier never touches the sidebar" pin: the tier
+        # now collapses the rail via _apply_sidebar_compact.
         shell = _shell_source()
         self.assertIn("setFixedWidth(220)", shell)
         self.assertFalse(hasattr(BP, "SIDEBAR_WIDTH_NARROW"))
@@ -471,16 +507,18 @@ class TestOffscreenMechanism(unittest.TestCase):
         from PySide6.QtCore import Qt
         if QApplication.instance() is None:
             QApplication([])
-        # Window width -> splitter avail (minus sidebar 220,
-        # margins 56, handle 12); stage/chat from chat_target.
+        # Window width -> splitter avail (minus the tier's
+        # sidebar, margins 56, handle 12); stage/chat from
+        # chat_target against the one table's floors.
         cases = [
             # (window, first_target, expect_stage_floor)
-            (908, 400, 320),
-            (960, 400, 320),
-            (960, 300, 320),   # drag-preserved width, no cliff
-            (1008, 400, 420),
-            (1052, 400, 420),
-            (1108, 400, 420),
+            (908, 400, 436),
+            (960, 400, 436),
+            (960, 300, 436),   # drag-preserved width, no cliff
+            (1008, 400, 424),
+            (1052, 400, 424),
+            (1108, 400, 424),
+            (1280, 400, 698),
         ]
         for window, first_target, stage_floor in cases:
             split = QSplitter(Qt.Orientation.Horizontal)
@@ -491,7 +529,7 @@ class TestOffscreenMechanism(unittest.TestCase):
             chat.setMinimumWidth(300)
             split.addWidget(stage)
             split.addWidget(chat)
-            avail = window - 220 - 56 - 12
+            avail = window - BP.hud_sidebar_for(window) - 56 - 12
             target = BP.chat_target(avail, first_target, window)
             split.setSizes([avail - target, target])
             split.setFixedWidth(avail + 12)

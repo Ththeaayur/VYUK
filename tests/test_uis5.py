@@ -163,7 +163,12 @@ class TestGeometry(unittest.TestCase):
 
     def test_composer_input_floor(self):
         # UIS5 composer arithmetic (UI-03). Dock spacing 12;
-        # send 44, mic 56, screen 42; waveform 104 fixed.
+        # P3 (§4.1, 2026-12-05): the dock is one pill — attach,
+        # mic, send and overflow are all 42, Dictate and Share
+        # screen are phantoms (not in the dock), and the waveform
+        # (104 fixed) only shows while dictating — it is hidden
+        # by default. The old send 44 / mic 56 / screen 42 sizes
+        # are gone by design.
         home = self._fn_src("_build_assistant_page")
         home_tree = ast.parse(home)
         spacing = [int_args(c)[0] for c in calls_with_attr(
@@ -171,9 +176,9 @@ class TestGeometry(unittest.TestCase):
         self.assertIn(12, spacing)
         fixed = [int_args(c) for c in calls_with_attr(
             home_tree, "setFixedSize")]
-        self.assertIn([44, 44], fixed)
-        self.assertIn([56, 56], fixed)
         self.assertIn([42, 42], fixed)
+        self.assertNotIn([44, 44], fixed)
+        self.assertNotIn([56, 56], fixed)
         # INTENTIONAL (refactor P1 step 5): WaveformWidget moved verbatim
         # to window_widgets_chatbits.py. Assertions unchanged.
         wtext, wtree = parse("window_widgets_chatbits.py")
@@ -186,18 +191,30 @@ class TestGeometry(unittest.TestCase):
                             and n.name == "__init__")
                 wave = ast.get_source_segment(wtext, init)
         self.assertIn("setFixedSize(104, 30)", wave)
-        full = 44 + 56 + 42 + 104 + 4 * 12
-        self.assertEqual(full, 294)
-        narrow = 44 + 56 + 104 + 3 * 12
-        self.assertEqual(narrow, 240)
+        # Full dock (waveform shown, i.e. dictating): attach 42 +
+        # mic 42 + send 42 + overflow 42 + waveform 104, one 12 px
+        # gap per fixed item — the old model's convention.
+        full = 42 + 42 + 42 + 42 + 104 + 5 * 12
+        self.assertEqual(full, 332)
+        # Resting dock at the 300 px panel floor (waveform hidden,
+        # its default state): attach 42 + mic 42 + send 42 +
+        # overflow 42, one 12 px gap per fixed item.
+        narrow = 42 + 42 + 42 + 42 + 4 * 12
+        self.assertEqual(narrow, 216)
         # E-F103 (2026-11-20): threshold 420 (was 380) — the full
-        # dock leaves 126 px at it; at the 300 px panel floor with
-        # the screen button hidden: 60 px (unchanged — the narrow
-        # dock's widths did not move, only the threshold did, so
-        # the input keeps room for the shortened placeholder).
+        # dock leaves 88 px at it; at the 300 px panel floor the
+        # resting dock leaves 84 px for the input (more than the
+        # old 60 — the P3 dock is narrower at rest than the old
+        # dock was at its floor).
+        # KNOWN EDGE (P3, 2026-12-05): dictating AT the 300 px
+        # floor needs the full 332 px dock, so it overflows the
+        # panel by 32 px until the narrow rule (P2-owned
+        # window_home_hud.py) sheds the waveform there — the
+        # mic-level arc on the mic button already carries the
+        # level visual, so nothing is lost but the ribbon.
         self.assertIn("_DOCK_NARROW_WIDTH = 420", self.text)
-        self.assertEqual(420 - full, 126)
-        self.assertEqual(300 - narrow, 60)
+        self.assertEqual(420 - full, 88)
+        self.assertEqual(300 - narrow, 84)
 
     def test_narrow_rule_wiring(self):
         # The rule exists, compares against the threshold, hides
@@ -271,11 +288,23 @@ class TestScrollContainment(unittest.TestCase):
         self.assertIn("left.addWidget(card, stretch=1)", skl)
         evidence.append("Skills list")
         # Settings / Senses / Doctor: outer scroll areas.
-        for rel in ("window_settings.py", "senses_page.py",
-                    "doctor_page.py"):
+        for rel in ("window_settings.py", "senses_page.py"):
             t, _ = parse(rel)
             self.assertIn("QScrollArea(", t, rel)
             evidence.append(rel + " scroll")
+        # P4 (§5): the Doctor's scroll area is the OUTER one in
+        # _build_doctor_page (window_pages_system.py) — the old
+        # findings_scroll inside doctor_page.py was a nested
+        # scroll-in-scroll and is gone, so the page module itself
+        # no longer contains a QScrollArea. The containment
+        # contract is unchanged: the whole page scrolls.
+        sys_text, _ = parse("window_pages_system.py")
+        sys_fns = funcs(ast.parse(sys_text))
+        doctor_src = ast.get_source_segment(
+            sys_text, sys_fns["_build_doctor_page"][0])
+        self.assertIn("QScrollArea(", doctor_src,
+                      "window_pages_system.py _build_doctor_page")
+        evidence.append("doctor_page.py scroll")
         # Home: chat transcript + chip strip scroll areas.
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
         # E-F101: the chip strip is a _ChipScrollArea now — a
@@ -436,7 +465,12 @@ class TestMotionGates(unittest.TestCase):
         # gated on reduced motion (_reduced: skipped under
         # the Minimal profile), so the gating check below
         # still holds for every site.
-        self.assertEqual(len(sites), 16)
+        # P3 (§4.1, 2026-12-05): 16 -> 17. The 17th site is the
+        # empty-send shake (gui/window_shell_assistant.py
+        # _chat_shake_empty_send, a 120 ms geometry nudge) —
+        # gated on _animate_enabled, so it never fires under
+        # reduced motion.
+        self.assertEqual(len(sites), 17)
         for fname, fnname, seg in sites:
             self.assertTrue(
                 "_animate_enabled" in seg

@@ -72,8 +72,9 @@ from assumption — the table the slice implements):
 
 SCROLL STANDARDISATION: the breakpoints slice's claim HOLDS for
 the page structure — one outer QScrollArea (widgetResizable,
-frameless Doctor-pattern), Advanced's more_container inside the
-scroll content, search scrolls to top. What did NOT hold: TWO
+frameless Doctor-pattern), Advanced a first-class section whose
+content is the scroll's widget when selected (UI P6 — the
+drawer is gone), search scrolls to top. What did NOT hold: TWO
 nested scrollers lived inside the page content — HelpWidget's
 results scroll and PrivacyDashboardWidget's facts scroll
 (gui/pf_surfaces.py). Both are removed; their rows now flow into the
@@ -456,12 +457,19 @@ class TestScrollStandardisation(unittest.TestCase):
         self.assertIn("self.settings_scroll = scroll", build)
 
     def test_advanced_lives_inside_the_page_scroll(self):
-        # INTENTIONAL (refactor P1 step 5): the suggestions section
-        # (which adds more_container) moved verbatim to
-        # window_settings_groups.py as _build_suggestions_cards.
-        build = _func_source(GUI / "window_settings_groups.py",
-                             "_build_suggestions_cards")
-        self.assertIn("c_layout.addWidget(self.more_container)", build)
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the Advanced
+        # drawer is gone — Advanced is the last rail item, a
+        # first-class section, and its content is the one shared
+        # scroll area's widget when selected (via
+        # _select_settings_section).
+        build = _func_source(GUI / "window_settings.py",
+                             "_select_settings_section")
+        self.assertIn("scroll.setWidget(content)", build)
+        self.assertIn('"Advanced"', _source("window_settings.py"))
+        page = _func_source(GUI / "window_settings.py",
+                            "_build_settings_page")
+        self.assertIn('self._select_settings_section("Voice & language")',
+                      page)
 
     def test_no_nested_scrollers_in_settings_widgets(self):
         # GUI split #3 INTENTIONAL: HelpWidget moved to pf_settings_help.py
@@ -474,9 +482,15 @@ class TestScrollStandardisation(unittest.TestCase):
                          "settings page scroll")
 
     def test_search_still_scrolls_to_top(self):
-        fn = _func_source(GUI / "window_settings.py",
-                          "_on_settings_search")
-        self.assertIn("verticalScrollBar().setValue(0)", fn)
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the search
+        # swaps the scroll area to the results view, and the
+        # results view starts at the top — the setValue(0) lives
+        # in _render_settings_search_results (and in
+        # _select_settings_section, for the restore).
+        for fn in ("_render_settings_search_results",
+                   "_select_settings_section"):
+            src = _func_source(GUI / "window_settings.py", fn)
+            self.assertIn("verticalScrollBar().setValue(0)", src)
 
     def test_s4_groups_still_present(self):
         build = _func_source(GUI / "window_settings.py",

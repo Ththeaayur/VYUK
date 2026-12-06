@@ -68,13 +68,27 @@ def _func_source(path, name):
 
 
 class TestStates(unittest.TestCase):
-    def test_all_seven_states_render_distinctly(self):
+    def test_all_nine_states_render_distinctly(self):
         cases = [
             (_record("pending", [_step("a")], []), "Queued"),
             (_record("running", [_step("a")], []), "Running"),
             (_record("running", [_step("a"), _step("b")],
                      [_outcome("a", "success")],
                      ), "Running"),
+            # D-35 (10b #3): a paused task carrying a coordinator
+            # pending question renders Needs an answer from its
+            # stored record alone — the pause wrote it to the
+            # ledger, no live gate request needed.
+            (_record("paused", [_step("a")], [],
+                     pending_question={"question": "Which file?"}),
+             "Needs an answer"),
+            # D-35 (10b #3): a paused task carrying a coordinator
+            # pending reconcile renders Needs a decision — a
+            # decision is not an answer and not an approval.
+            (_record("paused", [_step("a")], [],
+                     pending_reconcile={"question":
+                                        "Did the move land?"}),
+             "Needs a decision"),
             # Phase D (D9 producer-or-hide): the legacy marker is
             # ignored — the marker alone never displays Verifying.
             (_record("running", [_step("a")], [], verifying=True),

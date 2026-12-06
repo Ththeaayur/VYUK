@@ -115,6 +115,10 @@ def _qt_app():
 class TestDoctorCategories(unittest.TestCase):
     def test_every_check_declares_a_category(self):
         import doctor
+        # Phase 18 (R-18-6): 38 checks on the Phase 10 merge
+        # head (the old 37 pin was stale) + check_price_table_
+        # freshness = 39. The counts must move together: a
+        # check with no category is a build failure.
         self.assertEqual(len(doctor._CHECKS), 39)
         self.assertEqual(len(doctor._CHECK_CATEGORIES), 39)
         names = {fn.__name__ for fn in doctor._CHECKS}
@@ -483,14 +487,23 @@ class TestDoctorPage(unittest.TestCase):
         base.update(kw)
         return base
 
-    def test_findings_scroll_has_usable_minimum_height(self):
-        # Leg-found (render gate): without a floor the nested
-        # findings list was crushed to 56 px — the 24 finding
-        # cards showed only as a 2-line slit — on the live tree
-        # AND the pre-Phase-4 tree (pre-existing, not a Phase 4
-        # regression). The floor shows 3+ cards at 1280.
-        self.assertGreaterEqual(
-            self.page.findings_scroll.minimumHeight(), 400)
+    def test_findings_list_is_not_a_nested_scroll_area(self):
+        # P4 (§5.5): the scroll-in-scroll is flattened — the
+        # findings list is a plain widget in the page layout and
+        # the page itself scrolls (window_pages_system's outer
+        # QScrollArea). The old nested-scroll floor (480px) pinned
+        # the defect, not the fix: without the floor the nested
+        # list crushed to a 56px slit.
+        from PySide6.QtWidgets import QScrollArea
+
+        self.assertFalse(
+            hasattr(self.page, "findings_scroll"),
+            "findings_scroll must be gone — no nested scroll area")
+        self.assertIsNotNone(self.page.findings_inner)
+        self.assertIsNotNone(self.page.findings_layout)
+        parent = self.page.findings_inner.parent()
+        self.assertFalse(isinstance(parent, QScrollArea),
+                         "findings list must not sit in a QScrollArea")
 
     def test_category_tiles_show_glyph_and_counts(self):
         """Fix round (F-P4-03, parent ruling 2026-11-26): each
@@ -720,9 +733,14 @@ class _WindowBaseCase(unittest.TestCase):
         _qt_app().processEvents()
         self.w._show_page(4)
         _qt_app().processEvents()
-        if not getattr(self.w, "_more_expanded", False):
-            self.w._on_more_toggled()
-            _qt_app().processEvents()
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the Advanced
+        # drawer is gone — select the Advanced section instead,
+        # so the brain/BYOK truth lines are on screen.
+        try:
+            self.w._select_settings_section("Advanced")
+        except Exception:  # noqa: BLE001 — section may already show
+            pass
+        _qt_app().processEvents()
         from voice_assistant.core.gui_facade import (
             config as cfg, qsettings_get,
             _stored_env_file_value as stored)

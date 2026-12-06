@@ -1,0 +1,144 @@
+{
+  "1.25": {
+    "scale": 1.25,
+    "qt_scale_factor": "1.25",
+    "device_pixel_ratio": 1.25,
+    "machine": {
+      "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+      "cpus": 4,
+      "python": "3.12.3",
+      "pyside6": "6.12.1"
+    },
+    "budget": {
+      "orb_live_fps_target": 60,
+      "orb_idle_fps_target": 30,
+      "frame_p95_ms_target": 16,
+      "orb_idle_cpu_percent_target": 3
+    },
+    "idle": {
+      "label": "idle",
+      "wall_s": 4.07,
+      "paints": 76,
+      "fps": 18.7,
+      "frame_p95_ms": 89.3,
+      "cpu_percent": 21.35,
+      "watchdog_ema_ms": 48.21,
+      "degrade_level": 0
+    },
+    "live": {
+      "label": "live",
+      "wall_s": 3.91,
+      "paints": 74,
+      "fps": 18.9,
+      "frame_p95_ms": 92.12,
+      "cpu_percent": 23.28,
+      "watchdog_ema_ms": 55.23,
+      "degrade_level": 1
+    },
+    "resize_ms": 123.3,
+    "repaint_ms": 83.0,
+    "load": {
+      "wall_s": 16.17,
+      "peak_level": 2,
+      "transitions": [
+        {
+          "at_s": 9.2,
+          "level": 2,
+          "ema_ms": 707.4
+        }
+      ],
+      "fps": 1.1,
+      "cpu_percent": 33.08,
+      "orb_kept_animating": true,
+      "field_timer_active_at_peak": true,
+      "field_visible_at_peak": 17,
+      "field_total": 70,
+      "watchdog_ema_ms": 802.76
+    },
+    "recovery": {
+      "wall_s": 30.41,
+      "level_end": 2,
+      "level_peak": 2,
+      "watchdog_ema_ms": 67.69
+    },
+    "problems": [
+      "ladder did not recover after load (peak 2, end 2)"
+    ],
+    "budget_verdicts": {
+      "live_fps": false,
+      "idle_fps": false,
+      "live_frame_p95": false,
+      "idle_cpu": false,
+      "resize": true,
+      "recovered": false
+    }
+  },
+  "2.0": {
+    "scale": 2.0,
+    "qt_scale_factor": "2.0",
+    "device_pixel_ratio": 2.0,
+    "machine": {
+      "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+      "cpus": 4,
+      "python": "3.12.3",
+      "pyside6": "6.12.1"
+    },
+    "budget": {
+      "orb_live_fps_target": 60,
+      "orb_idle_fps_target": 30,
+      "frame_p95_ms_target": 16,
+      "orb_idle_cpu_percent_target": 3
+    },
+    "idle": {
+      "label": "idle",
+      "wall_s": 4.2,
+      "paints": 61,
+      "fps": 14.5,
+      "frame_p95_ms": 109.66,
+      "cpu_percent": 25.74,
+      "watchdog_ema_ms": 60.03,
+      "degrade_level": 0
+    },
+    "live": {
+      "label": "live",
+      "wall_s": 4.04,
+      "paints": 46,
+      "fps": 11.4,
+      "frame_p95_ms": 161.99,
+      "cpu_percent": 21.77,
+      "watchdog_ema_ms": 104.19,
+      "degrade_level": 2
+    },
+    "resize_ms": 370.7,
+    "repaint_ms": 103.1,
+    "load": {
+      "wall_s": 17.0,
+      "peak_level": 2,
+      "transitions": [],
+      "fps": 0.8,
+      "cpu_percent": 29.24,
+      "orb_kept_animating": true,
+      "field_timer_active_at_peak": true,
+      "field_visible_at_peak": 17,
+      "field_total": 70,
+      "watchdog_ema_ms": 845.49
+    },
+    "recovery": {
+      "wall_s": 29.71,
+      "level_end": 3,
+      "level_peak": 2,
+      "watchdog_ema_ms": 114.76
+    },
+    "problems": [
+      "ladder did not recover after load (peak 2, end 3)"
+    ],
+    "budget_verdicts": {
+      "live_fps": false,
+      "idle_fps": false,
+      "live_frame_p95": false,
+      "idle_cpu": false,
+      "resize": false,
+      "recovered": false
+    }
+  }
+}

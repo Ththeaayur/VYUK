@@ -349,9 +349,18 @@ class P3WindowBase(WindowBase):
             f"{yesterday.isoformat()} 15:01",
             "completed", [])
         self._calls_rows = self._calls_store.list_calls(limit=20)
-        store = self._calls_store
+        # 10b: the constructor must return a FRESH store per call,
+        # not the shared seeding handle. The Calls page (and the
+        # related-call lookup) construct VoiceAgentStore(), use it
+        # once, and close it in a finally (d825201) — closing the
+        # shared handle made every later read fail with
+        # "'NoneType' object has no attribute 'execute'" and every
+        # drawer lookup report "could not be found". A fresh
+        # connection to the same temp file keeps the seeded rows
+        # and honours open-use-close.
         orig = va.VoiceAgentStore
-        va.VoiceAgentStore = lambda path=None: store
+        tmp_path = str(pathlib.Path(self._calls_tmp) / "calls.db")
+        va.VoiceAgentStore = lambda path=None: orig(tmp_path)
 
         def _restore_va():
             va.VoiceAgentStore = orig
@@ -1197,13 +1206,26 @@ class TestCalendarWorkspace(P3WindowBase):
         table = self.window._views_month_table
         table.setFocus()
         _pump()
-        table.setCurrentCell(0, 0)
+        # Date-independent start: the cell of the 1st of the page
+        # month (row 0, col = weekday of the 1st). Cell (0, 0) is
+        # other-month whenever the 1st is not a Monday, and
+        # selecting it FOLLOWS the previous month and rebuilds the
+        # grid — which is why this test failed in December 2026
+        # (the 1st is a Tuesday, so (0, 0) is Nov 30, which lands
+        # on row 5 of the November grid and Down goes nowhere).
+        # The follow itself is intended behaviour (see
+        # _on_views_month_cell_changed); the test must start
+        # in-month.
+        first = self.window._views_calendar_page_date.replace(day=1)
+        start_col = first.weekday()
+        table.setCurrentCell(0, start_col)
         QTest.keyClick(table, Qt.Key_Down)
         _pump()
         self.assertEqual(table.currentRow(), 1)
+        self.assertEqual(table.currentColumn(), start_col)
         QTest.keyClick(table, Qt.Key_Right)
         _pump()
-        self.assertEqual(table.currentColumn(), 1)
+        self.assertEqual(table.currentColumn(), min(start_col + 1, 6))
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")
@@ -1781,11 +1803,23 @@ class TestContactsWorkspace(P3WindowBase):
         calls = [b.text() for b in drawer.findChildren(QPushButton)
                  if b.text().startswith("Call — ")]
         self.assertEqual(len(calls), 2, calls)
+        # Month abbreviations follow the calls' own dates, not the
+        # calendar on the wall when the test was written — the old
+        # "Nov" pin broke every December run (the product renders
+        # correctly; the pin was stale). The epoch call started an
+        # hour ago, the ISO call is today; each button's month is
+        # one of those two, in every case.
+        import datetime
+        months = sorted({
+            datetime.datetime.fromtimestamp(started).strftime("%b"),
+            datetime.date.today().strftime("%b")})
         for text in calls:
             self.assertNotRegex(
                 text, r"\d{10}\.",
                 f"raw epoch float on the Related button: {text!r}")
-            self.assertIn("Nov", text, text)
+            self.assertTrue(
+                any(m in text for m in months),
+                f"no human month on the Related button: {text!r}")
             self.assertTrue(
                 "AM" in text or "PM" in text,
                 f"no human time on the Related button: {text!r}")
@@ -2179,26 +2213,37 @@ class TestCallsWorkspace(P3WindowBase):
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class TestWorkspacesWiring(P3WindowBase):
-    """The WORKSPACES section maps to stack 8–14 in order."""
+    """The workspace pages map to stack 8–14 in order.
 
-    def test_workspaces_label_and_button_order(self):
+    INTENTIONAL UPDATE (UI P6, 2026-12-06): the WORKSPACES
+    section is gone — its seven pages live grouped under the
+    primaries or in Ctrl+K. Reachability is pinned through the
+    palette (one "Go to X" row each, landing on the right stack
+    index), not through sidebar buttons that no longer exist.
+    """
+
+    def test_workspaces_reachable_via_palette_in_stack_order(self):
         labels = [lbl.text()
                   for lbl in self.window._sidebar_section_labels]
-        self.assertIn("WORKSPACES", labels)
-        self.assertNotIn("VIEWS", labels)
-        buttons = self.window.nav_buttons[7:14]
-        self.assertEqual(
-            [b.accessibleDescription() for b in buttons],
-            ["Show the Calendar page", "Show the Inbox page",
-             "Show the Contacts page", "Show the Calls page",
-             "Show the Notes page — your notes, on this machine",
-             "Show the Finance page — money you record yourself",
-             "Show the Devices page — your home hub, on your "
-             "network"])
-        for index, button in enumerate(buttons):
-            button.click()
-            _pump()
-            self.assertEqual(self.window.pages.currentIndex(), 8 + index)
+        self.assertEqual(labels, [])
+        from gui.window_widgets_palette import CommandPalette
+        palette = CommandPalette(self.window)
+        try:
+            commands = palette._build_commands()
+            for index, (name, stack) in enumerate((
+                    ("Calendar", 8), ("Inbox", 9), ("Contacts", 10),
+                    ("Calls", 11), ("Notes", 12), ("Finance", 13),
+                    ("Devices", 14))):
+                rows = [c for c in commands
+                        if c["label"].startswith(f"Go to {name}")]
+                self.assertEqual(len(rows), 1,
+                                 f"the palette lost its Go to {name} row")
+                rows[0]["action"]()
+                _pump()
+                self.assertEqual(self.window.pages.currentIndex(), stack,
+                                 f"Go to {name} lands on stack {stack}")
+        finally:
+            palette.close()
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")
