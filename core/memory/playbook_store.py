@@ -116,6 +116,7 @@ format stays version 2, old files load identically:
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -149,6 +150,25 @@ def _fallback_data_dir() -> Path:
     if local_app_data:
         return Path(local_app_data) / "VYUK" / "data"
     return Path.home() / "AppData" / "Local" / "VYUK" / "data"
+
+def table_reliability(table: dict) -> float | None:
+    """A table's reliability (§4a D-M3): the hit rate across
+    its tells, weighted by attempts. None when no tell has
+    attempts yet — no attempts is no measurement, not zero."""
+    if not isinstance(table, dict):
+        return None
+    hits = 0
+    total = 0
+    for tell in (table.get("tells") or []):
+        if not isinstance(tell, dict):
+            continue
+        stats = tell.get("stats") or {}
+        n = int(stats.get("n") or 0)
+        hits += int(stats.get("hit") or 0)
+        total += n
+    if total == 0:
+        return None
+    return hits / total
 
 
 def default_playbook_path() -> Path:
@@ -215,6 +235,12 @@ class PlaybookStore:
         # struck proof can never re-prove the lesson, even
         # across a restart (see strike()).
         self._struck: list[dict] = []
+        # Phase 22 (§4a): moveset tables — one versioned record
+        # per (app, opponent), keyed "app/opponent". A table is
+        # DATA, never code: tells + timing windows + stats. The
+        # proven-only contract of the lesson namespace is
+        # unchanged — a table is recalled only when proven.
+        self._movesets: dict[str, dict] = {}
         self._path = Path(path) if path is not None else default_playbook_path()
         self.last_save_error: str | None = None
         self.last_load_notes: list[str] = []
@@ -396,6 +422,341 @@ class PlaybookStore:
     def names(self) -> list:
         return sorted(self._goal_entries)
 
+    # -- Phase 22: moveset tables (§4a) — a record type, not a
+    # new store. Keyed by (app, opponent); an opponent change
+    # invalidates the table (D-M5). Tables are forgettable per
+    # opponent and per tell, and visible with their statistics
+    # (D-M4). A table is written UNPROVEN and graduates after
+    # 2 verified rounds; reuse() below refuses unproven tables
+    # the same way it refuses unproven lessons. --
+
+    @staticmethod
+    def moveset_key(app: str, opponent: str) -> str:
+        return "%s/%s" % (str(app or "").strip().lower(),
+                          str(opponent or "").strip().lower())
+
+    def save_moveset(self, table: dict) -> dict:
+        """Store one moveset table (deep-copied). Never raises.
+        A table with no app/opponent, or tells that are not a
+        list, is refused — a malformed table must never become
+        the rule set a live run reads."""
+        try:
+            if not isinstance(table, dict):
+                return {"saved": False,
+                        "reason": "a moveset table must be a dict"}
+            app = str(table.get("app") or "").strip()
+            opponent = str(table.get("opponent") or "").strip()
+            if not app or not opponent:
+                return {"saved": False,
+                        "reason": "a moveset table needs an app and "
+                                  "an opponent"}
+            if not isinstance(table.get("tells"), list):
+                return {"saved": False,
+                        "reason": "a moveset table needs a tells list"}
+            stored = copy.deepcopy(table)
+            stored["app"] = app
+            stored["opponent"] = opponent
+            stored["version"] = max(1, int(table.get("version") or 1))
+            stored["status"] = str(table.get("status") or "unproven")
+            key = self.moveset_key(app, opponent)
+            self._movesets[key] = stored
+            saved = self._save_quietly()
+            return {"saved": saved, "key": key,
+                    "reason": "" if saved else
+                    "table kept in memory; file save failed"}
+        except Exception as exc:  # noqa: BLE001 — store never breaks
+            return {"saved": False, "reason": f"moveset save failed: {exc}"}
+
+    def get_moveset(self, app: str, opponent: str) -> dict | None:
+        """A deep copy of the table, or None. The copy means a
+        caller can never mutate the stored table by accident —
+        a rewrite goes through save_moveset (version bump)."""
+        table = self._movesets.get(self.moveset_key(app, opponent))
+        return None if table is None else copy.deepcopy(table)
+
+    def list_movesets(self) -> list:
+        """One summary row per table (D-M4 visibility): the
+        owner judges a table by these numbers, never blind."""
+        rows = []
+        for key in sorted(self._movesets):
+            table = self._movesets[key]
+            tells = table.get("tells") or []
+            rows.append({
+                "app": table.get("app"),
+                "opponent": table.get("opponent"),
+                "version": table.get("version"),
+                "status": table.get("status"),
+                "tells": len(tells),
+                "proven_tells": sum(
+                    1 for t in tells
+                    if isinstance(t, dict)
+                    and t.get("status") == "proven"),
+                "reliability": table_reliability(table),
+            })
+        return rows
+
+    def reuse_moveset(self, app: str, opponent: str) -> dict:
+        """Proven-only recall for a table (§1c): a table is
+        recalled only when proven. An unproven table is refused
+        with the practice that would fix it (D-M3)."""
+        table = self.get_moveset(app, opponent)
+        if table is None:
+            return {"ok": False, "table": None,
+                    "reason": f"no moveset table for {opponent!r} "
+                              f"in {app!r} — practise it first"}
+        if table.get("status") != "proven":
+            return {"ok": False, "table": table,
+                    "reason": f"moveset table for {opponent!r} is "
+                              f"{table.get('status')} — practise it "
+                              f"first; a run never starts on an "
+                              f"unproven table"}
+        return {"ok": True, "table": table, "reason": ""}
+
+    def forget_moveset(self, app: str, opponent: str,
+                       tell_id: str | None = None) -> bool:
+        """Forget a whole table, or one tell in it (D-M4). The
+        table version bumps to record the forgetting — history
+        is never silently edited."""
+        key = self.moveset_key(app, opponent)
+        table = self._movesets.get(key)
+        if table is None:
+            return False
+        if tell_id is None:
+            del self._movesets[key]
+            self._save_quietly()
+            return True
+        tells = [t for t in (table.get("tells") or [])
+                 if isinstance(t, dict)
+                 and t.get("id") != tell_id]
+        if len(tells) == len(table.get("tells") or []):
+            return False
+        table["tells"] = tells
+        table["version"] = int(table.get("version") or 1) + 1
+        self._save_quietly()
+        return True
+
+    def strike_moveset(self, app: str, opponent: str,
+                       reason: str = "") -> dict:
+        """Demote a table that failed definitively (the strike
+        discipline, at table grain). The table stays recorded;
+        it is never trusted again until re-proven."""
+        key = self.moveset_key(app, opponent)
+        table = self._movesets.get(key)
+        if table is None:
+            return {"struck": False,
+                    "reason": f"no moveset table for {opponent!r}"}
+        table["status"] = "struck"
+        table["version"] = int(table.get("version") or 1) + 1
+        if reason:
+            table["strike_reason"] = str(reason)
+        saved = self._save_quietly()
+        return {"struck": True, "reason": "", "persisted": saved}
+
+    # -- 10e: fuzzy recall, listing, forget (proven-only, always) --
+
+    @staticmethod
+    def _keyword_tokens(text: str) -> set:
+        """Stemmed content tokens of a lesson/task name, the same
+        shallow stemmer MemoryStore._content_tokens uses
+        (core/memory/memory.py:815-833, kept in step deliberately):
+        lowercase alnum tokens of length >= 3, one suffix stripped.
+        The stemmer is imported from the funnel's token module at
+        call time (stdlib-only at import time, like the rest of
+        this store); a local copy of the same one-suffix rule is
+        the fallback, never a second stemmer to drift."""
+        try:
+            from ..funnel.toolbox_tokens import stem as _stem
+        except Exception:  # noqa: BLE001 — fallback stemmer below
+            def _stem(token: str) -> str:
+                t = token.lower()
+                for suffix in ("ingly", "edly", "ing", "ed", "ies",
+                               "es", "er", "s"):
+                    if len(t) > len(suffix) + 2 and t.endswith(suffix):
+                        if suffix == "ies":
+                            return t[: -len(suffix)] + "y"
+                        base = t[: -len(suffix)]
+                        if suffix in ("ing", "ed") and len(base) >= 2 \
+                                and base[-1] == base[-2]:
+                            base = base[:-1]
+                        return base
+                return t
+
+        return {_stem(t) for t in re.findall(
+            r"[a-z0-9]+", str(text or "").lower()) if len(t) >= 3}
+
+    @staticmethod
+    def _cosine(a, b) -> float:
+        """Cosine over two vectors (the toolbox_embeddings math,
+        imported when available so the two never drift)."""
+        try:
+            from ..funnel.toolbox_embeddings import _cosine as _c
+
+            return float(_c(a, b))
+        except Exception:  # noqa: BLE001 — pure-Python fallback
+            import math as _math
+
+            dot = sum(x * y for x, y in zip(a, b))
+            na = _math.sqrt(sum(x * x for x in a)) or 1.0
+            nb = _math.sqrt(sum(y * y for y in b)) or 1.0
+            return dot / (na * nb)
+
+    def recall(self, query: str, embedder=None,
+               embedder_factory=None) -> dict:
+        """10e (R4): recall a PROVEN lesson by reworded ask.
+
+        Tiers, in order — exact name, case-insensitive name,
+        normalised-keyword overlap, semantic cosine once the
+        embedder is available. First tier that matches wins; a
+        miss at every tier is an honest miss (the picker runs as
+        today), never a guess. Unproven entries are never
+        returned, at any tier — recall inherits reuse()'s
+        proven-only rule.
+
+        Keyword tier: Jaccard over stemmed content tokens, best
+        match wins at >= 0.5. The bar is set where near-misses
+        fail: "evening notes" against "morning notes" scores
+        1/3 (one shared token of three) and does not match, while
+        "do my morning notes" scores 1.0 and "morning notes
+        please" scores 2/3. A single-token ask ("notes") against
+        "morning notes" scores 1/2 and matches — one shared word
+        is the whole ask, not a near-miss.
+
+        Semantic tier: cosine over entry names, threshold
+        SEMANTIC_MIN_COSINE (0.15, knowledge.py — ~3 sigma in
+        384-dim space), best wins. The embedder is only ever
+        fetched when the cheaper tiers missed: pass an embedder,
+        or an embedder_factory called lazily on a miss (the
+        run_goal lookup passes get_embedder that way, so a
+        keyword hit never pays for a model probe). With no
+        embedder this tier costs nothing and is skipped.
+
+        Returns the reuse() shape plus "matched_name", "tier"
+        ("exact" | "case_insensitive" | "keyword" | "semantic"),
+        and "score" (1.0 / 1.0 / Jaccard / cosine). Never raises.
+        """
+        try:
+            query = str(query or "").strip()
+            if not query:
+                return {"ok": False, "steps": [],
+                        "reason": "no lesson name to recall",
+                        "matched_name": "", "tier": "", "score": 0.0}
+            lookup = self.reuse(query)
+            if lookup.get("ok"):
+                return dict(lookup, matched_name=query, tier="exact",
+                            score=1.0)
+            lowered = query.lower()
+            for name in self.names():
+                if str(name).lower() == lowered:
+                    lookup = self.reuse(name)
+                    if lookup.get("ok"):
+                        return dict(lookup, matched_name=name,
+                                    tier="case_insensitive", score=1.0)
+                    break
+            proven = [n for n in self.names()
+                      if self._goal_entries[n].proven]
+            if not proven:
+                return {"ok": False, "steps": [],
+                        "reason": f"no proven playbook entry for {query!r}",
+                        "matched_name": "", "tier": "", "score": 0.0}
+            query_tokens = self._keyword_tokens(query)
+            if query_tokens:
+                best = None  # (jaccard, overlap, name)
+                for name in proven:
+                    tokens = self._keyword_tokens(name)
+                    if not tokens:
+                        continue
+                    overlap = len(query_tokens & tokens)
+                    if not overlap:
+                        continue
+                    jaccard = overlap / len(query_tokens | tokens)
+                    key = (jaccard, overlap)
+                    if best is None or key > best[0] or (
+                            key == best[0] and name < best[1]):
+                        best = (key, name)
+                if best is not None and best[0][0] >= 0.5:
+                    lookup = self.reuse(best[1])
+                    if lookup.get("ok"):
+                        return dict(lookup, matched_name=best[1],
+                                    tier="keyword", score=best[0][0])
+            embedder = embedder if embedder is not None else (
+                embedder_factory() if callable(embedder_factory) else None)
+            if embedder is not None:
+                try:
+                    from ..memory.knowledge import (
+                        SEMANTIC_MIN_COSINE as _min_cos)
+                except Exception:  # noqa: BLE001 — pinned fallback
+                    _min_cos = 0.15
+                try:
+                    vectors = embedder.embed([query] + list(proven))
+                except Exception:  # noqa: BLE001 — a broken embedder is a miss
+                    vectors = []
+                if vectors and len(vectors) == len(proven) + 1:
+                    query_vec = vectors[0]
+                    best = None  # (cosine, name)
+                    for name, vec in zip(proven, vectors[1:]):
+                        score = self._cosine(query_vec, vec)
+                        if best is None or score > best[0] or (
+                                score == best[0] and name < best[1]):
+                            best = (score, name)
+                    if best is not None and best[0] >= _min_cos:
+                        lookup = self.reuse(best[1])
+                        if lookup.get("ok"):
+                            return dict(lookup, matched_name=best[1],
+                                        tier="semantic", score=best[0])
+            return {"ok": False, "steps": [],
+                    "reason": f"no proven playbook entry for {query!r}",
+                    "matched_name": "", "tier": "", "score": 0.0}
+        except Exception as exc:  # noqa: BLE001 — recall never breaks a goal
+            return {"ok": False, "steps": [],
+                    "reason": f"playbook recall failed: {exc}",
+                    "matched_name": "", "tier": "", "score": 0.0}
+
+    def list_lessons(self) -> list:
+        """10e (R7): every goal lesson for the Memory page's
+        "Learned workflows" section — {name, proven,
+        proof_job_id, failure, steps} per entry, name order.
+        Finance bullets are a separate namespace and never
+        appear here."""
+        out = []
+        for name in self.names():
+            entry = self._goal_entries[name]
+            out.append({
+                "name": entry.name,
+                "proven": bool(entry.proven),
+                "proof_job_id": entry.proof_job_id,
+                "failure": entry.failure,
+                "steps": len(entry.steps),
+            })
+        return out
+
+    def forget_lesson(self, name: str) -> bool:
+        """10e (R7): forget ONE lesson by name (exact, else
+        case-insensitive). Deletes the entry and atomic-saves,
+        and drops that name's struck (name, proof) pairs too —
+        a forgotten lesson leaves no residue that could block
+        re-teaching the same task on new evidence. Finance
+        bullets are untouched (separate namespace, Q10). False
+        when no such lesson exists. Mirrors forget_learned_fact
+        (learning.py:831) in shape: one row, one save, a bool."""
+        if not str(name or "").strip():
+            return False
+        target = None
+        if name in self._goal_entries:
+            target = name
+        else:
+            lowered = str(name).lower()
+            for candidate in self.names():
+                if str(candidate).lower() == lowered:
+                    target = candidate
+                    break
+        if target is None:
+            return False
+        del self._goal_entries[target]
+        self._struck = [s for s in self._struck
+                        if s.get("name") != target]
+        self._save_quietly()
+        return True
+
     # -- finance namespace (FL-4-1, positional ids) --
 
     @property
@@ -545,6 +906,10 @@ class PlaybookStore:
                 # B17: struck pairs travel with the load, so a
                 # struck proof stays struck after a restart.
                 self._struck = [dict(s) for s in book._struck]
+                # Phase 22 (§4a): moveset tables travel with the
+                # load the same way.
+                self._movesets = {key: copy.deepcopy(table)
+                                  for key, table in book._movesets.items()}
         finally:
             self._saving_suppressed = False
         return notes
@@ -666,6 +1031,20 @@ def load_playbook(path=None) -> tuple[list[str], PlaybookStore]:
                     book._struck.append({
                         "name": s_name, "proof_job_id": s_proof,
                         "reason": str(item.get("reason") or "")})
+        # Phase 22 (§4a): moveset tables persist in a
+        # top-level "movesets" mapping (additive key — old
+        # files simply have none). A malformed table is
+        # dropped with a note, never trusted.
+        movesets_raw = raw.get("movesets")
+        if isinstance(movesets_raw, dict):
+            for key, table in movesets_raw.items():
+                if not isinstance(table, dict) or \
+                        not isinstance(table.get("tells"), list) or \
+                        not str(table.get("opponent") or "").strip():
+                    notes.append(f"dropped malformed moveset table "
+                                 f"{key!r}")
+                    continue
+                book._movesets[str(key)] = copy.deepcopy(table)
     finally:
         book._saving_suppressed = False
     if "bullets" in raw:
@@ -721,6 +1100,13 @@ def save_playbook(store, path=None) -> dict:
                    for b in store._bullets]
         payload = json.dumps({"version": _FORMAT_VERSION, "entries": entries,
                               "bullets": bullets,
+                              # Phase 22 (§4a): moveset tables — a
+                              # top-level mapping, additive like
+                              # "struck"; old files simply have none.
+                              "movesets": {key: copy.deepcopy(table)
+                                           for key, table in
+                                           getattr(store, "_movesets",
+                                                   {}).items()},
                               # B17: struck (name, proof_job_id,
                               # reason) pairs — a struck proof never
                               # re-proves, even across a restart.

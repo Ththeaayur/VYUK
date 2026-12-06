@@ -211,6 +211,18 @@ _FILLER_WORDS = frozenset({"um", "uh", "hmm", "er", "ah", "mmm"})
 #: The plain-words re-ask for unclear speech. Never a guess.
 UNCLEAR_LINE = "I didn't catch that — could you say it again?"
 
+#: Spoken when a yes arrives in an unproven session (Phase 18
+#: §2, D-PROV-3): the session has not been proven the owner's,
+#: so a spoken yes cannot approve — the popup stays up for an
+#: on-screen answer, or the owner proves the session (screen
+#: unlock, or the voice PIN) and asks again. A "no" needs no
+#: proof and is never refused this way.
+UNPROVEN_VOICE_REFUSAL = (
+    "That session hasn't been proven as yours yet, so a spoken "
+    "yes can't approve it. Unlock it on screen, or use your "
+    "voice PIN, then ask again."
+)
+
 #: Spoken when voice tries to arm the mode.
 ENTER_BY_VOICE_REFUSAL = (
     "Hands-free mode can only be switched on from the screen — "
@@ -492,8 +504,30 @@ def voice_confirm_handler(speak, listen):
     mode state should pass it via ``state`` on
     ``begin_voice_confirm`` instead — this factory is for the
     gate-registration path, where the gate owns the call.
+
+    Phase 18 §2 (D-PROV-3) — THE REAL GAP, fixed here: this
+    handler never consulted ``voice_confirm_allowed()``, so a
+    spoken "yes" in an unproven session would approve (the
+    GUI voice path in gui/window_services_confirm.py already
+    checks; this gate-registration path did not). Before an
+    "approved" decision becomes a True, the handler now asks
+    ``voice_confirm_allowed()``; when False it speaks
+    UNPROVEN_VOICE_REFUSAL and returns False — the pending
+    confirm is already cleared by resolve_voice_confirm, so
+    the user asks again after proving the session. A "no"
+    needs no proof and is unaffected.
     """
     local_state = HandsFreeState(active=True)
+
+    def _spoken_yes_allowed() -> bool:
+        try:
+            from .funnel.tools_gate import voice_confirm_allowed
+        except Exception:  # noqa: BLE001 — unreadable: no voice yes
+            return False
+        try:
+            return bool(voice_confirm_allowed())
+        except Exception:  # noqa: BLE001 — unreadable: no voice yes
+            return False
 
     def handler(tool_name, args_summary, request_id=None):
         prompt = begin_voice_confirm(
@@ -511,6 +545,12 @@ def voice_confirm_handler(speak, listen):
             return False
         decision, line = resolve_voice_confirm(local_state, transcript)
         if decision == "approved":
+            if not _spoken_yes_allowed():
+                try:
+                    speak(UNPROVEN_VOICE_REFUSAL)
+                except Exception:  # noqa: BLE001 — the denial stands
+                    pass
+                return False
             return True
         if decision == "denied":
             try:
@@ -527,7 +567,15 @@ def voice_confirm_handler(speak, listen):
             local_state.pending_confirm = None
             return False
         decision, _line = resolve_voice_confirm(local_state, transcript)
-        return decision == "approved"
+        if decision != "approved":
+            return False
+        if not _spoken_yes_allowed():
+            try:
+                speak(UNPROVEN_VOICE_REFUSAL)
+            except Exception:  # noqa: BLE001 — the denial stands
+                pass
+            return False
+        return True
 
     return handler
 

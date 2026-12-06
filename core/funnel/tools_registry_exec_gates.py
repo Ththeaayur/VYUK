@@ -796,10 +796,23 @@ class ToolRegistryExecGatesMixin:
                 except Exception:  # noqa: BLE001 — undecidable: ask
                     _plan = None
                 if _plan is not None:
-                    self._log_activity(
-                        ctx.name,
-                        "approved in plan %s step %s — no popup"
-                        % (_plan["task_id"][:8], _plan["index"] + 1))
+                    # 10b ruling #23 (M11): a pending-dialog
+                    # re-issue approval names its own authority
+                    # ("pending-approved"), never "plan-approved"
+                    # — the two approvals must stay distinguishable
+                    # in the audit trail, like the plan/allowlist
+                    # split below.
+                    if _plan.get("source") == "pending":
+                        self._log_activity(
+                            ctx.name,
+                            "approved in pending dialog, task %s "
+                            "step %s — no popup"
+                            % (_plan["task_id"][:8], _plan["index"] + 1))
+                    else:
+                        self._log_activity(
+                            ctx.name,
+                            "approved in plan %s step %s — no popup"
+                            % (_plan["task_id"][:8], _plan["index"] + 1))
                     _approved = True
                 else:
                     _approved = confirm_gate.request_confirmation(
@@ -850,7 +863,9 @@ class ToolRegistryExecGatesMixin:
                     and _dec_after.get("tool_name") == ctx.name
                     else None)
                 ctx._audit_gate["value"] = (
-                    "plan-approved" if _plan is not None
+                    "pending-approved" if _plan is not None
+                    and _plan.get("source") == "pending"
+                    else "plan-approved" if _plan is not None
                     else "scoped-approval" if _scope_ask
                     else "allowlist-approved"
                     if _joined_authority == "allowlist"

@@ -14,21 +14,27 @@ user's own OAuth consent:
   _run_flow): per-attempt code_verifier with an S256 challenge,
   redirect http://127.0.0.1:<ephemeral port>/, access_type=offline,
   prompt=consent, include_granted_scopes=true.
-- **Scopes (commercial Phase 1, 2026-12-03):** the $0 default is
+- **Scopes (Phase 14, 14a, 2026-12-05):** the default is
   ``calendar.events.readonly`` + ``calendar.events`` for the
-  calendar, plus ``gmail.send`` (send only: no read, no delete).
-  gmail.readonly is RESTRICTED (paid annual CASA assessment) and
-  is NOT in the default — the one-tap sign-in cannot read or
-  search mail. There is still NO mail delete anywhere: no delete
-  scope is requested and no function here deletes mail. Calendar
-  events CAN be cancelled (cancel_event calls events().delete()
-  — B10: the old docstring claimed no delete anywhere, which
-  was false for events). Both write tools are additionally behind the executor's human confirm
-  gate (core/funnel/tools_registry.py) — a send or a create never
+  calendar, plus ``gmail.send`` (send only), ``gmail.readonly``
+  (read/search mail) and ``gmail.compose`` (save drafts — drafts
+  .create accepts only compose / modify / full mail, never
+  gmail.send alone). gmail.readonly and gmail.compose are both
+  RESTRICTED (paid annual CASA assessment for public release);
+  both are requested because the app IS in Testing, where they
+  are lawful for listed test users — the public gate is the
+  release checklist (verification + CASA, or a written
+  on-device exemption), not the request. There is still NO
+  delete anywhere: no delete scope is requested and no function
+  here deletes mail or events. Both write tools are additionally
+  behind the executor's human confirm gate (core/funnel/tools_registry.py) — a send or a create never
   happens on the model's word alone. A token granted before the
   write scopes existed is fully valid for reading yet Google will
   refuse a send made with it — that is its own state, never
-  "not_connected" (see ``_scope_missing_message``). The old
+  "not_connected" (see ``_scope_missing_message``). A token
+  granted before the read scope existed gets the read-scope
+  sentence from the mail tools (see ``_read_scope_failure``),
+  never a fake "not connected" or a fake "inbox zero". The old
   four-scope set (with gmail.readonly + calendar.readonly) lives
   on as BYOK_SCOPES, for the Advanced path only.
 - **Client codes:** the one-tap sign-in (core/google_signin.py)
@@ -78,7 +84,6 @@ from .google_services_token import (
     SCOPES,
     BYOK_SCOPES,
     _CONNECTED_OK,
-    _DISCONNECTED_OK,
     _NO_CODES,
     _token_path,
     _save_token_text,
@@ -106,7 +111,6 @@ from .google_services_services import (
     _gmail_service_or_none,
     _failure_message,
     _service_or_failure,
-    _mail_read_missing_message,
     _mail_read_service_or_failure,
     _resolve_read_service,
     _scope_missing_message,
@@ -158,6 +162,8 @@ from .google_services_gmail import (
     _attachment_listing,
     download_attachment,
     send_email,
+    save_email_draft,
+    get_email_triage,
     snooze_email,
     _parse_snooze_until,
     _load_snoozed,
@@ -186,6 +192,8 @@ __all__ = [
     "message_body",
     "download_attachment",
     "send_email",
+    "save_email_draft",
+    "get_email_triage",
     "snooze_email",
     "create_event",
     "find_free_slots",

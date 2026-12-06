@@ -116,6 +116,7 @@ from .injection_scan import (
     _SCAN_CAP,
     _ZERO_WIDTH_AND_BIDI,
     looks_like_injection,
+    match_injection,
     normalize_for_screen,
 )
 
@@ -161,11 +162,15 @@ from .injection_taint import (
     begin_execution,
     clear_pending,
     clear_taint,
+    drain_provenance_flags,
     end_execution,
     in_flight,
     note_image_frame,
     note_untrusted,
+    provenance_flag_sentence,
+    provenance_flags,
     sources_seen,
+    step_from_tainted_content,
     taint_kind,
     taint_segment,
     taint_source,

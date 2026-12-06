@@ -5,6 +5,9 @@
 # live in this module now; the facade re-exports them.
 import contextvars
 import functools
+import importlib
+import inspect
+import threading
 import types
 from collections.abc import Callable  # def-time: register annotation
 from contextlib import contextmanager
@@ -120,6 +123,101 @@ def _funnel_only_fn(fn):
         return fn(*args, **kwargs)
     _guarded._funnel_guarded = True
     return _guarded
+
+
+# 10g (F3): lazy pack handlers. The registry import is the
+# startup hot path, and several pack registrars import heavy
+# modules only to hand their functions to register() — numpy
+# via basic_pitch, skills_admin's 14 handler modules. A
+# _LazyHandler stores the (module, attr) address and imports
+# it on first dispatch or first signature inspection, so the
+# import cost moves out of startup and onto the first real use
+# of that tool. Proxies are cached per (module, attr) so
+# re-registration passes the identical object and the REG-01
+# no-op still works.
+_LAZY_HANDLER_CACHE: dict[tuple[str, str], "_LazyHandler"] = {}
+
+_PERMISSIVE_SIGNATURE = inspect.Signature(parameters=[
+    inspect.Parameter("args", inspect.Parameter.VAR_POSITIONAL),
+    inspect.Parameter("kwargs", inspect.Parameter.VAR_KEYWORD),
+])
+
+
+class _LazyHandler:
+    """A registry handler that resolves its real handler lazily.
+
+    Not a plain function, so register() passes it through
+    unwrapped — the capability-boundary check lives in
+    __call__ instead (marked _funnel_guarded so the choke
+    point knows). __signature__ resolves the real handler so
+    dispatch inspects its true shape (arg filtering, the
+    cancel_token probe); a resolution failure falls back to a
+    permissive (*args, **kwargs) signature and the real import
+    error surfaces from __call__ into dispatch's handler-error
+    path. One lock per proxy so concurrent first dispatches
+    resolve once.
+
+    __wrapped__ resolves the real handler too, so inspect
+    (getsource, unwrap, signature) sees through the proxy:
+    the classification audit reads handler source through it,
+    and any other introspection gets the real function. It is
+    introspection-only — dispatch never touches it, so the
+    lazy import stays lazy on the hot path; a resolution
+    failure raises here (hasattr() callers treat that as "no
+    __wrapped__" and fall back to the proxy, exactly as
+    before).
+    """
+
+    _funnel_guarded = True
+
+    def __init__(self, module: str, attr: str):
+        self._module = module
+        self._attr = attr
+        self._lock = threading.Lock()
+        self._resolved = None
+        self.__module__ = module
+        self.__name__ = attr
+        self.__qualname__ = attr
+
+    @property
+    def __wrapped__(self):
+        return self._resolve()
+
+    def _resolve(self):
+        if self._resolved is not None:
+            return self._resolved
+        with self._lock:
+            if self._resolved is None:
+                _mod = importlib.import_module(self._module)
+                self._resolved = getattr(_mod, self._attr)
+        return self._resolved
+
+    @property
+    def __signature__(self):
+        try:
+            return inspect.signature(self._resolve())
+        except Exception:  # noqa: BLE001 — fallback below
+            return _PERMISSIVE_SIGNATURE
+
+    def __call__(self, *args, **kwargs):
+        if not _funnel_dispatch_active():
+            raise RuntimeError(
+                "tool handler %s.%s called outside the funnel — "
+                "call it through ToolRegistry.execute() instead "
+                "(GAPS-23 F-V7 capability boundary; a direct call "
+                "gets no gate, no receipt and no audit)"
+                % (self._module, self._attr))
+        return self._resolve()(*args, **kwargs)
+
+
+def _lazy_handler(module: str, attr: str) -> "_LazyHandler":
+    """The cached proxy for one (module, attr) handler address."""
+    key = (module, attr)
+    proxy = _LAZY_HANDLER_CACHE.get(key)
+    if proxy is None:
+        proxy = _LazyHandler(module, attr)
+        _LAZY_HANDLER_CACHE[key] = proxy
+    return proxy
 
 
 def _wrap_funnel_handlers(cls):
@@ -386,6 +484,27 @@ class ToolRegistryCoreMixin:
             "handler": handler,
             "kind": kind,
         }
+
+    def register_lazy(self, name: str, description: str,
+                      parameters: dict[str, Any], module: str, attr: str,
+                      override: bool = False, kind: str | None = None):
+        """Register one tool whose handler imports lazily (10g F3).
+
+        ``module``/``attr`` is the handler's address (e.g.
+        ``"core.skills_admin"`` / ``"bookings"``); the module is
+        imported on first dispatch or first signature inspection,
+        never at registration time — so a pack registrar can
+        declare its tools without paying the handler modules'
+        import cost at startup. The proxy is cached per address,
+        so re-registering the same tool passes the identical
+        handler object and the REG-01 no-op holds. Everything
+        else — duplicate rule, override allow-list, closed
+        schema, funnel boundary — is register()'s, via the
+        single call below.
+        """
+        self.register(name, description, parameters,
+                      _lazy_handler(module, attr),
+                      override=override, kind=kind)
 
     def register_spec(self, spec: "ToolSpec") -> None:
         """Register one tool from a frozen ToolSpec (GAPS-23 F-V8).

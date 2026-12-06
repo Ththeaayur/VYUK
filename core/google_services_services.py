@@ -120,22 +120,6 @@ def _scope_missing_message(action: str) -> str:
 _GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 
-def _mail_read_missing_message() -> str:
-    """The mail-read scope state's sentence (B1): the sign-in is
-    real, but it was granted without gmail.readonly — which is
-    RESTRICTED (paid annual CASA assessment) and deliberately NOT
-    in the free product's default scope set. No reconnect with
-    the one-tap sign-in can ever grant it; only the Advanced
-    BYOK path (your own Google Cloud project) can. The tools
-    must surface this instead of attempting the call and
-    reporting a transient failure."""
-    return (
-        "Mail reading isn't part of the free sign-in — Google only "
-        "grants it to your own Cloud project. To read mail, connect "
-        "through Settings → Your world → Advanced."
-    )
-
-
 def _resolve_read_service(api: str, version: str, required_scope: str):
     """(service, state, detail) for the READ tools that need a
     scope the default sign-in does not grant (B1): _resolve_service
@@ -156,19 +140,36 @@ def _resolve_read_service(api: str, version: str, required_scope: str):
     return service, "ok", ""
 
 
-def _mail_read_service_or_failure(thing: str):
+def _mail_read_service_or_failure(thing: str, action: str = "reading"):
     """(service, failure_message) for the Gmail READ tools — the
     read taxonomy's four states phrase exactly as before (via
-    _failure_message); the scope state gets the mail-read
-    sentence (Advanced BYOK), never a false "not connected" and
-    never a transient "couldn't read just now"."""
+    _failure_message); the scope state gets the Phase 14 scope
+    sentence, never a false "not connected" and never a
+    transient "couldn't read just now"."""
     service, state, detail = _resolve_read_service(
         "gmail", "v1", _GMAIL_READ_SCOPE)
     if service is not None:
         return service, ""
     if state == "scope":
-        return None, _mail_read_missing_message()
+        return None, _read_scope_missing_message(action)
     return None, _failure_message(state, detail, thing)
+
+
+def _read_scope_missing_message(action: str) -> str:
+    """Phase 14 (14a): the READ side of the scope sentence — the
+    sign-in is real but predates the mail-read permission
+    (gmail.readonly). The read tools return this instead of a
+    generic fetch failure, so a sign-in without the scope is a
+    refusal with the fix, never a fake \"not connected\" and never
+    a fake \"inbox zero\". The sentence also says where mail
+    reading works today (Testing / own Cloud project), because
+    the public release is gated on verification + CASA."""
+    return (
+        f"Google is connected, but {action} needs one more "
+        "permission — reconnect Google in Settings to grant it. "
+        "Mail reading works while the app is in Testing, or with "
+        "your own Cloud project (Settings → Advanced)."
+    )
 
 
 def _granted_scopes(creds):

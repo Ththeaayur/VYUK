@@ -56,12 +56,16 @@ _TOOL_DEADLINE_CLASS: dict[str, str] = {
     "paste_snippet": "input",
     "type_clipboard": "input",
     "press_hotkey": "input",
+    "hold_key": "input",  # Phase 10d
+    "release_key": "input",  # Phase 10d
+    "input_attempt": "input",  # Phase 10d
     "mouse_control": "input",
     "cursor_control": "input",
     "click_element": "input",
     "click_text": "input",
     "click_and_drag_path": "input",
     "drag_mouse": "input",
+    "modifier_drag": "input",  # Phase 10d
     "drag_file_onto": "input",
     "uia_click_control": "input",
     "click_by_mark": "input",  # v5.49 (programme item 30)

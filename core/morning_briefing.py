@@ -53,8 +53,72 @@ def _timed_span(event):
     return (begin, finish, title)
 
 
+def _render_sections(email=None, files_due=None, browser_tabs=None,
+                     catchup=None):
+    """The 14d sections, appended after the money block (Phase 14,
+    14d). Each section is a dict from its collector, or None
+    (section absent — the surface is not picked, or the caller
+    did not ask). A failed section renders its failure sentence
+    (C-14d-3): partial is disclosed, never smoothed over. The
+    email section names who needs a reply and how many — never a
+    subject or a body; a subject is read only when the user asks
+    for the detail in a turn."""
+    parts = []
+    if email is not None:
+        if not email.get("ok"):
+            parts.append("\nEmail: %s" % email.get("error", "couldn't be read."))
+        elif email.get("unread", 0) == 0:
+            parts.append("\nEmail: inbox zero.")
+        else:
+            needs = email.get("needs_reply") or []
+            line = ("\nEmail: %d unread — %d need%s a reply"
+                    % (email.get("unread", 0), len(needs),
+                       "s" if len(needs) == 1 else ""))
+            if needs:
+                senders = [str(r.get("sender") or "Unknown sender")
+                           for r in needs[:3]]
+                line += " — from %s" % ", ".join(senders)
+                if len(needs) > 3:
+                    line += " and %d more" % (len(needs) - 3)
+            line += "."
+            parts.append(line)
+    if files_due is not None:
+        if not files_due.get("ok"):
+            parts.append("\nDue today: %s"
+                         % files_due.get("error", "couldn't be read."))
+        elif not files_due.get("due"):
+            parts.append("\nDue today: nothing due.")
+        else:
+            due = files_due["due"]
+            labels = [str(d.get("label") or "Untitled") for d in due[:5]]
+            line = "\nDue today: %d — %s." % (len(due), ", ".join(labels))
+            if len(due) > 5:
+                line += " (and %d more)" % (len(due) - 5)
+            parts.append(line)
+    if browser_tabs is not None:
+        if not browser_tabs.get("ok"):
+            parts.append("\nBrowser tabs: %s"
+                         % browser_tabs.get("error", "couldn't be read."))
+        elif not browser_tabs.get("count"):
+            parts.append("\nBrowser tabs: none open.")
+        else:
+            tabs = browser_tabs.get("tabs") or []
+            line = ("\nBrowser tabs: %d open"
+                    % browser_tabs.get("count", 0))
+            if tabs:
+                line += " — %s" % ", ".join(str(t) for t in tabs[:5])
+                if len(tabs) > 5:
+                    line += " and %d more" % (len(tabs) - 5)
+            line += "."
+            parts.append(line)
+    if catchup:
+        parts.append("\nWhile you were away: %s" % catchup)
+    return "".join(parts)
+
+
 def render_morning_briefing(now, events, report, name=None,
-                            money_lines=None):
+                            money_lines=None, email=None, files_due=None,
+                            browser_tabs=None, catchup=None):
     """The briefing text, deterministically, from the fetched day.
 
     ``now`` is a timezone-aware local datetime (the call time);
@@ -66,7 +130,11 @@ def render_morning_briefing(now, events, report, name=None,
     set, and reads the plain form when it is not. ``money_lines``
     (Stage 0 features batch 3, Group F) is the standing money
     alerts, as lines — the section appears only when there are
-    lines, so a quiet morning shows no money section at all."""
+    lines, so a quiet morning shows no money section at all.
+    The 14d sections (``email`` / ``files_due`` / ``browser_tabs``
+    / ``catchup``) are dicts from the collectors below, or None
+    to omit the section; a failed section renders its failure
+    line, never a smooth empty day."""
     today = now.date()
     if now.hour < 12:
         greeting = "Good morning"
@@ -84,9 +152,12 @@ def render_morning_briefing(now, events, report, name=None,
     if money_lines:
         money_block = "\nMoney alerts:\n" + "\n".join(
             f"• {line}" for line in money_lines)
+    sections = _render_sections(email=email, files_due=files_due,
+                                browser_tabs=browser_tabs,
+                                catchup=catchup)
     if not events:
         return (header + "\nNo events scheduled today."
-                + money_block + _calendar_trailer(report))
+                + money_block + sections + _calendar_trailer(report))
     lines = [header]
     lines.extend(_format_event(ev, today, False) for ev in events)
     # Free blocks + overlaps between consecutive TIMED events, in
@@ -108,16 +179,23 @@ def render_morning_briefing(now, events, report, name=None,
                 f"Overlaps: '{next_title}' ({next_begin:%H:%M}) "
                 f"overlaps '{prev_title}' "
                 f"({prev_begin:%H:%M}–{prev_end:%H:%M}).")
-    return "\n".join(lines) + money_block + _calendar_trailer(report)
+    return "\n".join(lines) + money_block + sections + _calendar_trailer(report)
 
 
-def get_morning_briefing() -> str:
+def get_morning_briefing(triage_fn=None, files_fn=None, tabs_fn=None,
+                         catchup=None):
     """The tool handler: fetch today, render the briefing.
 
     Never raises and never claims an empty day on a failed fetch:
     a failed fetch returns the failure sentence verbatim (not
     connected / couldn't read), so the model reports the failure
-    instead of improvising "your schedule is clear".
+    instead of improvising "your schedule is clear". The 14d
+    sections ride the same rule: a failed mail / due / tabs
+    fetch renders its failure line and the rest of the briefing
+    stands. ``triage_fn`` / ``files_fn`` / ``tabs_fn`` are the
+    injectable section collectors (tests pass fakes); ``catchup``
+    is the pre-rendered missed-meetings line for a fired
+    briefing, or None on an on-demand ask.
     """
     data = todays_schedule_data()
     if not data["ok"]:
@@ -139,6 +217,830 @@ def get_morning_briefing() -> str:
         money_lines = money_alert_lines_for_briefing(now)
     except Exception:  # noqa: BLE001 — the briefing must not fail on money
         money_lines = ["Money alerts couldn't be read just now."]
-    return render_morning_briefing(now, data["events"], data["report"],
-                                   name=name or None,
-                                   money_lines=money_lines)
+    return render_morning_briefing(
+        now, data["events"], data["report"], name=name or None,
+        money_lines=money_lines,
+        email=collect_email_section(triage_fn=triage_fn),
+        files_due=collect_files_due_section(now=now, reminders_fn=files_fn),
+        browser_tabs=collect_browser_tabs_section(tabs_fn=tabs_fn),
+        catchup=catchup)
+
+
+# ===========================================================================
+# Phase 14 (14d) — proactive daily briefing: the D-RET-1 surfaces,
+# the spam ceiling, the claim-then-speak fire, meeting warnings.
+#
+# D-RET-1 (owner decision, 2026-12-05 17:32 IST): D1-A — Gmail +
+# Calendar + files + browser (4 daily-job surfaces), Calendar
+# first, Gmail second. The briefing covers meetings + email triage
+# + files due + browser tabs. The surfaces are a constant here so
+# a later owner change is one line, and the email section runs
+# only while "gmail" is picked (the pre-decision gate: no surface
+# picked meant no email section).
+#
+# The fire stays kind `digest` (morning_digest) on the existing
+# run_job engine — the digest job is the scheduled fire; this
+# module is the deterministic render + the fire-time gating
+# (presence, claim, quiet hours, active-call suppression, spam
+# ceiling) the GUI tick and the job both consult. No new job
+# kind, no new scheduler, no new thread.
+# ===========================================================================
+
+# The owner's D-RET-1 pick (D1-A), in the plan's order.
+DAILY_JOB_SURFACES = ("gmail", "calendar", "files", "browser")
+
+# Q14-D2 default: warn this many minutes before a meeting.
+MEETING_WARNING_LEAD_MINUTES = 10
+
+# C-14d-2 spam ceiling, pinned in tests: at most one proactive
+# speak per morning (the briefing) + one per meeting (the
+# warning) + one daily nudge. Anything more is noise, and the
+# engine must refuse to schedule it.
+MAX_BRIEFING_SPEAKS_PER_DAY = 1
+MAX_NUDGE_SPEAKS_PER_DAY = 1
+MAX_WARNING_SPEAKS_PER_MEETING = 1
+
+_WARNINGS_FILE_NAME = "meeting_warnings.json"
+_ACTIVITY_FILE_NAME = "activity.log"
+_BRIEFING_CLAIM_KEY = "presence/briefing_last_date"
+
+import json as _json
+import os as _os
+import time as _time
+from pathlib import Path as _Path
+
+
+def daily_job_surfaces():
+    """The picked daily-job surfaces (D-RET-1, D1-A)."""
+    return tuple(DAILY_JOB_SURFACES)
+
+
+def _data_dir():
+    return _Path(__file__).resolve().parent.parent / "data"
+
+
+def _warnings_path(path=None):
+    if path is not None:
+        return _Path(path)
+    return _data_dir() / _WARNINGS_FILE_NAME
+
+
+def _activity_path(path=None):
+    if path is not None:
+        return _Path(path)
+    return _data_dir() / _ACTIVITY_FILE_NAME
+
+
+def _record_briefing_activity(event, outcome, detail="",
+                              activity_path=None):
+    """One activity-feed line for a proactive speak (or a
+    withheld one): trigger + claim, so the owner can audit what
+    spoke and why. Never raises — logging must never break a
+    fire. The line shape is the nudge's own ("ISO | event |
+    outcome — detail")."""
+    try:
+        log_path = _activity_path(activity_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.datetime.now().isoformat(timespec="seconds")
+        line = "%s | %s | %s" % (timestamp, event, outcome)
+        if detail:
+            line += " — %s" % detail
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:  # noqa: BLE001 — logging never breaks a fire
+        pass
+
+
+def _parse_activity_line_briefing(line):
+    """(date, event, outcome) for a well-formed activity line,
+    else None — the scheduled_agents shape, re-read here so the
+    ceiling never depends on that module's import."""
+    try:
+        stamp, event, outcome = line.strip().split(" | ", 2)
+        day = datetime.datetime.fromisoformat(stamp).date()
+    except (ValueError, AttributeError):
+        return None
+    return day, event.strip(), outcome.strip().split(" — ")[0].strip()
+
+
+def count_proactive_speaks_today(now=None, activity_path=None):
+    """Today's spoken proactive counts from the activity feed:
+    {"briefing", "meeting_warning", "daily_nudge", "total"}.
+    A missing log is zero, not an error; a malformed line is
+    skipped. Only outcome "spoken" counts — a stored, quiet or
+    failed fire is not a speak."""
+    moment = now or datetime.datetime.now()
+    today = moment.date() if isinstance(moment, datetime.datetime) \
+        else moment
+    counts = {"briefing": 0, "meeting_warning": 0, "daily_nudge": 0,
+              "total": 0}
+    try:
+        lines = _activity_path(activity_path).read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except (FileNotFoundError, OSError):
+        return counts
+    for line in lines:
+        parsed = _parse_activity_line_briefing(line)
+        if parsed is None:
+            continue
+        day, event, outcome = parsed
+        if day != today or outcome != "spoken":
+            continue
+        key = {"morning_briefing": "briefing",
+               "meeting_warning": "meeting_warning",
+               "daily_nudge": "daily_nudge"}.get(event)
+        if key is None:
+            continue
+        counts[key] += 1
+        counts["total"] += 1
+    return counts
+
+
+def proactive_speak_allowed(kind, now=None, activity_path=None,
+                            meeting_key=None, warnings_path=None):
+    """The spam-ceiling check (C-14d-2): (allowed, reason).
+    "briefing" — refused when a briefing already spoke today;
+    "daily_nudge" — refused when a nudge already spoke today
+    (the nudge's own claim is authoritative; this is the ceiling
+    read); "meeting_warning" — refused when this meeting already
+    got its one warning (the warned set is the record, the feed
+    count is the cross-check). Anything else is refused: the
+    ceiling only knows these three kinds."""
+    counts = count_proactive_speaks_today(now=now,
+                                          activity_path=activity_path)
+    if kind == "briefing":
+        if counts["briefing"] >= MAX_BRIEFING_SPEAKS_PER_DAY:
+            return False, ("the morning briefing already spoke today "
+                           "(spam ceiling: one per morning)")
+        return True, ""
+    if kind == "daily_nudge":
+        if counts["daily_nudge"] >= MAX_NUDGE_SPEAKS_PER_DAY:
+            return False, ("the daily nudge already spoke today "
+                           "(spam ceiling: one per day)")
+        return True, ""
+    if kind == "meeting_warning":
+        if not meeting_key:
+            return False, "a meeting warning needs its meeting key"
+        state = _load_warnings_state(warnings_path)
+        warned_today = state.get("warned", {}).get(
+            (now or datetime.datetime.now()).date().isoformat(), [])
+        if meeting_key in warned_today:
+            return False, ("already warned for this meeting "
+                           "(spam ceiling: one per meeting)")
+        return True, ""
+    return False, "unknown proactive kind %r" % (kind,)
+
+
+# ---------------------------------------------------------------------------
+# Section collectors (each returns its section dict, or None when
+# the surface is not picked; a failed read is {"ok": False,
+# "error": ...}, never a raise and never an invented empty day).
+# ---------------------------------------------------------------------------
+
+def collect_email_section(triage_fn=None):
+    """The briefing's email section from 14a's triage output
+    (counts + needs-reply senders; never titles or bodies —
+    the digest's counts-only rule applied to mail). Gated on
+    "gmail" in the D-RET-1 pick: unpicked means no section."""
+    if "gmail" not in daily_job_surfaces():
+        return None
+    if triage_fn is None:
+        try:
+            from .google_services_gmail import triage_inbox as _triage
+            triage_fn = _triage
+        except Exception as exc:  # noqa: BLE001 — no triage, no section
+            return {"ok": False,
+                    "error": "email triage unavailable (%s)" % exc}
+    try:
+        data = triage_fn()
+    except Exception as exc:  # noqa: BLE001 — a dead triage is a failure
+        return {"ok": False,
+                "error": "couldn't read your mail just now (%s)" % exc}
+    if not isinstance(data, dict) or not data.get("ok"):
+        error = (data.get("error") if isinstance(data, dict)
+                 else "couldn't read your mail just now.")
+        return {"ok": False, "error": str(error)}
+    return {"ok": True, "unread": int(data.get("unread") or 0),
+            "needs_reply": list(data.get("needs_reply") or []),
+            "fyi": len(data.get("fyi") or []),
+            "snoozed": len(data.get("snoozed") or [])}
+
+
+def collect_files_due_section(now=None, reminders_fn=None):
+    """The briefing's files-due section. No file in the tree
+    carries a due date (file_qa has no due concept), so the
+    honest source is the scheduler's reminders due today — the
+    user's own due items, read through the existing
+    _collect_reminders path (the nudge's pinned source). The
+    section is therefore named "Due today", not "Files due":
+    it reports what it actually read. A failed read is a
+    disclosed failure, never zero."""
+    if "files" not in daily_job_surfaces():
+        return None
+    moment = now or datetime.datetime.now()
+    today = moment.date() if isinstance(moment, datetime.datetime) \
+        else moment
+    try:
+        if reminders_fn is None:
+            from .scheduled_agents import _collect_reminders
+
+            reminders, error = _collect_reminders()
+        else:
+            reminders, error = reminders_fn()
+    except Exception as exc:  # noqa: BLE001 — a dead source is a failure
+        return {"ok": False,
+                "error": "couldn't read what's due just now (%s)" % exc}
+    if error:
+        return {"ok": False, "error": str(error)}
+    due = []
+    for item in reminders or []:
+        if not isinstance(item, dict):
+            continue
+        fire_at = item.get("fire_at")
+        try:
+            when = (datetime.datetime.fromisoformat(fire_at)
+                    if isinstance(fire_at, str) else fire_at)
+        except ValueError:
+            continue
+        if isinstance(when, datetime.datetime) and when.date() == today:
+            due.append({"label": str(item.get("label") or "Untitled"),
+                        "fire_at": str(fire_at)})
+    due.sort(key=lambda d: d["fire_at"])
+    return {"ok": True, "due": due}
+
+
+def _parse_tabs_text(text):
+    """(count, [titles]) for the list_tabs "N tab(s) open:"
+    text, or (None, []) when the text is not that shape."""
+    if not isinstance(text, str):
+        return None, []
+    lines = [ln.strip() for ln in text.strip().splitlines()
+             if ln.strip()]
+    if not lines or "tab(s) open" not in lines[0]:
+        return None, []
+    try:
+        count = int(lines[0].split(" tab(s) open")[0].strip())
+    except (ValueError, IndexError):
+        return None, []
+    titles = []
+    for ln in lines[1:]:
+        label = ln.split(": ", 1)[1] if ": " in ln else ln
+        label = label.replace(" <- active", "").strip()
+        if label:
+            titles.append(label)
+    return count, titles
+
+
+def collect_browser_tabs_section(tabs_fn=None):
+    """The briefing's browser-tabs section from the existing
+    list_tabs seam (the user's real browser, via the extension /
+    browser-automation path). Counts + up to five titles — the
+    user's own open pages, like the briefing's event titles. Not
+    connected (or any failure) is a disclosed failure, never an
+    invented empty browser."""
+    if "browser" not in daily_job_surfaces():
+        return None
+    if tabs_fn is None:
+        try:
+            from .desktop.browser_nav import _impl_list_tabs as _tabs
+            tabs_fn = _tabs
+        except Exception as exc:  # noqa: BLE001 — no seam, no section
+            return {"ok": False,
+                    "error": "browser tabs unavailable (%s)" % exc}
+    try:
+        text = tabs_fn()
+    except Exception as exc:  # noqa: BLE001 — a dead seam is a failure
+        return {"ok": False,
+                "error": "couldn't read your browser tabs just now (%s)"
+                         % exc}
+    if not isinstance(text, str):
+        return {"ok": False,
+                "error": "browser tabs couldn't be read just now."}
+    count, titles = _parse_tabs_text(text)
+    if count is None:
+        # The seam's own sentence (e.g. "browser not connected")
+        # is the honest failure — carried verbatim, never
+        # reworded into an empty browser.
+        return {"ok": False, "error": text.strip()}
+    return {"ok": True, "count": count, "tabs": titles}
+
+
+# ---------------------------------------------------------------------------
+# The claim (presence_briefing_last_date — the same QSettings key
+# the GUI tick claims, so the two paths can never double-fire).
+# ---------------------------------------------------------------------------
+
+def briefing_claimed_today(today=None, settings=None):
+    """True when today's briefing was already claimed (spoken).
+    `settings` is the QSettings store (the GUI passes its own);
+    None reads the default store — and a store that cannot be
+    reached reads as unclaimed, never as claimed."""
+    from .config_spec import qsettings_get
+
+    day = today or datetime.date.today()
+    try:
+        last = qsettings_get(_BRIEFING_CLAIM_KEY, settings=settings)
+    except Exception:  # noqa: BLE001 — an unreadable claim is unclaimed
+        return False
+    return str(last or "") == day.isoformat()
+
+
+def claim_briefing_day(today=None, settings=None):
+    """Claim today for the briefing (claim-then-speak: the date
+    is written BEFORE the speak). Returns (ok, reason) — a write
+    that cannot persist is a refusal to speak, never a silent
+    double-fire."""
+    from .config_spec import qsettings_set
+
+    day = today or datetime.date.today()
+    try:
+        qsettings_set(_BRIEFING_CLAIM_KEY, day.isoformat(),
+                      settings=settings)
+    except Exception as exc:  # noqa: BLE001 — an unclaimed day is unspoken
+        return False, "could not claim today for the briefing (%s)" % exc
+    return True, ""
+
+
+# ---------------------------------------------------------------------------
+# Presence + active-call defaults (lazy imports — the idle probe
+# and the Phone Link driver are Windows/heavy paths).
+# ---------------------------------------------------------------------------
+
+def _default_presence_fn():
+    """True = someone is there (recent input), False = absent,
+    None = unknown. Unknown is NOT presence: the briefing never
+    speaks to a room it cannot prove occupied."""
+    try:
+        from .w7_wiring_presence import _idle_probe_signal
+        return _idle_probe_signal()
+    except Exception:  # noqa: BLE001 — a broken probe is "unknown"
+        return None
+
+
+def _default_on_call_fn():
+    """True when a call is active on the paired phone (Q14-D7:
+    suppress during an active call). Unknown / unreadable is
+    False — a call that cannot be proven does not suppress, and
+    the watcher path holds non-critical notices on its own _in_call
+    read as well."""
+    try:
+        from .phone_link import read_phone_link_status
+        status = read_phone_link_status()
+    except Exception:  # noqa: BLE001 — an unreadable call state is no call
+        return False
+    if not isinstance(status, dict):
+        return False
+    return status.get("call_state") in ("in_call", "dialing", "ringing")
+
+
+def _default_speak_fn(registry=None):
+    """Speak through the funnel's speak_text, as the digest does
+    (scheduled_agents._default_speak_fn) — one speak path for
+    every proactive speak."""
+    from .scheduled_agents import _default_speak_fn
+
+    if registry is None:
+        try:
+            from .funnel.tools_registry import tools as _tools
+            registry = _tools
+        except Exception:  # noqa: BLE001 — no registry, no speak
+            return None
+    return _default_speak_fn(registry)
+
+
+def _briefing_time(settings=None):
+    """The configured briefing time ("HH:MM", default 07:30)."""
+    from .config_spec import qsettings_get
+
+    try:
+        return str(qsettings_get("presence/briefing_time",
+                                 settings=settings) or "07:30")
+    except Exception:  # noqa: BLE001 — an unreadable time is the default
+        return "07:30"
+
+
+def _briefing_enabled(settings=None):
+    """Whether the presence briefing is enabled at all."""
+    from .config_spec import qsettings_get
+
+    try:
+        return bool(qsettings_get("presence/briefing_enabled",
+                                  settings=settings))
+    except Exception:  # noqa: BLE001 — an unreadable flag is disabled
+        return False
+
+
+def _store_briefing_record(text, spoken, now, kind="briefing"):
+    """Store the fired briefing as a digest record (the
+    load_last_digest path — the user asks for it and hears the
+    stored text). Returns (ok, reason)."""
+    from .scheduled_agents import _store_digest
+
+    import uuid as _uuid
+
+    record = {
+        "id": _uuid.uuid4().hex,
+        "at": now.isoformat(timespec="seconds"),
+        "kind": kind,
+        "text": text,
+        "words": len(text.split()),
+        "self_eval": None,
+        "spoken": spoken,
+        "items": {"briefing": True},
+    }
+    return _store_digest(record)
+
+
+def fire_morning_briefing(now=None, presence_fn=None, speak_fn=None,
+                          briefing_fn=None, settings=None,
+                          activity_path=None, quiet_store_path=None,
+                          on_call_fn=None, warnings_path=None,
+                          registry=None, briefing_time=None):
+    """Fire one morning briefing, claim-then-speak (C-14d-1/2).
+
+    Order — cheap checks before expensive ones: enabled? → the
+    configured minute? → already heard (the claim)? → quiet
+    hours? → presence? → active call? → spam ceiling? → CLAIM
+    the day → render at fire time → speak → store + log. A fire
+    that cannot speak STORES the briefing (load_last_digest) for
+    the user to ask for and never speaks to an empty room, a
+    quiet room, or a room on a call. Never raises; every outcome
+    is a dict {"ok", "outcome", "reason", "elapsed_ms", ...}
+    with outcome in disabled / not_time / already_heard / quiet /
+    no_presence / on_call / ceiling / claim_failed / spoken /
+    speak_failed. ``briefing_fn`` builds the text (default
+    get_morning_briefing, fed the missed-meetings catch-up);
+    ``speak_fn`` speaks it (default the funnel speak_text)."""
+    t0 = _time.monotonic()
+    moment = now or datetime.datetime.now().astimezone()
+    today = moment.date()
+    today_s = today.isoformat()
+    elapsed = lambda: int(round((_time.monotonic() - t0) * 1000))
+    if not _briefing_enabled(settings=settings):
+        return {"ok": False, "outcome": "disabled",
+                "reason": "the presence briefing is not enabled",
+                "elapsed_ms": elapsed()}
+    target = briefing_time or _briefing_time(settings=settings)
+    if moment.strftime("%H:%M") != target:
+        return {"ok": False, "outcome": "not_time",
+                "reason": "not the briefing time (%s)" % target,
+                "elapsed_ms": elapsed()}
+    if briefing_claimed_today(today, settings=settings):
+        stored = None
+        try:
+            from .scheduled_agents import load_last_digest
+            stored = load_last_digest()
+        except Exception:  # noqa: BLE001 — no stored text is no stored text
+            stored = None
+        return {"ok": False, "outcome": "already_heard",
+                "reason": ("you've already heard today's briefing — "
+                           "ask for it again and I'll read the stored "
+                           "text"),
+                "stored_text": (stored.get("text") if stored else None),
+                "elapsed_ms": elapsed()}
+    # Quiet hours (the nudge's gate, same defaults — never changed
+    # as a side effect): stay silent, store the briefing, and let
+    # the owner ask for it. The exact-minute gate above means one
+    # quiet attempt per day; the day is NOT claimed, so a manual
+    # ask still works.
+    try:
+        from .w7_wiring_daily import notify_allowed
+        allowed, gate_reason = notify_allowed(
+            moment, store_path=quiet_store_path)
+    except Exception as exc:  # noqa: BLE001 — a dead gate is a closed gate
+        allowed, gate_reason = False, "quiet-hours gate unreadable (%s)" % exc
+    catchup_box = {}
+
+    def _catchup():
+        # Consumed lazily, only by a path that actually builds the
+        # briefing text — a claim failure must not eat the
+        # missed-meetings line the next briefing owes.
+        if "value" not in catchup_box:
+            catchup_box["value"] = take_missed_meetings(warnings_path)
+        return catchup_box["value"]
+
+    build = briefing_fn or get_morning_briefing
+    if not allowed:
+        _cu = _catchup()
+        text = build(catchup=_cu) if _cu else build()
+        stored_ok, stored_reason = _store_briefing_record(
+            text, {"ok": False, "reason": gate_reason}, moment)
+        _record_briefing_activity(
+            "morning_briefing", "quiet",
+            "trigger %s, claim %s — %s" % (target, today_s, gate_reason),
+            activity_path=activity_path)
+        return {"ok": False, "outcome": "quiet", "reason": gate_reason,
+                "text": text, "stored": stored_ok,
+                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+    present = (presence_fn or _default_presence_fn)()
+    if present is not True:
+        _cu = _catchup()
+        text = build(catchup=_cu) if _cu else build()
+        stored_ok, stored_reason = _store_briefing_record(
+            text, {"ok": False,
+                   "reason": "no presence confirmed"}, moment)
+        _record_briefing_activity(
+            "morning_briefing", "stored_unspoken",
+            "trigger %s, claim %s — presence %s"
+            % (target, today_s, "unknown" if present is None else "absent"),
+            activity_path=activity_path)
+        return {"ok": False, "outcome": "no_presence",
+                "reason": ("presence not confirmed (%s) — briefing "
+                           "stored, not spoken"
+                           % ("unknown" if present is None else "absent")),
+                "text": text, "stored": stored_ok,
+                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+    if (on_call_fn or _default_on_call_fn)():
+        _cu = _catchup()
+        text = build(catchup=_cu) if _cu else build()
+        stored_ok, stored_reason = _store_briefing_record(
+            text, {"ok": False, "reason": "active call"}, moment)
+        _record_briefing_activity(
+            "morning_briefing", "stored_unspoken",
+            "trigger %s, claim %s — active call" % (target, today_s),
+            activity_path=activity_path)
+        return {"ok": False, "outcome": "on_call",
+                "reason": "on an active call — briefing stored, not spoken",
+                "text": text, "stored": stored_ok,
+                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+    allowed_ceiling, ceiling_reason = proactive_speak_allowed(
+        "briefing", now=moment, activity_path=activity_path)
+    if not allowed_ceiling:
+        _cu = _catchup()
+        text = build(catchup=_cu) if _cu else build()
+        stored_ok, stored_reason = _store_briefing_record(
+            text, {"ok": False, "reason": ceiling_reason}, moment)
+        _record_briefing_activity(
+            "morning_briefing", "stored_unspoken",
+            "trigger %s, claim %s — %s" % (target, today_s, ceiling_reason),
+            activity_path=activity_path)
+        return {"ok": False, "outcome": "ceiling",
+                "reason": ceiling_reason, "text": text,
+                "stored": stored_ok, "store_reason": stored_reason,
+                "elapsed_ms": elapsed()}
+    # Claim-then-speak: the date is written FIRST, so a second
+    # fire in the same minute is refused with the claim.
+    claimed, claim_reason = claim_briefing_day(today, settings=settings)
+    if not claimed:
+        return {"ok": False, "outcome": "claim_failed",
+                "reason": claim_reason, "elapsed_ms": elapsed()}
+    _cu = _catchup()
+    text = build(catchup=_cu) if _cu else build()
+    speak = speak_fn or _default_speak_fn(registry=registry)
+    if speak is None:
+        _record_briefing_activity(
+            "morning_briefing", "failed",
+            "trigger %s, claim %s — no speaker" % (target, today_s),
+            activity_path=activity_path)
+        return {"ok": False, "outcome": "speak_failed",
+                "reason": "no speaker available", "text": text,
+                "elapsed_ms": elapsed()}
+    try:
+        spoken = speak(text)
+    except Exception as exc:  # noqa: BLE001 — a dead speaker is not spoken
+        spoken = {"ok": False, "reason": "speak failed: %s" % exc}
+    if not isinstance(spoken, dict) or not spoken.get("ok"):
+        reason = (spoken.get("reason", "speak failed")
+                  if isinstance(spoken, dict) else "speak failed")
+        stored_ok, stored_reason = _store_briefing_record(
+            text, {"ok": False, "reason": reason}, moment)
+        _record_briefing_activity(
+            "morning_briefing", "failed",
+            "trigger %s, claim %s — %s" % (target, today_s, reason),
+            activity_path=activity_path)
+        return {"ok": False, "outcome": "speak_failed", "reason": reason,
+                "text": text, "stored": stored_ok,
+                "store_reason": stored_reason, "elapsed_ms": elapsed()}
+    stored_ok, stored_reason = _store_briefing_record(
+        text, {"ok": True, "reason": ""}, moment)
+    _record_briefing_activity(
+        "morning_briefing", "spoken",
+        "trigger %s, claim %s" % (target, today_s),
+        activity_path=activity_path)
+    return {"ok": True, "outcome": "spoken", "text": text,
+            "stored": stored_ok, "store_reason": stored_reason,
+            "elapsed_ms": elapsed()}
+
+
+# ---------------------------------------------------------------------------
+# Meeting warnings (C-14d-1 layer 2): one spoken warning per
+# meeting, MEETING_WARNING_LEAD_MINUTES before it starts, only
+# when presence confirms someone is there; no duplicates; a
+# meeting that started while the owner was away gets one
+# catch-up line in the next briefing, never a pile of stale
+# warnings. The warnings run on the existing per-minute GUI tick
+# (the same beat as _check_calendar_heads_up) — a steps-kind job
+# would need a new funnel tool (a census change) and a digest
+# input cannot fire at meeting time, so the tick is the cheaper
+# path; the ceiling and the warned set are enforced here.
+# ---------------------------------------------------------------------------
+
+def _load_warnings_state(path=None):
+    """{"warned": {date: [keys]}, "missed": [{key, title, start,
+    date}]} — a missing or corrupt store is empty, never an
+    error."""
+    target = _warnings_path(path)
+    try:
+        raw = _json.loads(target.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — a broken store is an empty store
+        return {"warned": {}, "missed": []}
+    if not isinstance(raw, dict):
+        return {"warned": {}, "missed": []}
+    warned = raw.get("warned") if isinstance(raw.get("warned"), dict) \
+        else {}
+    missed = raw.get("missed") if isinstance(raw.get("missed"), list) \
+        else []
+    return {"warned": {str(k): [str(x) for x in v if isinstance(x, str)]
+                       for k, v in warned.items()
+                       if isinstance(v, list)},
+            "missed": [m for m in missed if isinstance(m, dict)]}
+
+
+def _save_warnings_state(state, path=None):
+    """Atomic whole-store write (mkstemp + os.replace). Returns
+    True only when the bytes landed; a failed write is reported,
+    never swallowed — a warning that cannot record itself must
+    not claim to have warned."""
+    target = _warnings_path(path)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        import tempfile as _tempfile
+
+        fd, tmp_name = _tempfile.mkstemp(prefix=target.name + ".",
+                                         dir=str(target.parent))
+        try:
+            with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+                _json.dump(state, fh, indent=1, sort_keys=True)
+            _os.replace(tmp_name, target)
+        except Exception:
+            try:
+                _os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        return False
+    return True
+
+
+def _warning_event_key(event, start):
+    """The once-only key for a meeting: its id when it has one,
+    else title + start (two meetings with the same title and
+    start are the same warning)."""
+    event_id = str(event.get("id") or "").strip()
+    if event_id:
+        return "id:%s" % event_id
+    title = str(event.get("summary") or event.get("title") or "").strip()
+    return "title:%s|%s" % (title, start.isoformat())
+
+
+def _event_start_dt(event, now):
+    """The (start datetime, title) of a timed event, or None for
+    all-day / unparseable events. Naive starts read as the
+    caller's local time."""
+    try:
+        from .google_services_calendar import _event_start
+        parsed = _event_start(event)
+    except Exception:  # noqa: BLE001 — an unreadable event is no warning
+        return None
+    if parsed is None or parsed[0] != "timed":
+        return None
+    _kind, begin, _finish = parsed
+    if not isinstance(begin, datetime.datetime):
+        return None
+    if begin.tzinfo is None and now.tzinfo is not None:
+        begin = begin.replace(tzinfo=now.tzinfo)
+    title = str(event.get("summary") or event.get("title")
+                or "(untitled event)").strip()
+    return begin, title
+
+
+def take_missed_meetings(path=None):
+    """Consume the missed-meetings catch-up: one line for the
+    next briefing, or None when nothing was missed. Several
+    missed meetings collapse to one line — never a pile. The
+    store is cleared on read, so a missed meeting is named once,
+    in the next briefing, and then gone."""
+    state = _load_warnings_state(path)
+    missed = state.get("missed") or []
+    if not missed:
+        return None
+    state["missed"] = []
+    _save_warnings_state(state, path)
+    first = missed[0]
+    if len(missed) == 1:
+        line = "'%s' started at %s." % (
+            first.get("title") or "(untitled event)",
+            str(first.get("start") or "")[:5])
+        return line
+    return ("%d meetings started — '%s' at %s and %d more."
+            % (len(missed), first.get("title") or "(untitled event)",
+               str(first.get("start") or "")[:5], len(missed) - 1))
+
+
+def check_meeting_warnings(now=None, lead_minutes=None,
+                           presence_fn=None, speak_fn=None,
+                           calendar_fn=None, state_path=None,
+                           activity_path=None, registry=None):
+    """One warning pass: for each of today's timed meetings,
+    warn once when it is within `lead_minutes` of starting and
+    presence confirms someone is there; record as missed (once)
+    any meeting that started unwarned. Returns {"ok", "warned",
+    "missed", "skipped_no_presence", "elapsed_ms"} — "warned"
+    is the spoken texts, "missed" the titles newly recorded.
+    Never raises; a failed calendar read is reported, never an
+    empty day."""
+    t0 = _time.monotonic()
+    moment = now or datetime.datetime.now().astimezone()
+    lead = (MEETING_WARNING_LEAD_MINUTES if lead_minutes is None
+            else int(lead_minutes))
+    elapsed = lambda: int(round((_time.monotonic() - t0) * 1000))
+    if calendar_fn is None:
+        def _default_calendar():
+            from .google_services_calendar import todays_schedule_data
+            data = todays_schedule_data()
+            if not data.get("ok"):
+                raise RuntimeError(data.get("error", "calendar unreadable"))
+            return data["events"]
+        calendar_fn = _default_calendar
+    try:
+        events = calendar_fn()
+    except Exception as exc:  # noqa: BLE001 — a failed read is disclosed
+        return {"ok": False, "warned": [], "missed": [],
+                "skipped_no_presence": 0,
+                "reason": "couldn't read your calendar just now (%s)" % exc,
+                "elapsed_ms": elapsed()}
+    if not isinstance(events, list):
+        return {"ok": False, "warned": [], "missed": [],
+                "skipped_no_presence": 0,
+                "reason": "calendar returned an unexpected result",
+                "elapsed_ms": elapsed()}
+    state = _load_warnings_state(state_path)
+    today_s = moment.date().isoformat()
+    warned_today = state.get("warned", {}).setdefault(today_s, [])
+    missed_keys = {str(m.get("key")) for m in state.get("missed") or []}
+    warned, missed, skipped = [], [], 0
+    changed = False
+    present = None  # read lazily, once, only when a warning is due
+    speak = speak_fn  # the funnel speaker is built lazily too —
+    # a pass with nothing due must not pay for a registry import
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        parsed = _event_start_dt(event, moment)
+        if parsed is None:
+            continue
+        start, title = parsed
+        key = _warning_event_key(event, start)
+        minutes = (start - moment).total_seconds() / 60.0
+        if minutes > lead or minutes <= 0:
+            if minutes <= 0 and key not in warned_today \
+                    and key not in missed_keys:
+                # Started unwarned — one catch-up line in the next
+                # briefing, never a spoken pile of stale warnings.
+                state.setdefault("missed", []).append({
+                    "key": key, "title": title,
+                    "start": start.strftime("%H:%M"), "date": today_s})
+                missed.append(title)
+                missed_keys.add(key)
+                changed = True
+            continue
+        if key in warned_today:
+            continue
+        allowed, _reason = proactive_speak_allowed(
+            "meeting_warning", now=moment, activity_path=activity_path,
+            meeting_key=key, warnings_path=state_path)
+        if not allowed:
+            continue
+        if present is None:
+            present = (presence_fn or _default_presence_fn)()
+        if present is not True:
+            skipped += 1
+            continue
+        text = ("In %d minute%s: %s at %s."
+                % (int(round(minutes)),
+                   "" if int(round(minutes)) == 1 else "s",
+                   title, start.strftime("%H:%M")))
+        if speak is None:
+            speak = _default_speak_fn(registry=registry)
+        if speak is None:
+            skipped += 1
+            continue
+        try:
+            spoken = speak(text)
+        except Exception as exc:  # noqa: BLE001 — a dead speaker is not spoken
+            spoken = {"ok": False, "reason": "speak failed: %s" % exc}
+        if not isinstance(spoken, dict) or not spoken.get("ok"):
+            skipped += 1
+            continue
+        warned_today.append(key)
+        warned.append(text)
+        changed = True
+        _record_briefing_activity(
+            "meeting_warning", "spoken",
+            "trigger %s at %s, claim %s" % (title, start.strftime("%H:%M"), key),
+            activity_path=activity_path)
+    if changed:
+        _save_warnings_state(state, state_path)
+    return {"ok": True, "warned": warned, "missed": missed,
+            "skipped_no_presence": skipped, "elapsed_ms": elapsed()}

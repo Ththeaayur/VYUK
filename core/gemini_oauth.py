@@ -112,8 +112,6 @@ _CONNECTED_OK = (
     "account. You can sign out any time in Settings."
 )
 
-_DISCONNECTED_OK = "Signed out — VYUK no longer has access to your Google account."
-
 _NO_CODES = (
     "VYUK's Google sign-in isn't set up in this build — the sign-in "
     "codes weren't included. (Release packaging injects them; see "
@@ -198,8 +196,10 @@ def connect() -> str:
 def disconnect() -> str:
     """Removes the local Gemini token, and asks Google to revoke it
     too (best-effort — a failed revocation never blocks the
-    disconnect; the local delete is what stops VYUK)."""
-    return _token.disconnect(GEMINI_TOKEN_FILENAME, _DISCONNECTED_OK)
+    disconnect; the local delete is what stops VYUK). Phase 18
+    §5d: the return is the VERIFIED sentence (keyring + file +
+    scan), not the old generic verdict."""
+    return _token.disconnect(GEMINI_TOKEN_FILENAME)
 
 
 def is_signed_in() -> bool:

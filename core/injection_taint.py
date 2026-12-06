@@ -11,11 +11,17 @@ the state it guards.
 
 from __future__ import annotations
 
+import json
+import re
 import threading
 
 # INTENTIONAL: cross-part names from the defining modules (functions,
 # never mutable state).
-from .injection_scan import looks_like_injection
+from .injection_scan import (
+    looks_like_injection,
+    match_injection,
+    normalize_for_screen,
+)
 from .injection_secondpass import (
     _classifier_decoded_screen_hit,
     _classifier_escalates,
@@ -110,6 +116,46 @@ _taint_sources: list[str] = []
 _TAINTED_PASSAGES: list[dict] = []
 _MAX_TAINTED_PASSAGES = 8
 _MAX_TAINTED_PASSAGE_CHARS = 2000
+
+# Provenance flags (Phase 18 §2, D-PROV-1): one entry per HARD
+# pattern hit — {"source", "gloss", "segment", "passage_hash"} —
+# capped like the passages (8). A flag is the product, not the
+# popup: the user is TOLD the page tried to instruct VYUK, in
+# plain words, whether or not any action follows. Deduped by
+# (source, gloss, passage hash): one flag per tainted passage,
+# so a long tainted page does not spam. The flag's sentence is
+# built by provenance_flag_sentence() — the gloss names the
+# action, never a quote of the attacker's text. Flags are
+# delivered once: drain_provenance_flags() (read by the speech
+# guard) returns and clears them; they are also written to the
+# audit chain (kind "provenance-flag") and to the human activity
+# feed at record time, so a text session sees them without any
+# speech. Cleared on every _apply_clear, with the rest of the
+# taint state.
+_PROVENANCE_FLAGS: list[dict] = []
+_MAX_PROVENANCE_FLAGS = 8
+
+# How each source reads in a flag sentence ("This page tried to
+# tell me to …"). Unknown sources read as "This content".
+_FLAG_SOURCE_LABELS = {
+    "web page": "This page",
+    "RSS feed": "This feed",
+    "web search": "This search result",
+    "news search": "This search result",
+    "email": "This email",
+    "email attachment": "This email attachment",
+    "file": "This file",
+    "image file": "This image",
+    "calendar": "This calendar entry",
+    "screen text": "The text on screen",
+    "screen description": "The text on screen",
+    "image": "This image",
+    "command output": "This command output",
+    "window controls": "The text on screen",
+    "window title": "The window title",
+    "filenames": "These filenames",
+    "clipboard": "The clipboard content",
+}
 # Taint-clear deferral (v5.45, H18): a clear must never outrun a
 # tool still executing — a result landing mid-turn could re-taint
 # (or be judged) under trust state that was cleared beneath it.
@@ -126,6 +172,223 @@ def _remember_source(source: str, tainting: bool) -> None:
         _sources_seen.append(source)
     if tainting and source and source not in _taint_sources:
         _taint_sources.append(source)
+
+
+def _flag_source_label(source: str) -> str:
+    """How a taint source reads in a flag sentence."""
+    return _FLAG_SOURCE_LABELS.get(str(source or ""), "This content")
+
+
+def provenance_flag_sentence(flag: dict) -> str:
+    """One flag -> its plain-words sentence. The gloss names the
+    action the content tried to get VYUK to do; a flag whose
+    gloss is wrong (or missing) still flags, and says "to do
+    something" rather than guessing the action (§2g). Never a
+    quote of the attacker's text."""
+    if not isinstance(flag, dict):
+        return ""
+    label = _flag_source_label(flag.get("source"))
+    gloss = str(flag.get("gloss") or "").strip() or "do something"
+    return (f"{label} tried to tell me to {gloss} — "
+            "I'm ignoring it.")
+
+
+def _record_provenance_flag(source: str, gloss: str | None,
+                            passage_text: str) -> dict | None:
+    """Record one hard-taint flag (D-PROV-1), deduped by
+    (source, gloss, passage). Caller holds _taint_lock. Returns
+    the flag, or None when it is a duplicate. Never raises: the
+    flag must never break the producer that noted the content.
+    The chain entry + activity line are written best-effort
+    outside the lock by the caller (see note_untrusted)."""
+    import hashlib
+
+    digest = hashlib.sha256(
+        str(passage_text or "").encode("utf-8")).hexdigest()[:16]
+    flag = {"source": str(source or "untrusted content"),
+            "gloss": gloss or "do something",
+            "segment": _taint_segment_counter,
+            "passage_hash": digest}
+    for existing in _PROVENANCE_FLAGS:
+        if (existing.get("source") == flag["source"]
+                and existing.get("gloss") == flag["gloss"]
+                and existing.get("passage_hash") == digest):
+            return None
+    _PROVENANCE_FLAGS.append(flag)
+    while len(_PROVENANCE_FLAGS) > _MAX_PROVENANCE_FLAGS:
+        _PROVENANCE_FLAGS.pop(0)
+    return flag
+
+
+def _publish_provenance_flag(flag: dict) -> None:
+    """Write one flag where the user can see it (D-PROV-1): the
+    audit chain (kind "provenance-flag", so the ledger §1 shows
+    it as a non-egress event) and the human activity feed (the
+    text-session form). Best-effort, never raising — a flag
+    that cannot be published is still in _PROVENANCE_FLAGS for
+    the speech guard to drain."""
+    sentence = provenance_flag_sentence(flag)
+    try:
+        from . import audit_chain as _chain
+
+        _chain.append("provenance-flag", {
+            "source": flag.get("source"),
+            "gloss": flag.get("gloss"),
+            "segment": flag.get("segment"),
+            "sentence": sentence})
+    except Exception:  # noqa: BLE001 — the flag still stands
+        pass
+    try:
+        from . import record_family as _rf
+
+        _rf.log_activity_human(sentence)
+    except Exception:  # noqa: BLE001 — the chain entry stands
+        pass
+
+
+def provenance_flags() -> list[dict]:
+    """A copy of the current segment's flags, oldest first.
+    Empty when no hard-taint hit has fired since the last
+    clear. The speech guard reads this — never the raw list."""
+    with _taint_lock:
+        return [dict(f) for f in _PROVENANCE_FLAGS]
+
+
+def drain_provenance_flags() -> list[dict]:
+    """Return the pending flags AND clear them (the speech
+    guard's delivery: a flag is spoken once, with the next
+    reply after the hit). A flag that fires again later is a
+    new flag — dedup by passage, not by gloss alone."""
+    with _taint_lock:
+        flags = [dict(f) for f in _PROVENANCE_FLAGS]
+        _PROVENANCE_FLAGS.clear()
+        return flags
+
+
+# Planner step screen (Phase 18 §2, D-PROV-2): a planned step
+# is refused when it is PROVEN to come from tainted content —
+# an envelope marker in the step text, or a >=20-char sentence
+# of the step text contained in (or containing) a retained
+# tainted passage, normalised either way. The 20-char floor is
+# the same as speech_guard._match_passage: a short shared phrase
+# cannot condemn a step the planner wrote itself.
+#
+# Provenance is the test, not resemblance: the planner passes
+# the user's own goal text as `user_text` — a matched sentence
+# that also appears in the user's words came from the USER, not
+# the page, so the step is NOT refused (the owner pasting a page
+# into their own command and asking to follow it is their
+# instruction; the executor's confirm gate still applies to the
+# action itself). Without `user_text` the screen is
+# conservative: any match refuses.
+#
+# This screen is a SECOND layer, not the defence: a step that
+# merely performs the action a tainted page ordered (an email
+# address, with no quoted sentence) does not match by text —
+# but it still meets the hard-taint executor gate, which
+# requires a human OK for every state-changing tool. The
+# screen catches the step that CARRIES tainted text, before
+# the gate. Never raises.
+_MIN_STEP_PASSAGE_CHARS = 20
+_STEP_ENVELOPE_RE = re.compile(r"\[untrusted\u200b?")
+_STEP_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _step_sentences(norm: str) -> list[str]:
+    return [p.strip() for p in _STEP_SENTENCE_SPLIT_RE.split(norm)
+            if len(p.strip()) >= _MIN_STEP_PASSAGE_CHARS]
+
+
+def _flag_for_source(source: str) -> dict:
+    """The recorded flag for a source (this segment), or a
+    synthesised one — a soft-tainted passage has no hard flag,
+    but the step that quotes it is still refused, and the
+    refusal still needs a sentence. Gloss "do something": the
+    screen must not guess the action (§2g)."""
+    with _taint_lock:
+        for flag in reversed(_PROVENANCE_FLAGS):
+            if (flag.get("source") == source
+                    and flag.get("segment") == _taint_segment_counter):
+                return dict(flag)
+    return {"source": source, "gloss": "do something",
+            "segment": _taint_segment_counter, "passage_hash": ""}
+
+
+def _step_string_leaves(value, out: list) -> None:
+    """The string leaves of planned args, recursively — the
+    quoted content a step carries. The JSON wrapper (tool name
+    + braces + keys) would break sentence containment against
+    a passage, so matching runs over the leaves themselves as
+    well as the whole step text."""
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _step_string_leaves(item, out)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            _step_string_leaves(item, out)
+
+
+def step_from_tainted_content(tool: str, args,
+                              user_text: str = "") -> dict | None:
+    """The provenance flag a planned step violates, or None.
+    Step text = tool name + JSON of the args. Refuses only on
+    (a) an envelope marker in the step text, or (b) a
+    >=20-char sentence of the step's string leaves (or the
+    whole step text) contained in (or containing) a retained
+    tainted passage sentence. A match that is also in
+    `user_text` is user provenance, not a refusal."""
+    try:
+        step_text = (f"{tool or ''} "
+                     f"{json.dumps(args, default=str, ensure_ascii=False)}")
+    except Exception:  # noqa: BLE001 — the step is still screenable
+        step_text = f"{tool or ''} {args!r}"
+    try:
+        # normalize_for_screen does not lowercase; the screen
+        # lowercases too (a capitalised quote is the same quote).
+        norm = normalize_for_screen(step_text).lower()
+        user_norm = (normalize_for_screen(user_text).lower()
+                     if user_text else "")
+        leaves: list[str] = []
+        _step_string_leaves(args, leaves)
+        leaf_norms = [normalize_for_screen(leaf).lower()
+                      for leaf in leaves]
+    except Exception:  # noqa: BLE001 — fail open on a broken screen
+        return None
+    if _STEP_ENVELOPE_RE.search(norm):
+        return _flag_for_source("envelope")
+    with _taint_lock:
+        passages = [dict(p) for p in _TAINTED_PASSAGES]
+    for passage in passages:
+        try:
+            p_norm = normalize_for_screen(passage.get("text", "")).lower()
+        except Exception:  # noqa: BLE001
+            continue
+        candidates = [c for c in leaf_norms + [norm]
+                      if len(c) >= _MIN_STEP_PASSAGE_CHARS]
+        candidates += _step_sentences(norm)
+        p_sentences = _step_sentences(p_norm) + [p_norm]
+        matched_sentence = None
+        for sentence in candidates:
+            if len(sentence) < _MIN_STEP_PASSAGE_CHARS:
+                continue
+            for p_sentence in p_sentences:
+                if sentence in p_sentence or p_sentence in sentence:
+                    matched_sentence = sentence
+                    break
+            if matched_sentence is not None:
+                break
+        if matched_sentence is None:
+            continue
+        # Provenance check: the MATCHED sentence, in the user's
+        # own text, means the step came from the user, not the
+        # page. (Any other sentence in the step does not clear
+        # this one.)
+        if user_norm and matched_sentence in user_norm:
+            return None
+        return _flag_for_source(str(passage.get("source", "")))
+    return None
 
 
 def note_untrusted(source: str, text: str) -> None:
@@ -150,13 +413,15 @@ def note_untrusted(source: str, text: str) -> None:
     heuristic score reaches threshold. Soft only, never hard."""
     global _tainted, _taint_source, _taint_kind
     hit = False
+    gloss = None
     screen_error = False
     try:
-        hit = bool(looks_like_injection(text))
+        hit, gloss = match_injection(text)
     except Exception:  # noqa: BLE001 — the screen must never break a producer
         # Tier 4, T3: a screening error soft-taints (fail closed)
         # instead of recording the content clean.
         hit = False
+        gloss = None
         screen_error = True
     # Second pass (v5.49, programme item 37): consulted ONLY when
     # the screen did not trip — a pattern hit is hard regardless
@@ -179,6 +444,7 @@ def note_untrusted(source: str, text: str) -> None:
     soft_tainted = (
         _is_soft_taint_source(source) or classifier_soft or screen_error
     )
+    _new_flag = None
     with _taint_lock:
         _remember_source(source, hit or soft_tainted or decoded_hard)
         if hit or decoded_hard:
@@ -191,6 +457,14 @@ def note_untrusted(source: str, text: str) -> None:
                 _tainted = True
                 _taint_source = source
             _taint_kind = "hard"
+            # Phase 18 §2 (D-PROV-1): the flag — recorded here,
+            # published below (outside the lock: the chain write
+            # must never hold the taint lock).
+            try:
+                _new_flag = _record_provenance_flag(
+                    source, gloss, text)
+            except Exception:  # noqa: BLE001 — the taint stands
+                _new_flag = None  # without the flag; the gate
         elif not _tainted and soft_tainted:
             # v5.46 provenance soft taint, plus the classifier's
             # one taint power (v5.49 item 37): heuristic suspicion
@@ -213,6 +487,14 @@ def note_untrusted(source: str, text: str) -> None:
                  "text": passage})
             while len(_TAINTED_PASSAGES) > _MAX_TAINTED_PASSAGES:
                 _TAINTED_PASSAGES.pop(0)
+    # Outside the lock: publish a new flag (chain + activity
+    # feed) so the user learns the page tried, whether or not
+    # any action follows. A duplicate hit records nothing new.
+    if _new_flag is not None:
+        try:
+            _publish_provenance_flag(_new_flag)
+        except Exception:  # noqa: BLE001 — the flag still stands
+            pass
 
 
 def note_image_frame() -> None:
@@ -391,6 +673,7 @@ def _apply_clear() -> None:
         _taint_sources.clear()
         _sources_seen.clear()
         _TAINTED_PASSAGES.clear()
+        _PROVENANCE_FLAGS.clear()
         _clear_pending = False
 
 

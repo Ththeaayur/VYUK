@@ -17,7 +17,11 @@ def check(feed_url: str | None = None) -> dict:
     manifest's detached Ed25519 signature is missing or does not
     verify against the pinned key — no field of the manifest is
     trusted, parsed or returned), "up_to_date", "available"
-    (version/url/sha256/notes of the newer build), "error"
+    (version/url/sha256/notes of the newer build), "not_offered"
+    (a newer build exists but this install is not in its rollout
+    group yet — Phase 19 item 9), "revoked" (the feed pulled the
+    version back — a staged copy is discarded, an applied copy is
+    offered the rollback), "error"
     (transport refusal, network failure, malformed feed —
     `message` says which).
     """
@@ -45,6 +49,18 @@ def check(feed_url: str | None = None) -> dict:
         return {"state": "error",
                 "message": f"couldn't read the update feed: {exc}"[:300],
                 "current_version": VERSION}
+    # Phase 18 §1 (D-LED-1): the feed check left the machine —
+    # one ledger entry (an update-check, host only, never the
+    # feed URL's path/query).
+    try:
+        from .. import record_family as _rf
+
+        _rf.record_egress(
+            "update-feed", "update-check",
+            purpose="to check for a new version",
+            bytes_band="1–100KB")
+    except Exception:  # noqa: BLE001 — ledger never breaks update
+        pass
     # Authenticate BEFORE parsing: nothing in the manifest — not
     # even its version field — is looked at until the pinned key
     # has vouched for the exact bytes.
@@ -69,9 +85,45 @@ def check(feed_url: str | None = None) -> dict:
                 "message": f"update feed has no usable version "
                            f"({remote!r})",
                 "current_version": VERSION}
+    # Phase 19 item 9 — staged rollout + pull-back. The rollout
+    # fields live inside the signed bytes, so they were verified
+    # above exactly like the URL. Two cases:
+    # (a) the feed names the RUNNING version and it was revoked —
+    #     the client already applied it and is offered the existing
+    #     rollback, with the reason (proof D);
+    # (b) the feed names a NEWER version — eligibility decides
+    #     whether this install is offered it yet (proof A/B).
+    from .updater_policy import (install_id as _install_id,
+                                 opted_in_cohorts as _opted_in,
+                                 rollout_eligible as _eligible)
+    _decision = _eligible(manifest, _install_id(), _opted_in())
+    if _decision.get("malformed"):
+        return {"state": "error", "message": _decision["reason"],
+                "current_version": VERSION}
+    if _decision.get("revoked"):
+        # Pull-back: a staged-but-not-applied copy is discarded
+        # automatically at this check (proof C); an applied copy is
+        # offered the rollback (proof D) — the caller reads
+        # rollback_available() for the previous version.
+        try:
+            from .updater_rollback import discard_staged_update
+            discard_staged_update()
+        except Exception:  # noqa: BLE001 — discard never breaks check
+            pass
+        return {"state": "revoked",
+                "message": _decision["reason"],
+                "version": remote,
+                "current_version": VERSION}
     if not version_newer(remote, VERSION):
         return {"state": "up_to_date", "version": VERSION,
                 "remote_version": remote}
+    if not _decision["eligible"]:
+        return {"state": "not_offered",
+                "message": _decision["reason"],
+                "version": remote,
+                "rollout_pct": _decision["rollout_pct"],
+                "cohort": _decision["cohort"],
+                "current_version": VERSION}
     # A newer build exists: the manifest must be complete enough to
     # stage safely, or it counts as a broken feed, not an update.
     zip_url = manifest.get("url")
@@ -105,5 +157,9 @@ def check(feed_url: str | None = None) -> dict:
         "notes": str(manifest.get("notes") or ""),
         "min_version": min_version,
         "applies": applies,
+        # Phase 19 item 9: why this install was offered the update.
+        "rollout_pct": _decision["rollout_pct"],
+        "cohort": _decision["cohort"],
+        "rollout_reason": _decision["reason"],
         "current_version": VERSION,
     }

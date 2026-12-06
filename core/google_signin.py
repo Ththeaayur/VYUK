@@ -20,10 +20,16 @@ not disconnect Calendar, and disconnecting Calendar
 
 The $0 scope set (see core/google_services_token.SCOPES):
 identity + the six Gemini scopes + calendar.events.readonly +
-calendar.events + gmail.send. gmail.readonly is RESTRICTED
-(paid annual CASA assessment) and is OUT of the default — the
-one-tap sign-in cannot read or search mail. A user who wants
-mail reading connects through their own Cloud project instead
+calendar.events + gmail.send + gmail.readonly + gmail.compose.
+Phase 14 (14a, 2026-12-05) added the two mail scopes after the
+owner reversed the gmail.readonly exclusion: gmail.readonly
+and gmail.compose are both RESTRICTED (paid annual CASA for
+public release), and both are requested here because the app
+IS in Testing, where they are lawful for listed test users.
+Public mail-read ships only after verification + CASA (or a
+written on-device exemption) — the release checklist, not the
+request, is the gate. A user who wants mail reading before
+that connects through their own Cloud project instead
 (Settings → Your world → Advanced, BYOK_SCOPES).
 
 The client secret: google-auth-oauthlib's fetch_token() reads
@@ -60,34 +66,43 @@ from . import google_services_token as _token
 from .google_services_helpers import (
     CALENDAR_EVENTS_READONLY_SCOPE,
     CALENDAR_EVENTS_SCOPE,
+    GMAIL_COMPOSE_SCOPE,
+    GMAIL_READONLY_SCOPE,
     GMAIL_SEND_SCOPE,
     _auth_detail,
     _LIBS_MISSING,
 )
 
 # The one consent's scope set: the six Gemini scopes, then the
-# $0 Calendar/Mail scopes. Order is Gemini first — the spike
+# Calendar/Mail scopes. Order is Gemini first — the spike
 # proved the exchange needs all six Gemini scopes present
 # (core/gemini_oauth.py), and the extra scopes ride along in
-# the same consent.
+# the same consent. Phase 14 (14a): gmail.readonly +
+# gmail.compose join the set (Testing-mode request; public
+# release gated on verification + CASA — see the module
+# docstring and D-A42).
 VYUK_SCOPES = list(_gemini.GEMINI_SCOPES) + [
     CALENDAR_EVENTS_READONLY_SCOPE,
     CALENDAR_EVENTS_SCOPE,
     GMAIL_SEND_SCOPE,
+    GMAIL_READONLY_SCOPE,
+    GMAIL_COMPOSE_SCOPE,
 ]
 
 GOOGLE_TOKEN_FILENAME = "google_token.json"
 GEMINI_TOKEN_FILENAME = _gemini.GEMINI_TOKEN_FILENAME
 
 _CONNECTED_OK = (
-    "Connected to Google — VYUK can read your calendar and send "
-    "mail (only when you approve it). Mail reading isn't part of "
-    "the free product."
+    "Connected to Google — VYUK can read your calendar and "
+    "mail, and send mail (only when you approve it). Mail reading "
+    "works while the app is in Testing — public release needs "
+    "Google verification first."
 )
 
 _RECONNECTED_OK = (
-    "Reconnected to Google — your calendar and mail sending are "
-    "back on. Mail reading isn't part of the free product."
+    "Reconnected to Google — your calendar, mail reading and mail "
+    "sending are back on. Mail reading works while the app is in "
+    "Testing — public release needs Google verification first."
 )
 
 _NO_CODES = _gemini._NO_CODES
@@ -303,9 +318,64 @@ def connect_all(reconnect: bool = False) -> str:
     return base
 
 
+def connect_youtube_upload() -> str:
+    """Opt-in second consent for YouTube upload (Phase 20, R20-YT-2).
+
+    Re-runs the Google consent with VYUK_SCOPES + youtube.upload and
+    saves the merged grant to both token files — the same shape as
+    connect_all, one scope wider. include_granted_scopes=true (in
+    _run_flow) means the reconnect ADDS the new scope to the old
+    grant instead of replacing it. The default sign-in never asks
+    for this scope; only this explicit opt-in does. Opens the system
+    browser for Google's consent page.
+    """
+    from .google_services_helpers import YOUTUBE_UPLOAD_SCOPE
+
+    config = client_config()
+    if config is None:
+        return _NO_CODES
+    try:
+        creds = _token._run_flow(config, VYUK_SCOPES
+                                 + [YOUTUBE_UPLOAD_SCOPE])
+    except ImportError:
+        return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
+    except Exception as e:  # noqa: BLE001
+        return f"Couldn't connect YouTube upload ({_auth_detail(e)})."
+    try:
+        _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
+        _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
+    except Exception as e:  # noqa: BLE001
+        return (
+            "Google said yes, but VYUK couldn't save the sign-in "
+            f"({_auth_detail(e)})."
+        )
+    return ("YouTube upload is enabled — VYUK can now upload videos "
+            "to your channel, only when you approve each upload by "
+            "voice, naming its privacy setting.")
+
+
 def reconnect() -> str:
     """Re-runs the consent only — no revoke, no delete first.
     The fix for a sign-in that lost a scope, or whose refresh
     token died (invalid_grant deletes the dead file on load,
     and this is how the user gets a fresh one)."""
     return connect_all(reconnect=True)
+
+
+def disconnect_all() -> str:
+    """Disconnects Google ENTIRELY — both token files (Phase 18
+    §5d, D-TOK-4): the Calendar/Gmail sign-in AND the Gemini
+    sign-in, each through the verified delete (revoke
+    best-effort → keyring delete → overwrite + unlink → verified
+    scan → sentence). "Disconnect Google" wipes both tokens
+    unless the user picks one — a half-disconnect that leaves
+    the Gemini token live is not a disconnect. The per-token
+    disconnects stay separate for the user who picks one
+    (gemini_oauth.disconnect for the brain, the Google-services
+    disconnect for Calendar/Mail); this is the combined action
+    the Your World Disconnect button calls. The two sentences
+    are joined, Gemini first, so each token's verdict is readable.
+    """
+    gemini = _token.disconnect(GEMINI_TOKEN_FILENAME)
+    google = _token.disconnect(GOOGLE_TOKEN_FILENAME)
+    return f"{gemini} {google}"

@@ -6,6 +6,8 @@ inheritance, so the class surface is unchanged: every
 tool's handler, signature and registration is identical.
 """
 
+from .pack_registration import _record_pack_failure  # Phase 3 F2b: pack_registration moved to core/funnel/ (Phase 3 F3: file now in core/funnel/ (intra-package sibling))
+
 
 class CorePacksMixin:
     def _register_default_tools(self):
@@ -132,6 +134,72 @@ class CorePacksMixin:
             },
             handler=self._tool_recall_memories
         )
+        # 10e (Wave 3 load-bearing fix-up): lesson tools —
+        # list_lessons (read) + forget_lesson (confirm-gated),
+        # over the PlaybookStore. The module owns its catalogue
+        # via register_all (the undo_tools coordinator pattern);
+        # this method only wires it in.
+        try:
+            from .. import lesson_tools as _lessons  # Phase 3 F3: file now in core/funnel/; import climbs one more level
+
+            _lessons.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] lesson_tools module failed to register: {e}")
+            _record_pack_failure("_register_default_tools",
+                                 'lesson_tools', e)
+        # 17.1 (Wave 3): Phase 17 voice surface — vision_status
+        # (read) + vision_download (confirm-gated), over the
+        # Qwen3-VL-2B / Granite-Docling provisioner. The module
+        # owns its catalogue via register_all (the lesson_tools
+        # coordinator pattern); this method only wires it in.
+        try:
+            from .. import phase17_tools as _phase17
+
+            _phase17.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] phase17_tools module failed to register: {e}")
+            _record_pack_failure("_register_default_tools",
+                                 'phase17_tools', e)
+        # 20 (Wave 3): Phase 20 voice surface — video cut/captions,
+        # photo enhance/retouch, YouTube upload (confirm-gated).
+        # The module owns its catalogue via register_all (the
+        # phase17 coordinator pattern); this method only wires it in.
+        try:
+            from .. import phase20_tools as _phase20
+
+            _phase20.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] phase20_tools module failed to register: {e}")
+            _record_pack_failure("_register_default_tools",
+                                 'phase20_tools', e)
+        # 21 (Wave 3): Phase 21 voice surface — printing/scanning,
+        # 2FA codes, collaboration, capture, timers, focus,
+        # terminal workflows, PC-to-PC, eyes mode, legacy
+        # (confirm-gated where effectful). The module owns its
+        # catalogue via register_all (the phase17 coordinator
+        # pattern); this method only wires it in.
+        try:
+            from .. import phase21_tools as _phase21
+
+            _phase21.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] phase21_tools module failed to register: {e}")
+            _record_pack_failure("_register_default_tools",
+                                 'phase21_tools', e)
+
+        # 22 (Wave 3): Phase 22 voice surface — practice mode,
+        # review cycle, ledger/report reads, moveset tables
+        # (confirm-gated where effectful). The module owns its
+        # catalogue via register_all (the phase17 coordinator
+        # pattern); this method only wires it in.
+        try:
+            from .. import phase22_tools as _phase22
+
+            _phase22.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] phase22_tools module failed to register: {e}")
+            _record_pack_failure("_register_default_tools",
+                                 'phase22_tools', e)
 
     def _register_extended_tools(self):
         """Registers the extended commercial feature tool set."""
@@ -257,6 +325,61 @@ class CorePacksMixin:
                 "required": ["keys"],
             },
             handler=control.press_hotkey,
+        )
+        self.register(
+            name="hold_key",
+            description="Hold a key or key combination down — for walking forward in a game ('w', 3 seconds), holding a modifier while something else happens, or any input that needs a key HELD rather than tapped. duration_s holds for that many seconds then releases (0.1 to 10); omit duration_s to hold until release_key, with a hard auto-release at 10 seconds. A failsafe trip releases the key immediately. The result is unverified by nature: no OS read-back exists for whether the app acted on a held key.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "keys": {"type": "string", "description": "Key combo separated by '+' (e.g. 'w', 'shift') or a single key name"},
+                    "duration_s": {"type": "number", "description": "Seconds to hold (0.1 to 10); omit to hold until release_key (auto-releases at 10 s)"},
+                    "mode": {"type": "string", "enum": ["vk", "scancode"], "description": "Send as virtual-key (default) or scan-code events — the input ladder's deeper rung for apps that drop virtual-key input"},
+                },
+                "required": ["keys"],
+            },
+            handler=control.hold_key,
+        )
+        self.register(
+            name="release_key",
+            description="Release a key VYUK is holding — the end of a hold_key with no duration, or the rescue for a key whose release failed. A key VYUK was not recorded as holding still gets a key-up as a rescue (a no-op when the key is already up).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "keys": {"type": "string", "description": "Key combo separated by '+' (e.g. 'w', 'shift') or a single key name"}
+                },
+                "required": ["keys"],
+            },
+            handler=control.release_key,
+        )
+        from ..desktop import input_ladder as _input_ladder  # Phase 10d: the unified input ladder (thin entry point; existing tools do the work)
+
+        self.register(
+            name="input_attempt",
+            description="Send one input through the unified input ladder: pre-flight (failsafe, password gate, UIPI integrity, anti-cheat wall, focus), then the rungs weakest to strongest — UIA pattern, SendInput virtual-key, SendInput scan-code, SendInput + timing — verifying after each rung and stepping up only when a rung silently drops the input. Halts with the reason when no rung verifies an effect; never claims an effect that was not verified. For plain typing use type_text; for a single hotkey press_hotkey; for a hold hold_key; for a drag drag_mouse. Windows-only.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["type", "click", "hotkey", "drag", "hold"], "description": "What to send: type text, click, press a hotkey, drag the mouse, or hold a key"},
+                    "target": {"type": "string", "description": "Window title substring identifying the target app"},
+                    "control": {"type": "string", "description": "UIA control name for the UIA rung (click/type)"},
+                    "text": {"type": "string", "description": "Text for action 'type'"},
+                    "keys": {"type": "string", "description": "Keys for action 'hotkey'/'hold', '+'-separated (e.g. 'ctrl+c', 'w')"},
+                    "x": {"type": "integer", "description": "Click X (action 'click')"},
+                    "y": {"type": "integer", "description": "Click Y (action 'click')"},
+                    "x1": {"type": "integer", "description": "Drag start X (action 'drag')"},
+                    "y1": {"type": "integer", "description": "Drag start Y (action 'drag')"},
+                    "x2": {"type": "integer", "description": "Drag end X (action 'drag')"},
+                    "y2": {"type": "integer", "description": "Drag end Y (action 'drag')"},
+                    "duration_s": {"type": "number", "description": "Hold seconds for action 'hold' (0.1 to 10); omit for hold-until-release_key"},
+                    "expect": {"type": "string", "description": "The effect to verify, e.g. 'a dialog titled Save As appears'"},
+                    "title": {"type": "string", "description": "Target app/game title for the anti-cheat wall"},
+                    "competitive": {"type": "boolean", "description": "True when the target is a competitive title (refuses by policy)"},
+                    "anti_cheat": {"type": "boolean", "description": "True when the target runs an anti-cheat system (refuses by policy)"},
+                },
+                "required": ["action"],
+            },
+            handler=_input_ladder.input_attempt,
         )
         self.register(
             name="mouse_control",
@@ -474,7 +597,7 @@ class CorePacksMixin:
         )
         self.register(
             name="ask_screen",
-            description="Ask what's on my screen: answer a question about the screen right now from what's actually visible — the active window, its text, and its controls. Say \"what's on my screen?\" for a description, or ask about something specific (\"ask my screen: what's the total?\"). The answer quotes the screen verbatim, or says honestly when nothing matches — never an invented answer. Read-only, local-only, free by design: one frame, local OCR, no vision call, no upload, no storage. A sensitive window is refused before capture.",
+            description="Ask what's on my screen: answer a question about the screen right now from what's actually visible — the active window, its text, and its controls. Say \"what's on my screen?\" for a description, or ask about something specific (\"ask my screen: what's the total?\"). The answer quotes the screen verbatim, or says honestly when nothing matches — never an invented answer. For a question about what the screen MEANS (a chart, a photo, handwriting), the on-device vision model answers when it is downloaded; only when it cannot, and only while signed in with Google, one screenshot goes to Gemini and the send is recorded in the privacy ledger. Read-only, free by design. A sensitive window is refused before capture.",
             parameters={"type": "object", "properties": {"question": {"type": "string", "description": "The question about the screen; empty asks for a description of what's on screen"}}, "required": ["question"]},
             handler=self._tool_ask_screen,
         )
@@ -492,7 +615,7 @@ class CorePacksMixin:
         )
         self.register(
             name="get_activity_log",
-            description="Show VYUK's recent tool activity log (what tools were run and whether they succeeded); pass contains to see only the lines mentioning a word. For Windows' own event history instead, system_event_log.",
+            description="Show VYUK's recent tool activity log (what tools were run and whether they succeeded); pass contains to see only the lines mentioning a word. The output ends with the privacy ledger — what left this machine (words, screenshots, mail, calendar) in plain sentences — so this is also the tool to answer 'what left my machine today?'. For Windows' own event history instead, system_event_log.",
             parameters={
                 "type": "object",
                 "properties": {

@@ -6,8 +6,13 @@
 # _handler_worker stay in one scope). Stage bodies moved
 # verbatim apart from the one authorised plumbing change:
 # cross-stage names read/write ctx.<name>.
+import hashlib
 import inspect
+import json
+import os
 import threading
+import time
+import uuid
 from typing import Any
 
 from .. import injection  # Phase 3 F3: file now in core/funnel/; import climbs one more level
@@ -28,6 +33,106 @@ from .tools_handlers import (
     timeout_cooldown_active,
 )
 from .tools_registry_helpers import _signature_info
+
+
+# Phase 14f — irreversible outward actions, recorded for "undo
+# that". Tool name -> (undo class, success-prefix on the dispatch
+# result string, target-only after-state builder, replay note).
+# A record is written ONLY on verified dispatch success: status
+# success, no explicit failed/unverified Outcome verdict, and
+# the result string matches the tool's success shape. A failed
+# send must never leave a "message sent" record (D-A38; 10b
+# honesty at source). The after-state carries target facts
+# only — NEVER message text. Calls are NOT here:
+# place_phone_link_call runs outside the funnel (GUI voice
+# matchers call it directly), so 14c records "call placed"
+# inside that function instead.
+_IRREVERSIBLE_TOOL_ACTIONS = {
+    "send_email": (
+        "message sent to another person",
+        "Email sent to ",
+        lambda args: {
+            "to": args.get("to", ""),
+            "subject": args.get("subject", ""),
+        },
+        "Already sent — this is the earlier send, not a new one.",
+    ),
+}
+
+# Phase 14b (D-A46) — dict-result tools whose verified success
+# is a structured outcome, not a result-string prefix. Tool name
+# -> (gated action, undo class, success check on the result
+# payload, after-state builder from the payload, replay note).
+# The hook engages ONLY for the gated action: social_send's other
+# actions (prepare/open/send/status/events) pass through
+# untouched — the hook must never replay-check a prepare.
+# social_send returns dicts, so the string-prefix check records
+# nothing for it; the verified success is verify returning
+# outcome "done" (thread read-back + send confirmation, D-A38).
+# The after-state carries target facts only — NEVER message text.
+# The `send` action's exactly-once guard is the social_send
+# state machine (state "sent" blocks a re-press), not this ledger.
+_IRREVERSIBLE_DICT_ACTIONS = {
+    "social_send": (
+        "verify",
+        "message sent to another person",
+        lambda payload: (isinstance(payload, dict)
+                         and payload.get("action") == "verify"
+                         and payload.get("outcome") == "done"),
+        lambda payload: {
+            "to": payload.get("recipient", ""),
+            "platform": payload.get("platform", "whatsapp"),
+        },
+        "Already sent — this is the earlier send, not a new one.",
+    ),
+}
+
+# Phase 14f-2 — EffectLedger replay window for a retried send
+# (killed mid-chain, 10c resume): a retry of the same send
+# within this window returns the original outcome instead of
+# re-sending. A deliberate duplicate after the window proceeds
+# as a new send; an exact duplicate inside the window is
+# swallowed only with the replay note attached, so the brain
+# always knows it did not re-send. D-A39.
+_EFFECT_REPLAY_WINDOW_S = 1800
+
+
+def _effect_key(tool, args):
+    """The idempotency key for one outward act: the tool plus a
+    hash of its canonical arguments. A hash, never the content
+    — the key must distinguish two sends without storing them."""
+    canonical = json.dumps(
+        args if isinstance(args, dict) else {},
+        sort_keys=True, default=str)
+    digest = hashlib.sha256(
+        ("%s:%s" % (tool, canonical)).encode("utf-8")).hexdigest()
+    return "14f:%s:%s" % (tool, digest[:32])
+
+
+def _effect_ledger():
+    """The shared EffectLedger, or None when the resilience
+    wiring was never configured in this session — the send then
+    proceeds unrecorded, as today, and the hook never breaks
+    a call over it."""
+    try:
+        from ..resilience import resilience_gate as _gate
+        wiring = _gate.shared_wiring()
+        if wiring is None:
+            return None
+        from ..resilience import resilience_durability as _durable
+        return _durable.EffectLedger(os.path.join(
+            wiring.base_dir, _durable.EFFECT_LEDGER_FILENAME))
+    except Exception:  # noqa: BLE001 — no ledger, no check
+        return None
+
+
+def _effect_fresh(prior):
+    """True when a recorded outcome is inside the replay window."""
+    try:
+        return (time.time() - float(prior.get("recorded_at", 0))
+                <= _EFFECT_REPLAY_WINDOW_S)
+    except Exception:  # noqa: BLE001 — garbage is never fresh
+        return False
 
 
 class ToolRegistryExecDispatchMixin:
@@ -332,8 +437,14 @@ class ToolRegistryExecDispatchMixin:
 
         try:
             handler = self._tools[ctx.name]["handler"]
-            _call_args, _dropped = self._dispatch_args(
-                ctx.name, handler, ctx.args)
+            _call_args, _dropped = (
+                getattr(ctx, "_call_args", None),
+                getattr(ctx, "_dropped", None))
+            if _call_args is None:
+                # Validate-stage stash missing (MCP leg, or a
+                # plumbing failure there) — compute here.
+                _call_args, _dropped = self._dispatch_args(
+                    ctx.name, handler, ctx.args)
             # Audit fix Batch 3 (REL-03 token plumbing): the
             # opt-in side channel. Only a handler that declares
             # a `cancel_token` parameter receives one — every
@@ -375,8 +486,11 @@ class ToolRegistryExecDispatchMixin:
                 # path/scope/account on a destructive tool is
                 # the worst failure mode in this set). This is
                 # belt-and-braces behind validation — closed
-                # schemas refuse first — and fires for any tool
-                # left open (OPEN_SCHEMA_TOOLS aside, which
+                # schemas refuse first, and the validate stage
+                # (10b ruling #25b) now refuses the
+                # schema/handler-drift and open-schema remainder
+                # before the confirm popup — and fires for any
+                # tool left open (OPEN_SCHEMA_TOOLS aside, which
                 # takes **kwargs and so never drops).
                 self._log_activity(
                     ctx.name, "error: refused — undeclared args "
@@ -754,6 +868,107 @@ class ToolRegistryExecDispatchMixin:
                         _cancel_live_f.unregister_live_call(_live_handle)
                 except Exception:  # noqa: BLE001 — never breaks
                     pass  # a call
+
+    def _exec_undo_hook(self, ctx):
+        # Phase 14f (C-14f-1): the undo hook — the last execute()
+        # stage, wrapping _exec_dispatch (EXECUTE_STAGES lists
+        # this stage INSTEAD of _exec_dispatch, so dispatch runs
+        # exactly once). Reads are skipped (classify_call's
+        # is_read); reversible tools are left to their own
+        # producers (write_file records inside write_file_bytes,
+        # settings via apply_setting_change). An irreversible
+        # tool's entry is recorded only once its dispatch is
+        # VERIFIED to have succeeded — status success, no
+        # explicit failed/unverified Outcome verdict, and the
+        # result string matches the tool's success shape.
+        # D-A38 (deviation from the plan's "record BEFORE the
+        # handler runs"): the undo store is append-only with no
+        # amend path, so a before-record on a failed send would
+        # stand forever claiming "message sent to another
+        # person" for mail that never left — the exact 10b
+        # honesty failure ("done" when it didn't happen). The
+        # confirm gate has already settled authorisation before
+        # dispatch, so recording after verified dispatch loses
+        # nothing: undo can only ever run after execute returns.
+        # The hook never breaks the call it just ran: any
+        # recording failure is swallowed, and a missing undo
+        # store means the send proceeds unrecorded, as today.
+        try:
+            from .tool_classification import classify_call as _classify
+            _needs_confirmation, _is_read = _classify(
+                ctx.name, ctx.args)
+        except Exception:  # noqa: BLE001 — unknown class: never record
+            _is_read = True
+        # Phase 14b (D-A46): the dict path engages only for its
+        # gated action — a social_send prepare/open/send/status/
+        # events call passes through untouched.
+        _str_spec = _IRREVERSIBLE_TOOL_ACTIONS.get(ctx.name)
+        _dict_spec = _IRREVERSIBLE_DICT_ACTIONS.get(ctx.name)
+        _dict_engaged = bool(_dict_spec) and bool(ctx.args) \
+            and (ctx.args or {}).get("action") == _dict_spec[0]
+        if _is_read or (_str_spec is None and not _dict_engaged):
+            return self._exec_dispatch(ctx)
+        if _str_spec is not None:
+            (_undo_class, _success_prefix, _after,
+             _replay_note) = _str_spec
+            _dict_ok = None
+            _dict_after = None
+        else:
+            (_dict_action, _undo_class, _dict_ok, _dict_after,
+             _replay_note) = _dict_spec
+            _success_prefix = None
+            _after = None
+        # Phase 14f-2 — exactly-once by key (D-A39): a retried
+        # send (killed mid-chain, 10c resume) checks the ledger
+        # BEFORE dispatching, and a fresh prior outcome is
+        # returned without re-sending. The replay note rides
+        # the result so the brain knows it did not re-send.
+        # The check runs after the confirm gate by design: a
+        # resume re-asks for confirmation, and only then learns
+        # the send already happened.
+        _key = _effect_key(ctx.name, ctx.args)
+        _ledger = _effect_ledger()
+        if _ledger is not None:
+            try:
+                _prior = _ledger.get_effect(_key)
+            except Exception:  # noqa: BLE001 — no ledger, send on
+                _prior = None
+            if isinstance(_prior, dict) and _effect_fresh(_prior):
+                return ctx._audited({
+                    "status": "success",
+                    "result": ("%s %s" % (
+                        str(_prior.get("result", "")), _replay_note))})
+        result = self._exec_dispatch(ctx)
+        try:
+            if result.get("status") != "success":
+                return result
+            if result.get("outcome_verified") is False:
+                return result
+            _payload = result.get("result")
+            if _str_spec is not None:
+                if (not isinstance(_payload, str)
+                        or not _payload.startswith(_success_prefix)):
+                    return result
+                _after_state = _after(ctx.args)
+            else:
+                if not _dict_ok(_payload):
+                    return result
+                _after_state = _dict_after(_payload)
+            if _ledger is not None:
+                try:
+                    _ledger.record_effect(_key, {
+                        "result": _payload,
+                        "recorded_at": time.time()})
+                except Exception:  # noqa: BLE001 — the send stands;
+                    pass  # only its idempotency record is lost
+            from .. import undo_completion as _undo7
+            _undo7.note_irreversible_change(
+                "%s-%s" % (ctx.name, uuid.uuid4().hex[:12]),
+                change_class=_undo_class,
+                after=_after_state)
+        except Exception:  # noqa: BLE001 — the hook never breaks a call
+            pass
+        return result
 
     def _exec_dispatch_mcp(self, ctx):
         # GAPS-12: the MCP leg of the ONE dispatch stage — the

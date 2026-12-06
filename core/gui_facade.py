@@ -79,6 +79,9 @@ _EXPORTS = {
     "WatcherEngine": (".watchers", "WatcherEngine"),
     "_KOKORO_VOICE_ROSTER": (".languages", "_KOKORO_VOICE_ROSTER"),
     "_stored_env_file_value": (".config", "_stored_env_file_value"),
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK card's
+    # presence-only status line reads which backend holds a key.
+    "_provider_key_source": (".voice.cloud_text_helpers", "_provider_key_source"),
     "action_journal": (".desktop.action_journal", None),
     "activity_feed": (".activity_feed", None),
     "always_allow": (".always_allow", None),
@@ -89,6 +92,9 @@ _EXPORTS = {
     "audit": (".audit", None),
     "backup": (".backup", None),
     "boot_sequence": (".desktop.boot_sequence", None),
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK card reads the
+    # live spend meter through here (gui never imports core directly).
+    "byok_spend_meter": (".voice.cloud_text_client", "byok_spend_meter"),
     # UI Phase 1 (2026-11-24): the Home vitals strip reads the
     # brain source + wake-word state through here.
     "brain_state": (".brain_state", None),
@@ -103,6 +109,10 @@ _EXPORTS = {
     "clipboard_notice": (".desktop.clipboard_monitor", "clipboard_notice"),
     "cloud_diag": (".voice.cloud_diag", None),
     "cloud_text_client": (".voice.cloud_text_client", None),
+    # Wave 2 (2026-12-05): the file-intake sites (drag-drop,
+    # Send-to, inbox poll) reach file_qa through here — the GUI
+    # never imports core directly (the layering rule).
+    "collect_send_to_inbox": (".file_qa", "collect_send_to_inbox"),
     "config": (".config", "config"),
     "config_module": (".config", None),
     "config_spec": (".config_spec", None),
@@ -116,8 +126,12 @@ _EXPORTS = {
     # UI Phase 1 (2026-11-24): the Home degradation banner reads
     # the STT/voice readiness through here.
     "degradation": (".degradation", None),
+    "describe_current_files": (".file_qa", "describe_current_files"),
     "developer_telemetry_doctor": (".developer_telemetry_doctor", None),
     "diagnose_downloads": (".voice.local_assets", "diagnose_downloads"),
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK card's Remove
+    # button deletes a provider key through here.
+    "delete_provider_key": (".config", "delete_provider_key"),
     "discover_plugins": (".plugin_loader", "discover_plugins"),
     # Darwin D1: the document-memory bridge (disk index ->
     # KnowledgeStore) for the Memory page's Documents section.
@@ -148,6 +162,9 @@ _EXPORTS = {
     # clause needs an exact unread-mail count.
     "unread_count": (".google_services", "unread_count"),
     "google_services_calendar": (".google_services_calendar", None),
+    # Wave 2 (2026-12-05): the Services world card reads the
+    # key backend + token state through here (layering rule).
+    "google_services_token": (".google_services_token", None),
     # UI Phase 5 (2026-11-27): the Devices page and the Home hub
     # Settings card read the hub config through here (gui never
     # imports core directly).
@@ -176,6 +193,12 @@ _EXPORTS = {
     "local_assets_kokoro": (".voice.local_assets_kokoro", None),
     "local_assets_piperwake": (".voice.local_assets_piperwake", None),
     "loop_action_entries": (".command_palette", "loop_action_entries"),
+    # Wave 2 (2026-12-05): the Doctor hero line + the first-run
+    # machine measure read the machine profile through here
+    # (layering rule: gui never imports core.voice directly).
+    "machine_profile_needs_refresh": (".voice.local_assets_model", "machine_profile_needs_refresh"),
+    "machine_profile_sentence": (".voice.local_assets_model", "machine_profile_sentence"),
+    "measure_machine_profile": (".voice.local_assets_model", "measure_machine_profile"),
     "memory_store": (".memory.memory", "memory_store"),
     "migrate_legacy_briefing_records": (".scheduler", "migrate_legacy_briefing_records"),
     "migrate_orb_style": (".app_settings", "migrate_orb_style"),
@@ -193,6 +216,9 @@ _EXPORTS = {
     # dual module identity is harmless. Same for
     # skills_money_budget below (subscription_audit).
     "money_alerts": ("core.money_alerts", None),
+    # 14d: the briefing GUI tick reads presence + warnings through
+    # here (gui never imports core directly).
+    "morning_briefing": (".morning_briefing", None),
     "music_player": (".music_player", None),
     "normalize_verbosity": (".verbosity", "normalize_verbosity"),
     "note_image_frame": (".injection", "note_image_frame"),
@@ -217,6 +243,10 @@ _EXPORTS = {
     # section reads plans through here.
     "planner_plans": (".brain.planner_plans", None),
     "platform_permission_probe": (".platform_permission_probe", None),
+    # Phase 10e (learning): the Memory page's Learned-workflows
+    # card reads the playbook store through here (gui never
+    # imports core directly).
+    "playbook_store": (".memory.playbook_store", None),
     "plugin_loader": (".plugin_loader", None),
     "portability": (".portability", None),
     "power_policy": (".power_policy", None),
@@ -237,6 +267,7 @@ _EXPORTS = {
     "qsettings_set_noted": (".config_spec", "qsettings_set_noted"),
     "qsettings_store": (".config_spec", "qsettings_store"),
     "rank_entries": (".command_palette", "rank_entries"),
+    "read_machine_profile": (".voice.local_assets_model", "read_machine_profile"),
     "read_memory": (".memory.read_memory", "read_memory"),
     "record_family": (".record_family", None),
     "remove_offline_pack": (".voice.local_assets", "remove_offline_pack"),
@@ -246,6 +277,11 @@ _EXPORTS = {
     "resilience_power": (".resilience.resilience_power", None),
     "resolve": (".icon_manifest", "resolve"),
     "resolve_provider": (".provider_identity", "resolve_provider"),
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK card + Connect
+    # dialog read the provider table through here.
+    "TEXT_PROVIDER_TABLE": (".provider_identity", "TEXT_PROVIDER_TABLE"),
+    "provider_can_serve": (".config", "provider_can_serve"),
+    "provider_identity": (".provider_identity", None),
     "resume_goal": (".brain.planner_rungoal", "resume_goal"),
     # UI Phase 1 (2026-11-24): the Memory Review Inbox reads
     # through here (collect_inbox_rows / mark_reviewed /
@@ -259,14 +295,19 @@ _EXPORTS = {
     "routine_templates": (".routine_templates", None),
     "run_routine": (".brain.planner", "run_routine"),
     "save_env_setting": (".config", "save_env_setting"),
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK card's Save
+    # button stores a provider key (vault-first) through here.
+    "save_provider_key": (".config", "save_provider_key"),
     "save_session_summary": (".memory.session_summary", "save_session_summary"),
     "scheduled_agents": (".scheduled_agents", None),
     "scheduler": (".scheduler", "scheduler"),
     "screen_watch": (".desktop.screen_watch", None),
+    "secrets_store": (".secrets_store", None),
     "senses": (".senses", None),
     "senses_log": (".senses_log", None),
     "session_epoch": (".session_epoch", None),
     "service_host": (".service_host", "ServiceHost"),
+    "set_current_files": (".file_qa", "set_current_files"),
     "set_frame_sink": (".funnel.tools_handlers", "set_frame_sink"),
     "set_preferred_language": (".languages", "set_preferred_language"),
     "apply_language_session": (".languages", "apply_language_session"),
@@ -322,6 +363,10 @@ _EXPORTS = {
     "summarise_text": (".summary", "summarise_text"),
     "system_audio_active": (".voice.audio", "system_audio_active"),
     "task_coordinator": (".brain.task_coordinator", None),
+    # Phase 10e (learning): the Memory page's Learned-workflows
+    # card lists/forgets lessons through here (gui never imports
+    # core directly).
+    "task_learning": (".brain.task_learning", None),
     "terms": (".terms", None),
     "theme_sync": (".theme_sync", None),
     "tokens": (".tokens", None),
@@ -343,6 +388,9 @@ _EXPORTS = {
     "updater": (".health.updater", None),
     "validate_icon_name": (".icon_manifest", "validate_icon_name"),
     "validate_manifest": (".icon_manifest", "validate_manifest"),
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK card's Test
+    # key button validates a provider key through here.
+    "validate_provider_key": (".voice.cloud_text_client", "validate_provider_key"),
     "vision_manager": (".desktop.vision", "vision_manager"),
     # Stage 0 features batch 1 (Group D views): the Call history
     # view reads the voice-agent call ledger through here (gui
@@ -355,6 +403,8 @@ _EXPORTS = {
     # quiet): the Settings Voice page reads the fixed quiet
     # window through here (gui never imports core directly).
     "w7_wiring_daily": (".w7_wiring_daily", None),
+    # 14d: the briefing GUI tick reads the idle probe through here.
+    "w7_wiring_presence": (".w7_wiring_presence", None),
     "w8_wiring": (".w8_wiring", None),
     "w9_wiring": (".w9_wiring", None),
     "w9_wiring_lan": (".w9_wiring_lan", None),
@@ -373,7 +423,7 @@ _EXPORTS = {
 }
 
 
-__all__ = ['AdvisorySpeakerVerifier', 'AudioManager', 'DATA_DIR', 'DICTATION_BANNER_TEXT', 'DICTATION_ENTER_ANNOUNCEMENT', 'DICTATION_EXIT_ANNOUNCEMENT', 'DictationMode', 'DirectednessGate', 'FLUENT_WINDOWS_ACTIONS', 'INTERRUPTED_STATES', 'IconRef', 'LADDER_LEVELS', 'LANGUAGES', 'LessonPanelState', 'LocalLiveSession', 'ManifestProblem', 'MediaDucking', 'MemoryStore', 'ORB_STYLES', 'PRIMARY_SYSTEM', 'PTT_BUTTON_LABEL', 'PTT_BUTTON_TOOLTIP', 'PushToTalk', 'RoutineScheduler', 'ScreenWatcher', 'TRANSCRIPTION_PROFILES', 'TaskLedger', 'TurnCoordinator', 'VERSION', 'VoiceFailoverGate', 'WatcherEngine', '_KOKORO_VOICE_ROSTER', '_stored_env_file_value', 'action_journal', 'activity_feed', 'always_allow', 'ambient', 'apply_language_session', 'asset_repair', 'audio', 'audio_manager', 'audit', 'backup', 'boot_sequence', 'brain_state', 'browser_control_is_connected', 'browser_control_opted_in', 'browser_enable', 'build_manifest', 'cancel_waking', 'capture_guard', 'catalogue_groups_data', 'changelog', 'chat_thread', 'clipboard_monitor', 'clipboard_notice', 'cloud_diag', 'cloud_text_client', 'config', 'config_module', 'config_spec', 'confirm_gate', 'confirm_gate_scrub', 'confirmation_shape', 'cost_ledger', 'current_profile_name', 'cursor', 'daily_count', 'degradation', 'developer_telemetry_doctor', 'diagnose_downloads', 'discover_plugins', 'document_memory', 'downloads', 'evaluate_spoken_diagnostic_notice', 'explicit_confirmation_prompt', 'extension_route', 'failsafe', 'failure_script', 'feedback_report', 'filter_entries', 'first_open_prompt', 'first_run_asks', 'firstopen_surface', 'format_bytes', 'gate_custom_accent', 'gemini_oauth', 'generate_session_summary', 'google_services', 'google_services_calendar', 'google_signin', 'home_assistant_config', 'home_feeds', 'homeassistant', 'hotkey_daemon', 'install_polish', 'integration_harness_tools', 'is_non_success', 'kill_chain', 'last_download_error', 'learning', 'lifecycle', 'live_client', 'live_session', 'load_event_plans', 'local_assets', 'local_assets_kokoro', 'local_assets_piperwake', 'loop_action_entries', 'mark_session_owner_proven', 'mark_session_owner_unproven', 'memory_store', 'migrate_legacy_briefing_records', 'migrate_orb_style', 'migrate_theme_name', 'model_manager', 'money_alerts', 'music_player', 'normalize_verbosity', 'note_image_frame', 'on_this_day', 'os_motion', 'outcome_kind', 'perf', 'permission_grants', 'phone_link', 'plan_approval', 'planner', 'planner_plans', 'platform_permission_probe', 'plugin_loader', 'portability', 'power_policy', 'presence', 'privacy', 'privacy_copy', 'private_mode', 'qsettings_contains', 'qsettings_get', 'qsettings_remove', 'qsettings_remove_noted', 'qsettings_set', 'qsettings_set_noted', 'qsettings_store', 'rank_entries', 'read_memory', 'record_family', 'remove_offline_pack', 'resilience_gate', 'resilience_power', 'resolve', 'resolve_provider', 'resume_goal', 'review_inbox', 'routine_templates', 'run_routine', 'save_env_setting', 'save_routine_records', 'save_session_summary', 'scheduled_agents', 'scheduler', 'screen_watch', 'screen_watch_start_phrases', 'senses', 'senses_log', 'session_epoch', 'service_host', 'set_frame_sink', 'set_preferred_language', 'set_session_provenance', 'session_owner_proof_reason', 'session_owner_proof_status', 'session_owner_proven', 'set_status_strip_sink', 'settings_search', 'settings_voice', 'setup_pieces', 'skill_search', 'skills_admin_schedules', 'skills_games', 'skills_money_budget', 'skills_money_helpers', 'skills_notes', 'sound_pools_v564', 'speak_text', 'state_bus', 'storage_report', 'suggestions', 'summarise_text', 'system_audio_active', 'task_coordinator', 'terms', 'theme_sync', 'tokens', 'tool_classification', 'tool_labels', 'tool_receipts', 'toolbox_tokens', 'tools', 'tools_gate', 'undo_completion', 'undo_producers_p1', 'unread_count', 'updater', 'validate_icon_name', 'validate_manifest', 'vision_manager', 'voice_agent', 'voice_confirm_allowed', 'voice_live_session', 'voice_pin', 'voice_text_bridge', 'w7_wiring_daily', 'w10_wiring', 'w8_wiring', 'w9_wiring', 'w9_wiring_lan', 'wake_word_detector', 'watchers', 'wizard_strings']
+__all__ = ['AdvisorySpeakerVerifier', 'AudioManager', 'DATA_DIR', 'DICTATION_BANNER_TEXT', 'DICTATION_ENTER_ANNOUNCEMENT', 'DICTATION_EXIT_ANNOUNCEMENT', 'DictationMode', 'DirectednessGate', 'FLUENT_WINDOWS_ACTIONS', 'INTERRUPTED_STATES', 'IconRef', 'LADDER_LEVELS', 'LANGUAGES', 'LessonPanelState', 'LocalLiveSession', 'ManifestProblem', 'MediaDucking', 'MemoryStore', 'ORB_STYLES', 'PRIMARY_SYSTEM', 'PTT_BUTTON_LABEL', 'PTT_BUTTON_TOOLTIP', 'PushToTalk', 'RoutineScheduler', 'ScreenWatcher', 'TRANSCRIPTION_PROFILES', 'TaskLedger', 'TurnCoordinator', 'VERSION', 'VoiceFailoverGate', 'WatcherEngine', '_KOKORO_VOICE_ROSTER', '_stored_env_file_value', 'action_journal', 'activity_feed', 'always_allow', 'ambient', 'apply_language_session', 'asset_repair', 'audio', 'audio_manager', 'audit', 'backup', 'boot_sequence', 'brain_state', 'browser_control_is_connected', 'browser_control_opted_in', 'browser_enable', 'build_manifest', 'cancel_waking', 'capture_guard', 'catalogue_groups_data', 'changelog', 'chat_thread', 'clipboard_monitor', 'clipboard_notice', 'cloud_diag', 'cloud_text_client', 'config', 'config_module', 'config_spec', 'confirm_gate', 'confirm_gate_scrub', 'confirmation_shape', 'cost_ledger', 'current_profile_name', 'cursor', 'daily_count', 'degradation', 'developer_telemetry_doctor', 'diagnose_downloads', 'discover_plugins', 'document_memory', 'downloads', 'evaluate_spoken_diagnostic_notice', 'explicit_confirmation_prompt', 'extension_route', 'failsafe', 'failure_script', 'feedback_report', 'filter_entries', 'first_open_prompt', 'first_run_asks', 'firstopen_surface', 'format_bytes', 'gate_custom_accent', 'gemini_oauth', 'generate_session_summary', 'google_services', 'google_services_calendar', 'google_signin', 'home_assistant_config', 'home_feeds', 'homeassistant', 'hotkey_daemon', 'install_polish', 'integration_harness_tools', 'is_non_success', 'kill_chain', 'last_download_error', 'learning', 'lifecycle', 'live_client', 'live_session', 'load_event_plans', 'local_assets', 'local_assets_kokoro', 'local_assets_piperwake', 'loop_action_entries', 'mark_session_owner_proven', 'mark_session_owner_unproven', 'memory_store', 'migrate_legacy_briefing_records', 'migrate_orb_style', 'migrate_theme_name', 'model_manager', 'money_alerts', 'music_player', 'normalize_verbosity', 'note_image_frame', 'on_this_day', 'os_motion', 'outcome_kind', 'perf', 'permission_grants', 'phone_link', 'plan_approval', 'planner', 'planner_plans', 'platform_permission_probe', 'plugin_loader', 'portability', 'power_policy', 'presence', 'privacy', 'privacy_copy', 'private_mode', 'qsettings_contains', 'qsettings_get', 'qsettings_remove', 'qsettings_remove_noted', 'qsettings_set', 'qsettings_set_noted', 'qsettings_store', 'rank_entries', 'read_memory', 'record_family', 'remove_offline_pack', 'resilience_gate', 'resilience_power', 'resolve', 'resolve_provider', 'resume_goal', 'review_inbox', 'routine_templates', 'run_routine', 'save_env_setting', 'save_routine_records', 'save_session_summary', 'scheduled_agents', 'scheduler', 'screen_watch', 'screen_watch_start_phrases', 'senses', 'senses_log', 'session_epoch', 'service_host', 'set_frame_sink', 'set_preferred_language', 'set_session_provenance', 'session_owner_proof_reason', 'session_owner_proof_status', 'session_owner_proven', 'set_status_strip_sink', 'settings_search', 'settings_voice', 'setup_pieces', 'skill_search', 'skills_admin_schedules', 'skills_games', 'skills_money_budget', 'skills_money_helpers', 'skills_notes', 'sound_pools_v564', 'speak_text', 'state_bus', 'storage_report', 'suggestions', 'summarise_text', 'system_audio_active', 'task_coordinator', 'terms', 'theme_sync', 'tokens', 'tool_classification', 'tool_labels', 'tool_receipts', 'toolbox_tokens', 'tools', 'tools_gate', 'undo_completion', 'undo_producers_p1', 'unread_count', 'updater', 'validate_icon_name', 'validate_manifest', 'vision_manager', 'voice_agent', 'voice_confirm_allowed', 'voice_live_session', 'voice_pin', 'voice_text_bridge', 'w7_wiring_daily', 'w10_wiring', 'w8_wiring', 'w9_wiring', 'w9_wiring_lan', 'wake_word_detector', 'watchers', 'wizard_strings', 'TEXT_PROVIDER_TABLE', '_provider_key_source', 'byok_spend_meter', 'collect_send_to_inbox', 'delete_provider_key', 'describe_current_files', 'google_services_token', 'machine_profile_needs_refresh', 'machine_profile_sentence', 'measure_machine_profile', 'morning_briefing', 'playbook_store', 'provider_can_serve', 'provider_identity', 'read_machine_profile', 'save_provider_key', 'secrets_store', 'set_current_files', 'task_learning', 'validate_provider_key', 'w7_wiring_presence']
 
 
 def __getattr__(name):

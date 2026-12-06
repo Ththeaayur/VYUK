@@ -40,8 +40,9 @@ is a journal, not a fact store, and keeps riding the summaries
 block from the DB. Legacy `session_summary` facts are likewise
 left DB-side (they already ride the summaries block).
 
-This module imports stdlib only, plus core.config for DATA_DIR.
-It never imports a brain, a tool, or an executor.
+This module imports stdlib only, plus core.config_spec for the
+VYUK_MEMORIES_DIR override. It never imports a brain, a tool,
+or an executor.
 """
 
 import hashlib
@@ -52,7 +53,6 @@ import sqlite3
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 
-from ..config import DATA_DIR
 from .. import config_spec
 from ..sqlite_utils import sqlite_file_uri
 
@@ -73,16 +73,37 @@ EXPIRED_DIRNAME = "_expired"
 INFERRED_TTL_DAYS = 90
 
 
+# Phase 15 fix-up (15.5): an explicit memories-dir override,
+# mirroring disk_index._DATA_DIR_OVERRIDE — the boot path never
+# needs it (the resolver below is the default), but tests and the
+# profile switcher can point the file store at a profile root
+# directly.
+_MEMORIES_DIR_OVERRIDE = None
+
+
+def set_memories_dir(path) -> None:
+    """Point the file store at a per-profile memories dir, or pass
+    None to go back to the resolver. Phase 15 (15.5) seam."""
+    global _MEMORIES_DIR_OVERRIDE
+    _MEMORIES_DIR_OVERRIDE = None if path is None else str(path)
+
+
 def memories_dir(base=None):
     """The file-store root. Tests override it with the
-    VYUK_MEMORIES_DIR env var; production uses DATA_DIR/memories.
-    Reading never creates it (no side effects on the read path)."""
+    VYUK_MEMORIES_DIR env var; production uses the active
+    profile's memories dir (the resolver — with no profiles
+    registry, DATA_DIR/memories, unchanged). An explicit base
+    still wins over the resolver. Reading never creates it (no
+    side effects on the read path)."""
     override = config_spec.explicit("VYUK_MEMORIES_DIR")
     if override:
         return override
     if base is not None:
         return os.path.join(str(base), MEMORIES_DIRNAME)
-    return os.path.join(str(DATA_DIR), MEMORIES_DIRNAME)
+    if _MEMORIES_DIR_OVERRIDE is not None:
+        return str(_MEMORIES_DIR_OVERRIDE)
+    from core.profiles import effective_data_dir
+    return os.path.join(str(effective_data_dir()), MEMORIES_DIRNAME)
 
 
 def _slug(text):

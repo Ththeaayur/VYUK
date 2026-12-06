@@ -151,7 +151,11 @@ EXECUTE_STAGES: tuple[str, ...] = (
     "_exec_receipt_check",
     "_exec_mark_dispatched",
     "_exec_deadline_legs",
-    "_exec_dispatch",
+    # Phase 14f: the undo hook wraps _exec_dispatch (it calls it
+    # internally and records irreversible outward actions on
+    # verified success), so dispatch is listed here by its wrapper
+    # name — dispatch still runs exactly once, as the last stage.
+    "_exec_undo_hook",
 )
 
 
@@ -262,6 +266,10 @@ PACKS: tuple[tuple[str, str], ...] = (
     ('meeting', '_register_meeting_tools'),
     # Register the summarisation pack (extractive TextRank, R8-3 sumy port)
     ('summary', '_register_summary_tools'),
+    # Register the YouTube-captions pack (captions -> summary, Phase 15, 15.3)
+    ('youtube_captions', '_register_youtube_captions_tools'),
+    # Register the PC-fixer pack (diagnose -> fix -> re-check, Phase 15, 15.2)
+    ('pc_fixer', '_register_pc_fixer_tools'),
     # Register the CDP inspection pack (read-only console / network /
     # performance over the tree's own CDP path, R10-1 chrome-devtools-mcp port)
     ('browser_cdp_inspect', '_register_browser_cdp_inspect_tools'),
@@ -304,6 +312,14 @@ PACKS: tuple[tuple[str, str], ...] = (
     ('discord_presence', '_register_discord_presence_tools'),
     # Register the rustic backup pack (encrypted user-file backup, R9-2)
     ('rustic_backup', '_register_rustic_backup_tools'),
+    # Register the my_data pack ("Export/Import my data" by voice, Phase 18 §5e)
+    ('my_data', '_register_my_data_tools'),
+    # Register the smart-home pack (wake the dormant HA client through HM-1, Phase 16, 16a)
+    ('homeassistant', '_register_homeassistant_tools'),
+    # Register the timeline pack (perfect memory of digital life, Phase 16, 16c)
+    ('timeline', '_register_timeline_tools'),
+    # Register the phone-link pack (PC and phone as one, Phase 16, 16e)
+    ('phone_link', '_register_phone_link_tools'),
     # Register the companion pack (phone browser as a remote, LAN-only, R7-5)
     ('companion', '_register_companion_tools'),
     # Register the wake-training pack (train-your-own wake word, R7-6)
@@ -720,6 +736,21 @@ from ..desktop.vscode_adapter import register_vscode_adapter  # Phase 3 S7b: ada
 register_chrome_adapter()
 register_explorer_adapter()
 register_vscode_adapter()
+# Phase 17.2 — explored adapters from the last run (the registry's
+# disk backing; hand-written adapters stay code). Best-effort:
+# a missing/corrupt file loads as empty with a note (the loader
+# never raises), so startup never depends on it.
+try:
+    from ..desktop import app_adapters as _app_adapters
+
+    _explored_notes, _explored_count = (
+        _app_adapters.load_explored_adapters())
+    for _note in _explored_notes:
+        print(f"[Tools] explored adapters: {_note}")
+    if _explored_count:
+        print(f"[Tools] explored adapters: {_explored_count} loaded")
+except Exception as _explored_exc:  # noqa: BLE001 — explored state never breaks startup
+    print(f"[Tools] explored adapters failed to load: {_explored_exc}")
 # Tier 7, E-H2: load_plugins records per-plugin failures
 # itself, but the call must never take the import down with
 # it — a plugin-scan surprise degrades to a recorded failure.

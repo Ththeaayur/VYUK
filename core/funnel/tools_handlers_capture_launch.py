@@ -534,11 +534,18 @@ class ToolHandlersCaptureLaunchMixin:
         matches — it never invents an answer. An empty question
         asks for a description of what's on screen.
 
-        Read-only, local-only, free by design. No Gemini vision
-        call, no screenshot upload, storage, or logging — the
-        frame lives in memory only. Capture-gated by the same
-        guard as screen_look: the engine's default capture runs
-        through vision_manager.capture_screen, so a denylisted
+        Phase 17.1 — MEANING questions ("what does this chart
+        show?") run the describe_image ladder: the on-device
+        vision model first, then — only when local cannot answer
+        and the user is signed in with Google — one JPEG to
+        Gemini (gemini_understand_call), recorded in the privacy
+        ledger at the call site. The cloud answer is grounded
+        against the OCR text before it is spoken, so a number
+        Gemini invents is refused, never read out. Read-only and
+        free by design (the cloud rung is the free-tier Gemini
+        call). Capture-gated by the same guard as screen_look:
+        the engine's default capture runs through
+        vision_manager.capture_screen, so a denylisted
         (sensitive) window is refused before any frame is taken
         and sensitive text (Aadhaar/OTP) is refused verbatim. The
         answer is wrapped as untrusted screen text at this seam
@@ -546,8 +553,10 @@ class ToolHandlersCaptureLaunchMixin:
         every other screen read. Never raises.
         """
         from .. import screen_qa
+        from ..click_anywhere_tool import gemini_understand_call
 
-        answer = screen_qa.answer_screen_question(question or "")
+        answer = screen_qa.answer_screen_question(
+            question or "", cloud_describe=gemini_understand_call)
         try:
             # Screen text is untrusted content (v5.3 H2) — the
             # same envelope screen_look puts around its output.

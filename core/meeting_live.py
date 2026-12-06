@@ -119,6 +119,27 @@ def _truncate(line: str) -> str:
 # Live transcript store.
 # ------------------------------------------------------------------
 
+def _answer_line(seg: dict) -> str:
+    """One Q&A line: the original (truncated), plus its translation
+    beside it when one exists (Phase 16, 16d)."""
+    line = (f"• {_format_ts(seg['offset_s'])} [{seg['source']}] "
+            f"{_truncate(seg['text'])}")
+    if seg.get("translated"):
+        line += f" → {_truncate(seg['translated'])} (translation)"
+    return line
+
+
+def _segment_line(seg: dict) -> str:
+    """One display line for a segment: original, plus its
+    translation beside it when one exists (Phase 16, 16d).
+    The translation is labelled; it never replaces the original."""
+    line = (f"{_format_ts(seg['offset_s'])} [{seg['source']}] "
+            f"{seg['text']}")
+    if seg.get("translated"):
+        line += f" \u2192 {seg['translated']} (translation)"
+    return line
+
+
 class LiveTranscript:
     """Ordered, deduped transcript segments for one meeting.
 
@@ -140,13 +161,16 @@ class LiveTranscript:
     # -- ingest ------------------------------------------------------
     def append(self, text: str, source: str = "microphone",
                offset_s: float | None = None,
-               segment_id: str | None = None) -> bool:
+               segment_id: str | None = None,
+               translated: str | None = None) -> bool:
         """Add one segment; True when it was new, False on a dup.
 
         Empty / whitespace-only text is never stored. With an
         explicit ``segment_id`` a second append with the same id
         is a no-op; without one, (source, offset, text) is the
-        key. Segments keep arrival order.
+        key. Segments keep arrival order. Phase 16 (16d): a
+        segment may carry its translation beside the original —
+        the original is never replaced by the translation.
         """
         text = str(text or "").strip()
         if not text:
@@ -167,8 +191,49 @@ class LiveTranscript:
                 "text": text,
                 "offset_s": offset_s,
                 "segment_id": segment_id,
+                "translated": (str(translated).strip()
+                               if translated else None),
             })
             return True
+
+    def set_translation(self, segment_id: str,
+                        translated: str) -> bool:
+        """Attach a translation to a segment already appended
+        (Phase 16, 16d — the live loop transcribes first, then
+        translates). True when the segment was found; the
+        original text is untouched. Never raises."""
+        translated = str(translated or "").strip()
+        if not translated:
+            return False
+        with self._lock:
+            for seg in self._segments:
+                if seg.get("segment_id") == segment_id:
+                    seg["translated"] = translated
+                    return True
+            return False
+
+    def set_translation_by_seq(self, seq: int,
+                               translated: str) -> bool:
+        """Attach a translation by segment position (the stop-time
+        re-translate — after ``set_final_transcript`` the rebuilt
+        segments carry no ids, only positions). True when the
+        position exists. Never raises."""
+        translated = str(translated or "").strip()
+        if not translated:
+            return False
+        with self._lock:
+            for seg in self._segments:
+                if seg.get("seq") == seq:
+                    seg["translated"] = translated
+                    return True
+            return False
+
+    @property
+    def translated_segment_count(self) -> int:
+        """Segments carrying a translation so far."""
+        with self._lock:
+            return sum(1 for seg in self._segments
+                       if seg.get("translated"))
 
     def set_final_transcript(self, text: str) -> None:
         """Reconcile the live store with the authoritative full
@@ -189,9 +254,17 @@ class LiveTranscript:
         # Reuse live offsets for lines already transcribed live.
         with self._lock:
             live_offsets: dict[tuple[str, str], float | None] = {}
+            live_translations: dict[tuple[str, str], str | None] = {}
+            live_ids: dict[tuple[str, str], str | None] = {}
             for seg in self._segments:
-                live_offsets.setdefault(
-                    (seg["source"], seg["text"]), seg["offset_s"])
+                key = (seg["source"], seg["text"])
+                live_offsets.setdefault(key, seg["offset_s"])
+                # Phase 16 (16d): a line already live keeps the
+                # translation that was shown for it — the live
+                # version is the record of what was shown.
+                live_translations.setdefault(
+                    key, seg.get("translated"))
+                live_ids.setdefault(key, seg.get("segment_id"))
         source = "microphone"
         rebuilt: list[dict] = []
         seen: set[str] = set()
@@ -217,7 +290,8 @@ class LiveTranscript:
                 "source": source,
                 "text": line,
                 "offset_s": offset,
-                "segment_id": None,
+                "segment_id": live_ids.get((source, line)),
+                "translated": live_translations.get((source, line)),
             })
             seen.add(f"auto:{source}:{offset}:"
                      f"{hashlib.sha256(line.encode('utf-8')).hexdigest()[:12]}")
@@ -245,13 +319,32 @@ class LiveTranscript:
             return "\n".join(seg["text"] for seg in self._segments)
 
     def transcript_so_far(self) -> str:
-        """Timestamped display form: "[mm:ss] [source] text" per line."""
+        """Timestamped display form: "[mm:ss] [source] text" per line.
+
+        Phase 16 (16d): a translated segment shows its translation
+        beside the original, labelled — never as a quote.
+        """
+        with self._lock:
+            return "\n".join(_segment_line(seg)
+                              for seg in self._segments)
+
+    def transcript_bilingual_text(self) -> str:
+        """Original + translation per segment, for the transcript
+        file (Phase 16, 16d — D-16D-2: every translated segment
+        carries its original; a translation is never presented
+        as a quote). Segments without a translation render as
+        the original alone."""
         with self._lock:
             lines = []
             for seg in self._segments:
                 lines.append(
                     f"{_format_ts(seg['offset_s'])} [{seg['source']}] "
                     f"{seg['text']}")
+                if seg.get("translated"):
+                    lines.append(
+                        f"{_format_ts(seg['offset_s'])} "
+                        f"[{seg['source']} \u2014 translation] "
+                        f"{seg['translated']}")
             return "\n".join(lines)
 
     def live_action_items(self) -> list[str]:
@@ -361,8 +454,7 @@ def _answer_question(question: str, *, live: LiveTranscript,
         # Describe mode: what has been said so far + live items.
         out = [header + "So far in this meeting:"]
         for seg in segments[:_MAX_LINES_SHOWN]:
-            out.append(f"• {_format_ts(seg['offset_s'])} "
-                       f"[{seg['source']}] {_truncate(seg['text'])}")
+            out.append(_answer_line(seg))
         if len(segments) > _MAX_LINES_SHOWN:
             out.append(f"(…and {len(segments) - _MAX_LINES_SHOWN} "
                        "more segments.)")
@@ -375,10 +467,25 @@ def _answer_question(question: str, *, live: LiveTranscript,
     question_tokens = _tokens(question)
     question_words = set(re.findall(r"[a-z0-9][a-z0-9'_-]*",
                                     question.lower()))
+    if question_words & {"just", "last", "latest", "recently"} and \
+            question_words & {"said", "say"}:
+        # Phase 16 (16d): "what did she just say?" is a recency
+        # question, not a keyword one — token overlap scores zero
+        # against every segment. Answer with the most recent
+        # segment(s), original + translation where one exists.
+        out = [header + "The last thing said in the meeting:"]
+        for seg in segments[-_MAX_LINES_SHOWN:]:
+            out.append(_answer_line(seg))
+        return "\n".join(out)
     asks_decision = bool(question_words & _DECISION_QUESTION_WORDS)
     ranked = []
     for seg in segments:
         score = _score(question_tokens, seg["text"])
+        # Phase 16 (16d): the translated text is searchable too —
+        # "what did she just say?" is asked in the target language.
+        if seg.get("translated"):
+            score = max(score, _score(question_tokens,
+                                      seg["translated"]))
         if asks_decision:
             lowered = seg["text"].lower()
             if any(m in lowered for m in _DECISION_MARKERS):
@@ -393,8 +500,7 @@ def _answer_question(question: str, *, live: LiveTranscript,
         out = [header + "That hasn't been said yet in this meeting."]
         out.append("What has been said so far:")
         for seg in segments[:_MAX_LINES_SHOWN]:
-            out.append(f"• {_format_ts(seg['offset_s'])} "
-                       f"[{seg['source']}] {_truncate(seg['text'])}")
+            out.append(_answer_line(seg))
         if items:
             out.append("Action items mentioned so far:")
             for item in items:
@@ -403,6 +509,5 @@ def _answer_question(question: str, *, live: LiveTranscript,
 
     out = [header + "From the meeting so far:"]
     for _score_value, seg in hits[:_MAX_LINES_SHOWN]:
-        out.append(f"• {_format_ts(seg['offset_s'])} "
-                   f"[{seg['source']}] {_truncate(seg['text'])}")
+        out.append(_answer_line(seg))
     return "\n".join(out)
