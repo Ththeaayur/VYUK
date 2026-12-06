@@ -113,7 +113,7 @@ jobs:
           # model.bin against the SHA-256 pin in
           # local_assets_whisper.py — this step only fetches.
           mkdir -p assets/whisper
-          for f in model.bin config.json preprocessor_config.json tokenizer.json vocabulary.txt; do
+          for f in model.bin config.json tokenizer.json vocabulary.txt; do
             echo "Downloading Systran/faster-whisper-small $f -> assets/whisper/$f"
             curl --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o "assets/whisper/$f" "https://huggingface.co/Systran/faster-whisper-small/resolve/main/$f"
           done
