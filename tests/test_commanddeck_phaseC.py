@@ -177,7 +177,13 @@ SHAPE_ALLOWLIST_FILES = {
 # circles (mic 28, icon 21) are covered by the RADIUS constant test below.
 # INTENTIONAL (GUI split #6): CIRCLE_EXEMPT repointed style.py ->
 # style_sheet.py; the literals moved verbatim with the template.
-CIRCLE_EXEMPT = {("style_sheet.py", 22), ("style_sheet.py", 9)}
+# Phase 10b #26b (2026-12-04): two more circles, both radius =
+# half a fixed size — the contact avatar disc (48 px, 24 px radius)
+# and the memory episode dot (10 px, 5 px radius). A radius derived
+# from a fixed size is arithmetic, not a design token.
+CIRCLE_EXEMPT = {("style_sheet.py", 22), ("style_sheet.py", 9),
+                 ("window_pages_views.py", 24),
+                 ("window_pages_memory.py", 5)}
 # P-7 (debug pass): the floating status strip's own radius —
 # status_strip.py is a floating always-on-top window, so its
 # 8 px corners are intentional (not a Phase C page that forgot
@@ -185,11 +191,35 @@ CIRCLE_EXEMPT = {("style_sheet.py", 22), ("style_sheet.py", 9)}
 # circles above — it exempts exactly this one radius, nowhere
 # else.
 STRIP_EXEMPT = {("status_strip.py", 8)}
-# Tier 8 fixes Group C: the Doctor page's finding-highlight
-# sheet — gui/doctor_page.py:1945, border-radius: 8px (UI Phase 4
-# Doctor highlight). A precise (file, value) exemption for that
-# one sheet, nowhere else.
+# Tier 8 fixes Group C (re-applied here per R-HON-0 — the
+# debug-branch exemption is absent from this tree): the Doctor
+# page's finding-highlight sheet — gui/doctor_page.py:1945,
+# border-radius: 8px (UI Phase 4 Doctor highlight). A precise
+# (file, value) exemption for that one sheet, nowhere else.
 FINDING_EXEMPT = {("doctor_page.py", 8)}
+# Phase 10b #26b (2026-12-04): component radii — rounded pills,
+# badges and buttons whose radius is the component's own shape,
+# not the house 2 px cut corner, and not a circle derived from a
+# fixed size. Each entry names the component; the exemption is
+# precise (file, value), so a new radius in any of these files
+# still fails. The values are unchanged — this registers intent,
+# it does not restyle anything.
+COMPONENT_RADII = {
+    # Home header pill buttons (perm / priv / mute / rail toggle).
+    ("window_home_hud.py", 13),
+    # Home status pills (statusPill-brain / statusPill-wake).
+    ("window_home_hud.py", 9),
+    # Home cards: degradation banner, screen mini/scope, tiles.
+    ("window_home_hud.py", 8),
+    # Sidebar nav badges (pill).
+    ("sidebar_badges.py", 8),
+    # Memory primary action button.
+    ("window_pages_memory.py", 16),
+    # Hands-free toggle pill / badge pill / action buttons.
+    ("hands_free_widget.py", 13),
+    ("hands_free_widget.py", 16),
+    ("hands_free_widget.py", 12),
+}
 _RADIUS_RE = re.compile(r"RADIUS_([A-Z_]+)\s*=\s*(\d+)")
 _QSS_RADIUS_RE = re.compile(r"border-radius:\s*(\d+)px")
 
@@ -198,6 +228,12 @@ class ShapeTests(unittest.TestCase):
     def test_radius_constants(self):
         # INTENTIONAL (GUI split #6): the RADIUS_* constants moved
         # verbatim from gui/style.py to gui/style_tokens.py.
+        # P1 (Design System v2, UI master plan §3.3, 2026-12-05):
+        # the 2 px-everywhere system is replaced by the one
+        # radius scale 4/8/12/16 + chamfer 8 for hero surfaces.
+        # The old 2 px names stay as LEGACY aliases (still 2);
+        # RADIUS_PILL is deleted (pills are pill_radius(height),
+        # computed, never a literal).
         text = (TREE / "gui" / "style_tokens.py").read_text()
         values = dict(_RADIUS_RE.findall(text))
         # Phase D (D13): the shell silhouette is painted by
@@ -206,11 +242,17 @@ class ShapeTests(unittest.TestCase):
         self.assertEqual(values.get("WINDOW"), "6")
         self.assertEqual(values.get("PILL_MIC"), "28")
         self.assertEqual(values.get("PILL_ICON"), "21")
-        # Everything else is a 2 px cut corner in Phase C.
+        # The v2 radius scale (§3.3).
+        self.assertEqual(values.get("XS"), "4")
+        self.assertEqual(values.get("SM"), "8")
+        self.assertEqual(values.get("MD"), "12")
+        self.assertEqual(values.get("LG"), "16")
+        # Legacy 2 px spellings, kept as import aliases only.
         for name in (
-            "DIALOG", "CARD", "BTN", "SM", "PILL", "PILL_SM", "CHIP", "DOCK",
+            "DIALOG", "CARD", "BTN", "PILL_SM", "CHIP", "DOCK",
         ):
             self.assertEqual(values.get(name), "2", name)
+        self.assertIsNone(values.get("PILL"))
 
     def test_no_large_numeric_radius_outside_allowlist(self):
         offenders = []
@@ -227,6 +269,8 @@ class ShapeTests(unittest.TestCase):
                     if (path.name, value) in STRIP_EXEMPT:
                         continue
                     if (path.name, value) in FINDING_EXEMPT:
+                        continue
+                    if (path.name, value) in COMPONENT_RADII:
                         continue
                     offenders.append(f"{path.name}:{lineno} {value}px :: {line.strip()[:90]}")
         self.assertEqual(offenders, [])
@@ -279,6 +323,18 @@ class PanelTests(unittest.TestCase):
 
 @unittest.skipUnless(QT_AVAILABLE, "PySide6 + QApplication required")
 class DialogTests(unittest.TestCase):
+    def tearDown(self):
+        # P9: the 3000 ms closeAllWindows safety net in the two
+        # exec tests below is a stoppable timer now — stop it
+        # here, so it never fires into a later test's windows.
+        guard = getattr(self, "_close_guard", None)
+        if guard is not None:
+            try:
+                guard.stop()
+            except Exception:  # noqa: BLE001 — teardown never raises.
+                pass
+        super().tearDown()
+
     def test_deny_default_buttons(self):
         from gui.design_system.dialogs import HudDialog
 
@@ -332,7 +388,14 @@ class DialogTests(unittest.TestCase):
                 modal.reject()
 
         QTimer.singleShot(150, _click_no)
-        QTimer.singleShot(3000, lambda: _app().closeAllWindows())
+        # P9: the 3000 ms safety net is a stoppable timer, kept
+        # on the test and stopped in tearDown — a bare
+        # singleShot would fire into whatever test runs next.
+        self._close_guard = QTimer()
+        self._close_guard.setSingleShot(True)
+        self._close_guard.timeout.connect(
+            lambda: _app().closeAllWindows())
+        self._close_guard.start(3000)
         result = HudDialog.confirm(None, "Confirm", "Do it?")
         self.assertFalse(result)
 
@@ -353,7 +416,13 @@ class DialogTests(unittest.TestCase):
                 modal.reject()
 
         QTimer.singleShot(150, _click_ok)
-        QTimer.singleShot(3000, lambda: _app().closeAllWindows())
+        # P9: stoppable safety net, stopped in tearDown (see
+        # test_confirm_exec_clicks_no).
+        self._close_guard = QTimer()
+        self._close_guard.setSingleShot(True)
+        self._close_guard.timeout.connect(
+            lambda: _app().closeAllWindows())
+        self._close_guard.start(3000)
         result = HudDialog.information(None, "Notice", "Something happened.")
         self.assertIsNone(result)
         self.assertEqual(seen, [True])
@@ -485,13 +554,15 @@ class MissionTests(unittest.TestCase):
 class RadarTests(unittest.TestCase):
     def test_filtering_and_no_dispatch(self):
         from gui.design_system.radar import CommandRadar
-        from gui.style import SURFACE_1
+        from gui.style import SURFACE_L2
 
         radar = CommandRadar()
         self.assertFalse(hasattr(radar, "dispatched"))
         # A top-level dialog gets no sheet from the main window:
         # the radar must carry its own dark sheet, never light.
-        self.assertIn(SURFACE_1, radar.styleSheet())
+        # P1 (§3.1): dialogs float at level L2, so the sheet
+        # carries SURFACE_L2, not the legacy SURFACE_1.
+        self.assertIn(SURFACE_L2, radar.styleSheet())
         radar.set_items([
             {"label": "Open Settings", "scope": "PAGE", "preview": "p1",
              "action": lambda: None},

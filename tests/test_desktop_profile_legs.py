@@ -500,15 +500,16 @@ class TestWindowSnap(unittest.TestCase):
             "Sent maximise to 'Notepad', but it does not appear "
             "maximised — the app may refuse resizing.")
 
-    def test_maximise_zoom_probe_failure_is_unconfirmed(self):
-        # B-04 (Tier 7 Group B, 2026-12-04): IsZoomed raising leaves
-        # zoomed None — verification never ran, so the maximise
-        # report must not claim success; it is unconfirmed.
+    def test_maximise_zoom_probe_failure_refuses_honestly(self):
+        # Phase 10b F5/B-04: IsZoomed raising leaves zoomed None, and
+        # None means the verification never ran — it is not a success.
+        # The old test pinned the lie ("None is not False, so the
+        # report stands"); the honest behaviour refuses, naming the
+        # unreadable read-back.
         _snap_fakes(self, user32=_FakeUser32(zoomed_exc=True))
-        self.assertEqual(skills_window_control.window_snap("maximise"),
-                         "Sent maximise to 'Notepad', but the maximised "
-                         "state couldn't be read back to confirm it took "
-                         "— check the window before relying on it.")
+        got = skills_window_control.window_snap("maximise")
+        self.assertIn("couldn't be read back", got)
+        self.assertNotIn("Maximised 'Notepad'", got)
 
     def test_maximised_window_restored_before_snap(self):
         u32 = _snap_fakes(self, user32=_FakeUser32(zoomed=True),
@@ -548,16 +549,15 @@ class TestWindowSnap(unittest.TestCase):
         self.assertIn("actually sits at (3, 0)–(963, 1040)",
                       skills_window_control.window_snap("left"))
 
-    def test_readback_none_is_unconfirmed(self):
-        # B-05 (Tier 7 Group B, 2026-12-04): a failed read-back is
-        # unconfirmed, never a success — the old "Snapped ..." claim
-        # is replaced by an honest couldn't-read-back message.
+    def test_readback_none_refuses_honestly(self):
+        # Phase 10b F5/B-05: a read-back that never ran (None) is
+        # unconfirmed, never a success. The old test pinned the lie
+        # ("readback None still success"); the honest behaviour
+        # refuses, naming the unreadable read-back.
         _snap_fakes(self, rect=None)
-        self.assertEqual(skills_window_control.window_snap("left"),
-                         "I asked Windows to snap 'Notepad' to the left "
-                         "of monitor 1, but its position couldn't be read "
-                         "back to confirm it landed there — check the "
-                         "window before relying on it.")
+        got = skills_window_control.window_snap("left")
+        self.assertIn("couldn't be read back", got)
+        self.assertNotIn("Snapped 'Notepad'", got)
 
     def test_unexpected_exception_reported(self):
         # SKILLS SPLIT PHASE A BATCH 1 INTENTIONAL (patch where bound):

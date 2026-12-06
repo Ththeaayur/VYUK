@@ -52,6 +52,7 @@ if _PKGROOT.is_dir() and str(_PKGROOT) not in sys.path:
 
 from core import injection  # noqa: E402
 from core import plan_approval as pa  # noqa: E402
+from core.funnel import tools_gate  # noqa: E402
 from core import session_epoch as epoch  # noqa: E402
 from core import failsafe  # noqa: E402
 from core.brain import task_coordinator as tc  # noqa: E402
@@ -718,6 +719,17 @@ class GuardsIntactTests(unittest.TestCase):
             args = {"filepath": str(dest), "content": "hi"}
             task = tc.Task("t", "routine", _steps(
                 {"tool": "write_file", "args": args}))
+            # The plan-approval gate re-checks the session
+            # provenance lock at dispatch time: in an unproven
+            # session the lock gates write_file and covering_call
+            # reads None whatever the taint — so this test pins
+            # its own session (user-started) and restores it.
+            # Without it the test only passes when an earlier
+            # suite in the same process left the provenance as
+            # "user" (order-dependent; it failed alone on
+            # a7e1c99, before any §4 change).
+            orig_prov = tools_gate.session_provenance()
+            tools_gate.set_session_provenance("user")
             pa.approve_plan(task.id, task.steps, [0])
             task._index = 0
             token = pa.begin_step_dispatch(task, task.steps[0],
@@ -738,6 +750,7 @@ class GuardsIntactTests(unittest.TestCase):
                 pa.end_step_dispatch(token)
                 injection.clear_taint(force=True)
                 pa.clear_all()
+                tools_gate.set_session_provenance(orig_prov)
 
     def test_fix8_eligibility_unchanged(self):
         # A brand-new single-destination writer is still

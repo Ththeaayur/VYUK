@@ -470,13 +470,17 @@ class BubbleTests(unittest.TestCase):
         self.assertFalse(b._version_row.isVisible())
         parent.deleteLater()
 
-    def test_dimmed_bubble_fades_to_sixty_percent(self):
+    def test_dimmed_bubble_never_dims(self):
+        # P3 (§4.2): the 60% rule is deleted — old messages are
+        # NEVER dimmed. set_dimmed is a no-op and the flag stays
+        # False, so the transcript fade-in always ends at full
+        # opacity and day dividers do the separating instead.
         from PySide6.QtWidgets import QWidget
         from gui.window_widgets_bubble import ChatBubble
         parent = QWidget()
         b = ChatBubble("VYUK", "yesterday", False)
         b.set_dimmed(True)
-        self.assertTrue(b._chat_dimmed)
+        self.assertFalse(b._chat_dimmed)
         b.set_dimmed(False)
         self.assertFalse(b._chat_dimmed)
         parent.deleteLater()
@@ -485,15 +489,26 @@ class BubbleTests(unittest.TestCase):
         from PySide6.QtWidgets import QWidget
         from gui.window_widgets_bubble import ChatBubble
         parent = QWidget()
-        # The three earned actions, split by owner: VYUK's
-        # bubble regenerates, the user's edits. Everything else
-        # lives behind the one overflow.
+        # P3 (§4.2): the hover bar is icon buttons, not text —
+        # the accessible names carry the labels, and the bar sits
+        # above the bubble so it never covers the text. VYUK's
+        # bubble also reads aloud from the bar now.
         assistant = ChatBubble("VYUK", "answer", False)
         texts = [btn.text() for btn in assistant._action_buttons]
-        self.assertEqual(texts, ["Copy", "Regenerate", "⋯"])
+        self.assertEqual(texts, ["", "", "", ""])
+        names = [btn.accessibleName()
+                 for btn in assistant._action_buttons]
+        self.assertEqual(names, ["Copy message", "Regenerate answer",
+                                 "Read aloud", "More actions"])
+        self.assertTrue(all(not btn.icon().isNull()
+                            for btn in assistant._action_buttons))
         user = ChatBubble("You", "question", True)
         texts = [btn.text() for btn in user._action_buttons]
-        self.assertEqual(texts, ["Copy", "Edit", "⋯"])
+        self.assertEqual(texts, ["", "", ""])
+        names = [btn.accessibleName()
+                 for btn in user._action_buttons]
+        self.assertEqual(names, ["Copy message", "Edit message",
+                                 "More actions"])
         parent.deleteLater()
 
     def test_quote_anchor_and_pin_state(self):
@@ -927,13 +942,19 @@ class WindowStreamTests(WindowBase):
     def test_send_button_becomes_stop_while_streaming(self):
         self.window._on_transcript_chunk("assistant", "Hel")
         self.app.processEvents()
-        self.assertEqual(self.window.btn_send.text(), "■")
+        # P3 (§4.1): Stop is a filled danger square — a real
+        # painted icon, not the bare text ■ — and the state reads
+        # off the stop property, not the text.
+        self.assertEqual(self.window.btn_send.text(), "")
+        self.assertFalse(self.window.btn_send.icon().isNull())
+        self.assertTrue(self.window.btn_send.property("stop"))
         self.assertEqual(
             self.window.btn_send.accessibleName(), "Stop reply")
         self.assertTrue(self.window.btn_send.isEnabled())
         self.window._on_transcript("assistant", "Hel")
         self.app.processEvents()
         self.assertEqual(self.window.btn_send.text(), "")
+        self.assertFalse(self.window.btn_send.property("stop"))
         self.assertEqual(
             self.window.btn_send.accessibleName(), "Send message")
 
@@ -1493,14 +1514,18 @@ class WindowHistoryTests(WindowBase):
     """History (move 9): restore, the last-seen hairline, the
     conversation list, pinned jumps."""
 
-    def test_restore_loads_the_last_thirty_and_dims_old_days(self):
+    def test_restore_loads_the_last_thirty_and_never_dims_old_days(self):
         import datetime
         self._store.log_message("user", "an old question")
         self._store.log_message("assistant", "an old answer")
         self._store.log_message("user", "today's question")
         self._store.log_message("assistant", "today's answer")
         # Backdate the first two rows two days (UTC): their local
-        # date is certainly not today, so restore must dim them.
+        # date is certainly not today.
+        # P3 (§4.2, 2026-12-05): the 60% rule is deleted — old
+        # messages are NEVER dimmed. The day dividers do the
+        # separating instead, so restore leaves every bubble at
+        # full opacity whatever its day.
         old_ts = (datetime.datetime.now(datetime.timezone.utc)
                   - datetime.timedelta(days=2)).strftime(
                       "%Y-%m-%d %H:%M:%S")
@@ -1524,8 +1549,8 @@ class WindowHistoryTests(WindowBase):
         dividers = [t for r, t in self._thread_texts() if not r]
         self.assertEqual(len(dividers), 2)
         bubbles = self._bubbles()
-        self.assertTrue(bubbles[0]._chat_dimmed)
-        self.assertTrue(bubbles[1]._chat_dimmed)
+        self.assertFalse(bubbles[0]._chat_dimmed)
+        self.assertFalse(bubbles[1]._chat_dimmed)
         self.assertFalse(bubbles[2]._chat_dimmed)
         self.assertFalse(bubbles[3]._chat_dimmed)
 

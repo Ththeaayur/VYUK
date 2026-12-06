@@ -8,10 +8,14 @@ What this suite proves (code-only, $0):
   "the free cloud allowance is used up; on-device brain until
   it resets at midnight Pacific" — not the raw error, not an
   auto-reconnect loop.
-* A non-quota mid-session drop (auth, network, model) does NOT
+* A non-quota mid-session drop (network, model) does NOT
   fall back — it stays the GUI's auto-reconnect problem, exactly
-  as v5.17 specified. The connected-cloud suppression in
-  test_phase1 is preserved for non-quota drops.
+  as v5.17 specified. (Auth used to be in this list; Phase 18
+  §5b moved it to the fallback side — see
+  tests/test_phase18_accounts.py — so a dead sign-in falls
+  back to local with the plain sentence instead of retrying
+  the dead client.) The connected-cloud suppression in
+  test_phase1 is preserved for non-quota, non-auth drops.
 * The quota block is remembered by Pacific date: a start later
   the same day skips the cloud entirely and serves local with
   the quota reason; a start the next day re-attempts the cloud.
@@ -272,8 +276,11 @@ class TestMidSessionQuotaFallback(_QuotaProxyMixin):
         self.assertTrue(proxy._cloud_quota_blocked_today())
 
     def test_non_quota_drop_does_not_fall_back(self):
+        # Phase 18 §5b: "ERROR: 401 bad API key" is NOT in this
+        # list any more — an auth drop falls back now (see
+        # test_phase18_accounts.py). What stays non-fallback is
+        # a network drop and a model rejection.
         for status in (
-                "ERROR: 401 bad API key",
                 "ERROR: network unreachable — connection reset",
                 "ERROR: MODEL_REJECTED: model not supported"):
             proxy, _cloud, emitted = self._cloud_proxy_with_drop(status)

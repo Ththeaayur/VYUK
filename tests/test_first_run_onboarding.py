@@ -654,7 +654,12 @@ class WizardTests(_StoreMixin):
 
     def test_ask_pages_in_ruled_order_and_stage(self):
         dlg = self._dialog()
-        order = list(dlg._page_order)
+        # Phase 18 §6a (D-FIRST-2): the ruled order lives in the
+        # stack (build) order now — _page_order is the cut's
+        # navigation order (welcome, sign-in, mic, done), not the
+        # full flow.
+        order = [dlg.pages.widget(i)
+                 for i in range(dlg.pages.count())]
         idx = {w: i for i, w in enumerate(order)}
         self.assertLess(idx[dlg._language_page],
                         idx[dlg._browser_page])
@@ -669,7 +674,9 @@ class WizardTests(_StoreMixin):
         for page in (dlg._browser_page, dlg._camera_page,
                      dlg._screen_page, dlg._files_page):
             self.assertEqual(dlg._stage_of_page(page), "permissions")
-            self.assertIn(page, dlg._applicable_pages())
+            # Phase 18 §6a: the ask pages are deferred from the
+            # first-run cut (Settings / just-in-time ask instead).
+            self.assertNotIn(page, dlg._applicable_pages())
         # The choice-only flow (brain only) skips the asks.
         choice_only = OnboardingDialog(choice_only=True)
         self.addCleanup(choice_only.deleteLater)
@@ -985,7 +992,10 @@ class WizardTests(_StoreMixin):
         self.assertFalse(self._store.exists())
         dlg.btn_skip.click()
         self.assertEqual(dlg.result(), QDialog.Rejected)
-        self.assertIsNone(dlg.brain_choice)
+        # Phase 18 §6a (D-FIRST-2): the cut's in-memory default
+        # is "both" — but Skip persists nothing (the store
+        # assertion below is the record-nothing proof).
+        self.assertEqual(dlg.brain_choice, "both")
         self.assertFalse(self._store.exists())
 
     def test_skip_setup_keeps_answers_already_given(self):

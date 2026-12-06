@@ -179,15 +179,31 @@ class ScopeSetTests(unittest.TestCase):
             "https://www.googleapis.com/auth/calendar.events.readonly",
             "https://www.googleapis.com/auth/calendar.events",
             "https://www.googleapis.com/auth/gmail.send",
+            # Phase 14 (14a, D-A42): gmail.readonly + gmail.compose join
+            # the default set — owner reversal of the old mail-read
+            # exclusion. Both are RESTRICTED: lawful in Testing (listed
+            # test users) and BYOK; the public gate is verification +
+            # CASA, not the request.
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
         ]
         self.assertEqual(list(_gsi.VYUK_SCOPES), expected)
-        self.assertEqual(len(_gsi.VYUK_SCOPES), 9)
+        self.assertEqual(len(_gsi.VYUK_SCOPES), 11)
 
-    def test_no_mail_read_scope_in_default(self):
+    def test_mail_read_scope_in_default_is_the_testing_gate(self):
+        # Phase 14 (14a, D-A42): renamed from
+        # test_no_mail_read_scope_in_default — the owner REVERSED the
+        # old exclusion, so gmail.readonly IS in the default set now.
+        # The gate is Testing / BYOK, not the request: the scope is
+        # present for listed test users and absent from any public
+        # release until verification + CASA pass.
         import core.google_signin as _gsi
 
-        self.assertNotIn(
+        self.assertIn(
             "https://www.googleapis.com/auth/gmail.readonly",
+            _gsi.VYUK_SCOPES)
+        self.assertIn(
+            "https://www.googleapis.com/auth/gmail.compose",
             _gsi.VYUK_SCOPES)
         self.assertNotIn(
             "https://www.googleapis.com/auth/gmail.metadata",
@@ -202,16 +218,27 @@ class ScopeSetTests(unittest.TestCase):
         import core.google_services_token as _gst
 
         self.assertEqual(list(_gst.SCOPES), [
+            # Phase 14 (14a, D-A42): gmail.readonly + gmail.compose
+            # join the default set (owner reversal); still $0 in
+            # Testing / BYOK — the cost is the verification + CASA
+            # gate at public release, not a per-user charge.
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
             "https://www.googleapis.com/auth/gmail.send",
             "https://www.googleapis.com/auth/calendar.events.readonly",
             "https://www.googleapis.com/auth/calendar.events",
         ])
 
-    def test_byok_scopes_keep_the_old_four(self):
+    def test_byok_scopes_are_the_five(self):
+        # Phase 14 (14a, D-A42): renamed from
+        # test_byok_scopes_keep_the_old_four — BYOK gains
+        # gmail.compose (drafts.create needs it; gmail.send alone
+        # does not reach drafts).
         import core.google_services_token as _gst
 
         self.assertEqual(list(_gst.BYOK_SCOPES), [
             "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
             "https://www.googleapis.com/auth/calendar.readonly",
             "https://www.googleapis.com/auth/gmail.send",
             "https://www.googleapis.com/auth/calendar.events",
@@ -253,6 +280,10 @@ class PkceFlowTests(unittest.TestCase):
         self.assertEqual(seen.get("prompt"), "consent")
         self.assertEqual(seen.get("include_granted_scopes"), "true")
         self.assertEqual(seen.get("scopes"), ["scope-a"])
+        # 10b #10: offline access (a refresh token) and the
+        # 5-minute consent timeout are part of the flow contract.
+        self.assertEqual(seen.get("access_type"), "offline")
+        self.assertEqual(seen.get("timeout_seconds"), 300)
 
     @unittest.skipUnless(_OAUTHLIB, "google-auth-oauthlib unavailable")
     def test_real_authorization_url_emits_pkce_and_offline(self):
@@ -401,14 +432,26 @@ class MergedConsentTests(unittest.TestCase):
                 _gsi.client_config = orig_cfg
                 _gsi.current_account_email = orig_email
             self.assertIn("Connected to Google", message)
-            self.assertIn("Mail reading isn't part", message)
+            # Phase 14 (14a): the owner reversed the mail-read
+            # exclusion — the verdict names mail reading as a
+            # Testing capability, with the public gate.
+            self.assertIn("Mail reading works while the app is in Testing",
+                          message)
             import core.google_services_token as _gst
 
             for name in ("gemini_token.json", "google_token.json"):
+                # Phase 18 §5d (D-TOK-1): the token lives in the
+                # keyring when a usable engine exists, in the
+                # envelope file otherwise — the test asserts the
+                # token IS stored (and protected), not WHERE. The
+                # raw-bytes envelope check applies only when a
+                # file is the store.
+                self.assertNotEqual(
+                    _gst.token_store_location(name), "none", name)
                 path = _gst._token_path(name)
-                self.assertTrue(path.exists(), name)
-                raw = path.read_bytes()
-                self.assertNotIn(b"fake-refresh-token", raw)
+                if path.exists():
+                    raw = path.read_bytes()
+                    self.assertNotIn(b"fake-refresh-token", raw)
                 text = _gst._read_token_text(name)
                 data = json.loads(text)
                 self.assertEqual(data["refresh_token"],
@@ -536,7 +579,11 @@ class UiSingleEntryTests(unittest.TestCase):
         self.assertIn("google_signin.connect_all", src)
         self.assertIn("module.reconnect()", src)
         self.assertIn("BYOK_SCOPES", src)
-        self.assertIn("QMessageBox.question", src)
+        # P9: the replace-account warning is an in-theme confirm
+        # now (HudDialog.confirm), not a stock message box — the
+        # pin's intent is the "will replace" copy, which stays.
+        self.assertIn("HudDialog.confirm", src)
+        self.assertNotIn("QMessageBox", src)
         self.assertIn("will replace", src)
 
     def test_cloud_brain_row_calls_the_merged_consent(self):
@@ -544,12 +591,17 @@ class UiSingleEntryTests(unittest.TestCase):
         self.assertIn("_signin.connect_all()", src)
         self.assertNotIn("message = _oauth.connect()", src)
 
-    def test_copy_no_longer_promises_mail_reading(self):
+    def test_copy_names_mail_reading_as_testing(self):
+        # Phase 14 (14a): the owner reversed the mail-read
+        # exclusion — the verdict now promises mail reading in
+        # Testing (with the public gate named), instead of
+        # claiming it is not part of the product.
         import core.privacy_copy as _pc
 
-        self.assertNotIn("read your calendar and mail",
-                         _pc.CONNECTED_OK)
-        self.assertIn("Mail reading isn't part", _pc.CONNECTED_OK)
+        self.assertIn("read your calendar and mail",
+                      _pc.CONNECTED_OK)
+        self.assertIn("Mail reading works while the app is in Testing",
+                      _pc.CONNECTED_OK)
         self.assertIn("no codes to paste", _pc.WORLD_CARD)
         self.assertIn("Connect Google once", _pc.GOOGLE_SERVICES_SUBTITLE)
 
@@ -558,7 +610,12 @@ class VerificationAssetsTests(unittest.TestCase):
     def test_homepage_and_demo_script_exist(self):
         home = _tree_text("docs/google-verification/homepage.md")
         self.assertIn("Privacy Policy", home)
-        self.assertIn("cannot read your email", home.lower())
+        # Phase 14 (14a): the homepage now describes mail reading
+        # as a Testing capability, with the public gate named —
+        # it must not claim VYUK cannot read mail any more.
+        self.assertIn("read your email while the app is in testing",
+                      home.lower())
+        self.assertNotIn("cannot read your email", home.lower())
         script = _tree_text(
             "docs/google-verification/demo-video-script.md")
         for needle in ("consent screen", "calendar",
@@ -570,10 +627,15 @@ class VerificationAssetsTests(unittest.TestCase):
             "docs/google-verification/console-checklist.md")
         for scope in ("generative-language.retriever",
                       "calendar.events", "gmail.send",
-                      "gmail.readonly"):
+                      "gmail.readonly", "gmail.compose"):
             self.assertIn(scope, check)
         self.assertIn("100-user", check)
-        self.assertIn("Do NOT add `gmail.readonly`", check)
+        # Phase 14 (14a): the owner reversed the exclusion — the
+        # checklist now says to ADD gmail.readonly and
+        # gmail.compose (both RESTRICTED, CASA-gated publicly),
+        # not to keep them out.
+        self.assertIn("ADD it", check)
+        self.assertNotIn("Do NOT add `gmail.readonly`", check)
 
     def test_phase1_notes_document_the_unknowns(self):
         notes = _tree_text("COMMERCIAL_PHASE1.md")

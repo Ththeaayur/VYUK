@@ -106,6 +106,13 @@ class SecretKeysTests(unittest.TestCase):
         self.assertIn("GEMINI_OAUTH_CLIENT_SECRET", _ce.SECRET_ENV_KEYS)
         self.assertIn("GEMINI_API_KEY", _ce.SECRET_ENV_KEYS)
         self.assertIn("GOOGLE_CLIENT_SECRET", _ce.SECRET_ENV_KEYS)
+        # Wave 2 Track A (Phase 11, BYOK): the new provider keys
+        # are named here as a backstop (a BYOK key belongs in the
+        # OS vault and must never touch .env — if one ever does,
+        # it is envelope-protected, never plaintext).
+        for key in ("OPENAI_API_KEY", "CLAUDE_API_KEY", "XAI_API_KEY",
+                    "MISTRAL_API_KEY", "DEEPSEEK_API_KEY"):
+            self.assertIn(key, _ce.SECRET_ENV_KEYS)
         # A public identifier stays plaintext on purpose.
         self.assertNotIn("GOOGLE_CLIENT_ID", _ce.SECRET_ENV_KEYS)
 
@@ -306,7 +313,10 @@ class CopyTests(unittest.TestCase):
         privacy = _tree_text("PRIVACY.md")
         self.assertIn("no vyuk server", privacy.lower())
         self.assertIn("stays on your device", privacy)
-        self.assertIn("Mail reading is NOT part of the free",
+        # Phase 14 (14a): the owner reversed the mail-read
+        # exclusion — the policy now describes mail reading as a
+        # Testing capability, with the public gate named.
+        self.assertIn("Mail reading works while the app is in Testing",
                       privacy)
         # The policy must NOT claim Google never trains on data.
         self.assertNotIn("never used for training", privacy)
@@ -321,14 +331,18 @@ class CopyTests(unittest.TestCase):
         self.assertIn("calendar.events", notes)
         self.assertIn("gmail.readonly", notes)
 
-    def test_privacy_copy_says_mail_reading_is_not_included(self):
+    def test_privacy_copy_names_mail_reading_as_testing(self):
+        # Phase 14 (14a): the owner reversed the mail-read
+        # exclusion — the copy now names mail reading as a
+        # Testing capability (with the public gate), instead of
+        # claiming it is not part of the product.
         import core.privacy_copy as _pc
 
-        self.assertIn("Mail reading isn't part of the free product",
+        self.assertIn("Mail reading works while the app is in Testing",
                       _pc.WORLD_CARD)
-        self.assertIn("Mail reading isn't part of the free product",
+        self.assertIn("Mail reading works while the app is in Testing",
                       _pc.GOOGLE_SERVICES_SUBTITLE)
-        self.assertIn("Mail reading isn't part of VYUK",
+        self.assertIn("Mail reading isn't switched on yet",
                       _pc.MAIL_NOT_INCLUDED)
         for banned in _pc.BANNED_PHRASES:
             self.assertNotIn(banned, _pc.WORLD_CARD)

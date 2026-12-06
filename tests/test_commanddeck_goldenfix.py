@@ -303,31 +303,19 @@ class D5Tests(unittest.TestCase):
         # same buttons, same order, same 220 px frame; only the
         # labels changed (SYSTEM replaces Advanced / Explore).
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries,
+        # no section labels — the rail is five buttons, then a
+        # stretch, then Settings in the footer at nav_buttons[5].
         src = _func_src("window_shell_sidebar.py", "_build_sidebar")
         _order(src, [
-            '_core_label = QLabel("CORE")',
-            "layout.addWidget(self.nav_buttons[0])",
-            '_mission_label = QLabel("MISSION")',
-            "layout.addWidget(self.nav_buttons[1])",
-            '_archive_label = QLabel("ARCHIVE")',
-            "layout.addWidget(self.nav_buttons[2])",
-            # UI Phase 2 (2026-11-25): CAPABILITIES for Skills.
-            '_capabilities_label = QLabel("CAPABILITIES")',
-            "layout.addWidget(self.nav_buttons[3])",
-            '_system_label = QLabel("SYSTEM")',
-            "for btn in self.nav_buttons[4:7]:",
-            # Stage 0 features batch 1 (Group D): the VIEWS
-            # section sits between SYSTEM and the stretch.
-            # INTENTIONAL UPDATE (UI Phase 3, 2026-11-25): the
-            # section is WORKSPACES now.
-            # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): seven
-            # workspace buttons (nav_buttons[7:14]); Settings is
-            # the footer at nav_buttons[14].
-            '_views_label = QLabel("WORKSPACES")',
-            "for btn in self.nav_buttons[7:14]:",
+            "for btn in self.nav_buttons[:5]:",
+            "layout.addSpacing(12)",
             "layout.addStretch()",
-            "layout.addWidget(self.nav_buttons[14])",
+            "footer_layout.addWidget(self.nav_buttons[5])",
         ])
+        for label in ("CORE", "MISSION", "ARCHIVE", "CAPABILITIES",
+                      "SYSTEM", "WORKSPACES"):
+            self.assertNotIn(f'QLabel("{label}")', src)
 
 
 class D7Tests(unittest.TestCase):

@@ -450,9 +450,17 @@ class ConfirmGateTests(unittest.TestCase):
             tools_handlers_mod._budget_timestamps.clear()
         self._registry = ToolRegistry()
         self._ran = []
+        # Phase 18 §3d: send_email is T3, and a T3 ask that cannot
+        # name its destination is refused before the handler —
+        # so the probe declares the `to` property and the steps
+        # pass a destination. The probe is still a fake tool; the
+        # point of these tests is the coordinator's gate wiring,
+        # and a destination-less send is a malformed call, not a
+        # gate test.
         self._registry.register(
             "send_email", "probe gated tool",
-            {"type": "object", "properties": {}},
+            {"type": "object",
+             "properties": {"to": {"type": "string"}}},
             lambda **kw: self._ran.append("send_email") or {"ok": True})
 
     def tearDown(self):
@@ -464,7 +472,8 @@ class ConfirmGateTests(unittest.TestCase):
         coord = tc.TurnCoordinator(executor=self._registry.execute)
         task = coord.new_task("send it", "saved_plan",
                               [tc.StepDef.from_mapping(
-                                  {"tool": "send_email", "args": {}})])
+                                  {"tool": "send_email",
+                                   "args": {"to": "probe@example.com"}})])
         receipt = coord.run_task(task)
         self.assertEqual(self._ran, [])
         self.assertEqual(receipt.state, "failed")
@@ -475,7 +484,8 @@ class ConfirmGateTests(unittest.TestCase):
         coord = tc.TurnCoordinator(executor=self._registry.execute)
         task = coord.new_task("send it", "saved_plan",
                               [tc.StepDef.from_mapping(
-                                  {"tool": "send_email", "args": {}})])
+                                  {"tool": "send_email",
+                                   "args": {"to": "probe@example.com"}})])
         receipt = coord.run_task(task)
         self.assertEqual(self._ran, ["send_email"])
         self.assertEqual(receipt.state, "completed")
