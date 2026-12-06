@@ -520,7 +520,7 @@ class TestOfflineBrainRaceTool(unittest.TestCase):
         for row in out["table"].values():
             for cell in row.values():
                 self.assertTrue(cell["no_data"])
-        self.assertIn("No brain was available", out["message"])
+        self.assertIn("No race is possible from this tool", out["message"])  # Wave 3d wiring fix (2026-12-06): D-79 re-scope — production can only answer NO-DATA, so the handler says plainly no race is possible instead of "No brain was available".
 
     def test_injected_engines_measure(self):
         import core.phase17_tools as p17

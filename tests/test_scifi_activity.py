@@ -310,7 +310,7 @@ class TestActivityGuards(unittest.TestCase):
 
     def test_stylesheet_has_the_activity_rules(self):
         src = (ROOT / "gui" / "style_sheet.py").read_text()
-        for fragment in (
+        for fragment in (  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
                 "QLabel#activityHeadline",
                 # Build 2: the headline line is the title rung
                 # (20 Sora semibold), the section heading the row

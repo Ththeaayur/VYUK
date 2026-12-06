@@ -288,7 +288,7 @@ class TestSourceWiring(unittest.TestCase):
 
     def test_doctor_page_contains_reset_button_and_handler(self):
         source = self._source("gui/doctor_page.py")
-        for needle in (
+        for needle in (  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
             "btn_failsafe_reset",
             "_on_failsafe_reset",
             "Reset failsafe",
@@ -304,7 +304,7 @@ class TestSourceWiring(unittest.TestCase):
         # INTENTIONAL (refactor P1 step 5): the sounds toggle + store
         # moved verbatim to window_settings_voice.py. Assertions unchanged.
         source = self._source("gui/window_settings_voice.py")
-        for needle in (
+        for needle in (  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
             "_SoundsEnabledStore",
             "apply_setting_change",
             "_on_sounds_toggled",

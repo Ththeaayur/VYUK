@@ -2256,7 +2256,7 @@ class WriterBindingTests(unittest.TestCase):
         # comma-separated folders in _folder_scope_hit).
         from core.funnel.tools_gate_paths import _FOLDER_SCOPE_PATH_ARGS
         files = set(self.pg.PERMISSION_TOOL_MAP["files"])
-        self.assertEqual(len(files), 129)
+        self.assertEqual(len(files), 131)  # Pin sweep (2026-12-06): 129 -> 131 — creative_rights_list + creative_rights_update (files scope)
         self.assertEqual(set(_FOLDER_SCOPE_PATH_ARGS), files)
         # Fail-closed boundary NOT moved.
         self.assertEqual(set(self.pg.FAIL_CLOSED_IDS),
@@ -2557,7 +2557,7 @@ class HomeDevicesBindingTests(unittest.TestCase):
         self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["camera"]), 4)
         self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["screen"]), 9)
         self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["browser"]), 13)
-        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["files"]), 129)
+        self.assertEqual(len(self.pg.PERMISSION_TOOL_MAP["files"]), 131)  # Pin sweep (2026-12-06): 129 -> 131 — creative_rights_list + creative_rights_update (files scope)
         # INTENTIONAL (PF-18 batch 9): device-flavoured tools that
         # reach/control NOTHING stay unbound — binding them would
         # over-refuse pure text transforms and listings, the batch-6

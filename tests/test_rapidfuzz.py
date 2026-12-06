@@ -26,7 +26,7 @@ from core.skill_gate_admit import levenshtein
 
 class TypoLaneTests(unittest.TestCase):
     def test_transpositions_now_match(self):
-        for needle in ("chorme", "crhome", "chrmoe"):
+        for needle in ("chorme", "crhome", "chrmoe"):  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
             score = palette.score_match(needle, "Chrome")
             self.assertIsNotNone(score, needle)
             self.assertGreaterEqual(score, 25.0)

@@ -463,10 +463,15 @@ class DeleteApiKeyTests(unittest.TestCase):
         self._saved_singleton = {
             "api_key": _singleton.api_key,
             "groq_api_key": _singleton.groq_api_key,
+            # Wave 3c (W-19): the OpenAI delete test plants an
+            # OpenAI key — its singleton field + env var restore
+            # with the others.
+            "openai_api_key": _singleton.openai_api_key,
         }
         self._saved_env = {
             k: os.environ.get(k)
-            for k in ("GEMINI_API_KEY", "GROQ_API_KEY")
+            for k in ("GEMINI_API_KEY", "GROQ_API_KEY",
+                      "OPENAI_API_KEY")
         }
 
     def tearDown(self):
@@ -557,6 +562,30 @@ class DeleteApiKeyTests(unittest.TestCase):
         finally:
             self._ks.set_backend(self._fake)
 
+    def test_delete_openai_key(self):
+        # Wave 3c (W-19): the BYOK providers join the delete
+        # table — an OpenAI key deletes, verified, like Groq's.
+        from core.config import AppConfig
+        from core.config_env import _write_env
+
+        key = "fake-openai-key-0123456789"
+        _write_env({"OPENAI_API_KEY": key})
+        os.environ["OPENAI_API_KEY"] = key
+        self._ks.set_secret("VYUK", "byok:openai", key)
+        cfg = AppConfig()
+        self.assertEqual(cfg.openai_api_key, key)
+        sentence = cfg.delete_api_key("openai")
+        self.assertTrue(
+            sentence.startswith(
+                "Deleted — no trace of the OpenAI key found in the "
+                "keyring, settings, or logs."),
+            sentence)
+        self.assertNotIn(
+            "OPENAI_API_KEY",
+            (self._tmp_path / ".env").read_text(encoding="utf-8"))
+        self.assertNotIn("OPENAI_API_KEY", os.environ)
+        self.assertEqual(cfg.openai_api_key, "")
+
     def test_delete_unknown_provider_refuses_plainly(self):
         from core.config import AppConfig
         from core.config_env import _write_env
@@ -564,8 +593,8 @@ class DeleteApiKeyTests(unittest.TestCase):
         key = "fake-gemini-key-0123456789"
         _write_env({"GEMINI_API_KEY": key})
         cfg = AppConfig()
-        sentence = cfg.delete_api_key("openai")
-        self.assertIn("No key stored for 'openai'", sentence)
+        sentence = cfg.delete_api_key("acme")
+        self.assertIn("No key stored for 'acme'", sentence)
         self.assertIn(
             "GEMINI_API_KEY",
             (self._tmp_path / ".env").read_text(encoding="utf-8"))

@@ -199,8 +199,18 @@ class PracticeSessionTests(unittest.TestCase):
         p22._PHASE22_INJECT["guard"] = lambda: None
         p22._PHASE22_INJECT["preflight"] = lambda title: (None, [])
         p22._PHASE22_INJECT["clock"] = self.clock
+        # W-85: start() refuses without a frame source, so the
+        # tests supply one — a static light frame. The watch
+        # thread diffs it against itself (fraction 0), so it
+        # never interferes with the manual observe_frame calls
+        # below; marks still come only from those.
+        p22._PHASE22_INJECT["frame_source"] = (
+            lambda: {"ok": True, "frame": _light_frame()})
 
     def tearDown(self):
+        session = p22._PRACTICE_SESSION
+        if session is not None and session.started:
+            session.stop()  # stops the watch thread
         p22._PHASE22_INJECT.clear()
         p22._PRACTICE_SESSION = None
         self._dir.cleanup()

@@ -133,6 +133,12 @@ class ReadCodeTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("GitHub", result["message"])
         self.assertIn("Google", result["message"])
+        # W-83 / D-21-1 (SAFETY): the ambiguity ask names SENDERS
+        # ONLY — neither code reaches the spoken message field.
+        self.assertNotIn("111111", result["message"])
+        self.assertNotIn("222222", result["message"])
+        self.assertNotIn("111111", json.dumps(result))
+        self.assertNotIn("222222", json.dumps(result))
 
     def test_sender_filter_narrows(self):
         result = self._run(
