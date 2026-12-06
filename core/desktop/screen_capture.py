@@ -193,8 +193,12 @@ tests and the prover inject a fake with the same shape:
 * ``outputs()`` -> list of dicts, one per monitor:
   {"index": int, "x": int, "y": int, "width": int,
   "height": int, "primary": bool}. Geometry in virtual-
-  screen pixels; the index is the DXcam output_idx (and the
-  ImageGrab backend's monitor index on the same geometry).
+  screen pixels; the index is the CANONICAL monitor index
+  (primary-first, 1-based — Phase 10b, item 28e). It is NOT
+  the DXcam output_idx: DXcam numbers outputs 0-based, so
+  ``_make_camera`` converts (``output_idx = index - 1``) at
+  the single DXcam call site; the ImageGrab backend matches
+  by the same canonical index.
 * ``grab_frame(output, region)`` -> numpy array (H, W, 3)
   RGB uint8, FRESH (the backend must not return a cached
   frame), or None when no new frame is available. Region
@@ -330,19 +334,52 @@ def _imagegrab_module():
     return ImageGrab
 
 
+#: Phase 10a (D2): the auto-selected backend, memoised per
+#: process. Backend selection is deterministic for the life of
+#: a process (DXcam is either installed or it is not), so
+#: re-deciding it per grab is pure overhead with no
+#: information gained. The per-call ``outputs()`` monitor
+#: enumeration is NOT cached — monitors can change, and a
+#: stale monitor table is a wrong click, not a slow one.
+#: The cache is keyed on the probe functions themselves, so a
+#: test that patches ``_real_backend`` / ``_imagegrab_module``
+#: never reads a stale selection; ``invalidate_backend_cache``
+#: drops it when a grab raises an engine error.
+_SELECTED_BACKEND = None
+_SELECTED_BACKEND_PROBES = None
+
+
+def invalidate_backend_cache() -> None:
+    """Drop the memoised auto-selected backend (D2): the next
+    grab re-selects. Called when a grab raises an engine
+    error; harmless otherwise."""
+    global _SELECTED_BACKEND, _SELECTED_BACKEND_PROBES
+    _SELECTED_BACKEND = None
+    _SELECTED_BACKEND_PROBES = None
+
+
 def _select_backend(backend):
     """The backend that serves this call, in order: an
     explicitly injected backend > the real DXcam backend > the
     ImageGrab fallback backend. Raises _EngineUnavailable only
-    when none can be built (no DXcam and no Pillow)."""
+    when none can be built (no DXcam and no Pillow). The
+    auto-selected backend is memoised per process (D2); an
+    explicitly injected backend is never cached."""
     if backend is not None:
         return backend
+    global _SELECTED_BACKEND, _SELECTED_BACKEND_PROBES
+    probes = (_real_backend, _imagegrab_module)
+    if (_SELECTED_BACKEND is not None
+            and _SELECTED_BACKEND_PROBES == probes):
+        return _SELECTED_BACKEND
     try:
-        return _real_backend()
+        selected = _real_backend()
     except _EngineUnavailable:
-        pass
-    _imagegrab_module()  # raises _EngineUnavailable when Pillow is missing
-    return _ImageGrabBackend()
+        _imagegrab_module()  # raises _EngineUnavailable when Pillow is missing
+        selected = _ImageGrabBackend()
+    _SELECTED_BACKEND = selected
+    _SELECTED_BACKEND_PROBES = probes
+    return selected
 
 
 def dxcam_available() -> dict:
@@ -397,7 +434,10 @@ class _DxcamBackend:
     Monitor geometry comes from the B-D1 PyMonCtl wrapper
     (``core/desktop/pywinctl_wrapper.py`` ``monitors()``) —
     the already-approved monitor source — and the DXcam
-    output_idx is that monitor's index on the same host.
+    output_idx is that monitor's canonical index MINUS ONE
+    (canonical indices are 1-based primary-first; DXcam
+    numbers outputs 0-based — the conversion lives in
+    ``_make_camera``, the single DXcam call site).
     The camera is created per grab (one-shot path) or held
     for a loop; ``output_color="RGB"`` and
     ``processor_backend="numpy"`` so no OpenCV is ever
@@ -432,8 +472,14 @@ class _DxcamBackend:
     def _make_camera(output: int, region):
         import dxcam
 
+        # Canonical index (1-based primary-first) -> DXcam
+        # output_idx (0-based). This is the ONLY place the
+        # conversion happens; every other layer speaks the
+        # canonical index. A wrong conversion here grabs the
+        # wrong monitor on multi-monitor Windows (the L-14
+        # class of bug), so it is pinned by test.
         return dxcam.create(
-            output_idx=int(output),
+            output_idx=int(output) - 1,
             region=region,
             output_color="RGB",
             processor_backend="numpy",
@@ -552,7 +598,7 @@ class _ImageGrabBackend:
             with grab.grab() as full:
                 self._size = (int(full.width), int(full.height))
         width, height = self._size
-        return [{"index": 0, "x": 0, "y": 0, "width": width,
+        return [{"index": 1, "x": 0, "y": 0, "width": width,
                  "height": height, "primary": True}]
 
     @staticmethod
@@ -840,14 +886,17 @@ def list_monitors(backend=None) -> dict:
 # One fresh frame
 # ----------------------------------------------------------------
 
-def grab(monitor: int = 0, region=None, backend=None,
+def grab(monitor: int = 1, region=None, backend=None,
          clock=None) -> dict:
     """One FRESH frame from one monitor (optionally a region
-    of it). The frame is captured at call time with
-    ``new_frame_only=True`` — never a cached frame from an
-    earlier call. Returns a frame dict (see the module
-    docstring); a failed grab is ok False with the reason,
-    never pixels."""
+    of it). ``monitor`` is the CANONICAL monitor index
+    (primary-first, 1-based — Phase 10b, item 28e); the
+    default 1 IS the primary monitor, which is always index 1
+    under the canonical convention. The frame is captured at
+    call time with ``new_frame_only=True`` — never a cached
+    frame from an earlier call. Returns a frame dict (see the
+    module docstring); a failed grab is ok False with the
+    reason, never pixels."""
     now = _clock_or_real(clock)
     try:
         be = _select_backend(backend)
@@ -866,9 +915,13 @@ def grab(monitor: int = 0, region=None, backend=None,
     try:
         raw = be.grab_frame(monitor, region)
     except CaptureFailed as e:
+        if backend is None:  # D2: an engine error voids the cache
+            invalidate_backend_cache()
         return _fail(e.detail, backend=name, monitor=monitor,
                      region=region)
     except Exception as e:  # noqa: BLE001
+        if backend is None:  # D2: an engine error voids the cache
+            invalidate_backend_cache()
         return _fail(f"Could not grab a frame: {type(e).__name__}: {e}",
                      backend=name, monitor=monitor, region=region)
     arr, err = _check_frame(raw, "grab")
@@ -931,9 +984,13 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
         try:
             raw = be.grab_frame(monitor, region)
         except CaptureFailed as e:
+            if backend is None:  # D2: an engine error voids the cache
+                invalidate_backend_cache()
             return _fail(e.detail, backend=name, monitor=monitor,
                          region=region)
         except Exception as e:  # noqa: BLE001
+            if backend is None:  # D2: an engine error voids the cache
+                invalidate_backend_cache()
             return _fail(
                 f"Could not grab a frame: {type(e).__name__}: {e}",
                 backend=name, monitor=monitor, region=region)
@@ -999,10 +1056,12 @@ def _loop_state() -> dict:
     return _LOOP
 
 
-def start_capture(monitor: int = 0, region=None, target_fps: int = 30,
+def start_capture(monitor: int = 1, region=None, target_fps: int = 30,
                   backend=None, clock=None) -> dict:
     """Start the threaded capture loop on one monitor (and
-    region). target_fps is 1..240 — outside it is refused,
+    region). ``monitor`` is the canonical index (1-based,
+    primary-first); the default 1 IS the primary monitor.
+    target_fps is 1..240 — outside it is refused,
     never silently slowed. Returns {"ok", "monitor", "region",
     "target_fps", "reason"}. A second start while one runs is
     refused (stop it first)."""
@@ -1127,10 +1186,11 @@ def stop_capture(backend=None) -> dict:
     return {"ok": True, "reason": ""}
 
 
-def collect_frames(monitor: int = 0, region=None, duration_s: float = 1.0,
+def collect_frames(monitor: int = 1, region=None, duration_s: float = 1.0,
                    target_fps: int = 30, max_frames: int = 100,
                    backend=None, clock=None) -> dict:
-    """A BOUNDED synchronous collection: run the loop for at
+    """A BOUNDED synchronous collection on one monitor (canonical
+    index, 1-based; default 1 is the primary monitor): run the loop for at
     most ``duration_s`` seconds at ``target_fps`` frames per
     second, collecting at most ``max_frames`` frames, then
     stop. Returns {"ok", "frames": [frame dicts], "count",

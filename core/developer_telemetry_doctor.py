@@ -146,7 +146,11 @@ def voice_frontend_audit_checklist(tool):
             "no audio/text egress observed (or egress named)",
             "crash/update check endpoints named, if any"]
     if tool == "voxpilot":
-        base.append("ffmpeg-on-Windows wart engineered away or disclosed")
+        base.append("no standalone FFmpeg bundled (Phase 20 audit "
+                    "2026-12-06: probe via the OpenCV wheel's LGPL 2.1 "
+                    "FFmpeg, encoding via the user's editor; the av "
+                    "wheel's bundled libx264/libx265 DLLs are flagged "
+                    "open for the owner, A-4 lawyer reading owed)")
     return base
 
 

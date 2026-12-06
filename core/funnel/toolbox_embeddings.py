@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,43 @@ EMBEDDING_MANIFEST = {
 _EMBEDDING_CACHE_FILE = "tool_embeddings.json"
 _embedder_singleton = None
 _embedder_failed = False
+# 10e (R3): the signature of the embedding files at the last failed
+# probe — (size, mtime_ns) per file, None when the file was absent.
+# The old latch was permanent for the process: once get_embedder()
+# missed, files appearing mid-session were never re-probed. The
+# latch now only holds while the files are UNCHANGED: a changed
+# signature re-probes (the hash runs then, and only then — a 90 MB
+# sha256 on every get_embedder() call would be the cure worse than
+# the disease, so the cheap stat signature is the re-probe trigger).
+_failed_probe_sig: tuple | None = None
+# 10e (R2): one background model download per process, at most.
+# {"status": "idle"|"downloading"|"ready"|"failed", "error": str}
+_download_state: dict = {"status": "idle", "error": ""}
+_download_thread: threading.Thread | None = None
+_download_lock = threading.Lock()
+
+
+def _embedding_files_signature() -> tuple:
+    """Cheap stat signature of the embedding files (size + mtime
+    per file, None when absent). Never raises; never hashes."""
+    sig = []
+    for _key, path in embedding_paths().items():
+        try:
+            st = path.stat()
+            sig.append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
+
+
+def _clear_embedder_latch() -> None:
+    """Forget a failed probe, so the next get_embedder() re-probes
+    the files on disk. Called when ensure_embedding_model()
+    succeeds and when the file signature changes."""
+    global _embedder_singleton, _embedder_failed, _failed_probe_sig
+    _embedder_singleton = None
+    _embedder_failed = False
+    _failed_probe_sig = None
 
 
 def embedding_paths() -> dict[str, Path]:
@@ -120,8 +158,14 @@ def embedding_model_ready() -> bool:
 def ensure_embedding_model(progress_cb=None) -> bool:
     """Downloads the embedding assets when missing, through
     local_assets.download_file (resumable). Returns readiness.
-    Never raises."""
+    Never raises.
+
+    10e (R3): a successful provisioning clears the get_embedder()
+    failure latch, so the model is usable in the same process
+    that fetched it — the old code left the latch set and the
+    model unusable until restart."""
     if embedding_model_ready():
+        _clear_embedder_latch()
         return True
     try:
         from ..voice import local_assets  # Phase 3 V2: local_assets moved to core/voice/; Phase 3 F2a: toolbox now in core/funnel/
@@ -143,10 +187,86 @@ def ensure_embedding_model(progress_cb=None) -> bool:
             if err is not None:
                 print(f"[Toolbox] Embedding {key} download failed: {err}")
                 return False
-        return embedding_model_ready()
+        ready = embedding_model_ready()
+        if ready:
+            _clear_embedder_latch()
+        return ready
     except Exception as e:  # noqa: BLE001 — degrade to keyword ranking
         print(f"[Toolbox] Embedding provisioning unavailable: {e}")
         return False
+
+
+def embedding_download_status() -> dict:
+    """The one-time background model download's state, for the
+    Doctor / Memory page: {status, error}. Never raises."""
+    try:
+        return dict(_download_state)
+    except Exception:  # noqa: BLE001 — status is advisory
+        return {"status": "idle", "error": ""}
+
+
+def request_embedding_model_download(progress_cb=None) -> dict:
+    """10e (R2): start the one-time free (~90 MB, Apache-2.0)
+    embedding-model download on a background daemon thread, at
+    most once per process. Never blocks the caller, never raises.
+
+    The trigger discipline follows core/voice/local_assets'
+    zero-setup precedent (Whisper / Kokoro / GGUF are all fetched
+    on first use, resumable, disclosed by progress — no per-asset
+    consent dialog): the model is a free, local-only asset, the
+    download is resumable (.part + Range) and pausable by killing
+    the .part's owner, and every call site that starts it says so
+    in its own return value. Returns {"started": bool, "status":
+    "idle"|"downloading"|"ready"|"failed", "reason": str} — a
+    caller that only wants to KNOW whether semantics is available
+    reads embedding_model_ready() / embedding_download_status()
+    instead; this function is the explicit "go and fetch it" ask.
+    """
+    global _download_thread
+    try:
+        if embedding_model_ready():
+            _clear_embedder_latch()
+            with _download_lock:
+                _download_state["status"] = "ready"
+                _download_state["error"] = ""
+            return {"started": False, "status": "ready",
+                    "reason": "embedding model already on disk"}
+        with _download_lock:
+            if (_download_thread is not None
+                    and _download_thread.is_alive()):
+                return {"started": False, "status": "downloading",
+                        "reason": "embedding model download already running"}
+            _download_state["status"] = "downloading"
+            _download_state["error"] = ""
+
+            def _run():
+                try:
+                    ok = ensure_embedding_model(progress_cb)
+                except Exception as exc:  # noqa: BLE001 — thread must not die loudly
+                    ok = False
+                    with _download_lock:
+                        _download_state["error"] = str(exc)
+                with _download_lock:
+                    _download_state["status"] = "ready" if ok else "failed"
+                    if not ok and not _download_state.get("error"):
+                        _download_state["error"] = (
+                            "embedding model download failed; "
+                            "it will be retried on the next index "
+                            "or embed request")
+
+            _download_thread = threading.Thread(
+                target=_run, name="vyuk-embedding-download", daemon=True)
+            _download_thread.start()
+            return {"started": True, "status": "downloading",
+                    "reason": "embedding model downloading in the "
+                              "background (~90 MB, once); semantic "
+                              "search turns on when it lands"}
+    except Exception as exc:  # noqa: BLE001 — a download that cannot start is "failed", never a crash
+        with _download_lock:
+            _download_state["status"] = "failed"
+            _download_state["error"] = str(exc)
+        return {"started": False, "status": "failed",
+                "reason": f"embedding model download could not start: {exc}"}
 
 
 class _WordPiece:
@@ -243,15 +363,29 @@ class OnnxEmbedder:
 
 def get_embedder():
     """The process-wide embedder, or None when unavailable
-    (the gate: any failure degrades silently, once)."""
-    global _embedder_singleton, _embedder_failed
+    (the gate: any failure degrades silently, once — per file
+    state, not per process: 10e R3 re-probes when the files
+    on disk have changed since the failed probe)."""
+    global _embedder_singleton, _embedder_failed, _failed_probe_sig
     if _embedder_singleton is not None:
         return _embedder_singleton
     if _embedder_failed:
-        return None
+        # 10e (R3): the latch holds only while the files are
+        # unchanged. A changed signature (model downloaded or
+        # hand-placed mid-session) clears it and re-probes; an
+        # unchanged signature returns None without re-hashing
+        # 90 MB of model on every call.
+        try:
+            if _embedding_files_signature() == _failed_probe_sig:
+                return None
+        except Exception:  # noqa: BLE001 — stat failure is "still failed"
+            return None
+        _embedder_failed = False
+        _failed_probe_sig = None
     try:
         if not embedding_model_ready():
             _embedder_failed = True
+            _failed_probe_sig = _embedding_files_signature()
             return None
         paths = embedding_paths()
         _embedder_singleton = OnnxEmbedder(paths["model"], paths["vocab"])
@@ -260,6 +394,7 @@ def get_embedder():
         print(f"[Toolbox] Embedding model unavailable ({e}); "
               "keyword ranking only.")
         _embedder_failed = True
+        _failed_probe_sig = _embedding_files_signature()
         return None
 
 
@@ -267,9 +402,10 @@ def set_embedder(embedder) -> None:
     """Injection seam for tests/evals: install a fake (or real)
     embedder; pass None to clear it and restore the on-disk
     behaviour (get_embedder re-probes the model files)."""
-    global _embedder_singleton, _embedder_failed
+    global _embedder_singleton, _embedder_failed, _failed_probe_sig
     _embedder_singleton = embedder
     _embedder_failed = False
+    _failed_probe_sig = None
 
 
 def _cosine(a: list[float], b: list[float]) -> float:

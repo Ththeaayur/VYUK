@@ -430,10 +430,14 @@ def _kill_process_tree(proc) -> None:
         pass  # no psutil on this host: platform branch below
     if sys.platform.startswith("win"):
         try:
-            subprocess.run(
+            result = subprocess.run(
                 ["taskkill", "/T", "/F", "/PID", str(pid)],
                 capture_output=True, timeout=10)
-            return
+            # 10b F10: a non-zero taskkill does not prove the
+            # tree is dead — fall through to proc.kill() instead
+            # of returning as if the kill landed.
+            if result.returncode == 0:
+                return
         except Exception:  # noqa: BLE001 — fall through to proc.kill()
             pass
     else:

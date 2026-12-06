@@ -346,6 +346,22 @@ def register_all(registry) -> None:
         handler=drag_mouse,
     )
     registry.register(
+        name="modifier_drag",
+        description="Drag the mouse with the left button held from (x1, y1) to (x2, y2) while holding modifier keys down for the whole drag — e.g. 'shift' for a constrained drag, 'alt' to duplicate while dragging, 'space' to pan. The keys are released even when the drag fails. For a plain drag, drag_mouse. Needs a display (Windows SendInput).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "modifiers": {"type": "string", "description": "Keys to hold during the drag, '+'-separated (e.g. 'shift', 'ctrl+shift')"},
+                "x1": {"type": "integer", "description": "Start X"},
+                "y1": {"type": "integer", "description": "Start Y"},
+                "x2": {"type": "integer", "description": "End X"},
+                "y2": {"type": "integer", "description": "End Y"},
+            },
+            "required": ["modifiers", "x1", "y1", "x2", "y2"],
+        },
+        handler=modifier_drag,
+    )
+    registry.register(
         name="empty_recycle_bin",
         description="Empty the Windows Recycle Bin PERMANENTLY. Requires confirm=true; there is no undo. Windows only. To delete particular files instead of everything, file_control.",
         parameters={
@@ -376,4 +392,4 @@ from .control_plus_helpers import _is_windows, _truncate, _capture_screen_bytes,
 from .control_plus_click import click_text  # INTENTIONAL (B26: facade re-export; moved code lives in control_plus_click)
 from .control_plus_volume_network import _pycaw_volume, set_volume_level, _net_status, _parse_wifi_ssids, _format_wifi_list, network_control  # INTENTIONAL (B26: facade re-export; moved code lives in control_plus_volume_network)
 from .control_plus_desktop import display_control, _DESKTOP_HOTKEYS, desktop_control, process_control, battery_info  # INTENTIONAL (B26: facade re-export; moved code lives in control_plus_desktop)
-from .control_plus_files import zip_control, webcam_snapshot, watch_gestures, drag_mouse, empty_recycle_bin, _MAX_DOWNLOAD_BYTES, download_file  # INTENTIONAL (B26: facade re-export; moved code lives in control_plus_files)
+from .control_plus_files import zip_control, webcam_snapshot, watch_gestures, drag_mouse, modifier_drag, empty_recycle_bin, _MAX_DOWNLOAD_BYTES, download_file  # INTENTIONAL (B26: facade re-export; moved code lives in control_plus_files)

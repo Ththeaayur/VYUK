@@ -120,13 +120,118 @@ def build_crash_report(exc_type: str, location: str,
     }
 
 
+#: The ONLY keys a diagnostics report may carry. Like REPORT_KEYS
+#: it is a closed shape — but a diagnostics report is NOT a
+#: feedback/crash report (its doctor + ledger values are LISTS
+#: of single-line sentences), so it has its own validator
+#: (diagnostics_report_is_safe) instead of
+#: report_carries_no_content.
+DIAGNOSTICS_REPORT_KEYS = frozenset({
+    "kind", "app", "version", "generated_at", "doctor", "ledger",
+})
+
+
+def build_diagnostics_report(*, doctor_lines, ledger_sentences,
+                             version: str | None = None) -> dict:
+    """One diagnostics report (Phase 18 §6b, installer plan
+    D-DIST-3): the app version, the Doctor summary as a list of
+    single-line sentences, and the ledger excerpt as a list of
+    ledger sentences — NOTHING else. No prompt, reply, memory,
+    screen, file or log content: a caller that passes a
+    multi-line line gets ValueError, because a multi-line value
+    is where content hides. The report is a FILE the user sends
+    by hand (there is no support endpoint); writing it is a
+    separate step (write_diagnostics_report)."""
+    doctor = [str(line).strip() for line in (doctor_lines or [])]
+    ledger = [str(line).strip()
+              for line in (ledger_sentences or [])]
+    for line in doctor + ledger:
+        if not line or "\n" in line or "\r" in line:
+            raise ValueError(
+                "diagnostics lines must be single-line sentences")
+    return {
+        "kind": "diagnostics",
+        "app": "VYUK",
+        "version": version if version is not None else _version(),
+        "generated_at": _now_iso(),
+        "doctor": doctor,
+        "ledger": ledger,
+    }
+
+
+def diagnostics_report_is_safe(report: Any) -> bool:
+    """The diagnostics content-freedom validator: True only for a
+    dict with kind "diagnostics", keys all in
+    DIAGNOSTICS_REPORT_KEYS, and doctor/ledger lists of
+    single-line strings. Never raises; a non-dict is not a
+    report."""
+    try:
+        if not isinstance(report, dict):
+            return False
+        if not set(report) <= DIAGNOSTICS_REPORT_KEYS:
+            return False
+        if report.get("kind") != "diagnostics":
+            return False
+        for key in ("doctor", "ledger"):
+            value = report.get(key)
+            if not isinstance(value, list):
+                return False
+            for line in value:
+                if not isinstance(line, str) or not line.strip() \
+                        or "\n" in line or "\r" in line:
+                    return False
+        for key, value in report.items():
+            if isinstance(value, str) and "\n" in value:
+                return False
+        return True
+    except Exception:  # noqa: BLE001 — an uncheckable report fails
+        return False
+
+
+def diagnostics_report_path(*, stamp: str | None = None) -> Path:
+    """The default diagnostics file path:
+    data/diagnostics/vyuk-diagnostics-<stamp>.json. Resolved
+    lazily so importing this module never touches data/."""
+    from .config import DATA_DIR
+
+    stamp = stamp or datetime.now().strftime("%Y%m%d-%H%M%S")
+    return DATA_DIR / "diagnostics" / f"vyuk-diagnostics-{stamp}.json"
+
+
+def write_diagnostics_report(report: dict, *,
+                             path: str | Path | None = None) -> Path | None:
+    """Write a diagnostics report to disk (the file is the
+    transport — there is no support endpoint to upload to, the
+    core/feedback_report.py no-upload precedent). Refuses an
+    unsafe report (diagnostics_report_is_safe) — nothing is
+    written. Returns the path written, or None on any failure.
+    Never raises."""
+    try:
+        if not diagnostics_report_is_safe(report):
+            return None
+        target = Path(path) if path is not None \
+            else diagnostics_report_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(report, indent=2, sort_keys=True)
+            + "\n", encoding="utf-8")
+        return target
+    except Exception:  # noqa: BLE001 — a failed write is None
+        return None
+
+
 def report_carries_no_content(report: Any) -> bool:
     """The content-freedom validator: True only for a report whose
     keys are all in REPORT_KEYS, whose label (feedback) is in the
     allow-list, whose turn hash is a 64-hex digest, whose crash
     signature matches the type-at-location shape, and whose values
     are all single-line (content cannot hide in a multi-line
-    value). Never raises; a non-dict is not a report."""
+    value). Never raises; a non-dict is not a report.
+
+    Bug reports and feature requests are NOT no-content reports —
+    they carry the user's own redacted words by design (see
+    ``bug_report_is_safe``). They must never pass this validator.
+    """
     try:
         if not isinstance(report, dict):
             return False
@@ -146,6 +251,164 @@ def report_carries_no_content(report: Any) -> bool:
         for value in report.values():
             if isinstance(value, str) and "\n" in value:
                 return False
+        return True
+    except Exception:  # noqa: BLE001 — an uncheckable report fails
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Phase 19 item 7 — bug reports + feature requests (user-controlled)
+#
+# The tension, stated plainly: a useful bug report needs the user's
+# words ("what happened"), and the no-content rule exists because
+# words leak private facts. The resolution is redact-first + preview
+# + approve: the user's words pass the same redaction engine as the
+# diagnostics preview (fleet_redaction.redact_log_text), the REDACTED
+# text is shown to the user for approval, and what they approve is
+# exactly what ships — nothing more. The user can delete any part.
+# Nothing is sent without the user saying so: no auto-send, no send
+# on crash, no send on toggle-on. The opt-in gates RECORDING, not
+# just sending: off means nothing is recorded at all.
+# ---------------------------------------------------------------------------
+
+BUG_REPORT_CATEGORIES = ("wrong answer", "did the wrong thing",
+                         "did nothing", "crashed", "too slow")
+FEATURE_REQUEST_CATEGORIES = ("new capability", "improvement",
+                              "integration", "other")
+
+#: The ONLY keys a bug/feature report may carry. "words_redacted" is
+#: the redacted user text; there is no "words" key — raw words are
+#: never stored, only shown once for approval and then dropped.
+BUG_REPORT_KEYS = frozenset({
+    "kind", "category", "words_redacted", "redactions", "turn_hash",
+    "approved", "approved_at", "app", "version", "generated_at",
+})
+
+
+def feedback_enabled() -> bool:
+    """The opt-in, read live (flipping it off mid-session stops
+    recording at once — same rule as the crash hook)."""
+    try:
+        from .config import config
+
+        return bool(getattr(config, "feedback_reporting_enabled", False))
+    except Exception:  # noqa: BLE001 — unreadable config means off
+        return False
+
+
+def redact_user_words(text: str) -> dict:
+    """Redact the user's words with the diagnostics engine. Returns
+    {"redacted": str, "redactions": [{type, count}]} — types and
+    counts only, never a redacted value."""
+    from .fleet_redaction import redact_log_text
+
+    out = redact_log_text(str(text or ""))
+    return {"redacted": out["redacted"], "redactions": out["log"]}
+
+
+def build_bug_report(category: str, words: str, *,
+                     turn_hash: str | None = None,
+                     version: str | None = None) -> dict:
+    """One bug report: a structured category + the user's words,
+    redacted first. Raises ValueError on an unknown category or on
+    empty words, and RuntimeError when the opt-in is off — with the
+    opt-in off, "report a problem" explains that feedback is off
+    and offers to turn it on; it records nothing. The report is
+    born UNAPPROVED: ``approved`` flips only via ``approve_report``,
+    after the user has seen the redacted preview."""
+    if not feedback_enabled():
+        raise RuntimeError(
+            "feedback reporting is off — turn on 'Send feedback & "
+            "crash reports' in Settings to report a problem, or say "
+            "so and I'll offer to turn it on")
+    if category not in BUG_REPORT_CATEGORIES:
+        raise ValueError(f"unknown bug category: {category!r}")
+    if not (words or "").strip():
+        raise ValueError("a bug report needs the user's words")
+    redacted = redact_user_words(words)
+    return {
+        "kind": "bug_report",
+        "category": category,
+        "words_redacted": redacted["redacted"],
+        "redactions": redacted["redactions"],
+        "turn_hash": turn_hash,
+        "approved": False,
+        "approved_at": None,
+        "app": "VYUK",
+        "version": version if version is not None else _version(),
+        "generated_at": _now_iso(),
+    }
+
+
+def build_feature_request(category: str, words: str, *,
+                          version: str | None = None) -> dict:
+    """One feature request: a category + the user's words, redacted
+    first. Same opt-in and approval rules as a bug report."""
+    if not feedback_enabled():
+        raise RuntimeError(
+            "feedback reporting is off — turn on 'Send feedback & "
+            "crash reports' in Settings to share an idea")
+    if category not in FEATURE_REQUEST_CATEGORIES:
+        raise ValueError(f"unknown feature category: {category!r}")
+    if not (words or "").strip():
+        raise ValueError("a feature request needs the user's words")
+    redacted = redact_user_words(words)
+    return {
+        "kind": "feature_request",
+        "category": category,
+        "words_redacted": redacted["redacted"],
+        "redactions": redacted["redactions"],
+        "turn_hash": None,
+        "approved": False,
+        "approved_at": None,
+        "app": "VYUK",
+        "version": version if version is not None else _version(),
+        "generated_at": _now_iso(),
+    }
+
+
+def approve_report(report: dict) -> dict:
+    """The user saw the redacted preview and approved it — exactly
+    what was previewed is what ships. Returns a new dict; the
+    unapproved original is untouched."""
+    if not isinstance(report, dict) or report.get("kind") not in (
+            "bug_report", "feature_request"):
+        raise ValueError("only a bug report or feature request can be "
+                         "approved")
+    if not bug_report_is_safe(report):
+        raise ValueError("the report is not safe to approve — it fails "
+                         "the redaction check")
+    approved = dict(report)
+    approved["approved"] = True
+    approved["approved_at"] = _now_iso()
+    return approved
+
+
+def bug_report_is_safe(report: Any) -> bool:
+    """The safety validator for bug/feature reports: only the
+    allowed keys, a known category, and words that are already fully
+    redacted (re-redacting them changes nothing — no email, path, or
+    key shape survives). Never raises; a non-dict is not a report."""
+    try:
+        if not isinstance(report, dict):
+            return False
+        if not set(report) <= BUG_REPORT_KEYS:
+            return False
+        if report.get("kind") == "bug_report":
+            if report.get("category") not in BUG_REPORT_CATEGORIES:
+                return False
+        elif report.get("kind") == "feature_request":
+            if report.get("category") not in FEATURE_REQUEST_CATEGORIES:
+                return False
+        else:
+            return False
+        words = report.get("words_redacted", "")
+        if not isinstance(words, str) or not words.strip():
+            return False
+        # Idempotence is the check: a fully-redacted text redacts to
+        # itself. Anything the engine would still change is unsafe.
+        if redact_user_words(words)["redacted"] != words:
+            return False
         return True
     except Exception:  # noqa: BLE001 — an uncheckable report fails
         return False

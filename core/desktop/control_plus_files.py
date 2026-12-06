@@ -279,7 +279,8 @@ def watch_gestures(duration_s: float = 10.0) -> str:
 # HANDS++ — mouse drag
 # ---------------------------------------------------------------------------
 
-def drag_mouse(x1: int, y1: int, x2: int, y2: int) -> str:
+def drag_mouse(x1: int, y1: int, x2: int, y2: int, steps: int = 20,
+               step_ms: float = 10.0) -> str:
     """Drag the mouse from (x1, y1) to (x2, y2) with the left button held.
 
     Wall discipline (v5.9, audit H3): the v4.3 failsafe is
@@ -288,6 +289,12 @@ def drag_mouse(x1: int, y1: int, x2: int, y2: int) -> str:
     _fence_point — the same fence mouse_control uses), with any
     clamping disclosed in the receipt. The receipt also carries
     the v5.8 identification of what was grabbed.
+
+    steps / step_ms (Phase 10d): the interpolation shape —
+    20 steps at 10 ms is the default (unchanged); the input
+    ladder's timing rung calls with more, slower steps. Clamped
+    to 1..200 steps and 0..100 ms per step; the funnel schema
+    does not expose them, so ordinary calls are byte-identical.
     """
     try:
         x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
@@ -338,13 +345,14 @@ def drag_mouse(x1: int, y1: int, x2: int, y2: int) -> str:
         # for a failsafe trip to rescue).
         _note_input_pressed("button", Button.left)
         try:
-            steps = 20
+            steps = max(1, min(200, int(steps)))
+            step_s = max(0.0, min(100.0, float(step_ms))) / 1000.0
             for i in range(1, steps + 1):
                 mouse.position = (
                     int(fx1 + (fx2 - fx1) * i / steps),
                     int(fy1 + (fy2 - fy1) * i / steps),
                 )
-                time.sleep(0.01)
+                time.sleep(step_s)
         finally:
             try:
                 mouse.release(Button.left)
@@ -372,6 +380,90 @@ def drag_mouse(x1: int, y1: int, x2: int, y2: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Phase 10d — modifier + drag (§4e.2): hold keys across a drag.
+#
+# Blender/Photoshop-style constrained drags (Shift-drag to
+# constrain, Alt-drag to duplicate, Space-drag to pan) need a
+# modifier HELD while the mouse drags. The pieces existed —
+# key-down (control_input's hold half) and drag_mouse — but no
+# tool composed them. This is the composition: resolve the keys
+# exactly like press_hotkey, hold them down (failsafe-tracked),
+# run the existing drag_mouse, release the keys in a finally.
+# No new input mechanism, no new rung.
+# ---------------------------------------------------------------------------
+
+def modifier_drag(modifiers: str, x1: int, y1: int, x2: int, y2: int,
+                  steps: int = 20, step_ms: float = 10.0) -> str:
+    """Drag from (x1, y1) to (x2, y2) with `modifiers` held down
+    for the whole drag — e.g. modifier_drag('shift', ...) for a
+    constrained drag, ('alt', ...) to duplicate while dragging,
+    ('space', ...) to pan. modifiers is a '+'-separated key list
+    in press_hotkey spelling ('ctrl', 'alt', 'shift', 'space').
+
+    The keys are released in a finally even when the drag
+    itself fails; a release failure names the stuck key and
+    leaves it failsafe-tracked (the press_hotkey D6 discipline).
+    Lock keys are refused as modifiers (toggles, not held
+    keys). The result inherits drag_mouse's unverified marking:
+    the drag was dispatched, the drop landing was not
+    confirmed.
+    """
+    from .control_input import (_LOCK_VKS, _release_keys_up,
+                                _hold_keys_down,
+                                _resolve_hotkey_presses)
+
+    if not modifiers or not str(modifiers).strip():
+        return ("Modifier drag needs keys to hold (e.g. 'shift' or "
+                "'ctrl+shift'). For a plain drag, drag_mouse.")
+    parts = [p.strip().lower() for p in str(modifiers).split("+")
+             if p.strip()]
+    if not parts:
+        return ("Modifier drag needs keys to hold (e.g. 'shift' or "
+                "'ctrl+shift'). For a plain drag, drag_mouse.")
+    presses, _resolve_error = _resolve_hotkey_presses(parts)
+    if _resolve_error is not None:
+        return _resolve_error
+    for _events, _part in presses:
+        for _kind, _code, vk, name in _events:
+            if vk in _LOCK_VKS:
+                return (f"Cannot hold '{name}' as a drag modifier: "
+                        "lock keys are state toggles, not held keys.")
+    blocked = _input_blocked()
+    if blocked:
+        return blocked
+    if not _is_windows():
+        return ("Modifier drag unavailable: this build of VYUK drags "
+                "with the native Windows SendInput API, which is not "
+                "available on this system.")
+    label = "+".join(parts)
+    sent, _down_error = _hold_keys_down(presses)
+    if _down_error is not None:
+        return f"Could not hold '{label}' for the drag: {_down_error}."
+    try:
+        result = drag_mouse(x1, y1, x2, y2, steps=steps,
+                            step_ms=step_ms)
+    finally:
+        _release_failed = _release_keys_up(sent)
+    # Preserve drag_mouse's Outcome kind (unverified): stringifying
+    # it would drop the verdict the audit reads downstream.
+    from .. import tool_outcome as _outcome_mod
+
+    def _appended(text):
+        if isinstance(result, _outcome_mod.Outcome):
+            return _outcome_mod.Outcome(
+                result.verified, str(result) + text,
+                result.evidence, result.kind)
+        return str(result) + text
+
+    if _release_failed:
+        from .control_input import _release_failure_note
+
+        return _appended(_release_failure_note(_release_failed,
+                                               failsafe=True))
+    return _appended(f" (with {label} held during the drag.)")
+
+
+# ---------------------------------------------------------------------------
 # SYSTEM — recycle bin
 # ---------------------------------------------------------------------------
 
@@ -385,15 +477,31 @@ def empty_recycle_bin(confirm: bool = False) -> str:
     try:
         import ctypes
 
+        # Phase 16 (16f, D6): the Bin-empty sets the restore
+        # guard in core.backup while it runs, so a Recycle Bin
+        # restore can never race it — the flag is cleared in the
+        # finally below even when the call fails.
+        from core.backup import (  # noqa: PLC0415 — lazy: this module
+            recycle_bin_empty_finished as _bin_done)
+        from core.backup import (  # noqa: PLC0415 — lazy: is imported
+            recycle_bin_empty_started as _bin_start)
+        _bin_start()
         SHERB_NOCONFIRMATION = 0x00000001
         SHERB_NOPROGRESSUI = 0x00000002
         SHERB_NOSOUND = 0x00000004
         hr = ctypes.windll.shell32.SHEmptyRecycleBinW(
             None, None, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND)
+        _bin_done()
         if hr != 0:
             return f"Windows could not empty the Recycle Bin (HRESULT {hr:#x}). It may already be empty."
         return "Recycle Bin emptied."
     except Exception as e:  # noqa: BLE001
+        try:
+            from core.backup import (  # noqa: PLC0415 — lazy: flag
+                recycle_bin_empty_finished as _bin_done2)
+            _bin_done2()
+        except Exception:  # noqa: BLE001 — flag best-effort only
+            pass
         return f"Could not empty the Recycle Bin: {e}"
 
 

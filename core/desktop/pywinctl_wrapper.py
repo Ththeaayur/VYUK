@@ -70,7 +70,7 @@ LOPHOLE FAMILY — "a window command that acts on the wrong window"
 * A title match is not identity: two windows share a title and
   the wrong one moves.
 * A snap uses the wrong monitor's geometry: a window on the
-  second monitor snaps to monitor 0's work area.
+  second monitor snaps to monitor 1's work area.
 * A focus silently fails: activate() is refused by Windows'
   foreground rules and nobody checks.
 * A move lands off-screen / is refused (maximised window):
@@ -91,7 +91,7 @@ ONE DESIGN (this module, all actions through it)
   action fails honestly.
 * Monitor geometry comes from PyMonCtl for the monitor the
   window is ON (centre containment, primary fallback — the same
-  rule as ``_monitor_for_window``), never monitor 0: a snap
+  rule as ``_monitor_for_window``), never monitor 1: a snap
   computes from that monitor's WORK AREA.
 * A maximised/minimised window is restored before a move/resize
   (Windows refuses to move a maximised window); the restore is
@@ -135,7 +135,7 @@ import importlib
 _GEOMETRY_TOLERANCE_PX = 2
 
 # The 12 snap positions. Geometry is computed from the window's
-# OWN monitor work area (PyMonCtl), never monitor 0. The table is
+# OWN monitor work area (PyMonCtl), never monitor 1. The table is
 # the RectangleWin snap table from round 6 track 1, re-implemented
 # on PyWinCtl — not vendored.
 SNAP_POSITIONS = (
@@ -280,13 +280,24 @@ def _window_info(win, monitors):
 def _monitor_dict(mon, index: int) -> dict:
     """A PyMonCtl monitor -> plain dict. ``box`` is the full
     rect; ``workarea`` is the usable rect (taskbar excluded).
-    Rects are (left, top, right, bottom)."""
+    Rects are (left, top, right, bottom).
+
+    Canonical monitor-table convention (Phase 10b, item 28e): the
+    table is primary-first, indices 1..n, EXCLUSIVE work edges
+    (``work_right - work_left`` IS the work width, Win32 RECT
+    native) — the same shape ``monitors.py``,
+    ``skills_hands3_window_manip._monitors`` and
+    ``skills_plus_devices._monitor_rects`` produce, so a spoken
+    "monitor 2" and a work rect mean the same thing whichever
+    module produced the table. ``index`` here is the canonical
+    label, assigned by :func:`_list_monitors` after the sort —
+    never the raw PyMonCtl enumeration position."""
     box = mon.box
     work = mon.workarea
     return {
         "index": index,
         "name": getattr(mon, "name", None),
-        "primary": bool(getattr(mon, "isPrimary", index == 0)),
+        "primary": bool(getattr(mon, "isPrimary", index == 1)),
         "left": int(box.left),
         "top": int(box.top),
         "width": int(box.right - box.left),
@@ -302,7 +313,7 @@ def _monitor_for_box(monitors, left, top, width, height):
     """The monitor index a window sits on: the monitor whose
     rect contains the window's CENTRE; primary fallback; None
     when there are no monitors. Same rule as the tree's
-    ``_monitor_for_window`` — never monitor 0 by default."""
+    ``_monitor_for_window`` — never monitor 1 by default."""
     if not monitors:
         return None
     cx = left + width // 2
@@ -320,12 +331,30 @@ def _monitor_for_box(monitors, left, top, width, height):
 def _list_monitors(backend) -> list:
     """Normalised monitor list, or [] when monitors cannot be
     read (a window list without monitor assignment is still
-    useful; the caller records monitor None)."""
+    useful; the caller records monitor None).
+
+    Canonical order (Phase 10b, item 28e): primary-first, then
+    left, then top, with indices 1..n relabelled AFTER the sort
+    — the same rule as ``monitors.canonical_sort``, so the index
+    is a presentation label for the current table, never
+    identity and never the raw enumeration position. PyMonCtl's
+    enumeration order is the OS order (usually primary first,
+    not guaranteed); the sort is what makes "monitor 2" mean
+    the same thing here as in the other producers."""
     try:
-        return [_monitor_dict(m, i)
-                for i, m in enumerate(backend.monitors())]
+        raw = list(backend.monitors())
     except Exception:  # noqa: BLE001 — monitor read is best-effort
         return []
+    ordered = sorted(
+        raw,
+        key=lambda m: (
+            not bool(getattr(m, "isPrimary", False)),
+            int(m.box.left),
+            int(m.box.top),
+        ),
+    )
+    return [_monitor_dict(m, i)
+            for i, m in enumerate(ordered, start=1)]
 
 
 def _find_window(backend, handle):
@@ -383,7 +412,10 @@ def list_windows(backend=None) -> dict:
 def monitors(backend=None) -> dict:
     """PyMonCtl monitors: {"ok", "monitors": [{index, name,
     primary, left, top, width, height, work_left, work_top,
-    work_right, work_bottom}], "reason"}."""
+    work_right, work_bottom}], "reason"}.
+
+    Canonical table (Phase 10b, item 28e): primary-first,
+    indices 1..n, EXCLUSIVE work edges — see _monitor_dict."""
     try:
         backend = _get_backend(backend)
     except _EngineUnavailable as e:
@@ -674,7 +706,7 @@ def _snap_rect(position: str, work: dict) -> dict:
 def snap(handle, position: str, backend=None) -> dict:
     """Snap a window by handle to ``position`` (one of
     SNAP_POSITIONS) inside ITS OWN monitor's work area
-    (PyMonCtl — never monitor 0). "maximise" maximises.
+    (PyMonCtl — never monitor 1). "maximise" maximises.
     Returns {"ok", "geometry" (read-back), "position",
     "monitor", "reason"}. The read-back must match the
     computed rect within +/-2 px (or the maximised state)."""

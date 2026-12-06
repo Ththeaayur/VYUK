@@ -22,10 +22,11 @@ Discipline: opt-in stands — only user-chosen roots, no watcher,
 no whole-disk sweep, documents never leave the PC. Incremental
 like the disk index (a file is re-read only when its mtime or
 size changed; vanished files leave both stores). The embedding
-model stays operator-supplied — this module never downloads or
-bundles weights; embedding runs through the KnowledgeStore's
-``embed_missing`` (bounded, 50/call), which is honest when the
-model is absent.
+model is fetched once, free, in the background (10e R2 — the
+first index or an explicit embed request starts the download;
+this module itself never downloads or bundles weights);
+embedding runs through the KnowledgeStore's ``embed_missing``
+(bounded, 50/call), which is honest when the model is absent.
 """
 
 import hashlib

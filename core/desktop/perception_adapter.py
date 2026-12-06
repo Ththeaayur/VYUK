@@ -81,6 +81,7 @@ backend; the live app uses the default backend.
 import hashlib
 import itertools
 import threading
+import time
 from datetime import datetime, timezone
 
 __all__ = [
@@ -128,6 +129,8 @@ def _empty_snapshot(foreground_identity, bounds, scope, status, reason):
         "notes": {name: reason for name in EMPTY_SNAPSHOT_SECTIONS},
         "capture_status": status,
         "capture_reason": reason,
+        "reused": False,
+        "timings": {},
     }
 
 
@@ -141,6 +144,79 @@ def _run_section(backend, name, *args):
         items, note = result
         return items, (note or "")
     return result, ""
+
+
+def _run_section_timed(backend, name, *args):
+    """One observe section on a worker thread (Phase 17.5 P1):
+    COM is initialised first on Windows — a UIA section needs
+    it per thread (the ``core/device_watch.py`` precedent) —
+    and the section's own duration is timed. Returns
+    (items, note, elapsed_ms). Never raises."""
+    started = time.monotonic()
+    try:
+        try:
+            import ctypes as _ctypes
+
+            _ctypes.windll.ole32.CoInitializeEx(None, 0)
+        except Exception:  # noqa: BLE001 — non-Windows, or COM
+            pass  # already initialised: the section runs anyway
+        items, note = _run_section(backend, name, *args)
+    except Exception as exc:  # noqa: BLE001 — _run_section
+        items, note = [], "section '%s' failed: %s" % (name, exc)
+    return items, note, round((time.monotonic() - started) * 1000.0, 1)
+
+
+def _run_observe_sections(be, capture, fg):
+    """The four observe sections with Phase 17.5 P1 parallelism:
+    OCR words, controls and pixels run concurrently (independent
+    sources against the same capture); marks runs after OCR
+    words, because it merges them. A pool failure falls back to
+    the serial reads — the sections exactly as they ran before
+    P1. Returns (ocr_words, marks, controls, pixels, notes,
+    timings). Never raises."""
+    notes: dict = {}
+    timings: dict = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            _fut_ocr = pool.submit(_run_section_timed, be,
+                                   "ocr_words", capture)
+            _fut_controls = pool.submit(_run_section_timed, be,
+                                        "controls", capture, fg)
+            _fut_pixels = pool.submit(_run_section_timed, be,
+                                      "pixels", capture)
+            ocr_words, notes["ocr_words"], timings["ocr_ms"] = \
+                _fut_ocr.result()
+            controls, notes["controls"], timings["controls_ms"] = \
+                _fut_controls.result()
+            pixels, notes["pixels"], timings["pixels_ms"] = \
+                _fut_pixels.result()
+    except Exception:  # noqa: BLE001 — serial fallback: the
+        started = time.monotonic()  # sections as before P1
+        ocr_words, notes["ocr_words"] = _run_section(
+            be, "ocr_words", capture)
+        timings["ocr_ms"] = round((time.monotonic() - started)
+                                  * 1000.0, 1)
+        started = time.monotonic()
+        controls, notes["controls"] = _run_section(
+            be, "controls", capture, fg)
+        timings["controls_ms"] = round((time.monotonic() - started)
+                                       * 1000.0, 1)
+        started = time.monotonic()
+        pixels, notes["pixels"] = _run_section(be, "pixels", capture)
+        timings["pixels_ms"] = round((time.monotonic() - started)
+                                     * 1000.0, 1)
+    if capture is None and not notes.get("ocr_words"):
+        notes["ocr_words"] = "no captured image — OCR unavailable"
+    started = time.monotonic()
+    marks, notes["marks"] = _run_section(be, "marks", capture, fg,
+                                         ocr_words)
+    timings["marks_ms"] = round((time.monotonic() - started)
+                                * 1000.0, 1)
+    if capture is None and not notes.get("pixels"):
+        notes["pixels"] = "no captured image — pixel probes unavailable"
+    return ocr_words, marks, controls, pixels, notes, timings
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +344,7 @@ def describe(snapshot):
 # Observation
 # ---------------------------------------------------------------------------
 
-def observe(scope="", *, backend=None):
+def observe(scope="", *, backend=None, previous=None):
     """One observation, one stamp: ``Snapshot`` dict (see module doc).
 
     ``scope`` is a window-title substring ("" = foreground window).
@@ -281,8 +357,24 @@ def observe(scope="", *, backend=None):
     image-dependent sections (OCR/pixels) while marks/controls still
     run against the same foreground window. Never raises on a
     section failure — that section degrades with a note.
+
+    Phase 10a (D3): ``previous`` is a snapshot from an earlier
+    observe; when :func:`is_stale` says it is still fresh, it is
+    returned untouched (same stamp — it identifies the same
+    capture event) with ``"reused": True`` and timings showing
+    ~0 ms for the skipped sections. No grab, no OCR, no walk.
+    The denylist gate still runs first on the reuse path: a
+    foreground that is blocked now is refused, never re-used.
+    A stale previous snapshot is re-observed fresh; the reason
+    it was refused is reported as ``"reuse_refused"``.
+
+    Phase 10a (D9): every snapshot carries ``"timings"``
+    (per-stage ``*_ms`` from ``time.monotonic()``) alongside
+    the evidence, so a field check can see p50/p95 per stage.
     """
     be = backend if backend is not None else default_backend()
+    total_started = time.monotonic()
+    timings: dict = {}
     try:
         fg = be.foreground_identity() or {}
     except Exception:  # noqa: BLE001
@@ -291,29 +383,51 @@ def observe(scope="", *, backend=None):
         bounds = be.bounds()
     except Exception:  # noqa: BLE001
         bounds = None
+    timings["identity_ms"] = round(
+        (time.monotonic() - total_started) * 1000.0, 1)
     try:
         block = be.capture_block_reason()
     except Exception:  # noqa: BLE001
         block = None
     if block:
-        return _empty_snapshot(fg, bounds, scope, "denied", block)
+        denied = _empty_snapshot(fg, bounds, scope, "denied", block)
+        denied["timings"] = dict(timings)
+        return denied
+    if previous is not None:
+        stale_reason = is_stale(previous, current=(fg, bounds))
+        if stale_reason is None:
+            reused = dict(previous)
+            reused["reused"] = True
+            reused["timings"] = {
+                "identity_ms": timings["identity_ms"],
+                "capture_ms": 0.0, "ocr_ms": 0.0, "marks_ms": 0.0,
+                "controls_ms": 0.0, "pixels_ms": 0.0,
+                "total_ms": round(
+                    (time.monotonic() - total_started) * 1000.0, 1),
+            }
+            return reused
+        reuse_refused = stale_reason
+    else:
+        reuse_refused = ""
+    started = time.monotonic()
     try:
         capture = be.capture()
     except Exception as exc:  # noqa: BLE001 — capture failure: empty, honest
-        return _empty_snapshot(fg, bounds, scope, "failed",
-                               "capture failed: %s" % exc)
-    notes = {}
-    # OCR first: its words feed the marks walk (same capture).
-    ocr_words, notes["ocr_words"] = _run_section(be, "ocr_words", capture)
-    if capture is None and not notes["ocr_words"]:
-        notes["ocr_words"] = "no captured image — OCR unavailable"
-    marks, notes["marks"] = _run_section(be, "marks", capture, fg,
-                                         ocr_words)
-    controls, notes["controls"] = _run_section(be, "controls", capture,
-                                               fg)
-    pixels, notes["pixels"] = _run_section(be, "pixels", capture)
-    if capture is None and not notes["pixels"]:
-        notes["pixels"] = "no captured image — pixel probes unavailable"
+        failed = _empty_snapshot(fg, bounds, scope, "failed",
+                                 "capture failed: %s" % exc)
+        failed["timings"] = dict(timings)
+        return failed
+    timings["capture_ms"] = round((time.monotonic() - started)
+                                  * 1000.0, 1)
+    # Phase 17.5 (P1): OCR words, controls and pixels run
+    # concurrently inside _run_observe_sections; marks runs after
+    # OCR words, because it merges them. The capture above stays
+    # serial and first, and the denylist gate above stays first.
+    (ocr_words, marks, controls, pixels,
+     notes, section_timings) = _run_observe_sections(be, capture, fg)
+    timings.update(section_timings)
+    timings["total_ms"] = round(
+        (time.monotonic() - total_started) * 1000.0, 1)
     return {
         "stamp": _mint_stamp(fg, bounds),
         "stamped_at": datetime.now(timezone.utc).isoformat(),
@@ -327,6 +441,9 @@ def observe(scope="", *, backend=None):
         "notes": notes,
         "capture_status": "ok",
         "capture_reason": "",
+        "reused": False,
+        "reuse_refused": reuse_refused,
+        "timings": timings,
     }
 
 
@@ -367,9 +484,19 @@ class _DefaultBackend:
             return None
 
     def capture(self):
+        # 10g (F5): region-first — capture the foreground
+        # window's rect, not the whole screen; the origin is
+        # stashed so ocr_words() can offset boxes back into
+        # true screen pixels. No window in focus -> full
+        # screen, exactly as before.
         try:
             from . import uia as _uia  # Phase 3 D4b: uia hub now in core/desktop/; S7a interim closed
-            return _uia._screen_image()
+            rect = self.bounds()
+            if rect is not None:
+                self._capture_origin = (rect[0], rect[1])
+            else:
+                self._capture_origin = (0, 0)
+            return _uia._screen_image(rect)
         except Exception:  # noqa: BLE001
             return None
 
@@ -378,7 +505,9 @@ class _DefaultBackend:
             return [], "no captured image — OCR unavailable"
         try:
             from . import vision as _vision  # Phase 3 D4c: vision now in core/desktop/; S7a interim closed
-            words = _vision._ocr_words_for_image(capture, {})
+            ox, oy = getattr(self, "_capture_origin", (0, 0))
+            words = _vision._ocr_words_for_image(
+                capture, {"crop_left": ox, "crop_top": oy})
         except Exception:  # noqa: BLE001
             return [], "OCR failed on this capture"
         if words is None:
@@ -425,5 +554,6 @@ class _DefaultBackend:
 
 
 def default_backend():
-    """A fresh default backend (stateless; safe to construct per call)."""
+    """A fresh default backend (safe to construct per call; it
+    keeps only the current observe's capture origin)."""
     return _DefaultBackend()

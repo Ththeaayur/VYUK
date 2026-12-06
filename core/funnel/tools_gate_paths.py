@@ -758,13 +758,17 @@ def _install_tree_write_hit(name: str,
 # multi-path argument (paths) judges every element; file_control
 # judges "path" and "destination" both when given (destination is
 # only given for copy/move/rename anyway, so no action-gating is
-# needed); clean_temp_files / recent_files are bound but take no
-# path arg, so they map to () — scope trivially passes and the
-# permission stage governs them. Special cases live in
+# needed); clean_temp_files / recent_files / search_indexed_files
+# / ask_about_file are bound but take no path arg, so they map to
+# () — scope trivially passes and the permission stage governs
+# them. Special cases live in
 # _folder_scope_hit, mirroring the protected hits' file_control
 # precedent: display_control judges "path" ONLY for the
 # set_wallpaper action (info/dark_on/dark_off ignore path);
 # wallpaper_apply judges art_dir plus each entry's art_path;
+# index_files splits its comma-separated "folders" and judges each
+# element (judging the joined string would refuse every
+# multi-folder call even when each folder is in-list);
 # json_query skips raw JSON text (leading { or [), exactly like
 # the protected read check.
 # ------------------------------------------------------------------
@@ -909,6 +913,25 @@ _FOLDER_SCOPE_PATH_ARGS: dict[str, tuple[str, ...]] = {
     "study_exam_prep": ("workspace_dir",),
     "study_plan": ("workspace_dir",),
     "study_progress": ("workspace_dir",),
+    # Phase 10 item 10b (#13 trace): seven file-domain tools bound
+    # to files at the same time — their scope entries live here so
+    # the map stays exactly the files set (see test_files_not_fail_
+    # closed). backup_files judges its list of sources (the generic
+    # loop judges list elements) plus the repo; index_files judges
+    # its comma-separated folders — split in _folder_scope_hit;
+    # audio_localise judges the audio file; palette_image judges
+    # its output; preview_photo_organisation judges source +
+    # destination like organise_photos above; search_indexed_files
+    # and ask_about_file take no path arg (they read the index /
+    # indexed files) — bound so denial refuses them, with nothing
+    # for scope to judge, like clean_temp_files / recent_files.
+    "backup_files": ("sources", "repo_path"),
+    "index_files": ("folders",),
+    "search_indexed_files": (),
+    "ask_about_file": (),
+    "audio_localise": ("file",),
+    "palette_image": ("output",),
+    "preview_photo_organisation": ("source", "destination"),
 }
 
 
@@ -977,6 +1000,27 @@ def _folder_scope_hit(name: str,
         action = str(args.get("action", "")).strip().lower()
         if action != "set_wallpaper":
             return None
+    if name == "index_files":
+        # Phase 10 item 10b (#13 trace): "folders" is a
+        # comma-separated string, not one path — judging the joined
+        # string would refuse every multi-folder call even when
+        # each folder is in-list. Split and judge each element,
+        # like the list handling in the generic loop below.
+        raw = args.get("folders")
+        if raw is None or (isinstance(raw, str)
+                           and not raw.strip()):
+            return None
+        for value in str(raw).split(","):
+            value = value.strip()
+            if not value:
+                continue
+            try:
+                allowed = _pg.is_path_allowed(value)
+            except Exception:  # noqa: BLE001 — fail closed
+                return value
+            if not allowed:
+                return value
+        return None
     if name == "wallpaper_apply":
         for key in ("art_dir",):
             raw = args.get(key)

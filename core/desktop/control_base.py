@@ -1,10 +1,8 @@
 """control_base concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
 import sys
-from pathlib import Path
 
-
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 D2b: one level deeper in core/desktop/
+from ..config import DATA_DIR as _DATA_DIR  # Phase 10 item 10b (#19): the shared seam, not a tree-relative derivation
 
 
 def _is_windows() -> bool:

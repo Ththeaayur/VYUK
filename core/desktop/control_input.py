@@ -1,7 +1,11 @@
 """control_input concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
+import threading
+import time
+
 from .control_base import (_DATA_DIR, _is_windows, _routed_backend, _truncate, _input_blocked)
 from .cursor_input import (_VK_MAP, _VK_CHAR_MAP, _NAME_BY_VK,
+                           _LOCK_VKS, _scan_for_vk,
                            _sendinput_key, _sendinput_scancode,
                            _vk_scan_for_char, _scan_layout_available)
 from .control_gesture import (_GESTURE_TAKEOVER_PX, _GESTURE_POLL_S, _GESTURE_REASON, _gesture_lock, _gesture_depth, _gesture_expected, _gesture_watcher, _gesture_position_reader, _gesture_trip_fn, _read_gesture_mouse_pos, _trip_for_gesture, gesture_active, _note_synthetic_mouse_pos, check_gesture_takeover, _gesture_watch_loop, _begin_assistant_gesture, _end_assistant_gesture, assistant_gesture, _foreground_title, _foreground_elevated, _foreground_is_shell, _note_input_pressed, _note_input_released, _expected_lock, _expected_foreground, _foreground_identity_fn, _foreground_identity, note_expected_foreground, get_expected_foreground, clear_expected_foreground, set_expected_foreground, _foreground_label, _foreground_matches, _expectation_refusal, _last_input_tick, _tick_is_newer)
@@ -273,8 +277,131 @@ def _release_failure_note(failed, failsafe: bool) -> str:
             % (names, names))
 
 
-def press_hotkey(keys: str) -> str:
+def _resolve_hotkey_presses(parts, force_scancode: bool = False):
+    """Resolve '+'-split key parts to press specs, BEFORE any key
+    goes down (a resolution failure refuses the whole combo with
+    nothing sent).
+
+    Returns (presses, error): presses is a list of (events, part)
+    where events is a list of (kind, code, vk, name) in key-down
+    order — kind "vk" or "scan", code the VK or scan code, vk the
+    VK registered with the failsafe, name the display name for a
+    release-failure note. error is None on success, else the
+    refusal string (the exact wording press_hotkey returned
+    inline before this extraction — Phase 10d moved the loop
+    verbatim so press_hotkey, hold_key and the input ladder
+    resolve keys one way).
+
+    GAPS-5 (BLOCKS #8): the scan-code rung — a single
+    punctuation character is resolved through the CURRENT
+    keyboard layout (VkKeyScanW -> VK + shift, MapVirtualKeyW
+    -> scan code) and sent as KEYEVENTF_SCANCODE events. The VK
+    path cannot express these characters layout-independently:
+    _VK_CHAR_MAP hard-codes US-layout VKs, so e.g. '-' sent as
+    VK_OEM_MINUS produces 'ß' on a German layout. Named keys
+    and letters/digits stay on the VK path (a hotkey names a
+    key by character, and the VK for a letter IS its code —
+    the scan-code physical key for 'a' is 'q' on AZERTY, so
+    letters must never take this rung). A character the layout
+    cannot produce falls back to the VK table when the layout
+    API is unavailable (the resolver cannot tell that from
+    "unmappable", and the VK path is today's behaviour there);
+    when the layout API answers and the character is genuinely
+    not on it, the refusal says so instead of mistyping.
+    A scan-pressed key is registered with the failsafe under
+    its resolved VK: the OS key state is VK-keyed, so a trip
+    releases it with the existing VK key-up path.
+
+    force_scancode=True is the input ladder's R3 rung: EVERY
+    part must resolve to scan-code events (named keys and
+    letters via MapVirtualKeyW on their VK). A part with no
+    scan code refuses the whole combo instead of mistyping —
+    the ladder then reports the rung as failed, it does not
+    fall back silently to VK."""
+    presses = []
+    for part in parts:
+        if part in _VK_MAP:
+            vk = _VK_MAP[part]
+            if force_scancode:
+                scan = _scan_for_vk(vk)
+                if not scan:
+                    return (None,
+                            f"Cannot press '{part}' as a scan-code "
+                            "key: this keyboard layout has no scan "
+                            "code for it.")
+                presses.append(( (("scan", scan, vk,
+                                   _key_name(vk)),), part))
+            else:
+                presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
+        elif len(part) == 1 and part.isalnum():
+            # Letters/digits: ord(upper) IS the VK code.
+            vk = ord(part.upper())
+            if force_scancode:
+                scan = _scan_for_vk(vk)
+                if not scan:
+                    return (None,
+                            f"Cannot press '{part}' as a scan-code "
+                            "key: this keyboard layout has no scan "
+                            "code for it.")
+                presses.append(( (("scan", scan, vk,
+                                   _key_name(vk)),), part))
+            else:
+                presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
+        elif len(part) == 1:
+            spec = _vk_scan_for_char(part)
+            if spec is not None:
+                scan, shift_scan, vk = spec
+                if shift_scan:
+                    presses.append((
+                        (("scan", shift_scan, 0x10, "shift"),
+                         ("scan", scan, vk, part)), part))
+                else:
+                    presses.append((
+                        (("scan", scan, vk, part),), part))
+            elif part in _VK_CHAR_MAP and not _scan_layout_available() \
+                    and not force_scancode:
+                # Layout API unavailable: the VK path, today's
+                # behaviour — the best effort when the layout
+                # cannot be consulted. (Not taken on the
+                # force-scancode rung: there, an unmappable
+                # character refuses rather than mistyping.)
+                vk = _VK_CHAR_MAP[part]
+                presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
+            elif part in _VK_CHAR_MAP:
+                return (None,
+                        f"Cannot press '{part}': this keyboard "
+                        "layout has no key for it.")
+            else:
+                return (None,
+                        f"Unknown key name: '{part}'. Use names like "
+                        "ctrl, alt, shift, enter, tab, esc, f1-f12, "
+                        "or a single character.")
+        else:
+            return (None,
+                    f"Unknown key name: '{part}'. Use names like "
+                    "ctrl, alt, shift, enter, tab, esc, f1-f12, "
+                    "or a single character.")
+    return (presses, None)
+
+
+def _send_key_event(kind, code, key_up: bool = False) -> bool:
+    """One key event through the hub, in the event shape the
+    press spec names: "scan" sends a scan-code event (VK 0),
+    anything else a virtual-key event. True only if Windows
+    accepted it; False anywhere else. Never raises."""
+    if kind == "scan":
+        return _sendinput_scancode(code, key_up=key_up)
+    return _sendinput_key(code, key_up=key_up)
+
+
+def press_hotkey(keys: str, mode: str = "vk") -> str:
     """Press a single key or a '+'-separated combo, e.g. 'ctrl+c', 'alt+tab', 'enter'.
+
+    mode "vk" (default) resolves like always; mode "scancode"
+    forces the scan-code rung for every part (Phase 10d — the
+    input ladder's R3 for hotkeys), refusing a part with no
+    scan code instead of mistyping. The funnel schema does not
+    expose mode, so ordinary calls are byte-identical.
 
     D6 reliability note (fail-open audit; Fix 7 CLOSED it): "Pressed
     hotkey" means the keys were SENT (pressed). A release that raises
@@ -287,6 +414,12 @@ def press_hotkey(keys: str) -> str:
     with it because the prefix is unchanged.
     """
     _backend = _routed_backend()  # v5.50 (items 41/42)
+    # Mode is validated before routing: a backend that ignores
+    # mode must never silently press VK for a scan-code request.
+    mode = str(mode or "vk").strip().lower()
+    if mode not in ("vk", "scancode"):
+        return ("Unknown hotkey mode '%s': 'vk' or 'scancode'."
+                % mode)
     if _backend is not None:
         return _backend.press_hotkey(keys)
     if not keys or not str(keys).strip():
@@ -318,65 +451,13 @@ def press_hotkey(keys: str) -> str:
                 "is not available on this system.")
     # GAPS-5 (BLOCKS #8): resolution — every part becomes a press
     # spec BEFORE any key goes down (a resolution failure refuses
-    # the whole combo with nothing sent, as before). A spec is
-    # (events, name): events is a list of (kind, code, vk, name)
-    # in key-down order — kind "vk" or "scan", code the VK or
-    # scan code, vk the VK registered with the failsafe, name the
-    # display name for a release-failure note. The release order
-    # is the reverse of the down order.
-    #
-    # The scan-code rung: a single punctuation character is
-    # resolved through the CURRENT keyboard layout (VkKeyScanW
-    # -> VK + shift, MapVirtualKeyW -> scan code) and sent as
-    # KEYEVENTF_SCANCODE events. The VK path cannot express
-    # these characters layout-independently: _VK_CHAR_MAP
-    # hard-codes US-layout VKs, so e.g. '-' sent as
-    # VK_OEM_MINUS produces 'ß' on a German layout. Named keys
-    # and letters/digits stay on the VK path (a hotkey names a
-    # key by character, and the VK for a letter IS its code —
-    # the scan-code physical key for 'a' is 'q' on AZERTY, so
-    # letters must never take this rung). A character the layout
-    # cannot produce falls back to the VK table when the layout
-    # API is unavailable (the resolver cannot tell that from
-    # "unmappable", and the VK path is today's behaviour there);
-    # when the layout API answers and the character is genuinely
-    # not on it, the refusal says so instead of mistyping.
-    # A scan-pressed key is registered with the failsafe under
-    # its resolved VK: the OS key state is VK-keyed, so a trip
-    # releases it with the existing VK key-up path.
-    presses = []
-    for part in parts:
-        if part in _VK_MAP:
-            vk = _VK_MAP[part]
-            presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
-        elif len(part) == 1 and part.isalnum():
-            # Letters/digits: ord(upper) IS the VK code.
-            vk = ord(part.upper())
-            presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
-        elif len(part) == 1:
-            spec = _vk_scan_for_char(part)
-            if spec is not None:
-                scan, shift_scan, vk = spec
-                if shift_scan:
-                    presses.append((
-                        (("scan", shift_scan, 0x10, "shift"),
-                         ("scan", scan, vk, part)), part))
-                else:
-                    presses.append((
-                        (("scan", scan, vk, part),), part))
-            elif part in _VK_CHAR_MAP and not _scan_layout_available():
-                # Layout API unavailable: the VK path, today's
-                # behaviour — the best effort when the layout
-                # cannot be consulted.
-                vk = _VK_CHAR_MAP[part]
-                presses.append(( (("vk", vk, vk, _key_name(vk)),), part))
-            elif part in _VK_CHAR_MAP:
-                return (f"Cannot press '{part}': this keyboard "
-                        "layout has no key for it.")
-            else:
-                return f"Unknown key name: '{part}'. Use names like ctrl, alt, shift, enter, tab, esc, f1-f12, or a single character."
-        else:
-            return f"Unknown key name: '{part}'. Use names like ctrl, alt, shift, enter, tab, esc, f1-f12, or a single character."
+    # the whole combo with nothing sent, as before). The resolver
+    # is _resolve_hotkey_presses above; press_hotkey, hold_key
+    # and the input ladder share it.
+    presses, _resolve_error = _resolve_hotkey_presses(
+        parts, force_scancode=(mode == "scancode"))
+    if _resolve_error is not None:
+        return _resolve_error
     sent = []  # (kind, code, vk, name) per key-down that landed, in order
     _release_failed = []  # Fix 7 (D6): release failures are
     # collected, never swallowed — a key whose release fails
@@ -466,6 +547,336 @@ def press_hotkey(keys: str) -> str:
         "Pressed hotkey: %s (sent — whether the app acted on it "
         "was not confirmed.)" % "+".join(parts),
         "no OS read-back exists for a sent key event")
+
+
+# ---------------------------------------------------------------------------
+# Phase 10d — key hold (the one composable gap §4e.1).
+#
+# press_hotkey always presses AND releases in one call. Games and
+# pro apps need the other half: hold a key down for a duration
+# ("hold W to walk"), or hold it until a later release call
+# ("hold Shift while I drag" is the modifier_drag composition;
+# a cross-call hold is hold_key with no duration). The
+# primitives existed (_sendinput_key down/up); no brain tool
+# composed them. This is a composition, not a new rung: the
+# events are the same hub SendInput events press_hotkey sends,
+# in the same shapes (VK, or scan-code when mode="scancode").
+# ---------------------------------------------------------------------------
+
+#: Hard cap on one hold, seconds. A hold that outlives its step
+#: must end by itself: a stuck movement key in a game is a
+#: runaway character, not a slow typist. 10 s is the plan's
+#: default — NEEDS FIELD CHECK to tune (the field check's
+#: "walk forward for three seconds" proof uses 3 s; nothing in
+#: the proofs needs more than 10 s).
+MAX_HOLD_S = 10.0
+
+#: Minimum hold, seconds. Below this a hold is a press — the
+#: caller should use press_hotkey.
+MIN_HOLD_S = 0.1
+
+#: The timing rung's longer retry (input ladder R4): a hold
+#: retried once at twice the duration, still capped.
+_HOLD_RETRY_FACTOR = 2.0
+
+#: Cross-call holds live here: vk -> entry. An entry is owned
+#: by exactly one releaser — hold_key's watchdog thread or an
+#: explicit release_key call — whichever pops it from this dict
+#: first under _HELD_KEYS_LOCK. The failsafe registry is the
+#: OTHER record of the same hold (note_input_pressed at
+#: press time); both are cleared on release, and a failsafe
+#: trip releases the key through the failsafe's own path.
+_HELD_KEYS = {}
+_HELD_KEYS_LOCK = threading.Lock()
+
+
+def _hold_keys_down(presses):
+    """Send key-down for every event in `presses` (the
+    _resolve_hotkey_presses shape), registering each with the
+    failsafe as it lands — the same discipline as press_hotkey's
+    down loop, minus the release half.
+
+    Returns (sent, error): sent is the flat list of
+    (kind, code, vk, name) that went down, in order; error is
+    None, or the SendInput failure. On error the keys that
+    already went down are released here before returning, so a
+    failed hold never leaves a partial combo down."""
+    sent = []
+    for events, _spec_name in presses:
+        for kind, code, vk, name in events:
+            if not _send_key_event(kind, code):
+                _release_keys_up(sent)
+                return ([], "SendInput did not accept the key-down "
+                            f"event for '{name}'")
+            sent.append((kind, code, vk, name))
+            _note_input_pressed("key", vk)
+    return (sent, None)
+
+
+def _release_keys_up(sent):
+    """Send key-up for every event in `sent`, in reverse order,
+    unregistering each from the failsafe as its release lands
+    (press_hotkey's finally, factored out). Returns the list of
+    names whose release failed — a failed release stays tracked
+    by the failsafe, which is precisely the stuck-key case the
+    failsafe exists for. Never raises."""
+    failed = []
+    for kind, code, vk, name in reversed(sent):
+        try:
+            ok = _send_key_event(kind, code, key_up=True)
+            if not ok:
+                raise RuntimeError(
+                    "SendInput did not accept the key-up event")
+        except Exception:  # noqa: BLE001 — Fix 7 (D6): a release
+            # failure is collected, never swallowed.
+            failed.append(name)
+        else:
+            _note_input_released("key", vk)
+    return failed
+
+
+def _watchdog_release(vk):
+    """The indefinite-hold watchdog: pop this key's entry (if
+    still held — release_key may have owned it already) and
+    release it. Called from the watchdog thread after
+    MAX_HOLD_S. Never raises; a release failure stays tracked
+    by the failsafe and is named in the status surface, never
+    swallowed here."""
+    with _HELD_KEYS_LOCK:
+        entry = _HELD_KEYS.pop(("key", vk), None)
+    if entry is None:
+        return
+    _release_keys_up(entry["sent"])
+
+
+def _hold_watchdog(vk, stop_event):
+    """Wait MAX_HOLD_S for the stop event (an explicit
+    release_key), then auto-release. Daemon thread: if the
+    process dies mid-hold the thread dies with it — the key
+    can then only be released by the user, which the hold
+    result says plainly."""
+    stop_event.wait(MAX_HOLD_S)
+    if stop_event.is_set():
+        return
+    _watchdog_release(vk)
+
+
+def hold_key(keys: str, duration_s=None, mode: str = "vk") -> str:
+    """Hold a key (or '+'-separated combo) down.
+
+    duration_s given: block for that many seconds, then
+    release — "hold W for three seconds to walk forward".
+    duration_s omitted (None): hold until a later release_key
+    call, with a hard auto-release at MAX_HOLD_S (10 s) by a
+    watchdog thread — a cross-call hold can never outlive the
+    cap. mode "vk" resolves like press_hotkey; mode
+    "scancode" forces the scan-code rung for every part (the
+    input ladder's R3), refusing a part with no scan code
+    instead of mistyping.
+
+    Lock keys (caps_lock, num_lock, scroll_lock) are refused:
+    they are state toggles, not held keys (failsafe H23b — a
+    release sweep must never send them a key-up).
+
+    The result is marked unverified, exactly like press_hotkey:
+    no OS read-back exists for whether the app acted on a held
+    key. A hold interrupted by a failsafe trip releases the key
+    immediately and says so — the key is never left down after
+    a trip.
+
+    Deliberately NOT routed through the platform backend
+    (unlike press_hotkey): the backend ABC would need new
+    abstract methods on every backend, including the Mac
+    backend this item must not touch, and the Mac backend in
+    this branch has no input engine at all — so the honest
+    answer on a non-Windows host is the _is_windows() refusal
+    below, not a backend call. A Mac hold belongs to the Mac
+    phases, which own the CGEventPost engine.
+    """
+    if not keys or not str(keys).strip():
+        return "No keys given to hold. Example: hold_key('w', 3)."
+    parts = [p.strip().lower() for p in str(keys).split("+") if p.strip()]
+    if not parts:
+        return "No keys given to hold. Example: hold_key('w', 3)."
+    mode = str(mode or "vk").strip().lower()
+    if mode not in ("vk", "scancode"):
+        return ("Unknown hold mode '%s': 'vk' or 'scancode'."
+                % mode)
+    if duration_s is not None:
+        try:
+            duration_s = float(duration_s)
+        except (TypeError, ValueError):
+            return ("Hold duration must be a number of seconds "
+                    f"(got {duration_s!r}).")
+        if duration_s < MIN_HOLD_S or duration_s > MAX_HOLD_S:
+            return (f"Hold duration must be between {MIN_HOLD_S} "
+                    f"and {MAX_HOLD_S} seconds (got {duration_s}). "
+                    "A longer hold is refused, not clamped — a "
+                    "stuck movement key is a runaway character.")
+    # Resolution runs before the platform check: it is pure
+    # (VK tables; the layout APIs fail soft off Windows), so an
+    # unknown key or a lock key gets its own refusal instead of
+    # the generic "not Windows" one.
+    presses, _resolve_error = _resolve_hotkey_presses(
+        parts, force_scancode=(mode == "scancode"))
+    if _resolve_error is not None:
+        return _resolve_error
+    for _events, _part in presses:
+        for _kind, _code, vk, name in _events:
+            if vk in _LOCK_VKS:
+                return (f"Cannot hold '{name}': lock keys are state "
+                        "toggles, not held keys — holding one would "
+                        "flip the user's lock state instead of "
+                        "pressing a key.")
+    blocked = _input_blocked()
+    if blocked:
+        return blocked
+    expectation_block = _expectation_refusal()
+    if expectation_block:
+        return expectation_block
+    if not _is_windows():
+        return ("Key hold unavailable: this build of VYUK sends "
+                "keys with the native Windows SendInput API, which "
+                "is not available on this system.")
+    label = "+".join(parts)
+    _begin_assistant_gesture()
+    try:
+        from .. import state_bus_producers as _prod  # Phase 3 D2b: state_bus_producers stays flat in core/
+
+        _prod.emit_input_acquired(source="control_hold_key")
+        _prod.emit_agent_action("hold_key", label=label)
+    except Exception:  # noqa: BLE001 — cosmetic channel, never break
+        pass
+    sent, _down_error = _hold_keys_down(presses)
+    if _down_error is not None:
+        _end_assistant_gesture()
+        return f"Could not hold '{label}': {_down_error}."
+    if duration_s is None:
+        # Cross-call hold: the watchdog owns the cap, NOT this
+        # call's finally — returning here must NOT release the
+        # keys. One entry per key (a combo holds each part); the
+        # watchdog pops the entry to own the release, and
+        # release_key pops it to own it instead.
+        for _kind, _code, vk, _name in sent:
+            stop_event = threading.Event()
+            with _HELD_KEYS_LOCK:
+                _HELD_KEYS[("key", vk)] = {
+                    "sent": [(k, c, v, n) for k, c, v, n in sent
+                             if v == vk],
+                    "stop": stop_event,
+                }
+            thread = threading.Thread(
+                target=_hold_watchdog, args=(vk, stop_event),
+                daemon=True)
+            thread.start()
+        _end_assistant_gesture()
+        from .. import tool_outcome as _outcome  # R1b: seam wiring
+
+        return _outcome.unverified(
+            f"Holding {label} (no duration given — call "
+            f"release_key('{label}') to end it; it releases "
+            f"itself after {MAX_HOLD_S:g} s at the latest, and "
+            "a failsafe trip releases it immediately).",
+            "no OS read-back exists for a held key event")
+    # Timed hold: sleep in slices so a failsafe trip ends the
+    # hold early instead of sleeping through it. The release
+    # below runs in a finally — a timed hold always ends in
+    # this call.
+    tripped_early = False
+    try:
+        deadline = time.monotonic() + duration_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+            if _input_blocked():
+                tripped_early = True
+                break
+    finally:
+        _release_failed = _release_keys_up(sent)
+        _end_assistant_gesture()
+        try:
+            from .. import state_bus_producers as _prod  # Phase 3 D2b: state_bus_producers stays flat in core/
+
+            _prod.emit_input_released(source="control_hold_key")
+        except Exception:  # noqa: BLE001 — cosmetic channel, never break
+            pass
+    if _release_failed:
+        return ("Held %s for %s s%s"
+                % (label, duration_s,
+                   _release_failure_note(_release_failed,
+                                         failsafe=True)))
+    if tripped_early:
+        return (f"Held {label} until the failsafe tripped, then "
+                "released it immediately — the hold ended early "
+                "instead of running its full duration.")
+    from .. import tool_outcome as _outcome  # R1b: seam wiring
+
+    return _outcome.unverified(
+        f"Held {label} for {duration_s:g} s (sent — whether the "
+        "app acted on it was not confirmed.)",
+        "no OS read-back exists for a held key event")
+
+
+def release_key(keys: str) -> str:
+    """Release a key (or '+'-separated combo) VYUK is holding —
+    the end of a cross-call hold_key with no duration, or the
+    rescue for a key whose release failed (the failsafe tracks
+    it, but an explicit release is the fastest way out).
+
+    Sends a key-up for each resolved part and unregisters it
+    from the failsafe; a held entry's watchdog is cancelled so
+    it does not release twice. A key VYUK was not recorded as
+    holding still gets a key-up (a no-op in Windows when the
+    key is already up) and the result says so — the call is a
+    rescue, not a claim. (Not backend-routed, like hold_key:
+    the Windows-only hold surface has no backend method to
+    route to, and the _is_windows() refusal below is the
+    honest answer on other platforms.)
+    """
+    if not keys or not str(keys).strip():
+        return "No keys given to release. Example: release_key('w')."
+    parts = [p.strip().lower() for p in str(keys).split("+") if p.strip()]
+    if not parts:
+        return "No keys given to release. Example: release_key('w')."
+    # Resolution first (pure, same reason as hold_key): an
+    # unknown key gets its own refusal.
+    presses, _resolve_error = _resolve_hotkey_presses(parts)
+    if _resolve_error is not None:
+        return _resolve_error
+    blocked = _input_blocked()
+    if blocked:
+        return blocked
+    if not _is_windows():
+        return ("Key release unavailable: this build of VYUK sends "
+                "keys with the native Windows SendInput API, which "
+                "is not available on this system.")
+    label = "+".join(parts)
+    was_held = []
+    for _events, _part in presses:
+        for _kind, _code, vk, _name in _events:
+            with _HELD_KEYS_LOCK:
+                entry = _HELD_KEYS.pop(("key", vk), None)
+            if entry is not None:
+                entry["stop"].set()
+                was_held.append(_key_name(vk))
+    sent = [(kind, code, vk, name)
+            for events, _part in presses
+            for kind, code, vk, name in events]
+    _release_failed = _release_keys_up(sent)
+    if _release_failed:
+        return ("Could not release %s: the key-up was not accepted "
+                "for %s — %s may still be physically down. The "
+                "failsafe has it tracked and will release it on "
+                "the next trip."
+                % (label, ", ".join(_release_failed),
+                   ", ".join(_release_failed)))
+    if was_held:
+        return f"Released {label} (was held by VYUK)."
+    return (f"Released {label}. It was not recorded as held by "
+            "VYUK — a key-up was sent anyway as a rescue, which "
+            "is a no-op when the key is already up.")
 
 
 def mouse_control(action: str, x: int = None, y: int = None, amount: int = 3) -> str:

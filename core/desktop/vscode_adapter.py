@@ -331,6 +331,28 @@ def vscode_adapter_record():
             "menu:Terminal → Run Task...",
             "menu:Terminal → Run Build Task...",
         ],
+        # Phase 17.2 (D-SPEED-4): the standard VS Code hotkeys.
+        # "open folder" is a chord (Ctrl+K then Ctrl+O) — two
+        # presses, in order. "close without saving", "delete file"
+        # and "run task" have no default hotkey, so they have no
+        # shortcut.
+        "shortcuts": {
+            "menu:File → New Text File": ["ctrl+n"],
+            "menu:File → Open File...": ["ctrl+o"],
+            "menu:File → Open Folder...": ["ctrl+k", "ctrl+o"],
+            "menu:File → Save": ["ctrl+s"],
+            "menu:File → Save As...": ["ctrl+shift+s"],
+            "menu:File → Close Editor": ["ctrl+w"],
+            "menu:Edit → Find": ["ctrl+f"],
+            "menu:Edit → Replace": ["ctrl+h"],
+            "menu:Go → Go to Line/Column...": ["ctrl+g"],
+            "menu:View → Terminal": ["ctrl+`"],
+            "menu:Terminal → Run Build Task...": ["ctrl+shift+b"],
+            "menu:View → Primary Side Bar": ["ctrl+b"],
+            "menu:View → Editor Layout → Split Right": ["ctrl+\\"],
+            "menu:Edit → Undo": ["ctrl+z"],
+            "menu:Edit → Redo": ["ctrl+y"],
+        },
         "adapter_version": ADAPTER_VERSION,
         # Deliberately empty: no real VS Code version is
         # verified from lab evidence (the lab has no VS Code;

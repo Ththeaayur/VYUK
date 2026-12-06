@@ -7,9 +7,11 @@ from here, and the suite jargon-scans it without building Qt.
 Copy rules, from the first-open precedent (core/firstopen_optin):
 no JARGON_TERMS word in anything the user reads; every ask
 states what it is for, that it stays on this PC, that it is off
-until yes, and how to switch it off. The one exception is the
-browser page's honest-cost line, which must name the separate
-profile in plain words.
+until yes, and how to switch it off. The browser page's cost
+line names the add-on step in plain words — no restart, no
+separate profile. (The CDP fallback's own toggle/restart lines
+below still name the separate profile, because that fallback
+really does use one; they are shown only on that path.)
 
 Wording changes from the scope drafts (§2, D4) — each recorded
 with its reason, none of them a meaning change:
@@ -58,21 +60,19 @@ ASK_COPY = {
         "title": "Can VYUK work in your browser?",
         "body": (
             "If you say yes, she can open pages, click things and "
-            "read what's on the page in your Chrome — the one "
-            "you're already signed in to. She only drives it when "
+            "read what's on the page in your browser — the one "
+            "you're already signed in to, with your tabs and logins "
+            "right where you left them. She only drives it when "
             "you ask her to, and she never types a password or "
             "fills in a sign-in. You can switch it off any time in "
             "Settings → Browser control."),
         "cost_line": (
-            "This opens Chrome so VYUK can drive it. If Chrome has "
-            "to restart, it reopens on a separate VYUK profile — "
-            "your everyday logins and tabs aren't in it, so you'd "
-            "sign in again there. If your Chrome can do the "
-            "one-switch way instead, she'll use your real Chrome "
-            "with everything already signed in."),
+            "This adds a small VYUK add-on to your browser from "
+            "its store page — one tap, nothing restarts, nothing "
+            "signs out. Your browser stays yours."),
         "direct_line": (
-            "For now VYUK drives your Chrome directly. The browser "
-            "add-on comes later."),
+            "VYUK works in your browser through that add-on, in "
+            "the browser you already use."),
         "buttons": ("Connect my browser", "Not now"),
     },
     "camera": {

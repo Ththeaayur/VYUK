@@ -172,6 +172,8 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from ..config import DATA_DIR
+
 __all__ = [
     "engine_available",
     "engine_status",
@@ -204,7 +206,7 @@ _INTERVAL_FIELDS = ("weeks", "days", "hours", "minutes", "seconds")
 _MISSED_TABLE = "scheduler_missed"
 _JOBS_TABLE = "apscheduler_jobs"
 
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+_DATA_DIR = DATA_DIR  # Phase 10 item 10b (#19): the shared seam, not a tree-relative derivation
 _DEFAULT_STORE_PATH = _DATA_DIR / "scheduled_jobs.sqlite3"
 
 

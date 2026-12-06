@@ -190,7 +190,20 @@ def _norm1000_reference():
     measured. Never raises: a missing or malformed record falls
     through to the next source, and a caller that gets None
     reports the conversion as impossible instead of dispatching
-    against a guessed grid."""
+    against a guessed grid.
+
+    10b ruling #28c: for a PRIMARY-ONLY frame the origin stays
+    zero — it does NOT move to the virtual origin. The grid maps
+    across the last captured image, and a primary-only frame's
+    pixels start at the primary's own (0, 0); the virtual origin
+    describes where the VIRTUAL desktop starts, and this frame
+    is not the virtual desktop. Applying it would shift every
+    click by the secondary monitor's offset. The frame-size
+    equality check is the discriminator: origin applies only
+    when the frame IS the virtual desktop (pinned by
+    test_uncropped_full_desktop_takes_virtual_origin; the
+    primary-only case by
+    test_uncropped_primary_only_frame_keeps_zero_origin)."""
     try:
         from . import vision as _vision  # Phase 3 D4d: cursor hub now in core/desktop/; D4c interim closed
 

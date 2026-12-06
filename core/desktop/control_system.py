@@ -1,9 +1,12 @@
 """control_system concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
+import ctypes
+import hashlib
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from .control_base import (_DATA_DIR, _is_windows, _routed_backend, _truncate, _input_blocked)
 
@@ -437,6 +440,293 @@ def get_active_window() -> str:
         return f"Could not read the active window: {e}"
 
 
+# ------------------------------------------------------------------
+# Process integrity level / UIPI pre-flight (Phase 9a, plan §2c).
+#
+# The honest answer to "why did the game ignore me?": a game
+# running as Administrator silently drops input from a
+# non-elevated VYUK (User Interface Privilege Isolation), and
+# nothing in the tree could even see why — no integrity reader
+# existed anywhere in core/. These are the only functions that
+# read an integrity level. They are pure Win32 (ctypes,
+# GetTokenInformation) behind one injectable ``system`` seam,
+# so the diagnosis logic is testable headless with a fake
+# system and the real Win32 surface is one small class.
+# ------------------------------------------------------------------
+
+#: Mandatory integrity RIDs (Win32 TOKEN_MANDATORY_LABEL).
+_INTEGRITY_RID_NAMES = {
+    0x0000: "untrusted",
+    0x1000: "low",
+    0x2000: "medium",
+    0x3000: "high",
+    0x4000: "system",
+}
+#: High and above count as elevated (an Administrator game).
+_INTEGRITY_ELEVATED_RID = 0x3000
+
+
+def integrity_name(rid: int) -> str:
+    """Name for a mandatory integrity RID ('medium', 'high',
+    ...). An unlisted RID is named with its value, never
+    forced into a known bucket."""
+    try:
+        rid = int(rid)
+    except (TypeError, ValueError):
+        return f"unknown ({rid!r})"
+    return _INTEGRITY_RID_NAMES.get(rid, f"unknown (0x{rid:04x})")
+
+
+class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p),
+                ("Attributes", ctypes.c_uint32)]
+
+
+class _TOKEN_MANDATORY_LABEL(ctypes.Structure):
+    _fields_ = [("Label", _SID_AND_ATTRIBUTES)]
+
+
+class _WindowsIntegritySystem:
+    """The Win32 calls behind the integrity check. One seam so
+    tests can inject a fake system; constructed lazily, Windows
+    only — importing this module never touches ctypes.windll.
+    The integrity RID is the SID's LAST sub-authority."""
+
+    def __init__(self):
+        from ctypes import wintypes
+
+        self._wintypes = wintypes
+        self._advapi32 = ctypes.windll.advapi32
+        self._kernel32 = ctypes.windll.kernel32
+        advapi32 = self._advapi32
+        kernel32 = self._kernel32
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.GetSidSubAuthorityCount.argtypes = [wintypes.LPVOID]
+        advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(
+            wintypes.BYTE)
+        advapi32.GetSidSubAuthority.argtypes = [
+            wintypes.LPVOID, wintypes.DWORD]
+        advapi32.GetSidSubAuthority.restype = ctypes.POINTER(
+            wintypes.DWORD)
+
+    def _error(self, what: str) -> str:
+        code = ctypes.GetLastError()
+        if code == 5:
+            detail = "access denied"
+        elif code:
+            detail = f"Windows error {code}"
+        else:
+            detail = "no error detail reported"
+        return f"{what} ({detail})"
+
+    def current_process(self):
+        # A pseudo-handle: valid for token calls, must NEVER be
+        # passed to CloseHandle.
+        return self._kernel32.GetCurrentProcess()
+
+    def open_process(self, pid: int):
+        handle = self._kernel32.OpenProcess(
+            0x0400, False, int(pid))  # PROCESS_QUERY_INFORMATION
+        if not handle:
+            raise OSError(self._error(
+                f"could not open process {pid}"))
+        return handle
+
+    def open_process_token(self, handle):
+        token = self._wintypes.HANDLE()
+        if not self._advapi32.OpenProcessToken(
+                handle, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            raise OSError(self._error(
+                "could not open the process token"))
+        return token.value
+
+    def token_integrity_rid(self, token) -> int:
+        advapi32 = self._advapi32
+        needed = self._wintypes.DWORD(0)
+        # First call: learn the buffer size (it is expected to
+        # fail with ERROR_INSUFFICIENT_BUFFER).
+        advapi32.GetTokenInformation(
+            token, 25, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            raise OSError(self._error(
+                "could not read the process token: it has no "
+                "integrity level"))
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(
+                token, 25, buf, needed.value,
+                ctypes.byref(needed)):
+            raise OSError(self._error(
+                "could not read the process token's integrity "
+                "level"))
+        label = _TOKEN_MANDATORY_LABEL.from_buffer(buf)
+        sid = label.Label.Sid
+        if not sid:
+            raise OSError(
+                "the process token has no integrity SID.")
+        count_ptr = advapi32.GetSidSubAuthorityCount(sid)
+        if not count_ptr:
+            raise OSError(self._error(
+                "could not read the integrity SID"))
+        count = count_ptr.contents.value
+        if count == 0:
+            raise OSError(
+                "the integrity SID has no sub-authorities.")
+        rid_ptr = advapi32.GetSidSubAuthority(sid, count - 1)
+        if not rid_ptr:
+            raise OSError(self._error(
+                "could not read the integrity level from the SID"))
+        return int(rid_ptr.contents.value)
+
+    def close(self, handle):
+        if handle:
+            self._kernel32.CloseHandle(handle)
+
+
+def get_process_integrity_level(pid=None, *, system=None) -> dict:
+    """A process's mandatory integrity level.
+
+    ``pid`` None means this process. Returns ``{"ok": True,
+    "pid": int, "integrity": "low"|"medium"|"high"|...,
+    "rid": int, "elevated": bool}`` — or ``{"ok": False,
+    "reason": str}`` when the level cannot be read (not
+    Windows, no such process, access denied). Never raises.
+    ``system`` is the injectable Win32 seam (tests pass a fake);
+    production leaves it None.
+    """
+    if system is None:
+        if not _is_windows():
+            return {
+                "ok": False,
+                "reason": (
+                    "process integrity levels are a Windows (UIPI) "
+                    "concept — this system is not Windows, so the "
+                    "level cannot be read."),
+            }
+        try:
+            system = _WindowsIntegritySystem()
+        except Exception as exc:  # noqa: BLE001 — Win32 surface
+            return {"ok": False,
+                    "reason": f"integrity check unavailable: {exc}"}
+    if pid is None:
+        import os
+
+        pid = os.getpid()
+        try:
+            handle = system.current_process()
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        close_handle = False  # a pseudo-handle: never CloseHandle
+    else:
+        if isinstance(pid, bool) or not isinstance(pid, int) \
+                or pid < 0:
+            return {"ok": False,
+                    "reason": f"pid must be a non-negative integer "
+                              f"(got {pid!r})."}
+        try:
+            handle = system.open_process(pid)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        close_handle = True
+    token = None
+    try:
+        try:
+            token = system.open_process_token(handle)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+        try:
+            rid = system.token_integrity_rid(token)
+        except OSError as exc:
+            return {"ok": False, "reason": str(exc)}
+    finally:
+        for owned in (token, handle if close_handle else None):
+            if owned:
+                try:
+                    system.close(owned)
+                except Exception:  # noqa: BLE001 — close is
+                    pass  # best-effort; the read already happened
+    rid = int(rid)
+    return {"ok": True, "pid": pid,
+            "integrity": integrity_name(rid), "rid": rid,
+            "elevated": rid >= _INTEGRITY_ELEVATED_RID}
+
+
+def diagnose_input_blocked(pid, *, system=None, own_pid=None) -> dict:
+    """Will Windows UIPI silently drop VYUK's input to ``pid``?
+
+    Returns ``{"blocked": bool, "checked": bool, "reason": str,
+    "target": {...}|None, "own": {...}|None}``. ``blocked``
+    is True exactly when the target runs at a HIGHER integrity
+    level than VYUK — a lower-integrity process's SendInput
+    never reaches a higher-integrity window, and Windows
+    reports no error for it. When either level cannot be read,
+    ``checked`` is False and ``blocked`` is True: fail closed
+    — the session refuses to start blind rather than spend
+    moves the game will silently ignore. The reason is the
+    pre-flight refusal line, verbatim-ready.
+    """
+    target = get_process_integrity_level(pid, system=system)
+    own = get_process_integrity_level(own_pid, system=system)
+    if not target["ok"]:
+        return {
+            "blocked": True, "checked": False,
+            "reason": (
+                "could not read the game's integrity level "
+                f"({target['reason']}) — starting blind risks "
+                "input the game silently ignores, so the session "
+                "refuses to start."),
+            "target": None,
+            "own": own if own["ok"] else None,
+        }
+    if not own["ok"]:
+        return {
+            "blocked": True, "checked": False,
+            "reason": (
+                "could not read VYUK's own integrity level "
+                f"({own['reason']}) — without it the game cannot "
+                "be proven reachable, so the session refuses to "
+                "start."),
+            "target": target,
+            "own": None,
+        }
+    if target["rid"] > own["rid"]:
+        return {
+            "blocked": True, "checked": True,
+            "reason": (
+                f"the game is running as Administrator "
+                f"({target['integrity']} integrity) and VYUK is not "
+                f"({own['integrity']}) — Windows (UIPI) silently "
+                "drops input from a lower-integrity process, so "
+                "the game would ignore every click and key. "
+                "Restart the game without elevation, or run VYUK "
+                "elevated."),
+            "target": target,
+            "own": own,
+        }
+    return {
+        "blocked": False, "checked": True,
+        "reason": (
+            f"the game runs at {target['integrity']} integrity "
+            f"and VYUK runs at {own['integrity']} — input is not "
+            "blocked by UIPI."),
+        "target": target,
+        "own": own,
+    }
+
+
 OCR_UPSCALE = 2
 
 
@@ -479,24 +769,107 @@ def _ocr_lang_config():
     return local_assets.ocr_tesseract_config()
 
 
+#: Phase 10a (D7): in-memory OCR-result caches, keyed by
+#: (language, Tesseract config, crop origin, image size/mode,
+#: sha256 of the native pixels). Same pixels + same engine
+#: settings -> same words, so a repeated read of an unchanged
+#: screen never pays for Tesseract twice. Bounded (8 entries,
+#: oldest evicted), in-memory only, dropped at session end —
+#: the same lifetime rule as screen_watch's in-RAM baseline.
+#: The language/config are part of the key, so a language
+#: change can never serve words read under the old one.
+_OCR_CACHE_MAX = 8
+_OCR_WORDS_CACHE: dict = {}
+_OCR_TEXT_CACHE: dict = {}
+
+
+def _ocr_frame_fingerprint(image, meta, lang, config):
+    """Cache key for one OCR read, or None when the image
+    cannot be fingerprinted (then the read simply runs
+    uncached). The sha256 is over the native pixels — a
+    thumbnail hash could conflate two genuinely different
+    screens, a full-pixel hash cannot."""
+    try:
+        digest = hashlib.sha256(image.tobytes()).hexdigest()
+    except Exception:  # noqa: BLE001 — unhashable image: no cache
+        return None
+    try:
+        origin_x = int((meta or {}).get("crop_left") or 0)
+        origin_y = int((meta or {}).get("crop_top") or 0)
+        size = tuple(image.size)
+        mode = str(image.mode)
+    except Exception:  # noqa: BLE001 — odd image: no cache
+        return None
+    return (lang, config, origin_x, origin_y, size, mode, digest)
+
+
+def _cache_store(cache: dict, key, value):
+    if key is None:
+        return
+    if len(cache) >= _OCR_CACHE_MAX:
+        cache.pop(next(iter(cache)), None)
+    cache[key] = value
+
+
+def _foreground_title_for_fallback():
+    """The real foreground title, or None when it cannot be
+    known. Only an ``"Active window: ..."`` title counts as
+    known — the headless refusal strings
+    ("... only available on Windows", "Could not read ...")
+    are not a window, and treating them as one would suppress
+    the fallback everywhere off-Windows."""
+    try:
+        title = get_active_window()
+    except Exception:  # noqa: BLE001 — a broken probe is unknown
+        return None
+    if isinstance(title, str) and title.startswith("Active window: "):
+        return title
+    return None
+
+
+def _should_fallback(title_before, title_now) -> bool:
+    """Phase 10a (D7/I8): take the E7 full-screen fallback only
+    when the crop might have been the wrong window. The
+    fallback is suppressed ONLY when both titles are known
+    and equal — the same window was in front for both reads,
+    so an empty crop means genuinely no text, not a wrong
+    window. When either title is unknown, or they differ, the
+    old behaviour (fall back) is kept."""
+    if title_before is None or title_now is None:
+        return True
+    return title_before != title_now
+
+
 def _ocr_image_string(image, pytesseract):
-    """(text, note): image_to_string over the prepared image with
-    the resolved language + explicit config."""
+    """(text, note, cached): image_to_string over the prepared
+    image with the resolved language + explicit config.
+    ``cached`` is True when the text came from the D7 OCR
+    cache instead of Tesseract."""
     config, lang, note = _ocr_lang_config()
+    key = _ocr_frame_fingerprint(image, None, lang, config)
+    if key is not None and key in _OCR_TEXT_CACHE:
+        return _OCR_TEXT_CACHE[key], note, True
     prepared, _scale = _prepare_ocr_image(image)
     text = pytesseract.image_to_string(prepared, lang=lang,
                                        config=config)
-    return (text or "").strip(), note
+    text = (text or "").strip()
+    _cache_store(_OCR_TEXT_CACHE, key, text)
+    return text, note, False
 
 
 def _ocr_image_words(image, meta, pytesseract, Output):
-    """(words, note): image_to_data over the prepared image; each
-    word is {text, left, top, right, bottom, width, height} in
-    TRUE screen pixels — the OCR box divided by the exact upscale
-    factor and offset by the capture's crop origin, so a box OCR
-    found inside the foreground window names the screen point it
-    is actually at."""
+    """(words, note, cached): image_to_data over the prepared
+    image; each word is {text, left, top, right, bottom, width,
+    height} in TRUE screen pixels — the OCR box divided by the
+    exact upscale factor and offset by the capture's crop
+    origin, so a box OCR found inside the foreground window
+    names the screen point it is actually at. ``cached`` is
+    True when the words came from the D7 OCR cache instead of
+    Tesseract."""
     config, lang, note = _ocr_lang_config()
+    key = _ocr_frame_fingerprint(image, meta, lang, config)
+    if key is not None and key in _OCR_WORDS_CACHE:
+        return [dict(w) for w in _OCR_WORDS_CACHE[key]], note, True
     prepared, scale = _prepare_ocr_image(image)
     data = pytesseract.image_to_data(
         prepared, lang=lang, config=config, output_type=Output.DICT)
@@ -530,7 +903,9 @@ def _ocr_image_words(image, meta, pytesseract, Output):
             "right": right, "bottom": bottom,
             "width": right - left, "height": bottom - top,
         })
-    return words, note
+    _cache_store(_OCR_WORDS_CACHE, key,
+                 [dict(w) for w in words])
+    return words, note, False
 
 
 def _ocr_captures(full_screen: bool = False):
@@ -570,6 +945,12 @@ def ocr_words_native(full_screen: bool = False):
                       "— the OCR engine that comes with VYUK isn't in "
                       "place. It arrives with the installer; nothing "
                       "for you to download."), None
+    # Phase 10a (D9/D7): per-stage timings travel in the
+    # returned meta, and the E7 fallback is narrowed — it runs
+    # only when the crop might have been the wrong window
+    # (foreground title changed, or unknown).
+    title_before = _foreground_title_for_fallback()
+    capture_started = time.monotonic()
     try:
         attempts = _ocr_captures(full_screen=full_screen)
         image, meta = next(attempts)
@@ -577,23 +958,47 @@ def ocr_words_native(full_screen: bool = False):
         return None, (f"Could not capture the screen to read its "
                       f"text: {e}. Screen capture needs a display — "
                       "it is unavailable on a headless system."), None
+    capture_ms = (time.monotonic() - capture_started) * 1000.0
+    ocr_ms = 0.0
+    cached = False
+    attempts_made = 1
+    fell_back = False
     while True:
+        ocr_started = time.monotonic()
         try:
-            words, _note = _ocr_image_words(image, meta, pytesseract,
-                                            Output)
+            words, _note, was_cached = _ocr_image_words(
+                image, meta, pytesseract, Output)
         except Exception as e:  # noqa: BLE001
             return None, f"OCR failed: {e}", meta
+        ocr_ms += (time.monotonic() - ocr_started) * 1000.0
+        cached = cached or was_cached
+        out_meta = dict(meta or {})
+        out_meta["timings"] = {
+            "capture_ms": round(capture_ms, 1),
+            "ocr_ms": round(ocr_ms, 1),
+            "cached": cached,
+            "attempts": attempts_made,
+            "fell_back": fell_back,
+        }
         if words or not (meta or {}).get("cropped"):
-            return words, None, meta
+            return words, None, out_meta
+        if not _should_fallback(
+                title_before, _foreground_title_for_fallback()):
+            return words, None, out_meta
         try:
+            capture_started = time.monotonic()
             image, meta = next(attempts)
+            capture_ms += (time.monotonic() - capture_started) \
+                * 1000.0
         except StopIteration:
-            return words, None, meta
+            return words, None, out_meta
         except Exception as e:  # noqa: BLE001
             return None, (f"Could not capture the screen to read its "
                           f"text: {e}. Screen capture needs a "
                           "display — it is unavailable on a headless "
                           "system."), meta
+        attempts_made += 1
+        fell_back = True
 
 
 def ocr_screen() -> str:
@@ -611,6 +1016,10 @@ def ocr_screen() -> str:
     notes: list[str] = []
     text = ""
     fell_back = False
+    # Phase 10a (D7/I8): the E7 fallback is narrowed — it runs
+    # only when the crop might have been the wrong window
+    # (foreground title changed, or unknown).
+    title_before = _foreground_title_for_fallback()
     try:
         attempts = _ocr_captures()
         image, meta = next(attempts)
@@ -618,12 +1027,15 @@ def ocr_screen() -> str:
         return f"Could not capture the screen for OCR: {e}"
     while True:
         try:
-            text, note = _ocr_image_string(image, pytesseract)
+            text, note, _cached = _ocr_image_string(image, pytesseract)
         except Exception as e:  # noqa: BLE001
             return f"OCR failed (is the Tesseract binary installed and on PATH?): {e}"
         if note and note not in notes:
             notes.append(note)
         if text or not (meta or {}).get("cropped"):
+            break
+        if not _should_fallback(
+                title_before, _foreground_title_for_fallback()):
             break
         # E7 fallback, at the seam where the yield is known: the
         # foreground crop read as empty, so read the whole screen.
@@ -672,7 +1084,18 @@ def ocr_screen() -> str:
 
 def get_activity_log(lines: int = 20, contains: str = "") -> str:
     """Return the last N lines of VYUK's tool activity log,
-    optionally only the lines containing a word."""
+    optionally only the lines containing a word.
+
+    Phase 18 §1 (D-LED-5): the output ends with the privacy
+    ledger — "what left my machine" in plain sentences (words,
+    screenshots, mail, calendar) — so the voice question "what
+    left my machine today?" is answerable through this tool,
+    with no new tool and no census change. The ledger section
+    respects the same `contains` filter as the log lines; when
+    the chain holds no egress entries, no section is appended
+    (a missing ledger is healthy, not an error to report). The
+    section never raises: a broken chain leaves the log lines
+    standing."""
     try:
         lines = int(lines)
     except (TypeError, ValueError):
@@ -686,17 +1109,49 @@ def get_activity_log(lines: int = 20, contains: str = "") -> str:
     except Exception as e:  # noqa: BLE001
         return f"Could not read the activity log: {e}"
     if not all_lines:
-        return "Activity log is empty."
+        # The old empty-log answer stands; the ledger section
+        # below still applies when the chain holds entries.
+        empty_body = "Activity log is empty."
+    else:
+        empty_body = ""
     needle = str(contains or "").strip()
     if needle:
         matches = [ln for ln in all_lines
                    if needle.lower() in ln.lower()]
-        if not matches:
-            return (f"No activity log lines contain '{needle}' "
-                    f"(the log has {len(all_lines)} line(s)).")
+    else:
+        matches = all_lines
+    ledger_lines: list[str] = []
+    try:
+        from .. import record_family as _rf
+
+        for entry in _rf.ledger_entries(limit=5):
+            sentence = _rf.ledger_entry_sentence(entry)
+            if not sentence:
+                continue
+            if needle and needle.lower() not in sentence.lower():
+                continue
+            ledger_lines.append(sentence)
+    except Exception:  # noqa: BLE001 — a broken ledger never
+        ledger_lines = []  # breaks the activity log
+    if needle and not matches and not ledger_lines:
+        if not all_lines:
+            # The old empty-log answer stands when there is
+            # nothing at all — log or ledger — to match.
+            return "Activity log is empty."
+        return (f"No activity log lines contain '{needle}' "
+                f"(the log has {len(all_lines)} line(s)).")
+    if empty_body:
+        body = empty_body
+    elif not needle:
+        tail = all_lines[-lines:]
+        body = (f"Last {len(tail)} activity log line(s):\n"
+                + "\n".join(tail))
+    else:
         tail = matches[-lines:]
-        return (f"Last {len(tail)} of {len(matches)} activity log "
+        body = (f"Last {len(tail)} of {len(matches)} activity log "
                 f"line(s) containing '{needle}':\n"
                 + "\n".join(tail))
-    tail = all_lines[-lines:]
-    return f"Last {len(tail)} activity log line(s):\n" + "\n".join(tail)
+    if ledger_lines:
+        body += ("\nWhat left this machine (privacy ledger):\n"
+                 + "\n".join(ledger_lines))
+    return body

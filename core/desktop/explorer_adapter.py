@@ -279,6 +279,25 @@ def explorer_adapter_record():
             "action:move",
             "menu:Delete",
         ],
+        # Phase 17.2 (D-SPEED-4): the standard Explorer hotkeys.
+        # "open folder" is a dialog with no hotkey; "sort by name"
+        # / "sort by date" have none either — those go through
+        # their menu / control paths, not a shortcut.
+        "shortcuts": {
+            "action:go up": ["alt+up"],
+            "action:go back": ["alt+left"],
+            "action:go forward": ["alt+right"],
+            "menu:New → Folder": ["ctrl+shift+n"],
+            "menu:Rename": ["f2"],
+            "menu:Copy": ["ctrl+c"],
+            "action:move": ["ctrl+x"],
+            "menu:Delete": ["delete"],
+            "action:search in folder": ["ctrl+f"],
+            "action:select all": ["ctrl+a"],
+            "action:open file": ["enter"],
+            "menu:Properties": ["alt+enter"],
+            "action:open new window": ["ctrl+n"],
+        },
         "adapter_version": ADAPTER_VERSION,
         # Deliberately empty: no real Explorer version is
         # verified from lab evidence (Explorer's version tracks
