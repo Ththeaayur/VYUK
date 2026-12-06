@@ -22,10 +22,14 @@ explicit path; no vault writes.
 """
 
 import json
+import logging
 import os
 import sys
 import tempfile
 from collections import deque
+from datetime import datetime, timezone
+
+log = logging.getLogger(__name__)
 
 
 class GraphError(ValueError):
@@ -190,6 +194,62 @@ def save_graph(graph, path):
     return path
 
 
+def _quarantine_corrupt_file(path):
+    """Move a corrupt graph file aside, keeping its exact bytes.
+
+    Same C3-F2 shape as the permission store's quarantine:
+    `<name>.corrupt-<YYYYMMDD-HHMMSS>` next to the file, counter
+    suffix on a same-second repeat. Returns the quarantine name,
+    or None when the rename itself fails (the refusal then names
+    the original file and says it could not be set aside). Never
+    deletes.
+    """
+    path = str(path)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    base = f"{path}.corrupt-{stamp}"
+    target = base
+    n = 2
+    while os.path.exists(target):
+        target = f"{base}-{n}"
+        n += 1
+    try:
+        os.replace(path, target)
+    except OSError:
+        return None
+    return target
+
+
 def load_graph(path):
-    with open(path, encoding="utf-8") as handle:
-        return PeopleGraph.from_json(json.load(handle))
+    """Load a graph saved by save_graph.
+
+    A corrupt file (bad JSON, bad UTF-8, or well-formed JSON with
+    the wrong shape) is quarantined next to itself (see
+    _quarantine_corrupt_file) and the load refuses loudly with
+    GraphError — the corrupt bytes are never deleted and never
+    silently replaced by an empty graph. A missing file still
+    raises FileNotFoundError, as before: there is nothing to
+    quarantine.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return PeopleGraph.from_json(data)
+    except FileNotFoundError:
+        raise
+    except (ValueError, AttributeError, KeyError, TypeError) as exc:
+        # #20: the corrupt file used to raise with the bytes left in
+        # place, so every later load raised again and the caller had
+        # no way forward. Quarantine it and refuse loudly.
+        target = _quarantine_corrupt_file(path)
+        log.warning("people graph %s looks damaged (%s); set aside as %s",
+                    path, exc, target)
+        if target is None:
+            where = (f"it could not be set aside ({path} is still "
+                     f"there) — nothing was deleted")
+        else:
+            where = f"it was set aside as {target} — nothing was deleted"
+        raise GraphError(
+            f"The people graph at {path} could not be read ({exc}); "
+            f"{where}. Save a new graph to start fresh, or restore "
+            f"the set-aside file."
+        ) from exc

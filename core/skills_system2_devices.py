@@ -429,6 +429,100 @@ def list_printers() -> str:
     return "\n".join(lines)
 
 
+# Phase 21 §1: printer STATE, not just the list. print_file verifies
+# a job queued, but it cannot distinguish "printer off" from "job
+# still spooling" — this query adds the Get-Printer status and the
+# pending job count, so "print this" can say the printer is offline
+# or out of paper BEFORE sending anything. Same _SEP shape as the
+# list query, one extra pair of fields (status, job count).
+_PRINTER_STATUS_PS = (
+    "$defs = @(Get-CimInstance Win32_Printer | "
+    "Where-Object { $_.Default } | Select-Object -ExpandProperty Name); "
+    "Get-Printer | ForEach-Object { $_.Name + [char]0x1f + "
+    "$(if ($defs -contains $_.Name) { '1' } else { '0' }) + [char]0x1f + "
+    "$_.PrinterStatus + [char]0x1f + $_.JobCount }"
+)
+
+# Get-Printer statuses that mean "do not send a job and expect
+# paper": anything but Normal is reported verbatim, and the ones
+# below get a plain-language nudge in the result.
+_PRINTER_BAD_STATUS = {
+    "Offline": "the printer is offline",
+    "PaperOut": "the printer is out of paper",
+    "PaperJam": "there is a paper jam",
+    "Error": "the printer reports an error",
+    "NotAvailable": "the printer is not available",
+    "NoToner": "the printer is out of toner",
+    "DoorOpen": "a printer door is open",
+    "OutOfMemory": "the printer is out of memory",
+}
+
+
+def _parse_printer_status_rows(rows) -> list[dict]:
+    """Rows from _PRINTER_STATUS_PS into [{name, default, status,
+    jobs}] — pure, so the parse is testable without Windows. A row
+    without a name is skipped; missing fields default to unknown."""
+    out = []
+    for row in rows or []:
+        if not row or not str(row[0]).strip():
+            continue
+        jobs = 0
+        try:
+            jobs = int(str(row[3]).strip()) if len(row) > 3 else 0
+        except (TypeError, ValueError):
+            jobs = 0
+        out.append({
+            "name": str(row[0]).strip(),
+            "default": len(row) > 1 and str(row[1]).strip() == "1",
+            "status": str(row[2]).strip() if len(row) > 2 else "Unknown",
+            "jobs": jobs,
+        })
+    return out
+
+
+def get_printers() -> list[dict] | None:
+    """Structured printer list [{name, default, status, jobs}], or
+    None when the list cannot be read (non-Windows, or the Windows
+    print cmdlets failed). Read-only — the one read both
+    printer_status and print_this use, so the ambiguity check and
+    the status report can never disagree."""
+    if not _is_windows():
+        return None
+    rc, rows, err = _ps_structured(_PRINTER_STATUS_PS, timeout=60)
+    if rc != 0:
+        return None
+    return _parse_printer_status_rows(rows)
+
+
+def printer_status() -> str:
+    """Printer state, read-only: each printer with its status and
+    pending job count, the default marked. A printer that is off,
+    out of paper or jammed is named plainly — queue-verified is
+    not paper-out (plan L-21-2), and this is the check that says
+    so before a job is sent."""
+    printers = get_printers()
+    if printers is None:
+        if not _is_windows():
+            return f"Printer status uses Windows printing — {_NOT_WINDOWS}"
+        return ("Couldn't read printer status: the Windows print "
+                "cmdlets failed.")
+    if not printers:
+        return "No printers installed on this PC."
+    lines = [f"Printers ({len(printers)}):"]
+    for printer in printers:
+        status = printer["status"] or "Unknown"
+        line = (f"• {printer['name']}"
+                + (" (default)" if printer["default"] else "")
+                + f" — {status}, {printer['jobs']} job"
+                + ("s" if printer["jobs"] != 1 else "")
+                + " waiting")
+        nudge = _PRINTER_BAD_STATUS.get(status)
+        if nudge:
+            line += f" ({nudge} — check it before printing)"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def set_default_printer(name: str) -> str:
     """Make an installed printer the default via winspool.drv.
 

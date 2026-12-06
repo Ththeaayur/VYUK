@@ -36,6 +36,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from .skills_files2_helpers import _non_clobbering
 
 # Mac Phase 6 Group D: the darwin branches route through the shared
 # Mac seam (core/skills_mac.py) — the Mac startup inventory, the
@@ -99,17 +100,6 @@ def _run(args: list[str], timeout: int = 60) -> tuple[int, str, str]:
         return -1, "", str(e)
 
 
-def _non_clobbering(dest: Path) -> Path:
-    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the house rule: a created file never silently overwrites."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
 
 
 def _suffix_note(dest: Path, final: Path) -> str:
@@ -627,7 +617,8 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="env_backup",
-        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD, AUTH, CREDENTIAL or PRIVATE — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else. Works the same on macOS — it reads the process environment, not the registry.",        parameters={
+        description="Back up this PC's environment variables to a JSON file in ~/Documents (visor_env_backup_<date-time>.json, never overwriting an earlier backup — a ' (2)' suffix is added and reported). Values whose variable NAMES look like secrets — matching KEY, TOKEN, SECRET, PASSWORD, AUTH, CREDENTIAL or PRIVATE — are redacted to '•••' and the result says how many were hidden, so the file is safe to share for troubleshooting. Use when the user wants their environment recorded, compared later, or sent to someone helping them debug. Pass folder to write the backup somewhere other than Documents. Writes one file; changes nothing else.",
+        parameters={
             "type": "object",
             "properties": {
                 "folder": {"type": "string",

@@ -350,3 +350,200 @@ def filter_image(path: str, filter: str, output: str = "",
         return save_notes
     return _result_line("Filtered", target, old_size, result.size,
                         final, [note] + save_notes)
+
+
+# ---------------------------------------------------------------------------
+# RED-EYE FIX (Phase 20 P-2a) / OBJECT REMOVAL (Phase 20 P-2b)
+# ---------------------------------------------------------------------------
+
+def _clamp_box(box, width, height):
+    """Validate a [left, top, right, bottom] pixel box (displayed
+    coordinates) against a picture: returns ((l, t, r, b), note) with
+    a partly-outside box clamped, or (None, error string) for an
+    empty, inverted or fully-outside box. The crop_image rule."""
+    try:
+        left, top, right, bottom = (int(box[0]), int(box[1]),
+                                    int(box[2]), int(box[3]))
+    except (TypeError, ValueError, IndexError):
+        return None, ("A box needs four whole numbers: left, top, "
+                      f"right, bottom (got {box!r}).")
+    if right <= left or bottom <= top:
+        return None, (f"That box is empty or inverted — left={left}, "
+                      f"top={top}, right={right}, bottom={bottom}.")
+    cl, ct = max(0, left), max(0, top)
+    cr, cb = min(width, right), min(height, bottom)
+    if cr <= cl or cb <= ct:
+        return None, (f"That box (left={left}, top={top}, right={right}, "
+                      f"bottom={bottom}) lies entirely outside the "
+                      f"picture, which is {width}×{height}.")
+    note = ""
+    if (cl, ct, cr, cb) != (left, top, right, bottom):
+        note = (f"The box reached outside the {width}×{height} picture, "
+                f"so it was clamped to ({cl}, {ct})–({cr}, {cb}).")
+    return (cl, ct, cr, cb), note
+
+
+def _red_eye_mask(Image, region):
+    """Mask of red-eye signature pixels in `region` (pure Pillow).
+
+    The signature is strict and documented: R > 150 AND R > 2*G AND
+    R > 2*B. Each condition becomes a 0/255 mask (C loops, no numpy)
+    and the three multiply together (AND for 0/255 masks). Returns
+    (mask, pixel_count).
+    """
+    from PIL import ImageChops
+
+    r, g, b = region.split()
+    m1 = r.point(lambda v: 255 if v > 150 else 0)
+    m2 = ImageChops.subtract(
+        r, g.point(lambda v: min(255, v * 2))).point(
+            lambda v: 255 if v > 0 else 0)
+    m3 = ImageChops.subtract(
+        r, b.point(lambda v: min(255, v * 2))).point(
+            lambda v: 255 if v > 0 else 0)
+    mask = ImageChops.multiply(ImageChops.multiply(m1, m2), m3)
+    return mask, mask.histogram()[255]
+
+
+def red_eye_fix(path: str, boxes=None, output: str = "") -> str:
+    """Fix red eyes in one photo, saving the result as a NEW file.
+
+    P-2a: a small deterministic op — pixels matching the red-eye
+    signature (R > 150 and R > 2*G and R > 2*B) are desaturated to
+    their luminance grey; every other pixel is untouched. `boxes`
+    (optional) is a list of [left, top, right, bottom] pixel boxes
+    in displayed coordinates — the eye regions, named by the user
+    ("the eyes") or supplied by Phase 17's vision layer; with no
+    boxes the whole picture is scanned. When no signature pixel is
+    found, nothing is written. The input is never overwritten: the
+    default output is '<name>_redeye.<ext>' beside it, and a taken
+    output name gets a ' (2)'-style suffix.
+    """
+    image, target, err = _load_oriented(path)
+    if err:
+        return err
+    old_size = image.size
+    Image, err = _load_pil()
+    if err:
+        return err
+    work = _rgb_ready(image).convert("RGB")
+    box_list = []
+    notes: list[str] = []
+    if boxes:
+        if not isinstance(boxes, (list, tuple)):
+            return "boxes must be a list of [left, top, right, bottom]."
+        for box in boxes:
+            clamped, note = _clamp_box(box, old_size[0], old_size[1])
+            if clamped is None:
+                return note
+            box_list.append(clamped)
+            if note:
+                notes.append(note)
+    else:
+        box_list.append((0, 0, old_size[0], old_size[1]))
+    fixed = work.copy()
+    total = 0
+    for box in box_list:
+        region = work.crop(box)
+        mask, count = _red_eye_mask(Image, region)
+        if count:
+            grey = region.convert("L").convert("RGB")
+            fixed.paste(Image.composite(grey, region, mask), box)
+            total += count
+    if total == 0:
+        where = ("%d region(s)" % len(box_list) if boxes
+                 else "the whole photo")
+        return (f"No red-eye signature pixels found in {where} — "
+                "nothing was written. If the eyes are red but dimmer "
+                "than the signature (R > 150, R > 2×G and R > 2×B), "
+                "name the eye region and try again, or fix it in "
+                "your editor.")
+    notes.append(f"Desaturated {total} red-eye pixel(s) to grey — only "
+                 "pixels matching the red-eye signature changed; the "
+                 "rest of the photo is untouched.")
+    dest = _resolve_output(target, output,
+                           f"{target.stem}_redeye{target.suffix}")
+    final, save_notes = _save_result(Image, fixed, dest, image.format)
+    if final is None:
+        return save_notes
+    return _result_line("Red-eye fixed", target, old_size, fixed.size,
+                        final, notes + save_notes)
+
+
+def _load_cv2_numpy():
+    """Return (cv2, numpy, None) or (None, None, error string) —
+    OpenCV + numpy are the inpainting engine (both declared tree
+    dependencies, lazy-imported so the photo tools still load
+    without them)."""
+    try:
+        import cv2
+
+        import numpy
+    except ImportError as e:
+        return None, None, ("Object removal needs OpenCV + numpy, "
+                            "which aren't installed on this machine "
+                            f"({e}) — so I can't fill the removed area. "
+                            "Crop the photo instead, or remove the "
+                            "object in your editor.")
+    return cv2, numpy, None
+
+
+def remove_object(path: str, box, output: str = "",
+                  radius: float = 3) -> str:
+    """Remove the object inside one pixel box, saving a NEW file.
+
+    P-2b: the box comes from the caller — the user ("the stranger
+    in the background") or Phase 17's vision layer, which supplies
+    the mask. OpenCV `cv2.inpaint` (Telea) fills the box from the
+    surrounding pixels. The input is never overwritten: the default
+    output is '<name>_cleaned.<ext>' beside it, and a taken output
+    name gets a ' (2)'-style suffix. Honest limit: inpainting
+    quality is shown, not claimed — it can smear on busy
+    backgrounds, so the result names the box and asks to be checked.
+    """
+    radius_value = _as_float(radius, "radius")
+    if isinstance(radius_value, str):
+        return radius_value
+    if not 1 <= radius_value <= 20:
+        return (f"The inpaint radius must be between 1 and 20 "
+                f"(got {radius_value:g}); 3 is the default.")
+    if not box:
+        return ("Object removal needs a box — [left, top, right, "
+                "bottom] in displayed pixels. Say which object to "
+                "remove and VYUK will find its box first.")
+    image, target, err = _load_oriented(path)
+    if err:
+        return err
+    old_size = image.size
+    clamped, note = _clamp_box(box, old_size[0], old_size[1])
+    if clamped is None:
+        return note
+    Image, err = _load_pil()
+    if err:
+        return err
+    cv2, numpy, err = _load_cv2_numpy()
+    if err:
+        return err
+    work = _rgb_ready(image).convert("RGB")
+    arr = numpy.array(work)
+    bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+    mask = numpy.zeros((old_size[1], old_size[0]), dtype=numpy.uint8)
+    left, top, right, bottom = clamped
+    cv2.rectangle(mask, (left, top), (right - 1, bottom - 1), 255, -1)
+    filled = cv2.inpaint(bgr, mask, float(radius_value),
+                         cv2.INPAINT_TELEA)
+    result = Image.fromarray(cv2.cvtColor(filled, cv2.COLOR_BGR2RGB))
+    notes = [f"Inpainted the box ({left}, {top})–({right}, {bottom}) "
+             f"from the surrounding pixels (radius {radius_value:g}). "
+             "Check the result — inpainting can smear on busy "
+             "backgrounds, and a bad fill is reported as bad, not "
+             "claimed as fixed."]
+    if note:
+        notes.append(note)
+    dest = _resolve_output(target, output,
+                           f"{target.stem}_cleaned{target.suffix}")
+    final, save_notes = _save_result(Image, result, dest, image.format)
+    if final is None:
+        return save_notes
+    return _result_line("Object removed", target, old_size, result.size,
+                        final, notes + save_notes)

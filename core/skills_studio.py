@@ -107,9 +107,15 @@ def make_wallpaper(style: str = "gradient", seed: int = 0,
     suffix = creative._suffix_note(dest, final)
 
     # Step 1 — draw (square: create_art has no rectangle mode).
+    # output_claimed: `final` is already reserved through the
+    # shared _non_clobbering claim above — create_art must write
+    # that exact name, not claim it a second time (10b #24: a
+    # second claim returns a suffixed name, and the is_file check
+    # below then fails on a path that was never written).
     art_text = creative.create_art(style=style, seed=chosen_seed,
                                    size=_WALLPAPER_GEN_SIZE,
-                                   output=str(final))
+                                   output=str(final),
+                                   output_claimed=True)
     if not final.is_file():
         return ("Making the wallpaper stopped at the drawing step "
                 f"— nothing was saved or set. The art tool said: "

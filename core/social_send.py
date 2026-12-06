@@ -1,16 +1,24 @@
-"""WhatsApp send via the official wa.me Click to Chat link, with the
-owner sending by voice (SOCIAL — Phase 1, approved design).
+"""WhatsApp send via the official wa.me Click to Chat link, with
+the owner sending by voice (SOCIAL — Phase 1, approved design)
+— and, since Phase 14 (14b), with VYUK sending by its own Enter
+press when the owner chooses (the 2026-12-05 owner reversal
+removes the D-06 block below: the fallback the docstring already
+named — wa.me + Enter, VYUK presses Enter — is now the primary
+path, and the Voice Access path is kept as the fallback).
 
-VYUK never sends anything. It prepares everything — resolves the
-recipient from contact cards (never guesses), drafts the exact
-text, shows the exact text and the exact recipient for approval —
-then opens the platform's own official link to the right chat,
-verifies the conversation really is the right person's (and the
-pre-filled text really is the approved text), and the OWNER sends
-it by voice: he says "press Enter" and Windows Voice Access (the
-OS's own accessibility layer) presses Enter. VYUK types nothing
-and presses nothing. The send is the owner's action, performed by
-the OS accessibility layer at his spoken command.
+VYUK prepares everything — resolves the recipient from contact
+cards (never guesses), drafts the exact text, shows the exact
+text and the exact recipient for approval — then opens the
+platform's own official link to the right chat, verifies the
+conversation really is the right person's (and the pre-filled
+text really is the approved text), and sends it: the `send`
+action re-runs the guard and presses Enter through the desktop
+input ladder (SendInput, the same ladder that clicks anything
+else), then `verify` reads the thread back. The owner may still
+send by voice instead — he says "press Enter" and Windows Voice
+Access (the OS's own accessibility layer) presses Enter; the
+owner chooses per send, and the choice is recorded (send_mode
+"vyuk" / "voice" / "tap").
 
 Narrow re-ruling D-06 (approved 2026-11-13 ~01:34 IST), cited in
 full: "SO-3.1 still blocks automated WhatsApp sending. The wa.me
@@ -22,7 +30,11 @@ the OS accessibility layer, so nothing is automated by VYUK.
 Fallback order if the Voice Access field check fails: wa.me +
 Enter (VYUK presses Enter — smallest automation, same ToS letter
 as the desktop driver), then one-tap wa.me (the floor) — the
-owner's call at that point.
+owner's call at that point. Phase 14 (14b) promotes that
+fallback to the primary path by owner order (2026-12-05): the
+`send` action IS VYUK pressing Enter after the guard passes,
+and Voice Access stays as the fallback for when VYUK's own press
+fails or the owner prefers to send by voice.
 
 Actions (one tool, one platform — WhatsApp first):
   prepare — resolve the recipient + draft the exact text. Returns
@@ -35,11 +47,21 @@ Actions (one tool, one platform — WhatsApp first):
     match -> "Ready — say 'press Enter' to send". Either fails ->
     `failed`, "don't send", nothing typed anywhere, and NO fallback
     to typing.
+  send — Phase 14 (14b): the VYUK press. Re-runs the guard on the
+    open conversation (header + pre-filled text must still match
+    the approved draft), refuses a second send to the same
+    recipient within a minute without a fresh confirm (the draft
+    must have been prepared after the earlier send's receipt),
+    records a `send_attempted` receipt, then presses Enter through
+    the desktop input ladder. The state becomes "sent" — a
+    re-press of the same draft is refused; only `verify` can
+    close it.
   verify — reads the thread back after the send. `done` only when
     the message is seen in the thread AND the send was confirmed
-    (the owner said "press Enter" while a send was pending, or the
-    owner tapped send on the one-tap path). Anything less is
-    `unverified` with the reason, never "sent" on a guess.
+    (the owner said "press Enter" while a send was pending, VYUK
+    pressed Enter itself, or the owner tapped send on the
+    one-tap path). Anything less is `unverified` with the
+    reason, never "sent" on a guess.
   status / events — reads: the pending send (if any), the Voice
     Access state, and recent receipts.
 
@@ -70,10 +92,14 @@ of honest outcomes (done / unverified / failed) and the guard
 idea, which are ideas, not code.
 
 Field check owed (cannot be done from the lab): on his Windows
-machine, with real WhatsApp — a real message to a real person,
-the guard proven on the right conversation, a deliberate
-wrong-conversation test refused, and the Voice Access step proven
-(the owner says "press Enter" and the message sends).
+machine, with real WhatsApp — a real message to a real person
+sent by VYUK's own press, the guard proven on the right
+conversation, a deliberate wrong-conversation test refused, and
+the Voice Access step proven (the owner says "press Enter" and
+the message sends). Phase 14 (14b) pays that debt with the
+real-send proof; the open-tab question (D-A48) is probed there
+too — whether wa.me reuses the logged-in WhatsApp Web session
+or opens a second one.
 """
 
 from __future__ import annotations
@@ -93,11 +119,16 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 _PLATFORM = "whatsapp"
-_ACTIONS = ("prepare", "open", "verify", "status", "events")
+_ACTIONS = ("prepare", "open", "send", "verify", "status", "events")
 
 _MAX_TEXT_CHARS = 4000
 _MAX_NAME_CHARS = 200
 _DRAFT_TTL_SECONDS = 30 * 60  # a prepared draft expires after 30 minutes
+# Phase 14 (14b, D-A47): a second send to the same recipient
+# within this window needs a draft prepared after the earlier
+# send's receipt (a fresh confirm) — the confirm is per message,
+# never per session.
+_THROTTLE_SECONDS = 60
 
 _STATE_FILE_NAME = "social_send_state.json"
 _RECEIPT_KIND = "social_send_receipt"
@@ -135,6 +166,25 @@ _VA_CONFIG_VALUE = "Configuration"
 screen_reader = None       # callable() -> str | None (screen text)
 registry_reader = None     # callable(key, value) -> int | str | None
 url_opener = None          # callable(url) -> bool
+# Phase 14 (14b): the Enter press seam. callable() -> str, the
+# press_hotkey result string ("Pressed hotkey: ..." on success).
+# Tests replace it; production uses _default_presser (the desktop
+# input ladder, lazily imported so this module stays stdlib-only
+# at import time).
+key_presser = None         # callable() -> str
+
+
+def _default_presser() -> str:
+    """Press Enter through the desktop input ladder (the
+    click-anywhere / SendInput ladder, 10d). Never raises: an
+    unavailable ladder answers with its refusal string, and the
+    caller treats anything not starting with "Pressed hotkey:"
+    as a failed press."""
+    try:
+        from .desktop.control_input import press_hotkey
+        return press_hotkey("enter")
+    except Exception as exc:  # noqa: BLE001 — no ladder, no press
+        return ("Hotkey control unavailable: %s" % exc)
 
 
 def _data_dir() -> Path:
@@ -565,9 +615,13 @@ def note_press_enter_heard() -> bool:
 # Receipts — the shared hash chain, receipts only, never the text
 # ---------------------------------------------------------------------------
 
-def _record_receipt(recipient, number, outcome, reason, draft_id):
+def _record_receipt(recipient, number, outcome, reason, draft_id,
+                    disclosure=None):
     """Append one receipt: who, when, WhatsApp, the outcome.
-    NEVER the message text. Returns (recorded, error)."""
+    NEVER the message text. Returns (recorded, error).
+    Phase 19 item 4 (D4): the receipt records whether the AI
+    disclosure was included (``disclosure`` is "included",
+    "missing", or None for receipts predating the rule)."""
     try:
         from . import record_family as _rf
         event_id = _rf.append_event(_RECEIPT_KIND, {
@@ -577,6 +631,7 @@ def _record_receipt(recipient, number, outcome, reason, draft_id):
             "outcome": outcome,
             "reason": reason,
             "draft_id": draft_id,
+            "disclosure": disclosure,
             "ts": time.time(),
         })
         return bool(event_id), "" if event_id else "receipt not recorded"
@@ -597,20 +652,24 @@ def _receipts(limit: int = _RECEIPT_LIMIT) -> list:
 # ---------------------------------------------------------------------------
 
 _TOOL_DESCRIPTION = (
-    "WhatsApp send via the official wa.me Click to Chat link, with "
-    "the owner sending by voice (SOCIAL — Phase 1, approved "
-    "design): prepare resolves the recipient from contact cards "
-    "(never guesses — a missing number or an ambiguous name "
-    "refuses) and drafts the exact text for approval; open opens "
-    "wa.me/<number>?text=... and verifies the conversation header "
-    "and the pre-filled text before saying 'Ready — say press "
-    "Enter to send'; verify reads the thread back and reports done "
-    "only when the message is seen in the thread. VYUK never sends, "
-    "types nothing and presses nothing — the owner says 'press "
-    "Enter' and Windows Voice Access presses it. Confirm-gated; "
-    "receipts only (who, when, WhatsApp, done/unverified/failed — "
-    "never the message text). No calls, no groups, no automatic "
-    "replies, no Telegram/Messenger/Instagram yet."
+    "WhatsApp send via the official wa.me Click to Chat link "
+    "(SOCIAL — Phase 1, approved design; Phase 14 (14b) promotes "
+    "the fallback to the primary path by owner order): prepare "
+    "resolves the recipient from contact cards (never guesses — a "
+    "missing number or an ambiguous name refuses) and drafts the "
+    "exact text for approval; open opens wa.me/<number>?text=... "
+    "and verifies the conversation header and the pre-filled text "
+    "before arming; send re-runs the guard and presses Enter "
+    "through the desktop input ladder, recording a send_attempted "
+    "receipt; verify reads the thread back and reports done only "
+    "when the message is seen in the thread AND the send was "
+    "confirmed (VYUK's own press, the owner's spoken 'press "
+    "Enter' via Windows Voice Access, or a tap on the one-tap "
+    "path). The owner may still send by voice instead — the choice "
+    "is per send. Confirm-gated; receipts only (who, when, "
+    "WhatsApp, done/unverified/failed — never the message text). "
+    "No calls, no groups, no automatic replies, no "
+    "Telegram/Messenger/Instagram yet."
 )
 
 
@@ -628,7 +687,8 @@ def _fail(reason: str, **extra) -> dict:
 
 def social_send(action, recipient="", text="", platform="whatsapp",
                 draft_id="", _reader=None, _opener=None,
-                _va_reader=None, _contacts_loader=None):
+                _va_reader=None, _contacts_loader=None,
+                _presser=None):
     """The tool. Confirm-gated (the confirm gate asks the human
     before this runs for any action — prepare included: the exact
     text and the exact recipient are approved before anything is
@@ -636,21 +696,21 @@ def social_send(action, recipient="", text="", platform="whatsapp",
 
     The underscore parameters are test seams only (they let the
     prover and the suite inject a screen reader, a URL opener, a
-    Voice Access reader and a contact loader); production calls
-    pass none of them.
+    Voice Access reader, a contact loader and an Enter presser);
+    production calls pass none of them.
     """
     try:
         return _social_send_impl(
             action, recipient, text, platform, draft_id,
             _reader=_reader, _opener=_opener, _va_reader=_va_reader,
-            _contacts_loader=_contacts_loader)
+            _contacts_loader=_contacts_loader, _presser=_presser)
     except Exception as exc:  # noqa: BLE001 — module raises become an error JSON
         return _fail("internal_error: %s" % exc)
 
 
 def _social_send_impl(action, recipient, text, platform, draft_id,
                       _reader=None, _opener=None, _va_reader=None,
-                      _contacts_loader=None):
+                      _contacts_loader=None, _presser=None):
     action = str(action or "").strip().lower()
     if action not in _ACTIONS:
         return _fail("unknown action — actions are: "
@@ -679,6 +739,11 @@ def _social_send_impl(action, recipient, text, platform, draft_id,
         return _action_open(
             draft_id, text,
             _reader=_reader, _opener=_opener, _va_reader=_va_reader)
+
+    if action == "send":
+        return _action_send(
+            draft_id, text,
+            _reader=_reader, _presser=_presser)
 
     if action == "verify":
         return _action_verify(
@@ -710,7 +775,8 @@ def _action_status(_va_reader=None):
                 "recent_receipts": len(_receipts(limit=5))})
 
 
-def _action_prepare(recipient, text, _contacts_loader=None):
+def _action_prepare(recipient, text, _contacts_loader=None,
+                    re_confirm_duplicate=False):
     given_text = str(text or "")
     if not given_text.strip():
         return _fail("a message is needed — say the exact text to "
@@ -718,11 +784,27 @@ def _action_prepare(recipient, text, _contacts_loader=None):
     if len(given_text) > _MAX_TEXT_CHARS:
         return _fail("that message is too long — %d characters "
                      "maximum" % _MAX_TEXT_CHARS)
+    # Phase 19 item 4 (D4): the disclosure is composed at prepare
+    # time, so the confirm dialog shows the EXACT text (disclosure
+    # included) and the draft hash covers it — the disclosure cannot
+    # be stripped between approval and send without the hash failing.
+    from .privacy_copy import message_with_disclosure
+    given_text = message_with_disclosure(given_text)
     name, number_or_reason = resolve_recipient(
         recipient, contacts_loader=_contacts_loader)
     if name is None:
         return _fail(number_or_reason)
     number = number_or_reason
+    # Phase 19 item 5: the rate-limit / duplicate / harassment check
+    # runs BEFORE the confirm dialog — a limited action never reaches
+    # the dialog, so the owner is not asked 50 times. A duplicate 2nd
+    # send returns needs_reconfirm; the caller re-prepares with
+    # re_confirm_duplicate=True after the owner re-confirms it.
+    from .abuse_guard import check_outbound
+    gate = check_outbound("message", name, given_text,
+                          re_confirm_duplicate=re_confirm_duplicate)
+    if not gate["allowed"]:
+        return _fail(gate["reason"])
     draft_id = "ss-" + secrets.token_hex(6)
     state = {"draft_id": draft_id,
              "recipient": name,
@@ -742,6 +824,8 @@ def _action_prepare(recipient, text, _contacts_loader=None):
                 "number": number,
                 "link": build_wa_link(number, given_text),
                 "text": given_text,
+                "needs_reconfirm": bool(gate.get("needs_reconfirm")),
+                "reconfirm_note": gate.get("reconfirm_note", ""),
                 "confirm": "approve this exact message to this "
                            "exact recipient before anything is "
                            "opened — the voice instruction alone is "
@@ -844,9 +928,133 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
                 "instruction": instruction})
 
 
-def _action_verify(draft_id, text, _reader=None):
+def _action_send(draft_id, text, _reader=None, _presser=None):
+    """Phase 14 (14b): VYUK's own Enter press. The guard runs
+    again on the open conversation before anything is pressed; a
+    second send to the same recipient within a minute needs a
+    draft prepared after the earlier send's receipt (D-A47); the
+    `send_attempted` receipt is recorded BEFORE the press
+    (D-A45 — the undo audit entry lands later, at verify-done,
+    per D-A38). A press that reports anything but "Pressed
+    hotkey:" is a failed send: receipt + cleared draft, never a
+    claim. On a successful press the state becomes "sent" — the
+    same draft can never be pressed twice."""
     state = _load_state()
     if not state or state.get("state") != "opened":
+        if state and state.get("state") == "sent":
+            return _fail("that message was already sent by VYUK's "
+                         "press — verify the thread back instead of "
+                         "pressing again")
+        return _fail("no open send — call prepare, then open, first")
+    if str(draft_id or "").strip() != str(state.get("draft_id") or ""):
+        return _fail("that draft_id does not match the open send")
+    if _draft_expired(state):
+        _record_receipt(state.get("recipient"), state.get("number"),
+                        "unverified", "draft_expired",
+                        state.get("draft_id"))
+        _clear_state()
+        return _fail("that send has expired — prepare a new draft")
+    given_text = str(text or "")
+    if not given_text.strip():
+        return _fail("the exact message text is needed to send")
+    if text_sha(given_text) != state.get("text_sha256"):
+        return _fail("that text does not match the approved draft")
+    name = state.get("recipient")
+    number = state.get("number")
+    # D-A47 — the minute throttle: a `done` receipt for the same
+    # number within the window refuses a draft prepared BEFORE
+    # that receipt (a replayed chain, no fresh confirm). A draft
+    # prepared after the receipt is a fresh message with a fresh
+    # confirm and passes. Only `done` throttles: a failed press
+    # leaves `send_attempted` but must not block a retry.
+    now = time.time()
+    try:
+        created = float(state.get("created_ts") or 0)
+    except (TypeError, ValueError):
+        created = 0
+    for receipt in _receipts():
+        data = receipt.get("data") or {}
+        try:
+            receipt_ts = float(data.get("ts") or 0)
+        except (TypeError, ValueError):
+            continue
+        if (data.get("number") == number
+                and data.get("outcome") == "done"
+                and receipt_ts
+                and (now - receipt_ts) < _THROTTLE_SECONDS
+                and created <= receipt_ts):
+            return _fail(
+                "a message to %s was just sent — a second send "
+                "within a minute needs a fresh prepare and a fresh "
+                "confirm" % name)
+    # The guard, again, on the open conversation: the header and
+    # the pre-filled text must STILL match before anything is
+    # pressed. A guard failure clears the draft — the chain
+    # restarts from prepare, nothing is typed anywhere.
+    screen = read_screen_text(reader=_reader)
+    guard_ok, guard_reason = guard_check(
+        screen, name, number, given_text)
+    if not guard_ok:
+        _record_receipt(name, number, "failed",
+                        "guard_" + guard_reason, state.get("draft_id"))
+        _clear_state()
+        return _fail("the conversation could not be verified — "
+                     "don't send. " + {
+                         "could_not_read_screen": "the screen could "
+                             "not be read back, so the open chat "
+                             "was not proven to be the right one",
+                         "header_mismatch": "the open conversation "
+                             "does not show the recipient's name or "
+                             "number",
+                         "box_mismatch": "the pre-filled message "
+                             "does not match the approved text",
+                     }.get(guard_reason, guard_reason),
+                     platform=_PLATFORM,
+                     draft_id=state.get("draft_id"),
+                     guard=guard_reason)
+    _record_receipt(name, number, "send_attempted",
+                    "vyuk_press", state.get("draft_id"))
+    presser = _presser if _presser is not None else key_presser
+    try:
+        pressed = presser() if presser is not None \
+            else _default_presser()
+    except Exception as exc:  # noqa: BLE001 — the presser never raises
+        pressed = "Hotkey control unavailable: %s" % exc
+    if not str(pressed or "").startswith("Pressed hotkey:"):
+        _record_receipt(name, number, "failed",
+                        "press_failed", state.get("draft_id"))
+        _clear_state()
+        return _fail("VYUK could not press Enter — the message was "
+                     "not sent (%s). Prepare a new draft to try "
+                     "again." % (pressed or "no press result"),
+                     platform=_PLATFORM,
+                     draft_id=state.get("draft_id"))
+    state["state"] = "sent"
+    state["vyuk_pressed"] = True
+    state["vyuk_press_ts"] = time.time()
+    state["send_mode"] = "vyuk"
+    ok, err = _save_state(state)
+    if not ok:
+        _record_receipt(name, number, "failed",
+                        "state_save_failed", state.get("draft_id"))
+        _clear_state()
+        return _fail("Enter was pressed but the send could not be "
+                     "armed for verification: %s — verify the "
+                     "thread by hand" % err)
+    return _ok({"action": "send",
+                "platform": _PLATFORM,
+                "draft_id": state.get("draft_id"),
+                "recipient": name,
+                "number": number,
+                "outcome": "pressed",
+                "instruction": ("Enter pressed — the message should "
+                                "be sending. Verify the thread back "
+                                "to confirm it landed.")})
+
+
+def _action_verify(draft_id, text, _reader=None):
+    state = _load_state()
+    if not state or state.get("state") not in ("opened", "sent"):
         return _fail("no send is open — call prepare, then open, "
                      "first")
     if str(draft_id or "").strip() != str(state.get("draft_id") or ""):
@@ -866,11 +1074,17 @@ def _action_verify(draft_id, text, _reader=None):
     number = state.get("number")
     mode = state.get("send_mode") or "voice"
     heard = bool(state.get("press_enter_heard"))
+    # Phase 14 (14b): VYUK's own press confirms the send exactly
+    # like the owner's spoken "press Enter" — the thread read-back
+    # still has to prove it landed.
+    pressed = bool(state.get("vyuk_pressed"))
+    confirmed = heard or pressed
     screen = read_screen_text(reader=_reader)
     if screen is None:
-        if heard:
-            # The owner said "press Enter" but the thread cannot be
-            # read back — the send is not observed, so it is
+        if confirmed:
+            # The send was confirmed (owner's "press Enter" or
+            # VYUK's own press) but the thread cannot be read
+            # back — the send is not observed, so it is
             # unverified, never "sent" on a guess.
             _record_receipt(name, number, "unverified",
                             "could_not_read_thread",
@@ -891,18 +1105,33 @@ def _action_verify(draft_id, text, _reader=None):
                               "say 'press Enter' to send, then "
                               "verify again"})
     in_thread = thread_contains(screen, given_text)
+    # Phase 19 item 4 (D4): the verify step checks the sent text
+    # still contains the disclosure — a send whose disclosure was
+    # stripped by the app or the platform is reported as
+    # send_confirmed_but_disclosure_missing, never as a clean success.
+    from .privacy_copy import text_carries_disclosure
+    disclosure_ok = text_carries_disclosure(given_text)
     if mode == "tap":
         # The one-tap path: the owner tapped send; the thread is
         # the only proof, and it is the proof — VYUK types nothing,
         # so a message in the thread can only be the owner's send.
         if in_thread:
-            _record_receipt(name, number, "done", "observed_in_thread",
-                            state.get("draft_id"))
+            _record_receipt(
+                name, number,
+                "done" if disclosure_ok
+                else "send_confirmed_but_disclosure_missing",
+                "observed_in_thread", state.get("draft_id"),
+                disclosure="included" if disclosure_ok else "missing")
+            from .abuse_guard import record_outbound
+            record_outbound("message", name, given_text)
             _clear_state()
             return _ok({"action": "verify",
                         "platform": _PLATFORM,
                         "draft_id": state.get("draft_id"),
-                        "outcome": "done",
+                        "outcome": "done" if disclosure_ok else
+                        "send_confirmed_but_disclosure_missing",
+                        "disclosure": "included" if disclosure_ok
+                        else "missing",
                         "recipient": name})
         _record_receipt(name, number, "unverified",
                         "message_not_in_thread", state.get("draft_id"))
@@ -913,29 +1142,44 @@ def _action_verify(draft_id, text, _reader=None):
                      outcome="unverified",
                      platform=_PLATFORM,
                      draft_id=state.get("draft_id"))
-    # The Voice Access path: done needs BOTH the owner's spoken
-    # send confirmation AND the message seen in the thread.
-    if heard and in_thread:
-        _record_receipt(name, number, "done",
-                        "observed_in_thread", state.get("draft_id"))
+    # The Voice Access / VYUK-press path: done needs BOTH the send
+    # confirmation (the owner's spoken "press Enter" or VYUK's own
+    # press) AND the message seen in the thread — and the disclosure
+    # (Phase 19 item 4): a send whose text lacks the AI disclosure
+    # records send_confirmed_but_disclosure_missing, never a clean
+    # success.
+    if confirmed and in_thread:
+        _record_receipt(
+            name, number,
+            "done" if disclosure_ok
+            else "send_confirmed_but_disclosure_missing",
+            "observed_in_thread", state.get("draft_id"),
+            disclosure="included" if disclosure_ok else "missing")
+        from .abuse_guard import record_outbound
+        record_outbound("message", name, given_text)
         _clear_state()
         return _ok({"action": "verify",
                     "platform": _PLATFORM,
                     "draft_id": state.get("draft_id"),
-                    "outcome": "done",
+                    "outcome": "done" if disclosure_ok else
+                    "send_confirmed_but_disclosure_missing",
+                    "disclosure": "included" if disclosure_ok
+                    else "missing",
                     "recipient": name})
-    if heard and not in_thread:
+    if confirmed and not in_thread:
         _record_receipt(name, number, "unverified",
                         "send_confirmed_but_not_observed",
                         state.get("draft_id"))
         _clear_state()
-        return _fail("you said 'press Enter', but the message was "
-                     "not seen in the thread — the send did not "
-                     "land. Outcome: unverified",
+        who = ("VYUK pressed Enter" if mode == "vyuk"
+               else "you said 'press Enter'")
+        return _fail("%s, but the message was not seen in the "
+                     "thread — the send did not land. Outcome: "
+                     "unverified" % who,
                      outcome="unverified",
                      platform=_PLATFORM,
                      draft_id=state.get("draft_id"))
-    if not heard and in_thread:
+    if not confirmed and in_thread:
         _record_receipt(name, number, "unverified",
                         "message_seen_but_no_send_confirmation",
                         state.get("draft_id"))
@@ -946,12 +1190,16 @@ def _action_verify(draft_id, text, _reader=None):
                      outcome="unverified",
                      platform=_PLATFORM,
                      draft_id=state.get("draft_id"))
+    pending_reason = (
+        "nothing sent yet — send it (VYUK presses Enter), then "
+        "verify again") if mode == "vyuk" else (
+        "nothing sent yet — say 'press Enter' "
+        "to send, then verify again")
     return _ok({"action": "verify",
                 "platform": _PLATFORM,
                 "draft_id": state.get("draft_id"),
                 "outcome": "pending",
-                "reason": "nothing sent yet — say 'press Enter' "
-                          "to send, then verify again"})
+                "reason": pending_reason})
 
 
 # ---------------------------------------------------------------------------
@@ -975,7 +1223,9 @@ def register_all(registry):
                     "description": ("prepare: resolve the recipient "
                                     "and draft the exact text. open: "
                                     "open the wa.me link and verify "
-                                    "the conversation. verify: read "
+                                    "the conversation. send: re-run "
+                                    "the guard and press Enter "
+                                    "(VYUK's own press). verify: read "
                                     "the thread back after the send. "
                                     "status / events: reads."),
                 },
@@ -1004,8 +1254,8 @@ def register_all(registry):
                 "draft_id": {
                     "type": "string",
                     "description": ("The draft_id returned by "
-                                    "prepare — needed for open and "
-                                    "verify."),
+                                    "prepare — needed for open, send "
+                                    "and verify."),
                 },
             },
             "required": ["action"],

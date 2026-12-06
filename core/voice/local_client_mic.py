@@ -6,6 +6,11 @@ import time
 import numpy as np
 from ..config import config
 from .. import failsafe, injection
+from ..brain.context import (
+    last_completed_chain, note_session_turn, resolve_referent,
+    session_turns)
+from ..brain.turn_machine_state import (
+    DIRECTED_STAND_DOWN, gate_for, machine_for, turn_addresses_her)
 from ..memory.memory import memory_store
 from . import local_assets
 from .local_client_guards import (
@@ -101,6 +106,11 @@ class LocalLiveSessionMicMixin:
             estimator=estimator,
             pre_roll=(_pre_roll_before_onset, _ring_pre_roll_pcm),
             should_stop=self._listen_timeout_hook,
+            # Phase 14 (14e, D-A53): the session's ONE turn
+            # machine — the loop feeds it barge-in / speech-edge
+            # / tick events and consults its adaptive floor at
+            # the cut point (see core/voice/mic_loop.py).
+            turn_machine=machine_for(self),
         )
 
     async def _dispatch_utterance(self, pcm: bytes,
@@ -212,41 +222,88 @@ class LocalLiveSessionMicMixin:
 
     async def _process_utterance_turn(self, pcm_bytes: bytes,
                                       trailing_silence_s: float = 0.0):
+        # 10g turn timing: this method owns the turn's stage
+        # timer — STT is marked here, _brain_turn marks its
+        # stages on the same timer, and the finally below
+        # finalizes it (log line + turn-end audit flush).
+        from .live_latency import TurnStageTimer, finish_turn_timer
+
+        _timer = TurnStageTimer()
         self._notify_status("THINKING")
         async with self._turn_lock:
-            loop = asyncio.get_running_loop()
-            text = await loop.run_in_executor(None, self._transcribe, pcm_bytes)
-            if not text:
-                self._notify_status("LISTENING")
-                return
-            # Whisper hallucination filter (v5.19): a stock phrase
-            # "heard" in a near-silent utterance is the recogniser
-            # dreaming, not the user speaking — drop the turn before
-            # it is echoed, logged, or answered.
-            if _is_probable_hallucination(
-                    text, self._max_chunk_rms(pcm_bytes)):
-                print(f"[LocalBrain] Dropped probable Whisper "
-                      f"hallucination: {text!r}")
-                self._notify_status("LISTENING")
-                return
-            # GAPS-25 (V-2): consult the turn detector on the
-            # finished turn — audio, transcript and the trailing
-            # silence that ended it. Observation only: the verdict
-            # is recorded on the session and never gates dispatch;
-            # the turn proceeds exactly as before.
-            _consult_turn_detector(
-                self, pcm_bytes, text, trailing_silence_s)
-            # A genuine user message: the user is driving again, so
-            # any injection taint from earlier content lifts (v5.3).
-            injection.clear_taint()
-            if self.on_transcript:
-                self.on_transcript("user", text)
-            memory_store.log_message("user", text)
-            # v5.42 (H14): a bare cancel-all utterance is handled
-            # pre-model — it never becomes a brain turn.
-            if await self._handle_cancel_all(text):
-                return
-            await self._brain_turn(text)
+            self._turn_timer = _timer
+            try:
+                loop = asyncio.get_running_loop()
+                _stt_t0 = time.monotonic()
+                text = await loop.run_in_executor(
+                    None, self._transcribe, pcm_bytes)
+                _timer.add("stt_ms",
+                           (time.monotonic() - _stt_t0) * 1000.0)
+                if not text:
+                    self._notify_status("LISTENING")
+                    return
+                # Whisper hallucination filter (v5.19): a stock phrase
+                # "heard" in a near-silent utterance is the recogniser
+                # dreaming, not the user speaking — drop the turn before
+                # it is echoed, logged, or answered.
+                if _is_probable_hallucination(
+                        text, self._max_chunk_rms(pcm_bytes)):
+                    print(f"[LocalBrain] Dropped probable Whisper "
+                          f"hallucination: {text!r}")
+                    self._notify_status("LISTENING")
+                    return
+                # GAPS-25 (V-2): consult the turn detector on the
+                # finished turn — audio, transcript and the trailing
+                # silence that ended it. Observation only: the verdict
+                # is recorded on the session and never gates dispatch;
+                # the turn proceeds exactly as before.
+                _consult_turn_detector(
+                    self, pcm_bytes, text, trailing_silence_s)
+                # Phase 14 (14e, D-A56): the directedness gate —
+                # ambient speech never gets a response. A turn is
+                # directed when it explicitly addresses her or
+                # arrives inside the 20 s follow-up window after
+                # the last directed turn ended (the gate is seeded
+                # at session start). A stood-down turn is dropped
+                # BEFORE the echo, the memory log and the brain
+                # turn — exactly like the hallucination filter
+                # above it — and the gate's tally is the record.
+                if gate_for(self).decide(
+                        addressed=turn_addresses_her(text)) \
+                        == DIRECTED_STAND_DOWN:
+                    print(f"[LocalBrain] Stood down ambient turn: "
+                          f"{text!r}")
+                    self._notify_status("LISTENING")
+                    return
+                # A genuine user message: the user is driving again, so
+                # any injection taint from earlier content lifts (v5.3).
+                injection.clear_taint()
+                # Phase 14 (14e, D-A58): the voice turn joins the
+                # session's VYUK-owned turn list (the resolver's
+                # evidence) — after the gate, so a stood-down turn
+                # never lands in it.
+                note_session_turn(self, "user", text)
+                if self.on_transcript:
+                    self.on_transcript("user", text)
+                memory_store.log_message("user", text)
+                # v5.42 (H14): a bare cancel-all utterance is handled
+                # pre-model — it never becomes a brain turn. It is
+                # still a directed turn: the window rolls from it.
+                if await self._handle_cancel_all(text):
+                    gate_for(self).note_directed_turn_ended()
+                    return
+                from ..hearing import hearing_turn
+
+                with hearing_turn(
+                        getattr(self, "_last_hearing", None)
+                        or "uncertain"):
+                    await self._brain_turn(text)
+                # Phase 14 (14e): the directed turn ended — the
+                # 20 s follow-up window rolls from here.
+                gate_for(self).note_directed_turn_ended()
+            finally:
+                if self._turn_timer is _timer:
+                    finish_turn_timer(self, _timer, "local")
 
     def _transcribe(self, pcm_bytes: bytes) -> str:
         """Sync faster-whisper transcription (runs in an executor).
@@ -258,26 +315,89 @@ class LocalLiveSessionMicMixin:
         single kwargs source — so the locked language and biasing
         prompt apply here exactly as in meetings, and a non-16 kHz
         buffer errors instead of transcribing as garbage.
+        Phase 18 section 3 (D-RISK-3): the call is now
+        transcribe_with_words, and the segment confidences set
+        self._last_hearing ("clear" / "uncertain") for the turn
+        that follows — the text returned is unchanged, and a
+        failed transcription records "uncertain" (fail-closed).
+        True per-word Whisper confidence is NOT available from
+        faster-whisper (only per-segment avg_logprob /
+        no_speech_prob) — recorded as owed, not faked.
         """
         self._last_stt_activity = time.monotonic()
         if not self._ensure_whisper():
+            self._last_hearing = "uncertain"
             return ""
         try:
-            from .asr import transcribe_text as _transcribe_text
+            from .asr import transcribe_with_words as _transcribe_words
+            from .mouth_transcript_wer import (
+                hearing_from_segments as _hearing_from_segments)
 
-            return _transcribe_text(
+            result = _transcribe_words(
                 pcm_bytes, word_timestamps=False,
                 **_transcription_settings())
+            self._last_hearing = _hearing_from_segments(
+                result.get("segments") or [])
+            return str(result.get("text", ""))
         except Exception as e:  # noqa: BLE001
             print(f"[LocalBrain] Transcription failed: {e}")
+            self._last_hearing = "uncertain"
             return ""
         finally:
             self._last_stt_activity = time.monotonic()
 
-    async def _brain_turn(self, user_text: str):
+    async def _brain_turn(self, user_text: str,
+                          *, resolve_referents: bool = True):
         """Dispatches one brain turn to the active backend. Callers own
         the transcript/log echo of the user's line; the backend method
-        owns history, the assistant transcript, and speech."""
+        owns history, the assistant transcript, and speech.
+
+        Phase 14 (14e, C-14e-3/D-A60): `resolve_referents` is False
+        only for the frame-share prompt (a constructed prompt, not
+        the user's words — resolving referents inside OCR text
+        would corrupt it); every genuine user turn resolves.
+        """
+        if resolve_referents:
+            # Resolve referents from the session's turn list BEFORE
+            # the backend runs, so "the second one" and "reply to
+            # him" resolve deterministically instead of hoping the
+            # model guesses. A resolved referent substitutes into
+            # the text (the reply names the person/item — the
+            # confirmation); an unresolvable referent is asked
+            # about, never guessed — the turn ends with the
+            # question, not a backend call.
+            _resolution = resolve_referent(
+                session_turns(self), user_text,
+                last_chain=last_completed_chain)
+            if _resolution["kind"] == "unresolved":
+                _ask = _resolution["ask"]
+                if self.on_transcript:
+                    self.on_transcript("assistant", _ask)
+                memory_store.log_message("assistant", _ask)
+                note_session_turn(self, "assistant", _ask)
+                await self._speak(_ask)
+                return
+            if _resolution["kind"] in ("person", "list_item", "repeat"):
+                user_text = _resolution["resolved_text"]
+        # 10g turn timing: same own-or-stash rule as the cloud
+        # brain turn — a voice turn marks on the utterance
+        # owner's timer, a typed turn owns one here and
+        # finalizes it on every exit below. The backends mark
+        # reply_ready just before they speak.
+        from .live_latency import TurnStageTimer, finish_turn_timer
+
+        _timer = getattr(self, "_turn_timer", None)
+        try:
+            _stale = _timer is not None and bool(_timer.finished)
+        except Exception:  # noqa: BLE001 — a foreign timer reads as stale
+            _stale = True
+        if _stale:
+            _timer = None
+        _own_timer = _timer is None
+        if _own_timer:
+            _timer = TurnStageTimer()
+            self._turn_timer = _timer
+        _route_t0 = time.monotonic()
         # v5.52 (item 7): publish the turn's instruction for the
         # executor's echo guard (core/brain/turn_context) — one site
         # covers both backends, since both dispatch from here.
@@ -302,6 +422,62 @@ class LocalLiveSessionMicMixin:
             )
             if _should_ignore_utterance(user_text):
                 _note_press_enter_heard()
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "local")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
+        # Phase 14 (14c, C-14c-2 — Wave 3 load-bearing fix-up): a
+        # spoken "call mum" is the Phone Link chain, not a model
+        # turn — the deterministic matcher runs the funnel tool
+        # (confirm-gated there) and the turn ends with the tool's
+        # message. Typed turns never match (the matcher requires
+        # a voice turn), and a non-call turn falls through
+        # unchanged. The place runs in the executor: dialling
+        # takes seconds and must not stall the event loop.
+        # Best-effort and never turn-breaking.
+        try:
+            from ..phone_link import (
+                try_live_phone_link_turn as _try_phone_link_turn,
+            )
+            _loop = asyncio.get_running_loop()
+            _consumed, _message = await _loop.run_in_executor(
+                None, _try_phone_link_turn, user_text)
+            if _consumed:
+                if self.on_transcript:
+                    self.on_transcript("assistant", _message)
+                memory_store.log_message("assistant", _message)
+                note_session_turn(self, "assistant", _message)
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "local")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
+        # 10e (Wave 3 load-bearing fix-up): a mid-task correction
+        # ("no, open it in Word, not Notepad") is captured against
+        # the live run before the model sees it — the correction
+        # is recorded (playbook note + preference fact) and the
+        # live run's remaining steps are re-planned by verbatim
+        # substitution. No live task means no correction: the turn
+        # falls through unchanged. The check is sync and fast
+        # (ledger + playbook reads, no dialling), so it runs
+        # inline — never turn-breaking.
+        try:
+            from ..brain.task_coordinator_tail import (
+                check_mid_task_correction as _check_correction,
+                live_coordinator as _live_coordinator,
+            )
+            _consumed, _message = _check_correction(
+                _live_coordinator(), user_text)
+            if _consumed:
+                if self.on_transcript:
+                    self.on_transcript("assistant", _message)
+                memory_store.log_message("assistant", _message)
+                note_session_turn(self, "assistant", _message)
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "local")
                 return
         except Exception:  # noqa: BLE001 — the check never breaks a turn
             pass
@@ -369,6 +545,7 @@ class LocalLiveSessionMicMixin:
             self._active_routing = None
         _trace_mark = len(getattr(self, "_turn_action_trace", None) or [])
         _turn_started = time.monotonic()
+        _timer.add("route_ms", (_turn_started - _route_t0) * 1000.0)
         if self._backend == "ollama":
             await self._brain_turn_ollama(user_text)
         else:
@@ -405,6 +582,8 @@ class LocalLiveSessionMicMixin:
             pass
         self._last_brain_activity = time.monotonic()
         await self._maybe_auto_summarize()
+        if _own_timer:
+            finish_turn_timer(self, _timer, "local")
 
     async def _maybe_auto_summarize(self):
         """Turn-count summary trigger (v5.45, B5): every N turns

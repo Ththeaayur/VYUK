@@ -137,6 +137,10 @@ def _load_notes() -> tuple[list, int]:
                 "added": str(stored.get("added") or ""),
                 "pinned": bool(stored.get("pinned")),
                 "edited": str(stored.get("edited") or ""),
+                # Phase 21 §4: the foreground app/window the note
+                # was taken in — one field, back-compat "" for
+                # old-shape notes (same precedent as pinned/edited).
+                "context": str(stored.get("context") or ""),
             })
         except Exception:  # noqa: BLE001
             broken += 1
@@ -147,20 +151,67 @@ def _load_notes() -> tuple[list, int]:
 def _note_line(entry: dict, n: int) -> str:
     head = entry["title"] or entry["text"].splitlines()[0][:60]
     line = f"{n}. {head} ({entry['added']})"
+    # Phase 21 §4: the capture context rides the list line, so a
+    # note is findable by what was on screen when it was taken.
+    if entry.get("context"):
+        line += f" — {entry['context']}"
     return line
 
 
+def _foreground_context() -> str:
+    """The foreground window/app name for a capture, or "".
+
+    Phase 21 §4: one field, best-effort — a capture must never
+    fail because the window could not be read, so every failure
+    here is swallowed and the note is stored without context.
+    The platform's no-window sentinel ("No foreground window
+    found.") is not a window name and is filtered to ""."""
+    try:
+        from .screen_qa import _default_window
+    except Exception:  # noqa: BLE001 — no screen seam, no context
+        return ""
+    try:
+        window = str(_default_window() or "").strip()
+    except Exception:  # noqa: BLE001 — headless / no window
+        return ""
+    if not window or window == "No foreground window found.":
+        return ""
+    return window
+
+
+def _search_notes(entries: list, query: str) -> list:
+    """Keyword search over note title + text (Phase 21 §4).
+
+    Every query word must appear somewhere in the title or the
+    text (case-insensitive); newest first. Keyword search is not
+    understanding (plan L-21-10): a note that never says the word
+    is missed until Phase 16's semantic recall lands."""
+    words = [w for w in str(query or "").lower().split() if w]
+    if not words:
+        return []
+    hits = []
+    for entry in entries:
+        hay = (entry.get("title", "") + "\n"
+               + entry.get("text", "")).lower()
+        if all(w in hay for w in words):
+            hits.append(entry)
+    return hits
+
+
 def notes(action: str = "", text: str = "", title: str = "",
-          index=0) -> str:
-    """Take a note, list your notes, read one back, or remove
-    one. 'add' stores the text (title optional — without one the
-    first line is the title); 'list' shows them newest first,
-    numbered; 'read' reads one back by its number from the list;
-    'remove' drops one by its number."""
+          index=0, query: str = "", context: str = "") -> str:
+    """Take a note, list your notes, read one back, remove one,
+    or search them. 'add' stores the text (title optional —
+    without one the first line is the title) and records the
+    foreground app as context when one is available; 'list'
+    shows them newest first, numbered; 'read' reads one back by
+    its number from the list; 'remove' drops one by its number;
+    'search' finds notes whose title or text contains every word
+    of the query, newest first."""
     action = str(action or "").strip().lower()
-    if action not in ("add", "list", "read", "remove"):
-        return ("Note actions are 'add', 'list', 'read' and "
-                "'remove' — e.g. notes with action 'add' and "
+    if action not in ("add", "list", "read", "remove", "search"):
+        return ("Note actions are 'add', 'list', 'read', 'remove' "
+                "and 'search' — e.g. notes with action 'add' and "
                 "the text of the note.")
     try:
         entries, broken = _load_notes()
@@ -181,6 +232,18 @@ def notes(action: str = "", text: str = "", title: str = "",
         if broken:
             lines.append(broken_note.strip())
         return "\n".join(lines)
+    if action == "search":
+        # Phase 21 §4: "What did I note about X?" — keyword
+        # search over title + text, newest first, top 5 spoken.
+        hits = _search_notes(entries, query)
+        if not hits:
+            return (f"No notes mention '{' '.join(str(query or '').split())}'."
+                    f"{broken_note}")
+        lines = [f"Notes about '{' '.join(str(query or '').split())}' "
+                 f"({len(hits)}):"]
+        lines += [_note_line(e, n + 1)
+                  for n, e in enumerate(hits[:5])]
+        return "\n".join(lines)
     if action in ("read", "remove"):
         entry, err = _by_index(entries, index, "note")
         if entry is None:
@@ -190,6 +253,8 @@ def notes(action: str = "", text: str = "", title: str = "",
             out = f"Note {index} ({entry['added']}):\n"
             if head:
                 out += f"{head}\n"
+            if entry.get("context"):
+                out += f"[{entry['context']}]\n"
             return out + entry["text"]
         try:
             _store().delete_fact(entry["id"])
@@ -217,10 +282,21 @@ def notes(action: str = "", text: str = "", title: str = "",
         head = clean.splitlines()[0][:60]
     try:
         key = _new_note_key({e["key"] for e in entries})
+        # Phase 21 §4: capture context — the caller's explicit
+        # value wins, else the foreground window, else "". The
+        # foreground read is guarded twice (here and inside the
+        # helper): a capture never fails on a context read.
+        ctx = " ".join(str(context or "").split())
+        if not ctx:
+            try:
+                ctx = _foreground_context()
+            except Exception:  # noqa: BLE001 — no context, still save
+                ctx = ""
         _store().save_fact(
             _NOTES_CATEGORY, key,
             json.dumps({"title": head, "text": clean,
-                        "added": _today_iso()}))
+                        "added": _today_iso(),
+                        "context": ctx}))
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the note: {e}"
     # A1-store: re-read before claiming the add.

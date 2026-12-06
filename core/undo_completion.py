@@ -106,6 +106,9 @@ _CANNOT_REASONS = {
         "already public outside the app; it cannot be unpublished",
     "system change that already restarted the machine":
         "the machine state already changed; it cannot be rewound",
+    # Phase 14f: a placed call cannot be un-placed.
+    "call placed":
+        "the other end already rang; a call cannot be un-placed",
     EXTENSION_REVOKED:
         "terminal by harness design: re-approval and "
         "re-registration of a revoked extension are refused",
@@ -161,7 +164,11 @@ def undo_status() -> dict:
     """Undo status: the store summary, the covered classes,
     and the cannot-undo list. Read-only — it changes nothing.
     When no undo store is configured, that is the honest
-    answer, not a fabricated empty status."""
+    answer, not a fabricated empty status. Phase 14f-2
+    (C-14f-4): also renders the recent session actions — the
+    audit log joined with the undo store (time, action,
+    target, outcome, undoable) — so "what did you just do?"
+    is answered from existing records, with no new ledger."""
     gate = _gate()
     if gate.shared_undo_store() is None:
         return {"ok": False,
@@ -178,7 +185,364 @@ def undo_status() -> dict:
         "last_undoable": last_undoable,
         "covered_undoable": list(COVERED_CLASSES),
         "cannot_undo": cannot_undo_disclosure()["cannot_undo"],
+        "recent_actions": _recent_actions(10),
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 14f-2 — last-action resolution (C-14f-3) and the audit render
+# (C-14f-4). The funnel audit log (core/audit.py read_recent) IS
+# the session action log: TaskLedger steps are per-goal and
+# ad-hoc voice tool calls never land there, so the plan's "last
+# action in the current session's TaskLedger steps" does not map
+# — the audit log is the read that does. Undo tools themselves
+# are skipped when resolving (an undo_status read is not an
+# action, and the undo_last_change call being resolved is not
+# audited until after its handler returns).
+# ---------------------------------------------------------------------------
+
+_UNDO_TOOLS = frozenset({
+    "undo_status", "undo_cannot_list", "undo_last_change"})
+
+# Tool -> (undo class, undoable, target builder, missing-record
+# wording). Only tools whose undo story is built are listed:
+# send_email (14f-1 hook), write_file (Perfection 1 producer),
+# and the extension transitions (Wave 7 producer —
+# record_extension_transition). Calendar/snooze/draft join when
+# 14a/14d land their restorers; a tool with no entry has no undo
+# support, and the resolution says exactly that instead of
+# guessing.
+_ACTION_CLASSES = {
+    "send_email": (
+        "message sent to another person",
+        False,
+        lambda args: (
+            "to %s — '%s'" % (args.get("to", ""),
+                              args.get("subject", ""))
+            if args.get("subject")
+            else "to %s" % args.get("to", "")),
+        "didn't go through",
+    ),
+    "write_file": (
+        "file written",
+        True,
+        lambda args: str(args.get("filepath", "")),
+        "has no undo record",
+    ),
+    "extension_register": (
+        "extension state changed",
+        True,
+        lambda args: str(args.get("name", "")),
+        "has no undo record",
+    ),
+    "extension_approve": (
+        "extension state changed",
+        True,
+        lambda args: str(args.get("name", "")),
+        "has no undo record",
+    ),
+    "extension_enable": (
+        "extension state changed",
+        True,
+        lambda args: str(args.get("name", "")),
+        "has no undo record",
+    ),
+    "extension_disable": (
+        "extension state changed",
+        True,
+        lambda args: str(args.get("name", "")),
+        "has no undo record",
+    ),
+    "extension_revoke": (
+        "extension revoked",
+        False,
+        lambda args: str(args.get("name", "")),
+        "didn't go through",
+    ),
+}
+
+# Undo class -> the plain words for "undo that" when it cannot
+# be taken back, and the real alternative offered instead.
+# Gmail has no unsend-by-API after delivery; a call cannot be
+# un-placed.
+_UNDO_VERB_PHRASES = {
+    "message sent to another person": "unsend the email %s",
+    "call placed": "un-place the call to %s",
+}
+
+_ALTERNATIVES = {
+    "message sent to another person":
+        "I can send a correction, shall I?",
+    "call placed":
+        "I can end the call if it is still active.",
+}
+
+_OUTCOME_WORDS = {
+    "success": "completed",
+    "refused": "refused",
+    "not_confirmed": "refused",
+    "timeout": "timed out",
+    "handler_error": "failed",
+    "error": "failed",
+    "validation": "rejected",
+    "unavailable": "unavailable",
+    "budget": "held by the safety budget",
+}
+
+
+def _is_read_tool(name, args):
+    try:
+        from .funnel.tool_classification import classify_call
+    except Exception:  # noqa: BLE001
+        try:
+            from core.funnel.tool_classification import classify_call
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        _needs, is_read = classify_call(name, args)
+        return bool(is_read)
+    except Exception:  # noqa: BLE001 — unclassifiable: an action
+        return False
+
+
+def _recent_audit_entries(limit=50):
+    """The newest audit entries, scoped to THIS session: only
+    entries at/after the undo store's configure time count.
+    The chain is append-only across sessions, so without the
+    boundary a stale entry from a previous run would pose as
+    the last action. With no store configured there is no
+    boundary, so there is no resolution either — the caller
+    falls back to the gate."""
+    gate = _gate()
+    try:
+        boundary = gate.undo_configured_at()
+    except Exception:  # noqa: BLE001 — no boundary, no resolution
+        boundary = None
+    if boundary is None:
+        return []
+    try:
+        from . import audit as _audit
+    except Exception:  # noqa: BLE001
+        try:
+            from core import audit as _audit
+        except Exception:  # noqa: BLE001
+            return []
+    try:
+        entries = _audit.read_recent(limit) or []
+    except Exception:  # noqa: BLE001 — no audit log, no actions
+        return []
+    out = []
+    for entry in entries:
+        try:
+            ts = datetime.fromisoformat(str(entry.get("ts", "")))
+            if ts.timestamp() < boundary:
+                continue
+        except Exception:  # noqa: BLE001 — unparseable ts: keep
+            pass  # the entry; it cannot be proven stale
+        out.append(entry)
+    return out
+
+
+def _action_target(tool, args):
+    entry = _ACTION_CLASSES.get(tool)
+    if entry is None:
+        return ""
+    try:
+        return entry[2](args)
+    except Exception:  # noqa: BLE001 — no target, not a failure
+        return ""
+
+
+def _match_record(records, undo_class, tool, args):
+    """The most recent store record for this action, or None.
+    Matched on class + target facts (to/subject for a send,
+    path for a file write) — a different send's record must
+    never stand in for this one. Falls back to the most
+    recent record of the class only for tools with no target
+    matcher."""
+    candidates = [r for r in records if r.get("class") == undo_class]
+    if not candidates:
+        return None
+    if tool == "send_email":
+        for record in reversed(candidates):
+            after = record.get("after") or {}
+            if (after.get("to") == args.get("to")
+                    and after.get("subject") == args.get("subject")):
+                return record
+        return None
+    if tool == "write_file":
+        for record in reversed(candidates):
+            after = record.get("after") or {}
+            if after.get("path") == args.get("filepath"):
+                return record
+        return None
+    if tool in ("extension_register", "extension_approve",
+                "extension_enable", "extension_disable"):
+        for record in reversed(candidates):
+            after = record.get("after") or {}
+            if after.get("name") == args.get("name"):
+                return record
+        return None
+    if tool == "extension_revoke":
+        # The revoke record carries no after-state; its id is
+        # "undo-<name>" (see _note_irreversible).
+        for record in reversed(candidates):
+            if record.get("id") == "undo-%s" % args.get("name"):
+                return record
+        return None
+    return candidates[-1]
+
+
+def _plain_action(summary):
+    """One plain line for the action: "file write to X",
+    "email sent to Y — 'subject'". The "(cannot be taken
+    back)" suffix rides only when the non-undoable act
+    actually completed (its store record exists) — a failed
+    send was never sent, so it must not wear the suffix."""
+    tool = summary["tool"]
+    target = summary.get("target") or ""
+    if tool == "send_email":
+        plain = "email sent %s" % target if target else "email sent"
+    elif tool == "write_file":
+        plain = "file write to %s" % target if target else "file write"
+    elif tool.startswith("extension_"):
+        verb = tool[len("extension_"):]
+        plain = ("extension %s for %s" % (verb, target)
+                 if target else "extension %s" % verb)
+    else:
+        plain = tool + (" — %s" % target if target else "")
+    if (summary.get("undoable") is False
+            and summary.get("record_id") is not None):
+        plain += " (cannot be taken back)"
+    return plain
+
+
+def last_action_summary():
+    """The last effectful action in this session, resolved
+    from the funnel audit log joined with the undo store —
+    or None when nothing was done. The dict carries the
+    tool, target, outcome, undo class, whether it can be
+    taken back (True / False / None for "no undo support"),
+    the reason, the real alternative if any, the matching
+    store record id, and "plain" — the one-line wording for
+    the undo confirmation dialog."""
+    gate = _gate()
+    store = gate.shared_undo_store()
+    records = store.records() if store is not None else []
+    for entry in _recent_audit_entries(50):
+        tool = str(entry.get("tool", ""))
+        if not tool or tool in _UNDO_TOOLS:
+            continue
+        args = entry.get("args") if isinstance(
+            entry.get("args"), dict) else {}
+        if _is_read_tool(tool, args):
+            continue
+        kind = str(entry.get("kind", ""))
+        outcome = _OUTCOME_WORDS.get(kind, kind or "completed")
+        mapped = _ACTION_CLASSES.get(tool)
+        summary = {
+            "tool": tool,
+            "ts": str(entry.get("ts", "")),
+            "target": _action_target(tool, args),
+            "outcome": outcome,
+            "kind": kind,
+        }
+        if mapped is None:
+            summary.update({
+                "class": None,
+                "undoable": None,
+                "reason": ("no undo support recorded for this "
+                           "action — it was not recorded as "
+                           "undoable"),
+                "alternative": None,
+                "record_id": None,
+                "unrecorded": False,
+            })
+            summary["plain"] = _plain_action(summary)
+            return summary
+        undo_class, undoable, _target_fn, missing = mapped
+        record = _match_record(records, undo_class, tool, args)
+        summary.update({
+            "class": undo_class,
+            "undoable": undoable,
+            "reason": (None if undoable else _CANNOT_REASONS.get(
+                undo_class, "cannot be taken back")),
+            "alternative": _ALTERNATIVES.get(undo_class),
+            "record_id": record.get("id") if record else None,
+            # An undoable action that completed with no store
+            # record is the plan's case (c): the effect happened
+            # without a producer. A non-undoable action with no
+            # record is the opposite — it did not complete (a
+            # failed send leaves no record by design, D-A38).
+            "unrecorded": (
+                kind == "success" and record is None and undoable),
+            "missing_wording": missing,
+        })
+        summary["plain"] = _plain_action(summary)
+        return summary
+    return None
+
+
+def _recent_actions(limit=10):
+    """The last effectful session actions, rendered for "what
+    did you just do?": time, action, target, outcome,
+    undoable (yes / no + reason). A READ over the audit log
+    joined with the undo store — no new ledger file. Reads
+    are not actions here; undo tools are not actions
+    either."""
+    gate = _gate()
+    store = gate.shared_undo_store()
+    records = store.records() if store is not None else []
+    out = []
+    for entry in _recent_audit_entries(50):
+        if len(out) >= limit:
+            break
+        tool = str(entry.get("tool", ""))
+        if not tool or tool in _UNDO_TOOLS:
+            continue
+        args = entry.get("args") if isinstance(
+            entry.get("args"), dict) else {}
+        if _is_read_tool(tool, args):
+            continue
+        kind = str(entry.get("kind", ""))
+        outcome = _OUTCOME_WORDS.get(kind, kind or "completed")
+        mapped = _ACTION_CLASSES.get(tool)
+        row = {
+            "ts": str(entry.get("ts", "")),
+            "action": tool,
+            "target": _action_target(tool, args),
+            "outcome": outcome,
+        }
+        if mapped is None:
+            row.update({
+                "undoable": None,
+                "undo_reason": "no undo support recorded for this action",
+                "record_id": None})
+        else:
+            undo_class, undoable, _t, _m = mapped
+            record = _match_record(records, undo_class, tool, args)
+            if not undoable:
+                row.update({
+                    "undoable": False,
+                    "undo_reason": _CANNOT_REASONS.get(
+                        undo_class, "cannot be taken back"),
+                    "record_id": record.get("id") if record else None})
+            elif record is None:
+                row.update({
+                    "undoable": False,
+                    "undo_reason": ("no undo record for this action — "
+                                    "the effect happened without a "
+                                    "producer"),
+                    "record_id": None})
+            else:
+                taken = any(h.get("action") == "undone"
+                            for h in record.get("history", []))
+                row.update({
+                    "undoable": not taken,
+                    "undo_reason": "already taken back" if taken else "",
+                    "record_id": record.get("id")})
+        out.append(row)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -515,25 +879,129 @@ def record_extension_transition(store_path, name, prior_entry,
             "before": before}
 
 
-def note_irreversible_change(change_id, *, change_class) -> dict:
+def note_irreversible_change(change_id, *, change_class, after=None) -> dict:
     """Record a change as explicitly non-undoable, so undo
     skips and lists it. Used for "extension revoked" and
     "mission journal entry appended": neither is on the
     Wave 3 forced list, so the explicit flag is what keeps
-    them honest. No restorer is ever registered for them."""
+    them honest. No restorer is ever registered for them.
+    ``after`` (Phase 14f) carries target-only facts for the
+    record — recipient + subject for a sent message, name +
+    number for a placed call — NEVER message text."""
     gate = _gate()
     if gate.shared_undo_store() is None:
         return {"ok": False,
                 "reason": "no undo store configured in this session"}
     store = gate.shared_undo_store()
     entry = store.record(str(change_id), change_class=change_class,
-                         before=None, after=None, undoable=False)
+                         before=None, after=after, undoable=False)
     return {"ok": True, "record": entry, "undoable": False}
 
 
 def undo_last_change() -> dict:
-    """Undo the last undoable recorded change, through the
-    shared gate (which confirm-gates at the tool funnel and
-    refuses on a tripped failsafe). Callers that are not
-    already confirm-gated must not call this directly."""
-    return _gate().undo_last(approved=True)
+    """Undo the last ACTION (Phase 14f-2, C-14f-3) — not just
+    the last undoable record. The resolution, in order:
+
+    * no session action at all: fall back to the store's last
+      undoable record (e.g. a change recorded outside the
+      funnel, such as a GUI setting change); when the store is
+      empty too, say so — never a fabricated "nothing to undo".
+    * the last action did not complete (refused / failed /
+      timed out): nothing to undo, and the words name what
+      actually happened to it.
+    * the last action is undoable but has no store record:
+      the plan's case (c) — the effect happened without a
+      producer. That is a bug report, not an answer.
+    * the last action cannot be taken back: say plainly what
+      it was, why, and the real alternative — and do NOT fall
+      through and undo an older record in its place (the
+      pre-14f-2 gate behaviour undid whatever was older,
+      which is not what "undo that" means).
+    * the last action has no undo support recorded: say so.
+    * the last action is undoable: the gate's target must BE
+      that action's record — undoing a different (newer,
+      non-funnel) record would undo something the user did
+      not ask about, so a mismatch refuses instead.
+
+    Callers that are not already confirm-gated must not call
+    this directly. The Doctor page's Undo button calls the
+    gate directly and keeps its own "last change that CAN be
+    taken back" wording — it is unaffected by this."""
+    gate = _gate()
+    last = last_action_summary()
+    if last is None:
+        if gate.shared_undo_store() is None:
+            return {"undone": False,
+                    "reason": "no undo store configured in this session"}
+        summary = gate.shared_undo_store().summary()
+        if not any(e.get("can_be_taken_back")
+                   and not e.get("taken_back") for e in summary):
+            return {"undone": False,
+                    "reason": ("no recorded action — nothing has been "
+                               "done in this session that I can undo")}
+        result = gate.undo_last(approved=True)
+        result["last_action"] = None
+        return result
+    if last["outcome"] != "completed":
+        if last["kind"] in ("refused", "not_confirmed"):
+            why = "it was not confirmed"
+        elif last["kind"] == "timeout":
+            why = "it timed out, so its outcome is unknown"
+        else:
+            why = "it failed"
+        return {"undone": False, "last_action": last,
+                "reason": ("That %s %s — there is nothing to undo."
+                           % (_plain_action(last), why))}
+    if last.get("unrecorded"):
+        return {"undone": False, "last_action": last,
+                "unrecorded_effect": True,
+                "reason": ("That %s has no undo record — the effect "
+                           "happened without a producer. This is a "
+                           "bug in the undo wiring, not something "
+                           "you did wrong; the action itself stands."
+                           % _plain_action(last))}
+    if last.get("undoable") is False:
+        if last.get("record_id") is None:
+            # No store record for a completed non-undoable action:
+            # it did not complete after all (a failed send leaves
+            # no record by design, D-A38).
+            return {"undone": False, "last_action": last,
+                    "reason": ("That %s %s — there is nothing to "
+                               "undo." % (_plain_action(last),
+                                         last.get("missing_wording",
+                                                  "didn't go through")))}
+        phrase = _UNDO_VERB_PHRASES.get(last.get("class") or "")
+        if phrase:
+            verb = phrase % (last.get("target") or "")
+        else:
+            verb = "take back that change"
+        reason = ("I can't %s — %s. %s"
+                  % (verb,
+                     last.get("reason") or "it cannot be taken back",
+                     last.get("alternative") or ""))
+        return {"undone": False, "last_action": last,
+                "reason": reason.strip(),
+                "alternative": last.get("alternative")}
+    if last.get("undoable") is None:
+        return {"undone": False, "last_action": last,
+                "reason": ("That %s has no undo support recorded — "
+                           "it was not recorded as undoable, so "
+                           "there is nothing to take back."
+                           % _plain_action(last))}
+    store = gate.shared_undo_store()
+    if store is None:
+        return {"undone": False, "last_action": last,
+                "reason": "no undo store configured in this session"}
+    target = None
+    for entry in reversed(store.summary()):
+        if entry.get("can_be_taken_back") and not entry.get("taken_back"):
+            target = entry
+            break
+    if target is None or target.get("id") != last.get("record_id"):
+        return {"undone": False, "last_action": last,
+                "reason": ("The last undoable record is a different "
+                           "change than the last action — refusing "
+                           "rather than undoing the wrong thing.")}
+    result = gate.undo_last(approved=True)
+    result["last_action"] = last
+    return result

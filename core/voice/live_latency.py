@@ -208,3 +208,529 @@ class LatencyLedger:
     def over_budget_count(self) -> int:
         return sum(1 for t in self._turns
                    if t.get("within_budget") is False)
+
+
+# ----------------------------------------------------------------------
+# Turn stage timer (Phase 10, 10g) — the cloud-text / lite / local
+# turns' counterpart to TurnLatency above. The Live path measures
+# server-audio timing (first sound, filler, interruption); a
+# cloud-text or lite turn has different stages (STT -> memory
+# refresh -> chat rounds -> tool calls -> reply ready -> speak),
+# so it gets this small stage recorder instead of a shoehorned
+# TurnLatency. Same rules: stdlib only, injectable clock, no
+# tree imports at module level (the audit flush in
+# finish_turn_timer is a function-level lazy import, so this
+# module still cannot create an import cycle).
+# ----------------------------------------------------------------------
+
+class TurnStageTimer:
+    """One turn's stage timer.
+
+    Created at turn start; the turn's methods mark points and
+    accumulate caller-measured spans on it; finish() closes the
+    record. Total is the time from creation to the ``reply_ready``
+    mark when one was marked (the reply text is computed and
+    about to be spoken — TTS playback time is not turn latency),
+    else the time to finish(). A finished timer is inert: marks
+    after finish are ignored, and a second finish() returns the
+    same summary — so a straggler finalizer cannot re-emit a
+    turn, and a later turn can tell a stale stashed timer is
+    done (see ``finished``).
+    """
+
+    def __init__(self, clock=None):
+        self._clock = clock or time.monotonic
+        self._start = self._clock()
+        self._marks: dict[str, float] = {}
+        self._durations: dict[str, float] = {}
+        self._counts: dict[str, int] = {}
+        self._finished = False
+        self._summary: dict[str, Any] | None = None
+
+    @property
+    def finished(self) -> bool:
+        return self._finished
+
+    def mark(self, name: str) -> None:
+        """Stamp one point (ms since turn start). First mark of a
+        name wins — a stage's start is not re-stamped by its echo."""
+        if self._finished or name in self._marks:
+            return
+        self._marks[name] = (self._clock() - self._start) * 1000.0
+
+    def add(self, name: str, ms: float) -> None:
+        """Accumulate a caller-measured span (e.g. one chat round's
+        milliseconds) under ``name``."""
+        if self._finished:
+            return
+        try:
+            self._durations[name] = (
+                self._durations.get(name, 0.0) + float(ms))
+        except (TypeError, ValueError):
+            pass
+
+    def count(self, name: str, n: int = 1) -> None:
+        """Count occurrences (e.g. tool calls) under ``name``."""
+        if self._finished:
+            return
+        try:
+            self._counts[name] = self._counts.get(name, 0) + int(n)
+        except (TypeError, ValueError):
+            pass
+
+    def finish(self) -> dict[str, Any]:
+        """Close the record and return its summary (idempotent)."""
+        if self._finished:
+            return dict(self._summary or {})
+        self._finished = True
+        reply_ready = self._marks.get("reply_ready")
+        if reply_ready is not None:
+            total = reply_ready
+        else:
+            total = (self._clock() - self._start) * 1000.0
+        self._summary = {
+            "total_ms": total,
+            "reply_ready_ms": reply_ready,
+            "completed": reply_ready is not None,
+            "marks": dict(self._marks),
+            "durations": dict(self._durations),
+            "counts": dict(self._counts),
+        }
+        return dict(self._summary)
+
+    def summary(self) -> dict[str, Any]:
+        """The record as known so far (unfinalized: total runs to
+        now, or to the reply_ready mark when marked)."""
+        if self._finished:
+            return dict(self._summary or {})
+        reply_ready = self._marks.get("reply_ready")
+        total = (reply_ready if reply_ready is not None
+                 else (self._clock() - self._start) * 1000.0)
+        return {
+            "total_ms": total,
+            "reply_ready_ms": reply_ready,
+            "completed": reply_ready is not None,
+            "marks": dict(self._marks),
+            "durations": dict(self._durations),
+            "counts": dict(self._counts),
+        }
+
+
+def format_turn_summary(summary: dict[str, Any], label: str) -> str:
+    """One log line for a finished turn summary."""
+    def _ms(value: float | None) -> str:
+        return f"{value:.0f} ms" if value is not None else "n/a"
+
+    parts = [f"{label} total {_ms(summary.get('total_ms'))}"]
+    durations = summary.get("durations") or {}
+    for key, short in (("stt_ms", "stt"), ("memory_ms", "memory"),
+                       ("chat_ms", "chat"), ("tools_ms", "tools"),
+                       ("route_ms", "route"),
+                       ("execute_ms", "execute")):
+        if key in durations:
+            parts.append(f"{short} {_ms(durations[key])}")
+    counts = summary.get("counts") or {}
+    if counts.get("tool_calls"):
+        parts.append(f"tool_calls {counts['tool_calls']}")
+    if counts.get("chat_rounds"):
+        parts.append(f"chat_rounds {counts['chat_rounds']}")
+    parts.append(f"reply_ready {_ms(summary.get('reply_ready_ms'))}")
+    if not summary.get("completed"):
+        parts.append("(turn did not reach reply_ready)")
+    return " ".join(parts)
+
+
+def finalize_stray_turn_timer(session, label):
+    """Safety net for typed entries (10g): a brain turn that owned
+    a timer and raised before finalizing it strands the timer on
+    the session — the next turn would reuse it and mix two turns'
+    numbers. Typed entries (send_text / send_image_frame) call
+    this in a finally around the brain call so a stranded timer
+    is closed here instead. A no-op when no timer is stashed or
+    it is already finished (the normal path finalizes its own).
+    Never raises."""
+    try:
+        timer = getattr(session, "_turn_timer", None)
+        if timer is not None and not timer.finished:
+            finish_turn_timer(session, timer, label)
+    except Exception:  # noqa: BLE001 — timing never breaks a turn
+        pass
+
+
+def mark_turn_stage(session, name):
+    """Best-effort stage mark on the session's stashed turn timer.
+
+    For call sites (a backend's ``_speak``) that do not own the
+    timer and must never raise: a missing, finished, or foreign
+    timer is silently skipped.
+    """
+    try:
+        timer = getattr(session, "_turn_timer", None)
+        if timer is not None and not timer.finished:
+            timer.mark(name)
+    except Exception:  # noqa: BLE001 — timing never breaks a turn
+        pass
+
+
+def finish_turn_timer(session: Any, timer: "TurnStageTimer",
+                      label: str) -> dict[str, Any] | None:
+    """Finalize one turn's stage timer on its session: close the
+    record, stash the summary as ``_last_turn_timings`` (the
+    Doctor / status surface reads it), clear the session's
+    ``_turn_timer`` when it is this timer, print one log line,
+    and flush the audit chain — the turn-end durability point
+    (10g F1: fsync at turn end, so a turn's audit records are
+    durable at a natural boundary instead of per call). Never
+    raises: timing and flushing must never break a turn."""
+    try:
+        summary = timer.finish()
+    except Exception:  # noqa: BLE001 — timing never breaks a turn
+        return None
+    try:
+        session._last_turn_timings = summary
+        if getattr(session, "_turn_timer", None) is timer:
+            session._turn_timer = None
+    except Exception:  # noqa: BLE001 — stashing never breaks a turn
+        pass
+    try:
+        print("[turn-timing] " + format_turn_summary(summary, label))
+    except Exception:  # noqa: BLE001 — logging never breaks a turn
+        pass
+    try:
+        # Function-level import: live_latency stays stdlib-only
+        # at module level (no import cycle); the flush resolves
+        # in the same package identity as the caller.
+        from .. import audit_chain as _audit_chain
+
+        _audit_chain.flush(force=True)
+    except Exception:  # noqa: BLE001 — flushing never breaks a turn
+        pass
+    return summary
+
+
+# ----------------------------------------------------------------------
+# Reflex-loop per-iteration timings (Phase 12, §4h) — the
+# TurnLatency module family's reflex record. A reflex iteration
+# is not a voice turn, so it gets its own ring: one record per
+# iteration (monotonic stamps, per-stage ms), bounded in memory
+# (last 600 iterations ≈ 10 s at 60 Hz), never disk. The brain
+# loop drains the ring each cycle and reports p50/p95 per stage.
+# Same rules as the rest of this module: stdlib only, no tree
+# imports, no I/O. The TurnLatency / TurnStageTimer records
+# above are untouched.
+# ----------------------------------------------------------------------
+
+REFLEX_RING_LEN = 600
+REFLEX_STAGES = ("capture_ms", "diff_ms", "read_ms", "match_ms",
+                 "act_ms", "step_ms")
+
+
+def _percentile(sorted_vals, pct: float):
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return float(sorted_vals[0])
+    rank = (pct / 100.0) * (len(sorted_vals) - 1)
+    lo = int(rank)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = rank - lo
+    return float(sorted_vals[lo] * (1.0 - frac)
+                 + sorted_vals[hi] * frac)
+
+
+class ReflexTimings:
+    """Ring of per-iteration reflex records + p50/p95 summary.
+
+    ``record(iteration)`` takes the engine's per-iteration dict
+    (§4h shape: iter, capture_ms, diff_ms, read_ms, match_ms,
+    act_ms, step_ms, rule_id, action, verified, reused,
+    frame_ts, reaction_ms). ``summary()`` reports p50/p95 per
+    stage, the iteration count, the reused-frame count, the
+    action count and the reaction-latency p50/p95 (over the
+    iterations that fired a rule with a measured stimulus).
+    Reaction latencies are reported separately from step
+    timings: a step is work done, a reaction is stimulus ->
+    action landed, and blending them would hide either.
+    """
+
+    def __init__(self, maxlen: int = REFLEX_RING_LEN):
+        self._ring: collections.deque = collections.deque(
+            maxlen=max(1, int(maxlen)))
+
+    def record(self, iteration: dict) -> None:
+        if not isinstance(iteration, dict):
+            return
+        self._ring.append(dict(iteration))
+
+    def update_verification(self, iter_no: int, verdict: str) -> None:
+        """Async verify (§4g): a verdict lands on a later frame
+        than the action. Update the stored record in place so
+        the brain loop's drain sees the verdict, not "pending"."""
+        for rec in self._ring:
+            if rec.get("iter") == iter_no:
+                rec["verified"] = verdict
+                return
+
+    def __len__(self) -> int:
+        return len(self._ring)
+
+    def recent(self) -> list:
+        return list(self._ring)
+
+    def clear(self) -> None:
+        self._ring.clear()
+
+    def summary(self, step_budget_ms: float = 30.0,
+                reaction_budget_ms: float = 100.0) -> dict:
+        stages = {}
+        for name in REFLEX_STAGES:
+            vals = sorted(float(r[name]) for r in self._ring
+                          if isinstance(r.get(name), (int, float)))
+            stages[name] = distribution_summary(
+                vals, step_budget_ms)
+        reactions = sorted(float(r["reaction_ms"]) for r in self._ring
+                           if isinstance(r.get("reaction_ms"),
+                                         (int, float)))
+        return {
+            "iterations": len(self._ring),
+            "stages": stages,
+            "actions": sum(1 for r in self._ring if r.get("rule_id")),
+            "reused_frames": sum(
+                1 for r in self._ring if r.get("reused")),
+            "verified": sum(
+                1 for r in self._ring if r.get("verified") == "yes"),
+            "unverified": sum(
+                1 for r in self._ring if r.get("verified") == "no"),
+            "pending_verify": sum(
+                1 for r in self._ring
+                if r.get("verified") == "pending"),
+            "reaction_ms": distribution_summary(
+                reactions, reaction_budget_ms),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase 22 (real-time mastery) — the attempt ledger (§4c/§5.2) and the
+# distribution report (§4e/§5.4). The per-iteration ring above records
+# STAGES; the ledger records ATTEMPTS — one entry per reflex action,
+# attributed to the tell that caused it, with one of five outcomes.
+# Reaction time is dispatch minus stimulus, from monotonic stamps
+# already in the ring (D-L1); a missing timestamp is a missing
+# measurement, never an invented reaction (§0b).
+# ---------------------------------------------------------------------------
+
+#: Phase 22 §5.2d budgets (the Phase 12 §5 budgets, per tell).
+REACTION_BUDGET_MS = 100.0
+STEP_BUDGET_MS = 30.0
+#: Default tightening step (§5.2c D-T2): one 20 ms shift per review.
+TIGHTENING_STEP_MS = 20.0
+#: The ledger is bounded and in-memory during a run (§4c D-L3).
+ATTEMPT_LEDGER_MAXLEN = 1000
+#: The five outcomes (§4c). "wrong-response" is decided by the
+#: brain loop's slow-tier read of the outcome, never by the
+#: reflex loop — the loop cannot judge its own response.
+ATTEMPT_OUTCOMES = ("hit", "miss", "late", "early", "wrong-response",
+                    "unverified")
+
+
+def distribution_summary(values, budget_ms: float | None) -> dict:
+    """p50/p95/p99 + worst frame + count over budget (D-B1).
+
+    ``values`` is an already-sorted list of floats (or any
+    iterable). A report that shows only p95 hides the frame
+    that kills the run; this shape never reports a bare average
+    or a bare single number. Empty input reports None
+    percentiles and a worst of None — never a zero pretending
+    to be a measurement.
+    """
+    vals = sorted(float(v) for v in (values or []))
+    if not vals:
+        return {"p50": None, "p95": None, "p99": None, "worst": None,
+                "count_over": 0, "n": 0}
+    budget = float(budget_ms) if budget_ms is not None else None
+    return {"p50": _percentile(vals, 50.0),
+            "p95": _percentile(vals, 95.0),
+            "p99": _percentile(vals, 99.0),
+            "worst": float(vals[-1]),
+            "count_over": (sum(1 for v in vals if v > budget)
+                           if budget is not None else 0),
+            "n": len(vals)}
+
+
+def classify_attempt(reaction_ms, window, verified) -> str:
+    """One attempt -> one of the five outcomes (§4c).
+
+    ``verified`` is True (effect appeared), False (effect never
+    appeared) or None (no verdict frame arrived). ``window`` is
+    the tell's timing dict (``earliest_ms``/``latest_ms``) or
+    None when the window is unknown — without a window an
+    effect that appeared is a "hit" only in the weak sense, and
+    the review reclassifies it once the window is known
+    (AttemptLedger.apply_windows). A missing reaction is never
+    invented: it is "unverified" (§0b, D-L1).
+    """
+    if verified is None or reaction_ms is None:
+        return "unverified"
+    if not verified:
+        return "miss"
+    reaction = float(reaction_ms)
+    if isinstance(window, dict):
+        earliest = window.get("earliest_ms")
+        latest = window.get("latest_ms")
+        if earliest is not None and reaction < float(earliest):
+            return "early"
+        if latest is not None and reaction > float(latest):
+            return "late"
+    return "hit"
+
+
+class AttemptLedger:
+    """Bounded in-memory ledger of reflex attempts (§4c D-L3).
+
+    One entry per reflex action: attempt id, round id, rule id,
+    tell id, table version, stimulus/dispatch/effect stamps,
+    reaction (dispatch − stimulus), and one of the five
+    outcomes. Writes ride the deferred-fsync audit shape — the
+    ledger itself never touches disk during a run; at session
+    end it is written to the session/journal store once, off
+    the hot path (``to_dict``). Per-tell statistics are computed
+    from the ledger and nowhere else (D-L2).
+    """
+
+    def __init__(self, maxlen: int = ATTEMPT_LEDGER_MAXLEN):
+        self._entries: collections.deque = collections.deque(
+            maxlen=max(1, int(maxlen)))
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def record_attempt(self, *, attempt_id, round_id=None,
+                       rule_id=None, tell_id=None,
+                       table_version=None, t_stimulus_ms=None,
+                       t_dispatch_ms=None, reaction_ms=None,
+                       outcome: str = "unverified",
+                       rule_version=None) -> dict:
+        """Record one attempt. Never raises; a bad outcome
+        degrades to "unverified" rather than inventing one."""
+        if outcome not in ATTEMPT_OUTCOMES:
+            outcome = "unverified"
+        entry = {"attempt_id": attempt_id,
+                 "round_id": round_id,
+                 "rule_id": rule_id,
+                 "tell_id": tell_id,
+                 "table_version": table_version,
+                 "t_stimulus_ms": t_stimulus_ms,
+                 "t_dispatch_ms": t_dispatch_ms,
+                 "t_effect_ms": None,
+                 "reaction_ms": (None if reaction_ms is None
+                                 else float(reaction_ms)),
+                 "effect_ms": None,
+                 "outcome": outcome,
+                 "rule_version": rule_version}
+        self._entries.append(entry)
+        return dict(entry)
+
+    def update_verification(self, attempt_id, *, verified,
+                            t_effect_ms=None, window=None) -> bool:
+        """Async-verify verdict lands on a later frame (§4g):
+        stamp the effect time and re-derive the outcome. A
+        "wrong-response" verdict is never overwritten here —
+        only the brain loop may set it (mark_outcome)."""
+        for entry in self._entries:
+            if entry.get("attempt_id") == attempt_id:
+                if entry.get("outcome") == "wrong-response":
+                    return True
+                if t_effect_ms is not None:
+                    entry["t_effect_ms"] = float(t_effect_ms)
+                    if entry.get("t_dispatch_ms") is not None:
+                        entry["effect_ms"] = (
+                            float(t_effect_ms)
+                            - float(entry["t_dispatch_ms"]))
+                entry["outcome"] = classify_attempt(
+                    entry.get("reaction_ms"), window, verified)
+                return True
+        return False
+
+    def mark_outcome(self, attempt_id, outcome: str,
+                     reason: str = "") -> bool:
+        """The brain loop's verdict (wrong-response / early /
+        late from a slow-tier read). Any of the five outcomes;
+        an unknown outcome is refused, never stored."""
+        if outcome not in ATTEMPT_OUTCOMES:
+            return False
+        for entry in self._entries:
+            if entry.get("attempt_id") == attempt_id:
+                entry["outcome"] = outcome
+                if reason:
+                    entry["verdict_reason"] = str(reason)
+                return True
+        return False
+
+    def apply_windows(self, windows: dict) -> int:
+        """Re-derive hit/late/early for verified attempts once
+        the tells' timing windows are known. Returns how many
+        entries changed. Unverified, miss and wrong-response
+        entries are never re-derived — their verdicts stand."""
+        changed = 0
+        for entry in self._entries:
+            if entry.get("outcome") not in ("hit", "late", "early"):
+                continue
+            window = (windows or {}).get(entry.get("tell_id"))
+            if not isinstance(window, dict):
+                continue
+            new = classify_attempt(entry.get("reaction_ms"),
+                                   window, True)
+            if new != entry.get("outcome"):
+                entry["outcome"] = new
+                changed += 1
+        return changed
+
+    def entries(self) -> list:
+        return [dict(e) for e in self._entries]
+
+    def per_tell_stats(self, tell_id: str) -> dict:
+        """Per-tell statistics from the ledger only (D-L2):
+        counts per outcome, hit rate, false-positive rate
+        (early / n), and the reaction distribution."""
+        rows = [e for e in self._entries
+                if e.get("tell_id") == tell_id]
+        counts = {name: sum(1 for e in rows
+                            if e.get("outcome") == name)
+                  for name in ATTEMPT_OUTCOMES}
+        n = len(rows)
+        reactions = sorted(float(e["reaction_ms"]) for e in rows
+                           if isinstance(e.get("reaction_ms"),
+                                         (int, float)))
+        return {"tell_id": tell_id, "n": n, "counts": counts,
+                "hit_rate": (counts["hit"] / n) if n else None,
+                "false_positive_rate": (
+                    counts["early"] / n) if n else None,
+                "reaction_ms": distribution_summary(
+                    reactions, REACTION_BUDGET_MS)}
+
+    def tell_ids(self) -> list:
+        seen: list = []
+        for entry in self._entries:
+            tell = entry.get("tell_id")
+            if tell is not None and tell not in seen:
+                seen.append(tell)
+        return seen
+
+    def summary(self) -> dict:
+        """Whole-ledger summary: counts per outcome + per-tell
+        stats for every tell seen. The proof (§5.5) reads this,
+        never a summary line."""
+        return {"attempts": len(self._entries),
+                "counts": {name: sum(
+                    1 for e in self._entries
+                    if e.get("outcome") == name)
+                    for name in ATTEMPT_OUTCOMES},
+                "per_tell": {tell: self.per_tell_stats(tell)
+                             for tell in self.tell_ids()}}
+
+    def to_dict(self) -> dict:
+        """Session-end persistence shape (written once, off the
+        hot path): the entries plus the table version they
+        belong to."""
+        return {"attempts": self.entries(),
+                "summary": self.summary()}

@@ -7,6 +7,7 @@ from typing import Any
 from ..config import config
 from ..memory import episodes
 from ..brain import planner
+from ..brain.context import note_session_turn
 from ..languages import reply_language_directive
 from ..memory.memory import memory_store
 from ..funnel.tools_registry import tools
@@ -284,9 +285,17 @@ class LocalLiveSessionOllamaMixin:
         self._record_turn_actions(turn_actions)
         self._history.append({"role": "assistant", "content": final_text})
         self._history = self._history[-HISTORY_CAP:]
+        # Phase 14 (14e, D-A58): the assistant reply joins the
+        # session's turn list (the resolver's evidence).
+        note_session_turn(self, "assistant", final_text)
         if self.on_transcript:
             self.on_transcript("assistant", final_text)
         memory_store.log_message("assistant", final_text)
+        # 10g turn timing: the reply is computed — TTS playback
+        # time is not turn latency.
+        from .live_latency import mark_turn_stage as _mark_turn_stage
+
+        _mark_turn_stage(self, "reply_ready")
         await self._speak(final_text)
 
     def _llama_chat(self, messages: list[dict[str, Any]],

@@ -147,12 +147,12 @@ def _load_plants() -> tuple[list, int]:
 
 
 def _save_plant(entry: dict) -> bool:
-    """Persist a plant entry; True only when the write landed."""
+    """Persist one plant entry; True only when the write landed."""
     try:
         return bool(_store().save_fact(
             _PLANTS_CATEGORY, entry["name"].lower(),
             json.dumps(entry)))
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 — a failed save reads as False
         return False
 
 
@@ -224,8 +224,8 @@ def plant_care_log(action: str, plant: str = "",
                      "last_watered": today.isoformat(),
                      "note": clean_note}
             if not _save_plant(entry):
-                return ("Couldn't save the plant — the write "
-                        "didn't land, so it isn't in the log.")
+                return ("I tried to add that plant but couldn't "
+                        "confirm it stuck — nothing was claimed.")
             result = (f"Added '{name}' to the plant log, "
                       "marked as watered today.")
             if clean_note:
@@ -243,8 +243,9 @@ def plant_care_log(action: str, plant: str = "",
         if clean_note:
             existing["note"] = clean_note
         if not _save_plant(existing):
-            return ("Couldn't save the watering — the write "
-                    "didn't land, so the date wasn't updated.")
+            return ("I tried to mark that plant as watered but "
+                    "couldn't confirm it stuck — nothing was "
+                    "claimed.")
         return (f"Marked '{existing['name']}' as watered "
                 "today.")
     except Exception as e:  # noqa: BLE001
@@ -317,7 +318,11 @@ def pet_feeding_log(action: str, pet: str = "", food: str = "",
                 suffix += 1
                 candidate = f"{key}|{time.time_ns()} ({suffix})"
             saved = bool(_store().save_fact(
-                _PET_CATEGORY, candidate, json.dumps(payload)))
+                _PET_CATEGORY, candidate,
+                json.dumps(payload)))
+            if not saved:
+                return ("I tried to log that feeding but couldn't "
+                        "confirm it stuck — nothing was claimed.")
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the feeding: {e}"
         if not saved:

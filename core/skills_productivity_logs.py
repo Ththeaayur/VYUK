@@ -131,14 +131,16 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="notes",
-        description="Take a note, list your notes, read one back, or remove one. Actions: 'add' stores the text (title optional — without one the first line is the title); 'list' shows them newest first, numbered; 'read' reads one back by its number from the list; 'remove' drops one by its number. Notes persist as memory facts. Use when the user says 'take a note', 'remember this', or asks what their notes say.",
+        description="Take a note, list your notes, read one back, remove one, or search them. Actions: 'add' stores the text (title optional — without one the first line is the title) and records the foreground app as context when one is available; 'list' shows them newest first, numbered; 'read' reads one back by its number from the list; 'remove' drops one by its number; 'search' finds notes whose title or text contains every word of the query, newest first. Notes persist as memory facts. Use when the user says 'take a note', 'note this down', 'jot this down', 'remember this', or asks what their notes say about something.",
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "'add', 'list', 'read' or 'remove'"},
+                "action": {"type": "string", "description": "'add', 'list', 'read', 'remove' or 'search'"},
                 "text": {"type": "string", "description": "The note's text, for 'add'"},
                 "title": {"type": "string", "description": "Optional title for the note, for 'add'"},
                 "index": {"type": "integer", "description": "The note's number from the list, for 'read' or 'remove'"},
+                "query": {"type": "string", "description": "Words to search for in note titles and text, for 'search'"},
+                "context": {"type": "string", "description": "Optional foreground app/window to record with the note, for 'add' (defaults to the window on screen)"},
             },
             "required": [],
         },

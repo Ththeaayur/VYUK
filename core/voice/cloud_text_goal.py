@@ -12,6 +12,8 @@ import urllib.error
 import urllib.request
 
 from .. import injection  # Phase 3 V1b: moved to core/voice/
+from ..brain.context import note_session_turn
+from ..brain.turn_machine_state import gate_for
 from ..brain.picker_history import render_picker_history  # B18
 from ..memory.memory import memory_store  # Phase 3 V1b: moved to core/voice/
 from ..funnel.tools_registry import tools  # Phase 3 V1b: moved to core/voice/; Phase 4 S1b INTENTIONAL: registry split to funnel
@@ -20,17 +22,17 @@ from ..funnel.tools_registry import tools  # Phase 3 V1b: moved to core/voice/; 
 # from cloud_text_client.py resolve helper names
 # through cloud_text_helpers (part 1's module).
 from .cloud_text_helpers import (
-    GROQ_CHAT_URL,
     VISION_FALLBACK_NOTE,
     _classify_http_error,
+    _claude_headers,
     _cost_preflight_or_raise,
     _cost_record,
-    _groq_api_key,
-    _groq_vision_enabled,
-    _groq_vision_model,
+    _ledger_egress,
     _log_line,
     _parse_groq_goal_reply,
     _post_json,
+    anthropic_to_openai,
+    anthropic_vision_payload,
     groq_vision_payload,
 )
 
@@ -293,8 +295,9 @@ class GroqSessionGoalMixin:
                         if _resilience.is_tripped():
                             return (_resilience.trip_reason()
                                     or "resilience tripped")
-                    except Exception:  # noqa: BLE001 — broken probe
-                        return ""
+                    except Exception:  # noqa: BLE001 — broken probe: fail closed (10b F9)
+                        return ("resilience probe failed — treating "
+                                "the gate as tripped")
                     return ""
 
                 _bound = _functools.partial(
@@ -397,26 +400,75 @@ class GroqSessionGoalMixin:
         # bracketed VYUK-internal injections do not.
         if not (text or "").lstrip().startswith("["):
             injection.clear_taint()
+        # Phase 14 (14e, D-A58): the typed turn joins the session's
+        # turn list (typing is always directed, so no gate here).
+        note_session_turn(self, "user", text)
         if self.on_transcript:
             self.on_transcript("user", text)
         memory_store.log_message("user", text)
         async with self._turn_lock:
-            await self._brain_turn(text)
+            # 10g turn timing: the safety net — if _brain_turn
+            # owned a timer and raised before finalizing it, close
+            # it here so the next turn never inherits a stranded
+            # timer. A no-op on the normal path (already finished).
+            from .live_latency import (
+                finalize_stray_turn_timer as _finalize_stray)
+
+            try:
+                await self._brain_turn(text)
+                # Phase 14 (14e): a typed turn is directed — the
+                # 20 s follow-up window rolls from it.
+                gate_for(self).note_directed_turn_ended()
+            finally:
+                _finalize_stray(self, "cloud-text")
         return {"status": "accepted"}
 
     def _vision_completion(self, image_bytes: bytes, mime_type: str,
                            question: str) -> tuple[int, Any]:
         """One blocking VISION chat completion (executor only) —
-        through the same _post_json seam as every Groq call."""
-        payload = groq_vision_payload(
-            image_bytes, mime_type, question,
-            history=self._windowed_history(),
-            system_prompt=self._system_prompt)
+        through the same _post_json seam as every text call.
+        Phase 11: the vision model, URL, and key come from the
+        session's provider; Claude's frame goes through the
+        Messages translator (image block) and comes back in the
+        OpenAI shape."""
+        provider = self._provider_id()
+        model = self._provider_vision_model()
+        if self._provider_shape() == "messages":
+            payload = anthropic_vision_payload(
+                image_bytes, mime_type, question,
+                history=self._windowed_history(),
+                system_prompt=self._system_prompt)
+            model = payload.get("model") or model
+        else:
+            payload = groq_vision_payload(
+                image_bytes, mime_type, question,
+                history=self._windowed_history(),
+                system_prompt=self._system_prompt)
+            # A non-Groq OpenAI-shaped provider uses its own vision
+            # model, not Groq's: re-point the payload's model.
+            payload["model"] = model
         # MN-2.8: same cap gate + ledger row as the text path.
-        _cost_preflight_or_raise(_groq_vision_model(), question)
-        status, parsed = _post_json(GROQ_CHAT_URL, _groq_api_key(), payload)
+        _cost_preflight_or_raise(model, question, provider=provider)
+        if self._provider_shape() == "messages":
+            status, parsed = _post_json(
+                self._provider_chat_url(), self._provider_key(), payload,
+                headers=_claude_headers(self._provider_key()))
+            if status == 200:
+                parsed = anthropic_to_openai(parsed)
+                if parsed is None:
+                    return 200, None
+        else:
+            status, parsed = _post_json(self._provider_chat_url(),
+                                        self._provider_key(), payload)
+        # Phase 18 §1 (D-LED-1): the frame left the machine with
+        # the request — one ledger entry beside the cost row. The
+        # destination names the actual provider (groq-cloud by
+        # default — the Phase 18 literal — or the BYOK provider).
+        _ledger_egress(f"{provider}-cloud", "screenshot",
+                       purpose="to read your screen",
+                       n_chars=len(image_bytes))
         if status == 200:
-            _cost_record(parsed, _groq_vision_model(), question)
+            _cost_record(parsed, model, question, provider=provider)
         return status, parsed
 
     def _last_user_question(self) -> str:
@@ -439,7 +491,8 @@ class GroqSessionGoalMixin:
         failure (vision disabled, no key, HTTP error, transport
         failure, an unreadable/empty reply) so the caller
         degrades to OCR."""
-        if not _groq_vision_enabled() or not _groq_api_key():
+        if not self._provider_vision_enabled() \
+                or not self._provider_key():
             return False
         loop = asyncio.get_running_loop()
         try:
@@ -453,8 +506,9 @@ class GroqSessionGoalMixin:
             _log_line(f"Vision turn failed: {str(e)[:300]}")
             return False
         if status != 200:
-            _log_line(f"Vision turn failed: "
-                      f"{_classify_http_error(status, parsed)}")
+            _log_line("Vision turn failed: "
+                      + _classify_http_error(
+                          status, parsed, self._provider_id()))
             return False
         text = ""
         if isinstance(parsed, dict):
@@ -484,7 +538,7 @@ class GroqSessionGoalMixin:
                                mime_type: str = "image/jpeg",
                                question: str = ""):
         """A brain turn about a shared frame (v5.45, E5a): the
-        frame is sent to the vision model (_groq_vision_model)
+        frame is sent to the provider's vision model
         as a real image turn, with the user's question/context
         riding along (`question` when the caller has one — the
         watch-my-screen framing, a tool's ask — else the most
@@ -521,11 +575,20 @@ class GroqSessionGoalMixin:
             loop = asyncio.get_running_loop()
             prompt = await loop.run_in_executor(
                 None, LocalLiveSession._describe_frame, image_bytes)
-            if not await self._brain_turn(f"[{VISION_FALLBACK_NOTE}] {prompt}"):
-                _log_line(
-                    "Frame OCR fallback turn failed too — nothing "
-                    "was answered (no speech, no transcript).")
-                return "failed"
+            # 10g turn timing: same safety net as send_text —
+            # a raising fallback brain turn must not strand its
+            # owned timer on the session.
+            from .live_latency import (
+                finalize_stray_turn_timer as _finalize_stray)
+
+            try:
+                if not await self._brain_turn(f"[{VISION_FALLBACK_NOTE}] {prompt}"):
+                    _log_line(
+                        "Frame OCR fallback turn failed too — nothing "
+                        "was answered (no speech, no transcript).")
+                    return "failed"
+            finally:
+                _finalize_stray(self, "cloud-text")
             _log_line(
                 "Frame vision turn failed; the turn degraded "
                 "to the OCR describe path (the model answered "

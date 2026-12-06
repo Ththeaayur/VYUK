@@ -325,6 +325,30 @@ def get_whisper_model(model: str | None = None) -> Any | None:
     return model_obj
 
 
+def warm_whisper_model() -> dict[str, Any]:
+    """Warm the shared Whisper model on a background thread (10g F8).
+
+    Calls get_whisper_model() — the same bounded load the first
+    turn would trigger — so the first voice turn starts warm
+    instead of paying the model load mid-turn. Returns a small
+    status dict (loaded / already_loaded / unavailable + the
+    resolved model arg); never raises, so the warm-up thread can
+    never break launch. On a first launch without the model this
+    triggers the same bounded download first use would have
+    triggered, just earlier.
+    """
+    try:
+        model_arg = resolve_model_arg()
+    except Exception:  # noqa: BLE001 — status still reports
+        model_arg = ""
+    if _SHARED_MODELS.get(model_arg) is not None:
+        return {"status": "already_loaded", "model": model_arg}
+    model = get_whisper_model()
+    if model is None:
+        return {"status": "unavailable", "model": model_arg}
+    return {"status": "loaded", "model": model_arg}
+
+
 def release_whisper_model(model: Any) -> None:
     """Drop the factory entry holding ``model`` (identity-checked):
     the idle unload's release. Callers holding their own reference
@@ -386,8 +410,29 @@ def _segment_to_dict(segment: Any) -> dict[str, Any]:
         "text": str(getattr(segment, "text", "")),
         "start": float(getattr(segment, "start", 0.0)),
         "end": float(getattr(segment, "end", 0.0)),
+        # Phase 18 section 3 (D-RISK-3): the faster-whisper
+        # segment confidences, for hearing_from_segments. None
+        # when the engine does not report them (a missing
+        # confidence is no evidence of clear hearing, so the
+        # hearing reader treats it as uncertain, fail-closed).
+        "avg_logprob": _segment_confidence(segment, "avg_logprob"),
+        "no_speech_prob": _segment_confidence(
+            segment, "no_speech_prob"),
         "words": words,
     }
+
+
+def _segment_confidence(segment: Any, name: str) -> float | None:
+    """Best-effort float of one faster-whisper segment
+    confidence (``avg_logprob`` / ``no_speech_prob``), or None
+    when the segment does not carry it."""
+    value = getattr(segment, name, None)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def transcribe_with_words(
@@ -405,7 +450,9 @@ def transcribe_with_words(
     """Transcribe 16 kHz int16 mono PCM with word timestamps.
 
     Returns a dict with keys: ``engine`` (``"faster-whisper"`` or
-    ``"unavailable"``), ``text``, ``segments`` (each with ``words``),
+    ``"unavailable"``), ``text``, ``segments`` (each with ``words``
+    plus the faster-whisper confidences ``avg_logprob`` /
+    ``no_speech_prob``, None when unreported — Phase 18 §3),
     ``language`` (detected, when reported), ``model_arg``,
     ``elapsed_s``, and ``error`` (None on success). ``sample_rate``
     is recorded for the caller; faster-whisper consumes float audio

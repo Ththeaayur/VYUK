@@ -55,6 +55,7 @@ from .skills_system2_processes import (
 from .disk_index import (
     disk_index_status,
     index_files,
+    index_photos,
     search_indexed_files,
 )
 from .skills_system2_devices import (
@@ -124,6 +125,19 @@ def register_all(registry) -> None:
             "required": ["folders"],
         },
         handler=index_files,
+    )
+    registry.register(
+        name="index_photos",
+        description="Build or refresh the local photo index over the photo folders you choose — EXIF date/GPS + filename, stored in VYUK's own data folder and searched by ask_about_file ('find the photo from dad's birthday'). The index is incremental (only new or changed photos are re-read); pass rebuild=true for a full re-index. Nothing is indexed until you name the folders, and nothing leaves the machine — photos are never uploaded. Say 'index my photos' to index a folder. Effectful (writes VYUK's own index).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "folders": {"type": "string", "description": "Comma-separated folders to index, e.g. 'C:\\\\Users\\\\you\\\\Pictures'. Leave empty to refresh the folders already remembered."},
+                "rebuild": {"type": "boolean", "description": "Rebuild the whole index from scratch instead of updating it (default false)"},
+            },
+            "required": [],
+        },
+        handler=index_photos,
     )
     registry.register(
         name="search_indexed_files",
