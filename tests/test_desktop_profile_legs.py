@@ -500,12 +500,16 @@ class TestWindowSnap(unittest.TestCase):
             "Sent maximise to 'Notepad', but it does not appear "
             "maximised — the app may refuse resizing.")
 
-    def test_maximise_zoom_probe_failure_counts_as_success(self):
-        # IsZoomed raising leaves zoomed None, and None is not False,
-        # so the maximise report stands (exception swallowed by design).
+    def test_maximise_zoom_probe_failure_refuses_honestly(self):
+        # Phase 10b F5/B-04: IsZoomed raising leaves zoomed None, and
+        # None means the verification never ran — it is not a success.
+        # The old test pinned the lie ("None is not False, so the
+        # report stands"); the honest behaviour refuses, naming the
+        # unreadable read-back.
         _snap_fakes(self, user32=_FakeUser32(zoomed_exc=True))
-        self.assertEqual(skills_window_control.window_snap("maximise"),
-                         "Maximised 'Notepad' on monitor 1 (1920×1080).")
+        got = skills_window_control.window_snap("maximise")
+        self.assertIn("couldn't be read back", got)
+        self.assertNotIn("Maximised 'Notepad'", got)
 
     def test_maximised_window_restored_before_snap(self):
         u32 = _snap_fakes(self, user32=_FakeUser32(zoomed=True),
@@ -545,10 +549,15 @@ class TestWindowSnap(unittest.TestCase):
         self.assertIn("actually sits at (3, 0)–(963, 1040)",
                       skills_window_control.window_snap("left"))
 
-    def test_readback_none_still_success(self):
+    def test_readback_none_refuses_honestly(self):
+        # Phase 10b F5/B-05: a read-back that never ran (None) is
+        # unconfirmed, never a success. The old test pinned the lie
+        # ("readback None still success"); the honest behaviour
+        # refuses, naming the unreadable read-back.
         _snap_fakes(self, rect=None)
-        self.assertIn("Snapped 'Notepad' to the left half",
-                      skills_window_control.window_snap("left"))
+        got = skills_window_control.window_snap("left")
+        self.assertIn("couldn't be read back", got)
+        self.assertNotIn("Snapped 'Notepad'", got)
 
     def test_unexpected_exception_reported(self):
         # SKILLS SPLIT PHASE A BATCH 1 INTENTIONAL (patch where bound):

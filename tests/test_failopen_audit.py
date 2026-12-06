@@ -172,20 +172,22 @@ class TestFailopenAuditPins(unittest.TestCase):
         if refusal is not None:
             self.assertNotIn("amount is missing", refusal.message)
 
-    # D2 (DOCUMENTED behaviour pin, not a fail-closed claim):
-    # a corrupt folder file reads defaults.
-    def test_corrupt_folder_file_reads_defaults_documented(self):
-        # INTENTIONAL (audit D2): B7 documented decision — a
-        # missing/corrupt folder file collapses to defaults, while
-        # a stored [] (explicitly no folders) stands. This pin
-        # guards the DOCUMENTED behaviour against silent change;
-        # it does not claim fail-closed.
+    # 10b ruling #12 (2026-12-05, owner override: decide it):
+    # a corrupt folder file now fails CLOSED (no folders allowed
+    # until repaired) — the old documented behaviour (corrupt →
+    # defaults) is reversed by this ruling. A corrupt scope file
+    # must never widen to the defaults: the stored scope is
+    # unknowable, so widening would silently grant folders the
+    # user never approved. Missing still reads the defaults.
+    def test_corrupt_folder_file_reads_empty_documented(self):
+        # INTENTIONAL (10b ruling #12): corrupt reads [] (deny),
+        # missing reads the defaults, a stored [] stands.
         with tempfile.TemporaryDirectory() as tmp:
             bad = pathlib.Path(tmp) / "permission_folders.json"
             bad.write_text("{corrupt", encoding="utf-8")
             with mock.patch.object(
                     pg, "_folders_path", return_value=bad):
-                self.assertEqual(pg.list_folders(), pg._default_folders())
+                self.assertEqual(pg.list_folders(), [])
 
     # D1 (DOCUMENTED behaviour pin, not a fail-closed claim):
     # unknown metered state allows downloads (cost gate design).

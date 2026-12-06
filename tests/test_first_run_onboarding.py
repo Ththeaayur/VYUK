@@ -351,24 +351,35 @@ class CopyTests(unittest.TestCase):
                       body)
         self.assertNotIn("screenshot", body.lower())
 
-    def test_browser_page_states_the_add_on_comes_later(self):
-        # CDP-only first (D5): the page says plainly that VYUK
-        # drives Chrome directly for now.
-        self.assertIn("add-on comes later",
+    def test_browser_page_states_the_add_on(self):
+        # Extension-first (commercial Phase 3): the page says
+        # VYUK works in the browser through the add-on, and the
+        # cost line names the add-on step — no separate profile,
+        # no "add-on comes later".
+        self.assertIn("add-on",
                       _asks.ASK_COPY["browser"]["direct_line"])
-        self.assertIn("separate VYUK profile",
+        self.assertNotIn("add-on comes later",
+                         _asks.ASK_COPY["browser"]["direct_line"])
+        self.assertIn("add-on",
                       _asks.ASK_COPY["browser"]["cost_line"])
+        self.assertNotIn("separate VYUK profile",
+                         _asks.ASK_COPY["browser"]["cost_line"])
+        self.assertNotIn("separate VYUK profile",
+                         _asks.ASK_COPY["browser"]["body"])
 
-    def test_extension_manifest_is_untouched_resobin_only(self):
-        # D6 is the owner's call, owed at the follow-up — the
-        # manifest's host permissions stay ResoBin-only.
+    def test_extension_manifest_is_optional_host_model(self):
+        # Phase 3: the manifest's install-time access is gone —
+        # activeTab + optional host permissions, requested per
+        # site at first use, replace the two-host allowlist.
         manifest = json.loads(
             (ROOT / "browser_extension" / "manifest.json"
              ).read_text(encoding="utf-8"))
+        self.assertNotIn("host_permissions", manifest)
         self.assertEqual(
-            sorted(manifest.get("host_permissions") or []),
-            ["https://gymkhana.iitb.ac.in/*",
-             "https://resobin.gymkhana.iitb.ac.in/*"])
+            manifest.get("optional_host_permissions"),
+            ["https://*/*", "http://*/*"])
+        for needed in ("tabs", "activeTab"):
+            self.assertIn(needed, manifest.get("permissions") or [])
 
 
 # ------------------------------------------------------------------ refusals
@@ -544,7 +555,7 @@ class WidgetTests(_StoreMixin):
         widget._on_connect_result(json.dumps(
             {"state": "attached",
              "message": "Attached to your Chrome. " + _STATUS}))
-        self.assertIn("Connected — VYUK can see your Chrome.",
+        self.assertIn("Connected — VYUK can see your browser.",
                       widget.status_label.text())
         self.assertIn("3 tab(s) open", widget.status_label.text())
         self.assertEqual(widget.btn_connect.text(), "Connected")
@@ -643,7 +654,12 @@ class WizardTests(_StoreMixin):
 
     def test_ask_pages_in_ruled_order_and_stage(self):
         dlg = self._dialog()
-        order = list(dlg._page_order)
+        # Phase 18 §6a (D-FIRST-2): the ruled order lives in the
+        # stack (build) order now — _page_order is the cut's
+        # navigation order (welcome, sign-in, mic, done), not the
+        # full flow.
+        order = [dlg.pages.widget(i)
+                 for i in range(dlg.pages.count())]
         idx = {w: i for i, w in enumerate(order)}
         self.assertLess(idx[dlg._language_page],
                         idx[dlg._browser_page])
@@ -658,7 +674,9 @@ class WizardTests(_StoreMixin):
         for page in (dlg._browser_page, dlg._camera_page,
                      dlg._screen_page, dlg._files_page):
             self.assertEqual(dlg._stage_of_page(page), "permissions")
-            self.assertIn(page, dlg._applicable_pages())
+            # Phase 18 §6a: the ask pages are deferred from the
+            # first-run cut (Settings / just-in-time ask instead).
+            self.assertNotIn(page, dlg._applicable_pages())
         # The choice-only flow (brain only) skips the asks.
         choice_only = OnboardingDialog(choice_only=True)
         self.addCleanup(choice_only.deleteLater)
@@ -883,8 +901,9 @@ class WizardTests(_StoreMixin):
 
     def test_browser_page_renders_the_widget(self):
         # Field-check #45: the page names this machine's path
-        # (mocked here for determinism) and still states the
-        # CDP-only direct line; the conditional cost line is gone.
+        # (mocked here for determinism) and states the
+        # extension-first direct line; the conditional cost line
+        # is gone.
         dlg = self._dialog()
         widget = dlg._browser_page.widget
         self.assertIsInstance(widget, BrowserConnectWidget)
@@ -903,7 +922,7 @@ class WizardTests(_StoreMixin):
                          "connecting will open it on a separate "
                          "VYUK profile.")
         texts = [lbl.text() for lbl in widget.findChildren(_QLabel)]
-        self.assertTrue(any("add-on comes later" in t
+        self.assertTrue(any("through that add-on" in t
                             for t in texts))
         self.assertFalse(any("If Chrome has to restart" in t
                              for t in texts))
@@ -973,7 +992,10 @@ class WizardTests(_StoreMixin):
         self.assertFalse(self._store.exists())
         dlg.btn_skip.click()
         self.assertEqual(dlg.result(), QDialog.Rejected)
-        self.assertIsNone(dlg.brain_choice)
+        # Phase 18 §6a (D-FIRST-2): the cut's in-memory default
+        # is "both" — but Skip persists nothing (the store
+        # assertion below is the record-nothing proof).
+        self.assertEqual(dlg.brain_choice, "both")
         self.assertFalse(self._store.exists())
 
     def test_skip_setup_keeps_answers_already_given(self):
