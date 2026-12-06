@@ -270,7 +270,7 @@ end;
 
 function FormatGBSize(Bytes: Int64): String;
 begin
-  Result := FormatFloat('0.0', Bytes / (1024 * 1024 * 1024)) + ' GB';
+  Result := Format('%.1f GB', [Bytes / (1024 * 1024 * 1024)]);
 end;
 
 { Wave 4c (W-73) — the disk-space refusal. The slim installer
@@ -304,7 +304,7 @@ begin
   if WizardSilent() then
     Exit;
   NeedGB := '3 GB';
-  HaveGB := FormatFloat('0.0', FreeSpace / (1024 * 1024 * 1024)) + ' GB';
+  HaveGB := Format('%.1f GB', [FreeSpace / (1024 * 1024 * 1024)]);
   MsgBox('VYUK needs ' + NeedGB + ' free on ' + Drive +
     ' to install, but only ' + HaveGB + ' is free there. ' +
     'Free up some space on ' + Drive + ' and run the installer ' +
