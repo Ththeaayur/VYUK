@@ -53,6 +53,11 @@ OPTIONAL_THIRD_PARTY = {
     "pywinctl", "pymonctl",  # B-D1 (2026-11-09): window control —
     # core/desktop/pywinctl_wrapper.py lazy-imports both; optional
     # (every call site degrades to engine_unavailable when missing)
+    "keyring",  # Wave 2 Track A (Phase 11, 11-7; Q-01):
+    # core/desktop/keyring_store.py lazy-imports it; optional
+    # (every call site degrades to the envelope fallback when
+    # missing — but the frozen build must carry it, or every
+    # BYOK key save silently falls back to the envelope)
 }
 
 # Third-party packages deliberately NOT in the spec's hiddenimports
