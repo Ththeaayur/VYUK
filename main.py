@@ -196,6 +196,37 @@ def main():
     except Exception as exc:  # noqa: BLE001 — startup survives the updater
         print(f"[updater] apply_staged failed, starting normally: {exc}")
         _update_result = None
+    # Updates Phase 4 (U-07, D-UPD-04) — first-boot health gate:
+    # the first launch after an apply runs the gate BEFORE the
+    # main window constructs. A failed boot restores the backup
+    # tree, marks the version bad, and stages a plain-words
+    # notice (shown after window.show() below); the old version
+    # then opens. The gate never runs on a frozen Mac apply —
+    # that result carries "relaunch_bundle" and the new bundle
+    # is launched instead — and a gate that errors (rather than
+    # fails) lets the app open anyway (fail-open), so the result
+    # is only replaced when the gate actually rolled back.
+    # Guarded end to end, like the apply above: a gate failure
+    # must never stop VYUK from starting.
+    try:
+        if isinstance(_update_result, dict) and \
+                _update_result.get("state") == "applied" and \
+                "relaunch_bundle" not in _update_result:
+            from voice_assistant.core.health import (
+                updater_first_boot as _first_boot)
+
+            _gate_result = _first_boot.run_first_boot_gate(
+                _update_result)
+            if isinstance(_gate_result, dict) and \
+                    _gate_result.get("state") == "rolled_back":
+                _update_result = _gate_result
+            elif isinstance(_gate_result, dict) and \
+                    _gate_result.get("state") == "error":
+                print(f"[updater] first-boot gate could not "
+                      f"restore the old build: "
+                      f"{_gate_result.get('detail')}")
+    except Exception as exc:  # noqa: BLE001 — startup survives the gate
+        print(f"[updater] first-boot gate failed, starting normally: {exc}")
     # Mac Phase 7 (Group C): on a frozen Mac run a successful
     # apply swapped the .app bundle, so this process is the OLD
     # binary and its bundle has moved — continuing would fail
@@ -505,6 +536,24 @@ def main():
 
     window = MainWindow(service_host=ServiceHost())
     window.show()
+
+    # Updates Phase 4 — startup update notice: an apply-time
+    # rollback (first-boot gate, user rollback completing,
+    # interrupted apply, mid-swap failure) stages one
+    # plain-words line in data/update_startup_notice.json
+    # before any window exists to show it. Show it once, here,
+    # right after first paint, and consume it — the file is
+    # deleted on read, so it never repeats. Guarded end to end:
+    # a notice failure never breaks the launch.
+    try:
+        from voice_assistant.core.health import (
+            updater_records as _upd_records)
+
+        _update_notice = _upd_records.read_and_clear_startup_notice()
+        if _update_notice:
+            HudDialog.information(window, "VYUK", _update_notice)
+    except Exception as exc:  # noqa: BLE001 — startup survives
+        print(f"[updater] startup notice failed: {exc}")
 
     # 10g (F8): warm the Whisper model on its own daemon thread,
     # right after first paint — the first voice turn then starts

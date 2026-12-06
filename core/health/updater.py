@@ -86,14 +86,16 @@ from ..version import VERSION, parse_version, version_newer  # Phase 3 H1: targe
 from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _CHECK_TIMEOUT_S, _DOWNLOAD_TIMEOUT_S, _JOURNAL_NAME, _LOOPBACK_HOSTS, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _MARKER_NAME, _PROTECTED_BASENAMES, _STAGING_DIRNAME, _VERSION_REL, _data_dir, _log, _marker_path, _now_iso, _package_root, _read_version_file, _sha256_of, _staging_dir  # noqa: F401
 from .updater_transport import _configured_feed_url, _opener_for, _transport_error  # noqa: F401
 from .updater_verify import PINNED_UPDATE_PUBLIC_KEY, UPDATE_FEED_PUBLIC_KEY_HEX, _ED_BASE, _ED_BASE_X, _ED_BASE_Y, _ED_D, _ED_I, _ED_IDENTITY, _ED_L, _ED_Q, _UNTRUSTED_MESSAGE, _ed25519_verify, _ed_add, _ed_decode_point, _ed_encode, _ed_mul, _ed_xrecover, _verify_feed_signature  # noqa: F401
-from .updater_policy import _policy_refusal  # noqa: F401
+from .updater_policy import _policy_refusal, metered_state  # noqa: F401
 from .updater_check import check  # noqa: F401
-from .updater_stage import _download_and_stage, _download_resumable, _extract_staged, download_and_stage as _download_and_stage_tree  # noqa: F401
+from .updater_stage import _download_and_stage, _download_resumable, _extract_staged, cancel_download, download_and_stage as _download_and_stage_tree, download_progress, pause_download, resume_download  # noqa: F401
 from .updater_pending import _read_marker, pending_update as _pending_update_tree  # noqa: F401
 from .updater_protect import _is_protected_rel, _protected_in_inventory  # noqa: F401
 from .updater_manifest import _read_manifest_map, _verify_staged_manifest  # noqa: F401
 from .updater_apply import _apply_staged, _backup_ignore, _clear_staging, _journal_path, _perform_rollback, _read_journal, _recover_interrupted, _remove_journal, _restore_from_backup, _verify_staging, _writable_probe, apply_staged as _apply_staged_tree, _write_journal  # noqa: F401
 from .updater_rollback import discard_staged_update as _discard_staged_update_tree, rollback_available as _rollback_available_tree, rollback_to_previous as _rollback_to_previous_tree  # noqa: F401  # Loophole batch 6 (#9): rollback + discard seams
+from .updater_records import bad_versions as _bad_versions_tree, clear_bad_version as _clear_bad_version_tree, is_version_bad as _is_version_bad_tree, last_rollback as _last_rollback_tree, read_and_clear_startup_notice as _read_and_clear_startup_notice_tree, read_startup_notice as _read_startup_notice_tree, record_rollback as _record_rollback_tree, rollback_reason_sentence as _rollback_reason_sentence_tree, write_startup_notice as _write_startup_notice_tree  # noqa: F401  # Updates Phase 4: bad versions, startup notices, rollback reasons
+from .updater_first_boot import run_first_boot_gate as _run_first_boot_gate_tree  # noqa: F401  # Updates Phase 4: first-boot health gate
 
 
 # ---------------------------------------------------------------------------
@@ -152,16 +154,26 @@ def apply_staged() -> dict:
     return _apply_staged_tree()
 
 
-def download_and_stage(info: dict) -> dict:
+def download_and_stage(info: dict, *, on_progress=None,
+                       allow_on_unknown_metered: bool = False) -> dict:
     """Stages a downloaded update (see
     updater_stage.download_and_stage). On a frozen Mac run this
     dispatches to updater_mac.download_and_stage_mac: the zip
     must contain one .app bundle, staged under the frozen data
-    dir."""
+    dir.
+
+    Updates Phase 3: `on_progress` / `allow_on_unknown_metered`
+    are forwarded to the tree updater only — the Mac dispatch
+    takes no extra arguments, so on a frozen Mac the download
+    still refuses on an unknown metered state by default (the
+    honest behaviour); the Mac side owns its own confirm flow.
+    """
     mac = _dispatch_mac("download_and_stage_mac", info)
     if mac is not _NOT_MAC:
         return mac
-    return _download_and_stage_tree(info)
+    return _download_and_stage_tree(
+        info, on_progress=on_progress,
+        allow_on_unknown_metered=allow_on_unknown_metered)
 
 
 def pending_update() -> dict | None:
@@ -184,14 +196,56 @@ def rollback_available() -> dict:
     return _rollback_available_tree()
 
 
-def rollback_to_previous() -> dict:
+def rollback_to_previous(reason: str = "user_requested") -> dict:
     """Requests a rollback (see
     updater_rollback.rollback_to_previous). On a frozen Mac run
     this writes the Mac rollback journal."""
     mac = _dispatch_mac("rollback_to_previous_mac")
     if mac is not _NOT_MAC:
         return mac
-    return _rollback_to_previous_tree()
+    return _rollback_to_previous_tree(reason=reason)
+
+
+def last_rollback() -> dict | None:
+    """The last recorded rollback — why it happened, and which
+    versions it moved between (see updater_records). Never
+    raises; None when no rollback has ever been recorded."""
+    return _last_rollback_tree()
+
+
+def rollback_reason_sentence(reason_code: str, *,
+                             from_version: str | None = None,
+                             to_version: str | None = None) -> str:
+    """The plain-words sentence for a rollback reason (see
+    updater_records). Every surface builds its line from this
+    one function."""
+    return _rollback_reason_sentence_tree(
+        reason_code, from_version=from_version,
+        to_version=to_version)
+
+
+def is_version_bad(version: str | None,
+                   sha256: str | None = None) -> bool:
+    """True when (version, sha256) failed its first-boot check
+    (see updater_records)."""
+    return _is_version_bad_tree(version, sha256)
+
+
+def bad_versions() -> list:
+    """Every version marked bad, newest first."""
+    return _bad_versions_tree()
+
+
+def run_first_boot_gate(applied: dict | None, **kwargs) -> dict:
+    """The first-boot health gate (see updater_first_boot):
+    runs after a successful apply, before the window opens."""
+    return _run_first_boot_gate_tree(applied, **kwargs)
+
+
+def read_and_clear_startup_notice() -> str | None:
+    """The staged startup notice, consumed once (see
+    updater_records). main.py shows it after the window opens."""
+    return _read_and_clear_startup_notice_tree()
 
 
 def discard_staged_update() -> dict:

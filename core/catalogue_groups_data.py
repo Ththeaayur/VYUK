@@ -988,6 +988,8 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # Wave 4f (W-55, 2026-12-06): update download + rollback —
         # with the update check they complete.
         "download_update", "rollback_update",
+        # Updates Phase 3 (U-12): the live download-progress read.
+        "check_update_download_progress",
     ),
     # Fallback only — membership is computed, never listed, so a new
     # or plugin-declared tool lands here instead of vanishing.

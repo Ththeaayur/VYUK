@@ -40,14 +40,43 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import threading
 
 _VOICE_TURN_ACTIVE: contextvars.ContextVar[bool] = (
     contextvars.ContextVar("vyuk_voice_turn", default=False))
+
+# Updates Phase 2 (D-UPD-01): the process-wide voice-turn count.
+# The ContextVar above is thread/task-local by design — a
+# background thread (e.g. the daily job scheduler's thread) can
+# never see it, so it cannot answer "is a voice turn active
+# right now, anywhere in this process?" for a caller on another
+# thread. This counter answers exactly that question: voice_turn()
+# increments on entry and decrements on exit (nesting safe, and
+# the finally covers exceptions and task cancellation), under a
+# lock, so any thread can read it. It changes nothing about the
+# funnel marker: the ContextVar remains the only voice-origin
+# signal for logging, and this counter is only a "don't disturb"
+# gate for background work (the quiet update check).
+_VOICE_TURN_COUNT = 0
+_VOICE_TURN_LOCK = threading.Lock()
 
 
 def voice_turn_active() -> bool:
     """True while the current task is inside a voice turn."""
     return bool(_VOICE_TURN_ACTIVE.get())
+
+
+def voice_turn_active_anywhere() -> bool:
+    """True while ANY thread/task is inside a voice turn.
+
+    The cross-thread read for background work: the quiet update
+    check runs on the scheduler thread, where the ContextVar is
+    always False, so it asks this instead. Never raises."""
+    try:
+        with _VOICE_TURN_LOCK:
+            return _VOICE_TURN_COUNT > 0
+    except Exception:  # noqa: BLE001 — unknown reads as inactive
+        return False
 
 
 @contextlib.contextmanager
@@ -56,8 +85,13 @@ def voice_turn():
 
     Nesting is safe: the token restores the previous value on exit.
     """
+    global _VOICE_TURN_COUNT
     token = _VOICE_TURN_ACTIVE.set(True)
+    with _VOICE_TURN_LOCK:
+        _VOICE_TURN_COUNT += 1
     try:
         yield
     finally:
         _VOICE_TURN_ACTIVE.reset(token)
+        with _VOICE_TURN_LOCK:
+            _VOICE_TURN_COUNT -= 1

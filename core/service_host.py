@@ -50,6 +50,7 @@ from __future__ import annotations
 _SERVICE_ORDER = (
     "scheduler",
     "engine",
+    "update_quiet_check",
     "hotkey",
     "clipboard",
     "failsafe",
@@ -140,6 +141,31 @@ class ServiceHost:
             self._job_scheduler = job_scheduler
         return self._job_scheduler
 
+    def _real_update_quiet_check(self):
+        from .health import updater_quiet_check
+
+        return updater_quiet_check
+
+    def _start_update_quiet_check(self):
+        """Schedule the daily quiet update check and run one
+        opportunistic due-check. The job scheduling is
+        synchronous (it must be persisted before boot finishes);
+        the boot check runs on a daemon thread — the feed check
+        can take up to 8 s and must never stall startup. The
+        gates (due / metered / voice turn) still apply inside
+        maybe_quiet_check, and the result lands in the offer
+        file for Home to pick up on its next refresh."""
+        _uqc = self._real_update_quiet_check()
+        job = _uqc.ensure_quiet_check_job()
+        if not job.get("ok") and "already set up" not in str(
+                job.get("reason") or ""):
+            return job
+        import threading as _threading
+
+        _threading.Thread(target=_uqc.maybe_quiet_check,
+                          daemon=True).start()
+        return {"ok": True, "job": job, "boot_check": "background"}
+
     # ------------------------------------------------------------ lifecycle
     def start(self):
         """Start every service, in order. Idempotent: a second
@@ -151,6 +177,9 @@ class ServiceHost:
             "scheduler", lambda: self._real_scheduler().start())
         results["engine"] = self._start_one(
             "engine", lambda: self._real_engine().ensure_engine_running())
+        results["update_quiet_check"] = self._start_one(
+            "update_quiet_check",
+            lambda: self._start_update_quiet_check())
         results["hotkey"] = self._start_one(
             "hotkey", lambda: self._real_hotkey().start())
         results["clipboard"] = self._start_one(
@@ -204,6 +233,11 @@ class ServiceHost:
                 self._real_failsafe().stop()
             elif name == "wake":
                 self._real_wake().stop()
+            elif name == "update_quiet_check":
+                # No stop: the daily job persists in the engine's
+                # store, and the engine's own stop (above) already
+                # pauses firing. The service is only unmarked.
+                pass
         except Exception as exc:  # noqa: BLE001 — best-effort stop
             return {"ok": False, "reason": str(exc)}
         self._started.discard(name)

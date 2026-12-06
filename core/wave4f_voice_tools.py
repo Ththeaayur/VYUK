@@ -709,6 +709,16 @@ def download_update() -> str:
         return _check_rendering()
     state = result.get("state")
     if state == "available":
+        if result.get("applies") is False:
+            # U-13 (voice side): the running build is below this
+            # version's min_version, so download_and_stage()
+            # would refuse it — say the stepping-stone line from
+            # the result already fetched (check_for_updates
+            # speaks it; passing the result avoids a second
+            # feed fetch) and stage nothing.
+            from .update_voice_tools import (
+                check_for_updates as _check_line)
+            return _check_line(result)
         try:
             staged = updater.download_and_stage(result)
         except Exception as exc:  # noqa: BLE001
@@ -721,7 +731,27 @@ def download_update() -> str:
             return ("Downloaded and staged version %s — it applies "
                     "when VYUK restarts."
                     % (result.get("version") or ""))
-        detail = staged.get("detail") or staged.get("error") or ""
+        # Updates Phase 3 (4b): the refusal text lives in
+        # "message" — the old read of detail/error dropped it
+        # for EVERY staging error (low-disk included), so the
+        # voice line named no reason at all. Read "message"
+        # first, falling back to detail/error.
+        detail = (staged.get("message") or staged.get("detail")
+                  or staged.get("error") or "")
+        if stage_state == "metered_unknown":
+            # Speak the engine's honest line verbatim and do NOT
+            # auto-confirm: no download has started, and only an
+            # explicit "download anyway" may start one (the GUI
+            # offers that button; voice has no confirm flow here).
+            return (detail
+                    or "I couldn't tell if this connection is "
+                       "metered, so I haven't started the "
+                       "download.")
+        if stage_state == "cancelled":
+            return (detail
+                    or "The update download was cancelled — the "
+                       "partial file is kept so you can resume it "
+                       "later.")
         return ("An update is available (version %s) but staging "
                 "failed%s — nothing changed."
                 % (result.get("version") or "",
@@ -734,19 +764,28 @@ def download_update() -> str:
 def rollback_update() -> str:
     """\"Roll back the update\" (W-55): roll back to the previous
     build. The restore itself runs at the next startup
-    (updater.apply_staged). Never raises."""
+    (updater.apply_staged). Never raises.
+
+    Updates Phase 4: the voice request is a user request, so it
+    passes reason="user_requested" explicitly — the recorded
+    reason then says the user asked, and the spoken line says
+    so too, using the engine's own reason sentence."""
     try:
         from .health import updater
 
-        result = updater.rollback_to_previous()
+        result = updater.rollback_to_previous(
+            reason="user_requested")
     except Exception as exc:  # noqa: BLE001
         return "I couldn't roll back just now (%s)." % exc
     if not isinstance(result, dict):
         return "I couldn't roll back just now — the updater gave me no answer."
     state = result.get("state")
     if state == "rollback_pending":
+        reason_line = result.get("reason") or ""
         return ("Rolling back to version %s — restart VYUK to "
-                "finish it." % (result.get("version") or ""))
+                "finish it.%s" % (result.get("version") or "",
+                                  (" " + reason_line)
+                                  if reason_line else ""))
     if state == "none":
         return "There's no previous build to roll back to."
     detail = result.get("detail") or result.get("error") or ""

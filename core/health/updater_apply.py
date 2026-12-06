@@ -11,6 +11,9 @@ from .updater_manifest import _read_manifest_map, _verify_staged_manifest  # INT
 from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _JOURNAL_NAME, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _VERSION_REL, _data_dir, _log, _now_iso, _package_root, _read_version_file, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
 from .updater_pending import _read_marker  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel, _protected_in_inventory  # INTENTIONAL: shared helpers
+from .updater_records import (is_version_bad, record_rollback,
+                              rollback_reason_sentence,
+                              write_startup_notice)  # Phase 4: bad versions + rollback reasons + startup notices
 
 
 def _journal_path() -> Path:
@@ -96,7 +99,20 @@ def _perform_rollback(journal: dict) -> dict:
     raises."""
     version = journal.get("version")
     from_version = journal.get("from_version")
+    reason_code = journal.get("reason_code") or journal.get("reason")
+    if reason_code not in ("revoked", "would_not_start",
+                           "user_requested", "interrupted",
+                           "apply_failed"):
+        reason_code = "user_requested"
     root = _package_root()
+    # The build being left is the one on disk, not the journal's
+    # claim about it: the live version file is the truth, and
+    # the journal's from_version is only the fallback when it
+    # cannot be read. (In production the two always agree — the
+    # running build IS the live tree — but the recorded reason
+    # must name the build that was actually left.)
+    leaving_version = _read_version_file(root / _VERSION_REL) \
+        or from_version
     if not version or parse_version(version) is None:
         _remove_journal()
         _log("rollback request has no valid target version — "
@@ -142,10 +158,21 @@ def _perform_rollback(journal: dict) -> dict:
         (_data_dir() / _APPLIED_NAME).unlink(missing_ok=True)
     except OSError:
         pass
-    _log(f"rolled back {from_version} -> {version}; restart to "
+    _log(f"rolled back {leaving_version} -> {version}; restart to "
          f"run the previous build")
+    # Updates Phase 4: record WHY, and stage the plain-words
+    # notice main.py shows after the window opens — a rollback
+    # that completes silently is a version change the user never
+    # hears about.
+    sentence = rollback_reason_sentence(
+        reason_code, from_version=leaving_version,
+        to_version=version)
+    record_rollback(reason_code, from_version=leaving_version,
+                    to_version=version)
+    write_startup_notice(sentence)
     return {"state": "rolled_back", "version": version,
-            "from": from_version,
+            "from": leaving_version, "reason_code": reason_code,
+            "reason": sentence,
             "detail": "the previous build was restored — restart "
                       "VYUK to run it"}
 
@@ -198,8 +225,18 @@ def _recover_interrupted(journal: dict) -> dict:
                            "reinstall VYUK to be safe"}
     _log(f"interrupted update to {version} rolled back to "
          f"{from_version}")
+    # Updates Phase 4: an interrupted apply is a rollback with a
+    # reason ("interrupted"), recorded and noticed like any other.
+    sentence = rollback_reason_sentence(
+        "interrupted", from_version=version,
+        to_version=from_version)
+    record_rollback("interrupted", from_version=version,
+                    to_version=from_version)
+    write_startup_notice(sentence)
     return {"state": "rolled_back", "version": version,
-            "reason": "the previous update was interrupted "
+            "reason_code": "interrupted",
+            "reason": sentence,
+            "detail": "the previous update was interrupted "
                       "partway; the previous build was restored and "
                       "the staged update discarded"}
 
@@ -344,11 +381,48 @@ def _apply_staged() -> dict:
         return {"state": "none"}
     version = marker["version"]
     root = _package_root()
+    # Reinstall rule (updates Phase 4, U-08/U-09 — CONFIRMED in
+    # code, not built here; Phase 0 A5 already proved it): a
+    # staged update survives a keep-data reinstall ONLY while
+    # its version is still newer than the installed build. A
+    # keep-data reinstall of a NEWER build over a staged OLDER
+    # update, a same-version reinstall, and a clock/version-skew
+    # marker all land here: the staging is discarded with a log
+    # line, nothing is applied, and the state is "none" — never
+    # a downgrade, never a surprise re-install of an old build.
+    # The journal check above runs first on purpose: a crash
+    # after the version file was copied makes the running
+    # version look "new", and discarding the recovery as stale
+    # would keep a mixed tree. No other path applies a
+    # non-newer marker — download_and_stage() refuses one at
+    # stage time too, so the only way one reaches this check is
+    # a hand-built or carried-over staging dir.
     if not version_newer(version, VERSION):
         _clear_staging()
         _log(f"discarded stale staging for {version} "
              f"(running {VERSION})")
         return {"state": "none", "detail": "stale staging discarded"}
+    # First-boot gate (updates Phase 4, U-07): a version that
+    # failed its first-boot check is never applied again from
+    # the same feed state (same version + same zip sha256, which
+    # the staging marker carries). This is the rollback-loop
+    # guard at the apply level — even if the bad staging
+    # somehow reappears (a re-download before the next check,
+    # a restored data dir), the restored old build will not
+    # re-apply it on the next launch. A fixed rebuild under the
+    # same version number is refused here too; the release rule
+    # is that a fixed build ships as a new version, while the
+    # feed path (check(), which always has the sha) is the
+    # precise one and re-offers the same version with different
+    # bytes.
+    if is_version_bad(version, marker.get("sha256")):
+        _clear_staging()
+        _log(f"discarded staging for {version}: that version "
+             f"failed its first-boot check and is marked bad")
+        return {"state": "none",
+                "detail": "that version failed its first-boot "
+                          "check before and is not offered again "
+                          "from the same feed state"}
     problem = _verify_staging(marker)
     if problem is not None:
         _clear_staging()
@@ -517,8 +591,18 @@ def _apply_staged() -> dict:
                                "reinstall VYUK to be safe"}
         _log(f"update {version} failed mid-swap ({exc}); "
              f"rolled back to {VERSION}")
+        # Updates Phase 4: a mid-swap failure is a rollback with
+        # a reason ("apply_failed"), recorded and noticed.
+        sentence = rollback_reason_sentence(
+            "apply_failed", from_version=version,
+            to_version=VERSION)
+        record_rollback("apply_failed", from_version=version,
+                        to_version=VERSION)
+        write_startup_notice(sentence)
         return {"state": "rolled_back", "version": version,
-                "reason": f"apply failed partway ({exc}); the "
+                "reason_code": "apply_failed",
+                "reason": sentence,
+                "detail": f"apply failed partway ({exc}); the "
                           f"previous build was restored"}
     # 3) Reconciliation (Gate B, P1-4): remove files the previous
     # manifest owned that the new manifest no longer lists —
@@ -563,6 +647,7 @@ def _apply_staged() -> dict:
     # diffing the live tree against the backup — a guess would
     # delete user files whenever the backup is partial.
     record = {"from": VERSION, "to": version, "at": _now_iso(),
+              "sha256": marker.get("sha256"),
               "inventory": sorted(inventory),
               "backup_dir": f"{_BACKUP_DIRNAME}/{VERSION}"}
     try:

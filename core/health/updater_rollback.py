@@ -50,6 +50,9 @@ from ..version import VERSION, parse_version, version_newer
 from .updater_apply import _clear_staging, _journal_path, _write_journal
 from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _VERSION_REL, _data_dir, _log, _read_version_file
 from .updater_pending import _read_marker
+from .updater_records import (ROLLBACK_REASONS, last_rollback,
+                              record_rollback,
+                              rollback_reason_sentence)  # Phase 4: rollback reasons
 
 
 def _read_applied() -> dict | None:
@@ -95,7 +98,7 @@ def rollback_available() -> dict:
             "from_version": VERSION, "backup_dir": str(best[2])}
 
 
-def rollback_to_previous() -> dict:
+def rollback_to_previous(reason: str = "user_requested") -> dict:
     """Request a rollback to the previous build. Writes a
     rollback journal and returns {"state": "rollback_pending",
     "version", "from_version", "detail"} — the restore itself
@@ -106,7 +109,18 @@ def rollback_to_previous() -> dict:
     apply's journal is still pending recovery, or when a newer
     update is already staged (discard it or restart to install
     it first — a rollback and a staged update cannot both be
-    pending). Never raises: failures return an error dict."""
+    pending). Never raises: failures return an error dict.
+
+    `reason` (updates Phase 4) is WHY the rollback is
+    happening, and it is recorded when the rollback completes:
+    "user_requested" (the user asked — the default, and what
+    the voice tool passes), or "revoked" (the version was
+    pulled back — the Settings handler passes this when its
+    last check said the running version was revoked). Any other
+    value reads as "user_requested" rather than inventing a
+    reason."""
+    if reason not in ROLLBACK_REASONS:
+        reason = "user_requested"
     try:
         avail = rollback_available()
         if not avail.get("available"):
@@ -151,6 +165,7 @@ def rollback_to_previous() -> dict:
         journal = {"phase": "rollback_requested",
                    "version": version, "from_version": VERSION,
                    "backup_dir": backup_rel,
+                   "reason_code": reason,
                    "inventory": sorted(str(r) for r in inventory)}
         try:
             _write_journal(journal)
@@ -168,8 +183,11 @@ def rollback_to_previous() -> dict:
                        "files the update introduced will stay in "
                        "place — only the previous build's files "
                        "are restored)")
+        sentence = rollback_reason_sentence(
+            reason, from_version=VERSION, to_version=version)
         return {"state": "rollback_pending", "version": version,
-                "from_version": VERSION, "detail": detail}
+                "from_version": VERSION, "reason_code": reason,
+                "reason": sentence, "detail": detail}
     except Exception as exc:  # noqa: BLE001 — a rollback request
         return {"state": "error",  # must never break Settings
                 "message": f"couldn't request the rollback: {exc}"}

@@ -455,6 +455,7 @@ _READ_ONLY_TOOLS = frozenset({
     "compare_providers",  # 18 (Wave 3c, W-21): read-only provider-privacy comparison
     "google_connection_status",  # 18 (Wave 4c, W-68): read-only LIVE Google-connection verdict — the probe asks Google, it changes nothing
     "check_for_updates",  # Wave 4c (W-72): read-only update-feed check — fetches and verifies, downloads and installs nothing
+    "check_update_download_progress",  # Updates Phase 3 (U-12): read-only live download-progress read — bytes/state only, starts/pauses/cancels nothing
     "find_photo_by_caption",  # Wave 4f (W-28): reads the stored photo captions — a read, it writes nothing
     "check_watched_folders",  # Wave 4f (W-40): drains the watcher service's event queue — a read, it speaks only what it found
     "on_this_day",  # Wave 4f (W-42): reads the milestone log for a month-day — a read, it writes nothing
