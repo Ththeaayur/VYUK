@@ -1,16 +1,17 @@
 """
 First-run onboarding for VYUK (Phase G, Command Deck).
 
-P5: four steps, in order — hello, sign in, voice, first task —
-under a "Step N of 4" label with a progress bar and an honest
+P5: three steps, in order — hello, sign in, voice — under a
+"Step N of 3" label with a progress bar and an honest
 time ("About 3 minutes, including a one-time download"). The
-old 20-page flow still exists behind the choice_only detour
-(Settings), but first-run never visits it: no permission
+old 20-page flow's builders are deleted (Phase 2 slice B, per
+the installer plan's §1.6 disposition): no permission
 gauntlet, no self-test page, no reminder scheduler, no
-first-run settings table. Everything is skippable and
-resumable: Continue never gates except on the brain-choice
-page (a choice must exist before the flow can use it), Skip
-setup exits the whole flow, and step progress persists so a
+first-run settings table. The deferred pages live in Settings
+or as just-in-time asks, not in the wizard. Everything is
+skippable and resumable: Continue never gates except on the
+brain-choice page (a choice must exist before the flow can use
+it), Skip setup exits the whole flow, and step progress persists so a
 reopened flow resumes at the first unfinished step.
 
 v5.23 — the three-option brain choice (the owner's explicit
@@ -146,14 +147,17 @@ _ONBOARDING_PAGE_STYLE = (
 )
 
 # P5 (D-ONBOARD): the first-run steps, in order — hello, sign in,
-# voice, first task. Each step maps to the one page visited in
-# first-run; the step id is also the FirstRunProgress stage, so a
-# reopened flow resumes at the first unfinished step.
+# voice. Each step maps to the one page visited in first-run; the
+# step id is also the FirstRunProgress stage, so a reopened flow
+# resumes at the first unfinished step. Phase 4: the first task
+# is NOT a wizard step any more — the Done moment lives on Home
+# (§2.6), and the guided first task's Done record is set only by
+# a verified success there, never by wizard navigation. The
+# wizard is 3 steps; "Step N of 3".
 _FIRST_RUN_STEPS = (
     ("hello", "Say hello", "_hello_page"),
     ("signin", "Sign in", "_signin_page"),
     ("voice", "Voice", "_mic_page"),
-    ("first_task", "First task", "_done_page"),
 )
 _FIRST_RUN_STEP_IDS = tuple(s[0] for s in _FIRST_RUN_STEPS)
 
@@ -171,9 +175,6 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
     # flow, signin_test_completed for the Test sign-in check.
     signin_completed = Signal(str, str)
     signin_test_completed = Signal(str, str)
-    # Round-3 wizard expansion: the Google-services page's
-    # Connect button reports the same way.
-    google_services_completed = Signal(str)
     """First-run onboarding dialog (GUI split #13).
 
     Shell lives here; page builders live in
@@ -192,28 +193,29 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
     # honesty lives on the sign-in status line and the Settings
     # brain-truth line. The old _BRAIN_LINES maps are deleted.
 
-    # Phase G stage map: every built page belongs to exactly one
-    # required stage. Round-3 wizard expansion: the language page
-    # opens the flow (the pick drives the rest of the wizard), the
-    # voice and tool-profile pages left the Advanced detour for the
-    # main flow, and the new name / theme / Google-services /
-    # home-devices / first-try pages join their stages. P5: the
-    # Advanced detour itself is deleted (button + handler +
-    # _ADVANCED_PAGES), and the first-run cut never walks this
-    # map — it walks the four steps (see _FIRST_RUN_STEPS). The
-    # map survives for the choice-only dialog's stage
-    # bookkeeping.
+    # Phase 2 slice A: the stage map IS the wizard — hello,
+    # sign-in, voice. (Phase 4: first task left the map — the
+    # Done moment lives on Home now, §2.6.) The old 20-page map
+    # is deleted:
+    # its stages (interaction/brain/permissions/first_mission)
+    # and its pages (profile, theme, browser/camera/screen/files/
+    # home-devices asks, permissions summary, self-test, first
+    # try) no longer exist as wizard steps; the deferred pages
+    # still exist as built widgets for Settings / just-in-time
+    # asks, but they belong to no step (_stage_of_page returns
+    # None for them). Each step lists its constituent page
+    # builders — the contract with slice B, which builds them.
+    # Navigation walks _page_order, not this map: Step 1 is one
+    # screen (D-INST-04), the composed _hello_page, built from
+    # the three hello builders below; Step 3's visited screen is
+    # the mic page, the voice page is its second builder. The
+    # map drives _step_of_page / _first_page_of_step and the
+    # choice-only stage bookkeeping, so every builder named here
+    # must exist on the dialog.
     _STAGE_PAGES = {
-        "interaction": ("_language_page", "_welcome_page", "_mic_page",
-                        "_name_page", "_voice_page"),
-        "brain": ("_choice_page", "_profile_page", "_signin_page",
-                  "_setup_page", "_google_page", "_theme_page"),
-        "permissions": ("_mac_first_run_page", "_browser_page",
-                        "_camera_page", "_screen_page",
-                        "_files_page", "_home_devices_page",
-                        "_permissions_page"),
-        "first_mission": ("_selftest_page", "_first_try_page",
-                          "_done_page"),
+        "hello": ("_language_page", "_welcome_page", "_name_page"),
+        "signin": ("_choice_page", "_signin_page"),
+        "voice": ("_mic_page", "_voice_page"),
     }
 
     def __init__(self, parent=None, choice_only: bool = False,
@@ -275,6 +277,20 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         self.choice_cards: dict[str, _ChoiceCard] = {}
         self._card_markers: dict[str, QLabel] = {}
         self._downloads_kicked = False
+        # Phase 2 slice A (D-INST-10 / D1): the Google sign-in
+        # gate — one presentational flag, default True: test
+        # users CAN sign in during the private beta, and it stays
+        # True once verification passes. When False the sign-in
+        # button shows "coming soon" instead of opening a real
+        # Google consent that would fail for a non-test user.
+        # Presentational only — no OAuth code is touched, and the
+        # flag never hides the "Continue without signing in"
+        # path. Contract with slice B: the flag is this plain
+        # bool attribute; the sign-in page reads it through
+        # PagesMixin._google_signin_is_available() (the method
+        # and the flag have different names by design, so the
+        # flag never shadows the reader).
+        self._google_signin_available = True
         # P5: the sign-in page no longer double-presses Continue
         # — a visible "Continue without signing in" button replaces
         # the warn-then-advance dance, so the warn flag is deleted.
@@ -307,12 +323,16 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         self._first_try_line = ""
         # Phase G: resumable progress. (P5: the advanced detour
         # is deleted with its button — no _detour/_return_page.)
-        # P5: first-run progress is keyed by the four steps
-        # (hello/signin/voice/first_task); choice_only keeps the
+        # P5: first-run progress is keyed by the three steps
+        # (hello/signin/voice); choice_only keeps the
         # legacy stage keys (interaction/brain/permissions/
         # first_mission) because its flow still walks those pages.
-        # The legacy firstrun/stage/* keys a first-run left behind
-        # are orphaned — a resumed first run reads the step keys.
+        # Phase 2 slice A: the step keys are registered in the
+        # QSettings spec (core/config_spec.py) — without those
+        # rows no step ever persisted and resume always restarted
+        # at hello. The legacy firstrun/stage/* keys a first-run
+        # left behind are orphaned — a resumed first run reads
+        # the step keys.
         self._progress = FirstRunProgress(
             _QSettingsStore(qsettings_store()),
             stages=(_FIRST_RUN_STEP_IDS if not choice_only
@@ -338,11 +358,18 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         # with an incomplete pack). _sync_nav/_next/_back key off
         # widget identity, never raw indexes.
         self.pages = QStackedWidget()
-        # Round-3 wizard expansion: the build order IS the flow
-        # order — language first (the pick drives the rest of the
-        # wizard), then meet her (welcome, mic, name, voice), the
-        # brain (choice, profile, sign-in, setup, Google services,
-        # theme), the permissions asks, and the first mission.
+        # Phase 2 slice A: the build order IS the flow order —
+        # language, welcome, mic (+ voice pick + spoken test),
+        # name, hello (Step 1, one screen), voice, choice,
+        # sign-in, setup (only while the pack is incomplete),
+        # done. Only the kept builders are built (slice B deleted
+        # the rest per the §1.6 disposition — profile, theme,
+        # Google services, the permission asks, the permissions
+        # summary, self-test, first try); the deleted pages are
+        # None sentinels below, so the flow's identity checks
+        # (`current is self._profile_page`, the choice_only
+        # exclusion list) stay crash-proof instead of raising
+        # AttributeError on a page that no longer exists.
         self._language_page = self._page_language()
         self.pages.addWidget(self._language_page)
         self._welcome_page = self._page_welcome()
@@ -360,11 +387,6 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         self.pages.addWidget(self._voice_page)
         self._choice_page = self._page_choice()
         self.pages.addWidget(self._choice_page)
-        # v5.49 (programme item 34 completion): the tool-profile
-        # page — main flow since the wizard expansion (the shipped
-        # desktop default stands unless the user picks otherwise).
-        self._profile_page = self._page_profile()
-        self.pages.addWidget(self._profile_page)
         self._signin_page = self._page_signin()
         self.pages.addWidget(self._signin_page)
         # The Setting up page exists only while the pack is
@@ -374,84 +396,76 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         if self._pack_incomplete():
             self._setup_page = self._page_setup()
             self.pages.addWidget(self._setup_page)
-        self._google_page = self._page_google_services()
-        self.pages.addWidget(self._google_page)
-        self._theme_page = self._page_theme()
-        self.pages.addWidget(self._theme_page)
-        # First-run onboarding (2026-11-16): the ask sequence —
-        # browser, camera, screen, files, home devices — sits
-        # between the theme page and the permissions (sounds)
-        # page, in the scope §2 order (Mic → Voice → Cloud →
-        # Browser → Camera → Screen → Files → Home devices →
-        # Sounds → screen-watching last).
         # Mac Phase 7, Group B — the Mac first-run guide page:
-        # darwin only, first page of the permissions stage, so a
-        # first-run Mac user reads the Gatekeeper + permission
-        # steps in plain words BEFORE the prompts fire on the ask
-        # pages that follow. On any other platform the page is
-        # None and is never built or visited — the Windows flow
-        # is byte-identical (no page, no stage change).
+        # darwin only. On any other platform the page is None and
+        # is never built or visited — the Windows flow is
+        # byte-identical (no page, no stage change).
         self._mac_first_run_page = None
         if sys.platform == "darwin":
             self._mac_first_run_page = self._page_mac_first_run()
             self.pages.addWidget(self._mac_first_run_page)
-        self._browser_page = self._page_browser()
-        self.pages.addWidget(self._browser_page)
-        self._camera_page = self._page_camera()
-        self.pages.addWidget(self._camera_page)
-        self._screen_page = self._page_screen()
-        self.pages.addWidget(self._screen_page)
-        self._files_page = self._page_files()
-        self.pages.addWidget(self._files_page)
-        self._home_devices_page = self._page_home_devices()
-        self.pages.addWidget(self._home_devices_page)
-        self._permissions_page = self._page_permissions()
-        self.pages.addWidget(self._permissions_page)
-        self._selftest_page = self._page_selftest()
-        self.pages.addWidget(self._selftest_page)
-        self._first_try_page = self._page_first_try()
-        self.pages.addWidget(self._first_try_page)
-        self._done_page = self._page_done()
-        self.pages.addWidget(self._done_page)
+        # Phase 2 slice A: builders deleted by slice B per the
+        # §1.6 disposition — profile → auto-filled / Settings
+        # (D-INST-07); theme → Settings → Appearance; Google
+        # services → merged into the sign-in page (one consent);
+        # browser / camera / screen / files → just-in-time via
+        # _page_ask; home devices → cut, capability does not
+        # exist; permissions summary → Settings → Privacy;
+        # self-test → folded into Step 3 (mic page); first try
+        # (reminder form) → cut, replaced by the Step 4 guided
+        # voice task on Home. None sentinels, never built.
+        self._profile_page = None
+        self._google_page = None
+        self._theme_page = None
+        self._browser_page = None
+        self._camera_page = None
+        self._screen_page = None
+        self._files_page = None
+        self._home_devices_page = None
+        self._permissions_page = None
+        self._selftest_page = None
+        self._first_try_page = None
+        # Phase 4: the Done page is removed — the Done moment
+        # lives on Home now (§2.6), not in the wizard. None
+        # sentinel like the other deleted pages, so the flow's
+        # identity checks stay crash-proof.
+        self._done_page = None
         self._page_order = [self.pages.widget(i)
                             for i in range(self.pages.count())]
         if not choice_only:
-            # P5 (D-ONBOARD): the first-run 4-step cut — hello,
-            # sign-in, voice (mic + voice pick), first task, in
-            # the installer plan's C1 order. This reorders the
+            # P5 (D-ONBOARD): the first-run 3-step cut — hello,
+            # sign-in, voice (mic + voice pick), in the
+            # installer plan's C1 order. This reorders the
             # navigation order only (the stack order is untouched);
             # _next/_back and _applicable_pages walk this list.
             # Mac catch-up M4 (F-7): on darwin the Mac first-run
-            # guide rejoins the cut between the voice step and
-            # the first task — it is the permissions-stage page
-            # the P5 cut dropped, and a first-run Mac user must
-            # read it before the system prompts fire. The browser
-            # page follows it in the order (so the guide still
-            # precedes the first ask page) but stays
-            # non-applicable — _page_applies only lets the Mac
-            # page through — so the walk is hello → sign-in →
-            # voice → Mac guide → first task and nothing else.
-            # Off darwin the order is exactly the four, as P5
-            # specified.
+            # guide rejoins the cut after the voice step — it is
+            # the permissions-stage page the P5 cut dropped, and
+            # a first-run Mac user must read it before the system
+            # prompts fire. The walk is hello → sign-in →
+            # voice → Mac guide and nothing else.
+            # Installer Phase 4: the Done page left the wizard
+            # (the Done moment lives on Home now) and the
+            # browser page is a deleted None sentinel, so
+            # neither goes in the order — a None entry would
+            # break the walk.
             if self._mac_first_run_page is not None:
                 self._page_order = [self._hello_page, self._signin_page,
                                     self._mic_page,
-                                    self._mac_first_run_page,
-                                    self._browser_page, self._done_page]
+                                    self._mac_first_run_page]
             else:
                 self._page_order = [self._hello_page, self._signin_page,
-                                    self._mic_page, self._done_page]
+                                    self._mic_page]
         # Round-3 OAuth build: the sign-in page's buttons report
         # their verdicts here (see _on_signin_completed and
-        # _on_signin_test_completed in onboarding_pages).
+        # _on_signin_test_completed in onboarding_pages). The
+        # Google-services page is deleted (merged into sign-in),
+        # so its google_services_completed signal and handler are
+        # deleted with it — nothing emits that signal any more.
         self.signin_completed.connect(self._on_signin_completed)
         self.signin_test_completed.connect(self._on_signin_test_completed)
-        # Round-3 wizard expansion: the Google-services page's
-        # Connect button reports the same way.
-        self.google_services_completed.connect(
-            self._on_google_services_completed)
         # P5: the INITIALIZING step rail is gone — first-run shows
-        # real progress instead: "Step N of 4 — <title>", a thin
+        # real progress instead: "Step N of 3 — <title>", a thin
         # bar, and an honest time. The rail labels and stage
         # colours are deleted; _sync_nav drives these three.
         self._step_label = QLabel("")
@@ -542,7 +556,12 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         nav = QHBoxLayout()
         self.btn_skip = QPushButton("Skip setup")
         self.btn_skip.setObjectName("chipBtn")
-        self.btn_skip.clicked.connect(self.reject)
+        # Phase 2 slice A (§2.5.5): Skip is not reject() — it is
+        # the explicit Skip-with-record (see FlowMixin
+        # ._on_skip_setup): the brain choice is kept, the run is
+        # marked skipped, and the shell sets onboarded on that
+        # path. A window-X close never comes through here.
+        self.btn_skip.clicked.connect(self._on_skip_setup)
         self.btn_back = QPushButton("Back")
         self.btn_back.setObjectName("chipBtn")
         self.btn_back.clicked.connect(self._back)
@@ -699,25 +718,54 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
             pass
 
     def _step_of_page(self, page: QWidget) -> str | None:
-        """P5: which first-run step a page belongs to (None for
-        pages outside the cut — the deferred builders)."""
-        for sid, _title, attr in _FIRST_RUN_STEPS:
-            if getattr(self, attr, None) is page:
-                return sid
-        # Mac catch-up M4 (F-7): the darwin-only Mac guide is an
-        # interstitial inside the voice step — it follows the mic
-        # page and precedes the first task, so the step chrome
-        # reads "Step 3 of 4 — Voice" while it shows instead of
-        # freezing on the previous step. The 4-step count stands.
+        """Phase 2 slice A: which first-run step a page belongs
+        to, resolved through _STAGE_PAGES — so every constituent
+        builder (welcome, name, choice, voice) maps to its step,
+        not just the step's visited screen. Two pages are not in
+        the map: _hello_page is Step 1's one screen (D-INST-04),
+        composed from the three hello builders, so it maps to
+        "hello"; the Setting up page is download status, not a
+        wizard page (D-INST-05), and rides the sign-in step's
+        progress. Anything else (deferred pages) is None.
+        Mac catch-up M4 (F-7): the darwin-only Mac guide is an
+        interstitial inside the voice step — it follows the mic
+        page, so the step chrome reads "Step 3 of 3 — Voice"
+        while it shows instead of freezing on the previous step.
+        Merge #7: a None page belongs to no step. Off darwin
+        _mac_first_run_page is None, and the deferred pages are
+        None sentinels too — without this guard `None is None`
+        would map every deleted/deferred page to "voice"."""
+        if page is None:
+            return None
+        for step, attrs in self._STAGE_PAGES.items():
+            for attr in attrs:
+                if getattr(self, attr, None) is page:
+                    return step
+        if page is getattr(self, "_hello_page", None):
+            return "hello"
+        if page is getattr(self, "_setup_page", None):
+            return "signin"
         if getattr(self, "_mac_first_run_page", None) is page:
             return "voice"
         return None
 
     def _first_page_of_step(self, step: str) -> QWidget | None:
-        """P5: the first (only) page of a first-run step."""
-        for sid, _title, attr in _FIRST_RUN_STEPS:
-            if sid == step:
-                return getattr(self, attr, None)
+        """Phase 2 slice A: the first page of a first-run step —
+        the page a resumed run lands on. D-INST-04: Step 1 is one
+        screen, so "hello" lands on the composed _hello_page,
+        not the language page. Otherwise the first builder in
+        _STAGE_PAGES that applies for the pending choice (the
+        sign-in page applies only to cloud/both, so a local
+        resume falls through to None and the caller falls back
+        to hello — a resume never lands on a deferred page)."""
+        if step == "hello":
+            hello = getattr(self, "_hello_page", None)
+            if hello is not None:
+                return hello
+        for attr in self._STAGE_PAGES.get(step, ()):
+            page = getattr(self, attr, None)
+            if page is not None and self._page_applies(page):
+                return page
         return None
 
     def _select_profile(self, profile: str):

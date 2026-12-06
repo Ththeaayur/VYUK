@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VYUK — Talk to your whole computer</title>
+<meta name="description" content="VYUK is a free voice assistant for Windows and Mac. Open apps, control your browser, manage your calendar, send email, take notes, and remember everything — on your device, in your language.">
+<style>
+  :root {
+    --bg: #0b1116;
+    --surface: #111a21;
+    --surface-muted: #0e151b;
+    --text: #e8eef2;
+    --muted: #9fb0ba;
+    --accent: #2dd4bf;
+    --accent-dim: #14b8a6;
+    --gold: #d4a94e;
+    --border: #22303a;
+    --button-text: #06231f;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f7f8;
+      --surface: #ffffff;
+      --surface-muted: #e9eff1;
+      --text: #14202a;
+      --muted: #4d6472;
+      --accent: #0d9488;
+      --accent-dim: #0f766e;
+      --gold: #a67c2e;
+      --border: #d3dee3;
+      --button-text: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.6;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 0 20px 64px; }
+  section { padding: 48px 0 8px; }
+  h1 { font-size: 2.6rem; line-height: 1.15; margin: 0 0 16px; letter-spacing: -0.01em; }
+  h2 { font-size: 1.5rem; margin: 0 0 16px; }
+  h3 { font-size: 1.1rem; margin: 24px 0 8px; }
+  p { margin: 0 0 12px; }
+  ul { margin: 0 0 12px; padding-left: 22px; }
+  li { margin-bottom: 8px; }
+  a { color: var(--accent); }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .subhead { font-size: 1.15rem; color: var(--muted); max-width: 60ch; }
+  .fineprint { color: var(--muted); font-size: 0.95rem; }
+
+  /* Hero orb: a pure-CSS stand-in. The real hero image
+     (renders/home-orb-512.png, rendered from the app's own
+     home-orb painter) does not exist in the repo yet — see
+     docs/site/README.md. This circle is a temporary visual
+     accent, not the rendered orb. */
+  .orb {
+    width: 180px; height: 180px; border-radius: 50%;
+    margin: 48px auto 8px;
+    background: radial-gradient(circle at 35% 30%, #5eead4 0%, #14b8a6 35%, #0b3b36 75%, #071e1b 100%);
+    box-shadow: 0 0 60px rgba(45, 212, 191, 0.35);
+    position: relative;
+  }
+  .orb::after {
+    content: "";
+    position: absolute; inset: -22px;
+    border: 2px solid var(--gold);
+    border-radius: 50%;
+    transform: rotate(-18deg) scaleY(0.42);
+    opacity: 0.8;
+  }
+  header { text-align: center; padding-top: 16px; }
+  header .subhead { margin-left: auto; margin-right: auto; }
+
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 28px 0 12px; }
+  .btn {
+    display: inline-block;
+    background: var(--accent);
+    color: var(--button-text);
+    font-weight: 600;
+    text-decoration: none;
+    padding: 12px 22px;
+    border-radius: 8px;
+  }
+  .btn:hover { background: var(--accent-dim); }
+  .btn-secondary {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--accent);
+  }
+  .btn-secondary:hover { background: transparent; color: var(--accent-dim); border-color: var(--accent-dim); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 22px;
+    margin: 16px 0;
+  }
+  .card h3 { margin-top: 0; }
+  .placeholder {
+    border: 1px dashed var(--accent);
+    border-radius: 8px;
+    padding: 12px 14px;
+    color: var(--muted);
+    margin: 12px 0;
+  }
+  .placeholder strong { color: var(--text); }
+  .walkthrough ol { margin: 0 0 12px; padding-left: 22px; }
+  .walkthrough li { margin-bottom: 6px; }
+  footer { border-top: 1px solid var(--border); margin-top: 48px; padding-top: 24px; color: var(--muted); font-size: 0.95rem; }
+  footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <!-- Hero image slot: renders/home-orb-512.png is owed (see docs/site/README.md).
+       The CSS orb below is a temporary stand-in, not the rendered asset. -->
+  <div class="orb" aria-hidden="true"></div>
+  <h1>Talk to your whole computer.</h1>
+  <p class="subhead">VYUK is a free voice assistant for Windows. Open apps, control your browser, manage your calendar, send email, take notes, and remember everything — on your device, in your language.</p>
+  <nav class="buttons" aria-label="Download">
+    <a class="btn" id="btn-windows" href="#windows">Download for Windows</a>
+    <a class="btn btn-secondary" id="btn-mac" href="#mac">Download for Mac</a>
+  </nav>
+  <p class="fineprint">Free, forever. No subscription, no account, no keys to buy. Windows 10/11 or macOS 15+.</p>
+</header>
+
+<section id="what-it-does">
+  <h2>What VYUK does</h2>
+  <ul>
+    <li><strong>Voice-first desktop control</strong> — open apps, click anywhere, manage files and windows, all by voice.</li>
+    <li><strong>Your browser, yours</strong> — VYUK drives the browser you already use, with your logins, tabs and extensions intact. It never opens a second browser.</li>
+    <li><strong>Your day</strong> — your calendar, read and written with your approval. VYUK can read and reply to email when you approve it.</li>
+    <li><strong>Your memory, on your device</strong> — what VYUK remembers lives on your PC and nowhere else. There is no VYUK server.</li>
+    <li><strong>Offline brain</strong> — the on-device brain works with no internet at all. The cloud brain (Google Gemini) is an optional bonus.</li>
+    <li><strong>Nine languages</strong> — speak to VYUK in yours.</li>
+  </ul>
+</section>
+
+<section id="what-it-does-not-do">
+  <h2>What VYUK does not do</h2>
+  <ul>
+    <li><strong>It never deletes anything</strong> — no mail, no calendar events, no files.</li>
+    <li><strong>It never types your passwords or solves CAPTCHAs</strong> — those clicks are always yours.</li>
+    <li><strong>It never pays or logs in for you</strong> — payments and sign-ins always ask you first.</li>
+    <li><strong>It never sends your screen anywhere without a reason</strong> — it only looks at your screen when a task you asked for needs it.</li>
+  </ul>
+</section>
+
+<section id="privacy">
+  <h2>Privacy</h2>
+  <p>There is no VYUK server, no VYUK account, and nothing you do is sent to us. What leaves your PC goes only to Google, and only when you use a Google feature you chose. Read the full policy: <a href="https://ththeaayur.github.io/VYUK/privacy-policy.html">Privacy Policy</a>.</p>
+</section>
+
+<section id="download">
+  <h2>Download</h2>
+  <p>Free download. Version 6.3.0.</p>
+  <div id="download-cards">
+    <div class="card" id="windows" data-os="windows">
+      <h3>Windows</h3>
+      <p>.exe installer, Windows 10/11, 64-bit. You will also need a microphone.</p>
+      <p><a class="btn" href="#windows">Download for Windows</a></p>
+      <div class="placeholder">
+        <strong>Download file not ready yet.</strong><br>
+        Size and SHA-256 will be filled in from the release build. The button above will point at the real installer file once the release exists — there is no download file yet, so there is nothing to download today.
+      </div>
+      <p class="fineprint">If a download is interrupted, use the same button again to start it over.</p>
+      <div class="walkthrough">
+        <h3>Windows will show a warning — that is expected</h3>
+        <p>Windows will show a warning because the installer is not signed yet. That is expected — follow the walkthrough below and click “More info”, then “Run anyway”.</p>
+        <ol>
+          <li>Double-click the installer. Windows SmartScreen says “Windows protected your PC”.</li>
+          <li>Click “More info” — small print under the main text.</li>
+          <li>Click “Run anyway”. The VYUK installer opens.</li>
+          <li>If you downloaded the file from anywhere other than the VYUK releases page, stop — do not click “Run anyway”.</li>
+        </ol>
+        <p class="fineprint">Screenshots coming with the release.</p>
+      </div>
+      <p class="fineprint">A VirusTotal scan of the installer will be linked here with the release.</p>
+    </div>
+    <div class="card" id="mac" data-os="mac">
+      <h3>Mac</h3>
+      <p>.dmg installer, macOS 15 or later, Apple Silicon and Intel.</p>
+      <div class="placeholder">
+        <strong>Coming soon.</strong><br>
+        The Mac installer is still being built, so there is no Mac download yet. Size and SHA-256 will be filled in by the Mac installer track when the .dmg exists.
+      </div>
+      <div class="walkthrough">
+        <h3>macOS will show a warning — that is expected</h3>
+        <p>macOS will say the app is from an unidentified developer, because the .dmg is not signed with a paid Apple certificate. That is expected — open it from Finder with a right-click, then “Open”.</p>
+        <p class="fineprint">Screenshots coming with the release.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <h2>Questions</h2>
+  <h3>Is it really free?</h3>
+  <p>Yes — free for you, forever. No subscription, no account, no keys to buy.</p>
+  <h3>Does it work offline?</h3>
+  <p>Yes. The on-device brain works with no internet. Email, calendar and the cloud brain need a connection.</p>
+  <h3>Do I need a Google account?</h3>
+  <p>Only for email, calendar and the cloud brain. The local brain works without one.</p>
+  <h3>Does it read my email?</h3>
+  <p>It can read and reply to email, but only when you approve it. It never deletes mail.</p>
+  <h3>What do I need?</h3>
+  <p>Windows 10 or 11, 64-bit, and a microphone — or a Mac on macOS 15 or later, Apple Silicon or Intel.</p>
+  <h3>Does VYUK update itself?</h3>
+  <p>Yes. It checks for updates once a day and tells you when a new version is ready. Every update is signed and verified before it installs.</p>
+  <h3>Does it watch my screen all the time?</h3>
+  <p>No. It only looks at your screen when a task you asked for needs it, and never for passwords, banking or private browsing.</p>
+</section>
+
+<section id="contact">
+  <h2>Contact</h2>
+  <p>Issues and feature requests: the <a href="https://github.com/Ththeaayur/VYUK">GitHub repository</a>.</p>
+  <p>Need help installing? Start with the <a href="https://github.com/Ththeaayur/VYUK">GitHub repository</a> — issues there are the support channel.</p>
+</section>
+
+<footer>
+  <p>VYUK — Virtual, yet Universally Knowledgeable. Copyright © 2026 Aayur Gattani. All rights reserved.</p>
+  <p><a href="https://ththeaayur.github.io/VYUK/privacy-policy.html">Privacy Policy</a> · <a href="https://github.com/Ththeaayur/VYUK">GitHub</a></p>
+</footer>
+
+</main>
+<script>
+  // Show the visitor's own system first: move that OS's download
+  // card (and its button) to the front. No-JS visitors see Windows
+  // first, which is the current primary platform.
+  (function () {
+    var isMac = /Macintosh|Mac OS X/.test(navigator.userAgent || navigator.platform || "");
+    if (!isMac) return;
+    var cards = document.getElementById("download-cards");
+    var mac = document.getElementById("mac");
+    if (cards && mac) cards.insertBefore(mac, cards.firstChild);
+    var btnMac = document.getElementById("btn-mac");
+    var btnWin = document.getElementById("btn-windows");
+    if (btnMac && btnWin && btnMac.parentNode) {
+      btnMac.parentNode.insertBefore(btnMac, btnWin);
+      btnMac.classList.remove("btn-secondary");
+      btnWin.classList.add("btn-secondary");
+    }
+  })();
+</script>
+</body>
+</html>

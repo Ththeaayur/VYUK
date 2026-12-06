@@ -2,12 +2,20 @@
 
 Renders the plain-language descriptor from
 core/firstopen_optin.first_open_prompt() verbatim: the
-title, the paragraphs, and the two choices, in the same
-words, with no re-wording and no new copy. The dialog
-itself chooses nothing: it reports whether the user pressed
-Yes, and every other path — No, window closed, dialog
-rejected — reports No, so the default is OFF on every path
-except an explicit Yes.
+title, the one-line summary, and the two choices, in the same
+words, with no re-wording and no new copy. The dialog itself
+chooses nothing: it reports whether the user pressed Yes, and
+every other path — No, window closed, dialog rejected —
+reports No, so the default is OFF on every path except an
+explicit Yes.
+
+Phase 2 (D-INST-09): one decision + one-line summary — the
+6-paragraph wall goes. The dialog shows the descriptor's
+``summary`` only; the full plain-language detail stays in
+the descriptor (``paragraphs`` / ``details``) for the
+Settings card, which renders it. The full detail is one
+place away, not six paragraphs in the user's face at
+first open.
 
 Shape follows the scrollable/resizable onboarding pattern:
 content in a QScrollArea (frameless, widget-resizable) so
@@ -71,9 +79,12 @@ class FirstOpenPromptDialog(HudDialog):
         heading.setWordWrap(True)
         root.addWidget(heading)
 
-        # Scrollable paragraphs: small displays must still
-        # reach every paragraph, and the buttons below must
-        # never scroll away.
+        # Scrollable summary: small displays must still reach
+        # it, and the buttons below must never scroll away.
+        # Phase 2 (D-INST-09): one line only — the descriptor's
+        # summary, not the full paragraphs (they live in
+        # Settings). A descriptor without a summary falls back
+        # to the paragraphs, so an old caller still renders.
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -82,11 +93,17 @@ class FirstOpenPromptDialog(HudDialog):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(10)
         # A-17: a malformed prompt dict must not raise at dialog
-        # build — missing paragraphs render as an empty body.
-        for paragraph in prompt.get("paragraphs") or []:
-            label = QLabel(paragraph)
+        # build — a missing summary renders as an empty body.
+        summary = str(prompt.get("summary") or "").strip()
+        if summary:
+            label = QLabel(summary)
             label.setWordWrap(True)
             body_layout.addWidget(label)
+        else:
+            for paragraph in prompt.get("paragraphs") or []:
+                label = QLabel(paragraph)
+                label.setWordWrap(True)
+                body_layout.addWidget(label)
         scroll.setWidget(body)
         # Phase G: QScrollArea.setWidget forces autoFillBackground
         # True on its widget — and the viewport follows — so the

@@ -16,7 +16,19 @@ facts knowable before any session exists:
   reachability is NOT probed here — a probe is a connect of
   its own, and this check must never connect; the answer says
   so plainly (``checked`` names what was actually verified).
-- gemini / groq: the provider's own key is present.
+- gemini: the provider's own key is present OR the user is
+  signed in with Google (OAuth). A sign-in is a credential
+  exactly like a key: either one serves. (Installer Phase 3
+  decision, with evidence: the installer plan's §4 claimed
+  this check looked at a legacy API key only and understated
+  the signed-in cloud path. That was already fixed — Wave 2
+  Track A, Phase 11, A-03 — and ``can_serve`` + the
+  ``can_serve_configured`` wiring below both accept the OAuth
+  sign-in; the docstring here was the stale part, so it is
+  corrected, not the code. Pinned by
+  tests/test_install_phase3_degradation.py.)
+- groq / other text providers: the provider's own key is
+  present (BYOK keys, resolved by the single resolver).
 
 ``can_serve`` is pure over injected inputs (like
 ``model_manager`` and ``query_routing`` take theirs as

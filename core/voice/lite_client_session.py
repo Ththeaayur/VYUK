@@ -32,6 +32,48 @@ from .lite_client_helpers import (
 )
 
 
+def _lite_abilities_line(*, online: bool | None = None,
+                         signed_in: bool | None = None) -> str:
+    """What the lite session can already do, claimed only as far
+    as this machine can actually do it right now (installer
+    Phase 3, capability matrix §4 — the old line claimed
+    weather/day/mail unconditionally, which reads as an
+    over-claim offline):
+
+    - time, system, open apps: local, always claimable.
+    - weather: needs the network (Open-Meteo, keyless) — claimed
+      only when online.
+    - day (Calendar) and mail (Gmail): need the network AND the
+      Google sign-in — claimed only when online and signed in.
+
+    ``online`` / ``signed_in`` may be injected (tests pin the
+    cells); None reads the live facts from core/degradation
+    (sign-in is a local token-file check; online is the cached
+    60 s cloud-host probe). An unreadable fact reads as
+    absent — never claim what cannot be proven."""
+    if online is None or signed_in is None:
+        try:
+            from .. import degradation as _degradation
+
+            if online is None:
+                online = bool(_degradation.cloud_reachable())
+            if signed_in is None:
+                signed_in = bool(_degradation.cloud_signed_in())
+        except Exception:  # noqa: BLE001 — unprovable: claim least
+            if online is None:
+                online = False
+            if signed_in is None:
+                signed_in = False
+    if online and signed_in:
+        return ("I can already check the time, your system, weather, "
+                "your day and your mail, and open apps.")
+    if online:
+        return ("I can already check the time, your system and "
+                "weather, and open apps.")
+    return ("I can already check the time and your system, "
+            "and open apps.")
+
+
 class LiteLiveSession:
     """First-run session with the full session surface (see module docstring)."""
 
@@ -835,10 +877,7 @@ class LiteLiveSession:
         stage named in plain words + real byte counts, never a
         percentage scraped from a status line and never 100% — or a
         stage's numbers — that isn't actually known."""
-        abilities = (
-            "I can already check the time, your system, weather, your day "
-            "and your mail, and open apps."
-        )
+        abilities = _lite_abilities_line()
         try:
             progress = local_assets.pack_progress()
         except Exception:  # noqa: BLE001 — the line must never crash a turn
@@ -947,6 +986,29 @@ class LiteLiveSession:
         self._speaking = True
         try:
             await helper._speak(text)
+            # Installer Phase 3 (F2): the full session's per-reply
+            # note, extended to lite replies too — a reply that
+            # landed as text because no voice spoke, while the
+            # voice is still downloading, says so in the
+            # transcript. The lite getting-ready line already
+            # carries the note (dedupe by marker), and the
+            # helper's own _speak wrapper cannot emit here: the
+            # helper has no on_transcript (only status/audio
+            # callbacks), so this session emits on its own. The
+            # note is transcript-only — it never joins memory or
+            # the turn list (a repeated status line would pollute
+            # both). Never breaks a turn.
+            try:
+                rung = getattr(helper, "_last_tts_rung", None)
+                if rung is None:
+                    from .. import degradation as _degradation
+
+                    note = _degradation.voice_downloading_note()
+                    if (note and not _degradation.text_has_downloading_note(text)
+                            and self.on_transcript is not None):
+                        self.on_transcript("assistant", note)
+            except Exception:  # noqa: BLE001 — the note never breaks speech
+                pass
         except Exception as e:  # noqa: BLE001
             print(f"[LiteSession] Speech failed: {e}")
             self._notify_status("LISTENING")

@@ -52,6 +52,81 @@ def _whisper_hub_dir() -> Path:
 MIN_WHISPER_BYTES = 10_000_000           # sanity floor: even the tiny Whisper model.bin is ~75 MB
 
 
+# Phase 3: the measured `small` model.bin, 483,546,902 bytes
+# (core/voice/asr.py; Phase 0 settled 484 vs 486 MB). The ONLY
+# Whisper size measured on disk — the turbo tier has a 2.5 GB cap
+# in asr.py but no measured size, so no number is claimed for it
+# anywhere: its preflight is skipped (never a refusal on an
+# invented number) and the Home card claims no total for it.
+WHISPER_SMALL_MODEL_BYTES = 483_546_902
+
+
+def _whisper_expected_bytes(model_name: str) -> int | None:
+    """Bytes the ears fetch is expected to need, or None when the
+    size is unmeasured (turbo / custom) — see
+    WHISPER_SMALL_MODEL_BYTES."""
+    if model_name == WHISPER_SMALL_MODEL:
+        return WHISPER_SMALL_MODEL_BYTES
+    return None
+
+
+def _whisper_metered_refusal() -> str | None:
+    """Phase 3 (L-14): the metered refusal for the ears fetch, or
+    None when downloads are allowed. The ears bypass
+    download_file() — faster-whisper fetches its own weights —
+    so this is the gate that covers the ~484 MB download: the
+    same downloads_allowed() policy the transport enforces.
+    The detector fails open (unknown metered = allowed, see
+    power_policy), so this bites only when a metered connection
+    is positively detected; D-INST-13 (a) records that limit
+    instead of adding a winsdk dependency to close it."""
+    try:
+        from .. import power_policy as _power_policy
+        _policy = _power_policy.current_policy()
+        if _power_policy.downloads_allowed(_policy):
+            return None
+        try:
+            _detail = str(_policy.get("reason") or "")
+        except Exception:  # noqa: BLE001 — cosmetic
+            _detail = ""
+        if _detail:
+            return f"ears download paused by power/network policy ({_detail})"
+        return "ears download paused by power/network policy"
+    except Exception:  # noqa: BLE001 — unreadable policy: open
+        return None
+
+
+def _whisper_preflight_refusal(model_name: str) -> str | None:
+    """Phase 3 (B2): the free-space refusal for the ears fetch, or
+    None when it fits / the size is unmeasured / the probe fails
+    (fail open). The need is the expected size minus the cache
+    bytes already on disk for this model."""
+    expected = _whisper_expected_bytes(model_name)
+    if expected is None:
+        return None
+    try:
+        from . import local_assets as _la  # INTENTIONAL: facade-at-call-time for batch-3 names
+        from ..resilience import resilience_power as _rp
+        hub_dir = _whisper_hub_dir()
+        try:
+            hub_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001 — probe verdict below decides
+            pass
+        need = expected - _la._whisper_cache_bytes()
+        if need <= 0:
+            return None
+        verdict = _rp.preflight_free_space(str(hub_dir), need)
+        if verdict.get("error") or verdict.get("ok"):
+            return None
+        try:
+            free = int(verdict.get("free") or 0)
+        except (TypeError, ValueError):
+            free = 0
+        return _rp.preflight_refusal_text(str(hub_dir), need, free)
+    except Exception:  # noqa: BLE001 — unreadable preflight: open
+        return None
+
+
 WHISPER_SMALL_MODEL = "small"
 
 
@@ -348,6 +423,33 @@ def _fetch_whisper_weights(emit: Callable[[str], None]) -> None:
         emit(
             f"Ears (Whisper {model_name}) fetch their own weights "
             "on first use — nothing to download for them here."
+        )
+        return
+    # Phase 3 (L-14 + B2): the gates faster-whisper's own fetch
+    # otherwise skips. Metered first — a paused download never
+    # spends a byte — then the disk preflight. Both refuse with a
+    # plain note, never an ERROR line: the ears' failure posture
+    # is unchanged (voice input retries on first real use, typing
+    # works meanwhile) and the rest of the pack keeps downloading.
+    _metered = _whisper_metered_refusal()
+    if _metered is not None:
+        print(f"[LocalAssets] Whisper download paused: {_metered}")
+        _la._progress_update("whisper", done=_la._whisper_cache_bytes(),
+                             state="waiting", error=_metered)
+        emit(
+            "Ears download paused — you're on a metered "
+            "connection. Voice input will retry when you're on an "
+            "unmetered connection; typing works meanwhile."
+        )
+        return
+    _preflight = _whisper_preflight_refusal(model_name)
+    if _preflight is not None:
+        print(f"[LocalAssets] Whisper download refused: {_preflight}")
+        _la._progress_update("whisper", done=_la._whisper_cache_bytes(),
+                             state="waiting", error=_preflight)
+        emit(
+            f"Ears couldn't download — {_preflight}. Voice input "
+            "will retry when there's room; typing works meanwhile."
         )
         return
     emit(f"Downloading ears (Whisper {model_name}) — first run only…")

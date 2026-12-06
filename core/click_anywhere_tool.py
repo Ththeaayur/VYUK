@@ -1850,6 +1850,26 @@ _CONNECT_WAY_BACK = (
     "browser' and I'll set it up — one tap, about a minute.")
 
 
+def _extension_jit_guidance(reason, browser="chrome"):
+    """The Phase 4 extension JIT guidance for a dead extension
+    route, classified from the probe reason the resolver already
+    holds (``core/browser/extension_jit.py``). "" when the
+    guidance cannot be built — the caller then falls back to
+    ``_CONNECT_WAY_BACK``. Never raises."""
+    try:
+        from .browser import extension_jit as _jit
+    except Exception:  # noqa: BLE001 — try the other name
+        try:
+            from core.browser import extension_jit as _jit
+        except Exception:  # noqa: BLE001 — no guidance: fallback
+            return ""
+    try:
+        state = _jit.classify_from_probe(False, reason)
+        return _jit.guidance_for(state, browser=browser)
+    except Exception:  # noqa: BLE001 — guidance never raises; belt
+        return ""
+
+
 def resolve_route(route, *, browser="chrome"):
     """Resolve the route for one act (§1.7). Desktop apps use the
     desktop route as their primary, not a fallback. Returns
@@ -1864,7 +1884,16 @@ def resolve_route(route, *, browser="chrome"):
     pause_reason = (
         "the %s route died (%s) — the goal pauses; %s"
         % (route, reason, ROUTE_DEATH_WHAT_TO_DO))
-    if route in ("extension", "cdp"):
+    if route == "extension":
+        # Phase 4 (E1–E3): the pause names the fix for the
+        # extension state the probe could tell apart, and offers
+        # the guided one-tap connect — the old way-back line
+        # ("about a minute", never connected only) is subsumed
+        # by it. The guidance falls back to the way-back line
+        # when it cannot be built.
+        jit = _extension_jit_guidance(reason, browser=browser)
+        pause_reason += " " + (jit or _CONNECT_WAY_BACK.strip())
+    elif route == "cdp":
         pause_reason += _CONNECT_WAY_BACK
     return route, _paused(
         pause_reason,
@@ -1895,7 +1924,14 @@ def resolve_default_route(*, browser="chrome"):
             for name, why in tried)
         + " — the goal pauses; %s"
         % ROUTE_DEATH_WHAT_TO_DO)
-    pause_reason += _CONNECT_WAY_BACK
+    # Phase 4 (E1–E3): the extension is the primary route, so its
+    # state is the one the user can fix — append its JIT guidance
+    # (classified from the extension tried-reason above) instead
+    # of the generic way-back line; the way-back line is the
+    # fallback when the guidance cannot be built.
+    _ext_reason = dict(tried).get("extension", "")
+    jit = _extension_jit_guidance(_ext_reason, browser=browser)
+    pause_reason += " " + (jit or _CONNECT_WAY_BACK.strip())
     return None, _paused(
         pause_reason,
         rule="M-29-route-death", route="extension", browser=browser)

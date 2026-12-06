@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from voice_assistant.core.gui_facade import audio_manager
 from voice_assistant.core.gui_facade import clipboard_monitor
-from voice_assistant.core.gui_facade import confirm_gate, failsafe, plan_approval
+from voice_assistant.core.gui_facade import confirm_gate, failsafe, permission_jit_ask, plan_approval
 from voice_assistant.core.gui_facade import hotkey_daemon
 from voice_assistant.core.gui_facade import live_session
 from voice_assistant.core.gui_facade import scheduler
@@ -147,6 +147,17 @@ class ServicesTrustMixin:
         self._confirm_result = False
         self.signals.confirm_requested.connect(self._on_confirm_requested)
         confirm_gate.register_handler(self._confirm_gate_handler)
+        # Installer Phase 3, slice C: the runtime just-in-time
+        # permission ask — the funnel gate's camera ask marshals
+        # its popup onto the GUI thread the same way as the
+        # confirm gate: one handler, serialized, dialog on the
+        # GUI thread, 55 s handler budget / 60 s gate timeout.
+        self._jit_ask_lock = threading.Lock()
+        self._jit_ask_event = None
+        self._jit_ask_result = None
+        self.signals.permission_ask_requested.connect(
+            self._on_permission_ask_requested)
+        permission_jit_ask.register_handler(self._jit_ask_handler)
         # Fix 9 (voice plan approval): the voice routine's plan
         # ask marshals to the GUI thread the same way as the
         # confirm gate — one handler, serialized, dialog on

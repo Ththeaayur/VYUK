@@ -13,9 +13,9 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSystemTrayIcon
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import (
-    DATA_DIR, always_allow, confirm_gate, mark_session_owner_proven,
-    permission_grants, plan_approval, voice_confirm_allowed,
-    voice_pin)
+    DATA_DIR, always_allow, confirm_gate, first_run_asks,
+    mark_session_owner_proven, permission_grants, permission_jit_ask,
+    plan_approval, voice_confirm_allowed, voice_pin)
 from .style import TEXT_MUTED, OK, AMBER, DANGER
 from .window_widgets import _tool_friendly_name
 from .design_system.dialogs import HudDialog
@@ -721,6 +721,150 @@ class ServicesConfirmMixin:
         if choice and choice[0] in ("always", "allow_once", "settings"):
             return choice[0]
         return "not_now"
+
+    def _build_permission_jit_dialog(self, permission_id: str):
+        """First-use permission ask at the funnel gate (installer
+        Phase 3, slice C): the camera dialog. Same HudDialog
+        pattern as _build_mic_first_use_dialog — headline,
+        plain-words detail, explainer, button row — but the copy
+        is the wizard's ask copy (core/first_run_asks.ASK_COPY,
+        the same copy _page_ask renders), not a new string: title
+        + body + buttons verbatim ("Yes" / "Not now"). The
+        explainer states the decline consequence, because a
+        decline here is durable (unlike the wizard Skip, which
+        writes nothing): "Not now" records a denial, so VYUK
+        won't ask again — the way back is Settings → Permissions.
+        GUI thread only. Returns (dialog, choice) where choice is
+        a one-item list the button handlers append to; the caller
+        reads choice[0] after exec() ("granted" | "denied").
+        "Yes" is the default and holds initial focus: the ask
+        only ever appears right after the user asked VYUK to use
+        the camera, and the old safe default ("Not now") left a
+        refused capability with no way to say yes in the moment.
+        It is still a GUI-only click — never voice-resolvable."""
+        copy = first_run_asks.ASK_COPY[permission_id]
+        dlg = HudDialog(self, title="VYUK — your camera")
+        layout = dlg.content_layout()
+        title = QLabel(str(copy["title"]))
+        title.setStyleSheet("font-size: 16px; font-weight: 600;")
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        detail = QLabel(str(copy["body"]))
+        detail.setWordWrap(True)
+        detail.setAlignment(
+            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(detail)
+        explainer = QLabel(
+            "Not now switches the camera off — VYUK won't ask "
+            "again. You can switch it on any time in Settings → "
+            "Permissions.")
+        explainer.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
+        explainer.setWordWrap(True)
+        layout.addWidget(explainer)
+        choice: list = []
+        row = QHBoxLayout()
+        row.addStretch(1)
+        yes_label, not_now_label = (str(b) for b in copy["buttons"])
+        btn_no = QPushButton(not_now_label)
+        btn_yes = QPushButton(yes_label)
+        row.addWidget(btn_no)
+        row.addWidget(btn_yes)
+        layout.addLayout(row)
+        # "Yes" is the default and holds initial focus: pressing
+        # Enter on a fresh first use gives the user a working
+        # camera instead of a refused capability.
+        btn_yes.setDefault(True)
+        btn_yes.setFocus()
+        btn_no.clicked.connect(
+            lambda: (choice.append("denied"), dlg.reject()))
+        btn_yes.clicked.connect(
+            lambda: (choice.append("granted"), dlg.accept()))
+        dlg.setMinimumWidth(min(dlg.sizeHint().width(), 720))
+        return dlg, choice
+
+    def _jit_ask_handler(self, permission_id: str):
+        """permission_jit_ask handler: runs on a brain/worker thread.
+
+        Serialises concurrent asks, marshals the popup to the GUI
+        thread and waits for the human's answer. permission_jit_ask
+        wraps this in a 60 s default-deny timeout, and any failure
+        here (no answer in time, window gone) also denies — a
+        capture never runs because a popup failed. The self-wait
+        is permission_jit_ask.HANDLER_BUDGET_S, so the margin
+        under the gate's timeout lives in one place (core), not a
+        hardcoded 55 here. Returns "granted" | "denied" | None
+        (None = no answer — the gate treats it as no decision and
+        refuses with the never-granted wording)."""
+        with self._jit_ask_lock:
+            self._jit_ask_result = None
+            self._jit_ask_event = threading.Event()
+            self.signals.permission_ask_requested.emit(
+                str(permission_id))
+            self._jit_ask_event.wait(
+                permission_jit_ask.HANDLER_BUDGET_S)
+            result = self._jit_ask_result
+            return result if result in ("granted", "denied") else None
+
+    def _on_permission_ask_requested(self, permission_id: str):
+        """GUI-thread slot: the first-use permission popup itself."""
+        # A decision that landed while this ask was in flight (a
+        # second thread's ask, a Settings flip) answers without
+        # popping: the ask is once per permission, and a stale
+        # popup must never re-ask a decided permission. An
+        # explicit "unknown" record is not a decision for this
+        # purpose — it reads as no answer, and the gate refuses
+        # fail-closed.
+        try:
+            _state = permission_grants.get_state(permission_id)
+            _never = permission_grants.permission_never_decided(
+                permission_id)
+        except Exception:  # noqa: BLE001 — unreadable: no popup
+            _state, _never = "unknown", True
+        if not _never:
+            self._jit_ask_result = {"granted": "granted",
+                                    "denied": "denied"}.get(_state)
+            if self._jit_ask_event is not None:
+                self._jit_ask_event.set()
+            return
+        # The app HAS a tray icon (see _setup_tray / self.tray),
+        # so a request that arrives while the window is not the
+        # active window also surfaces there, naming the
+        # permission — same courtesy as _on_confirm_requested.
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            try:
+                if not self.isActiveWindow():
+                    _label = {"camera": "your camera"}.get(
+                        str(permission_id), str(permission_id))
+                    tray.showMessage(
+                        f"{config.assistant_name} — permission needed",
+                        "VYUK is waiting for your answer before "
+                        f"using {_label}.",
+                        QSystemTrayIcon.MessageIcon.Information, 5000)
+            except Exception:  # noqa: BLE001 — fallback is a courtesy
+                pass
+        try:
+            dlg, choice = self._build_permission_jit_dialog(
+                permission_id)
+        except Exception:  # noqa: BLE001 — a broken popup denies
+            self._jit_ask_result = None
+            if self._jit_ask_event is not None:
+                self._jit_ask_event.set()
+            return
+        try:
+            self._jit_ask_dialog = dlg
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+            dlg.exec()
+            self._jit_ask_result = (
+                choice[0] if choice and choice[0] in (
+                    "granted", "denied") else None)
+        except Exception:  # noqa: BLE001 — a broken popup denies
+            self._jit_ask_result = None
+        finally:
+            if self._jit_ask_event is not None:
+                self._jit_ask_event.set()
 
     def _on_confirm_requested(self, tool_name: str, args_summary: str,
                               request_id=None):

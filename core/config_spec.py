@@ -844,6 +844,16 @@ QSETTINGS_FIELDS: tuple[tuple[str, str, type, Any], ...] = (
     ("firstrun_stage_brain", "firstrun/stage/brain", str, "open"),
     ("firstrun_stage_permissions", "firstrun/stage/permissions", str, "open"),
     ("firstrun_stage_first_mission", "firstrun/stage/first_mission", str, "open"),
+    # Phase 2 slice A: the 4-step wizard's progress keys — the
+    # first-run FirstRunProgress stages (hello/signin/voice/
+    # first_task). Without these rows qsettings_set raises
+    # KeyError for them (swallowed by FirstRunProgress._set),
+    # so no step ever persisted, resume always restarted at
+    # hello, and the shell's finished check could never pass.
+    ("firstrun_stage_hello", "firstrun/stage/hello", str, "open"),
+    ("firstrun_stage_signin", "firstrun/stage/signin", str, "open"),
+    ("firstrun_stage_voice", "firstrun/stage/voice", str, "open"),
+    ("firstrun_stage_first_task", "firstrun/stage/first_task", str, "open"),
     # Round-3 wizard expansion: the self-test fix-it pin — the
     # failing check names, ";"-joined, cleared on an all-pass run.
     ("firstrun_selftest_faults", "firstrun/selftest_faults", str, ""),

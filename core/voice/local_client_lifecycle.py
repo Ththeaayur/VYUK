@@ -138,6 +138,42 @@ class LocalLiveSessionLifecycleMixin:
         if self.on_status_change:
             self.on_status_change(status)
 
+    async def _speak(self, text: str):
+        """Full-session speech, with the per-reply downloading
+        note (installer Phase 3, F2).
+
+        This mixin is first in LocalLiveSession's MRO, so this
+        wraps LocalLiveSessionSpeechMixin._speak — the choke point
+        every local / lite / cloud-text voice funnels through.
+        The chain speaks first; then, only when NO voice spoke
+        (the reply landed as text), the voice is still
+        downloading, and the reply does not already carry a
+        downloading note, the note lands in the transcript as its
+        own assistant line — the reply the user reads explains
+        why it was not spoken. The note is transcript-only (never
+        memory, never the turn list: a repeated status line would
+        pollute both), and this wrapper never raises — a broken
+        note must never silence a reply. The lite and Groq speech
+        helpers run the same wrapper, but they carry no
+        on_transcript, so the note simply does not emit there;
+        their owners emit it on their own _speak (the lite
+        session does)."""
+        await super()._speak(text)
+        try:
+            if not text or self._last_tts_rung is not None:
+                return
+            from .. import degradation as _degradation
+
+            note = _degradation.voice_downloading_note()
+            if not note:
+                return
+            if _degradation.text_has_downloading_note(text):
+                return
+            if self.on_transcript is not None:
+                self.on_transcript("assistant", note)
+        except Exception:  # noqa: BLE001 — the note never breaks speech
+            pass
+
     # ------------------------------------------------------------------ #
     # Session lifecycle
     # ------------------------------------------------------------------ #

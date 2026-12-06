@@ -4,7 +4,8 @@
 
 **Virtual, yet Universally Knowledgeable.** One voice that runs your whole computer — apps, browser, files, clicks. The on-device brain needs no key and no account — it works with nothing to set up.
 
-In active development. Public beta coming soon. Windows-only.
+Windows-only. The first public release is not published yet — Google
+verification is still pending, so there is nothing to download today.
 
 ## What it does
 
@@ -16,7 +17,24 @@ In active development. Public beta coming soon. Windows-only.
 
 770+ tools. One voice.
 
-## Run it
+## Get VYUK
+
+**Download:** https://ththeaayur.github.io/VYUK/ — the one download
+page. It goes live with the first public release. Until then there is
+no installer to download and no download link anywhere else: the
+first release is held until Google verification passes
+(see `installer/RELEASE_CHECKLIST.md`, D-INST-10), so do not expect
+a working download button today.
+
+When it is live: Windows 10/11, free, no subscription, no account.
+The installer is `VYUK-Setup-6.3.0.exe` (planned filename — no asset
+exists yet, so there is no size or SHA-256 to quote here; both are
+published on the download page from the real asset at release time).
+Windows SmartScreen will ask about it — that is expected, VYUK is
+not code-signed; see `docs/installing-vyuk.md` for the "More info →
+Run anyway" steps.
+
+## Run it from source (developers)
 
 **Requirements:** Windows 10/11, Python 3.10+.
 

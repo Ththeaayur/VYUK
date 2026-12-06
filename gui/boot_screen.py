@@ -1,10 +1,25 @@
 """R7-2 — the boot moment (jarvis-mark-i pattern, own code).
 
-The first paint of the app: the orb ignites, the name resolves,
-a thin progress bar fills as the boot checks land. Not a
-terminal dump — the boot-terminal rows (gui/boot_lines.py) live
-behind a "Details" disclosure for support, never as the first
-thing a buyer sees.
+Phase 2 (installer wizard): RETIRED as first paint. The first
+paint is the splash (gui/window_widgets_splash.py
+SplashIgnition) — the orb ignites there, with a visible Skip
+button and the boot diagnostics behind a Details affordance.
+This overlay is no longer shown at startup (the shell's boot
+driver stopped calling it); the class, the "Don't show again"
+key (``boot/show_boot``), and show/hide/paint stay intact and
+importable — the jarvis-mark-i suite pins them, and the
+Settings toggle still reads/writes the key — but nothing in
+the product shows the overlay any more. A follow-up should
+either remove the Settings toggle or re-point it at the
+splash; until then the toggle is vestigial (it stores a
+preference nothing consults).
+
+What the overlay was (kept for the record): the first paint
+of the app — the orb ignites, the name resolves, a thin
+progress bar fills as the boot checks land. Not a terminal
+dump — the boot-terminal rows (gui/boot_lines.py) live behind
+a "Details" disclosure for support, never as the first thing
+a buyer sees.
 
 * ``boot_lines`` (gui/boot_lines.py, pure) turns a boot report
   (the core/desktop/boot_sequence.py ``report()`` dict — beats,

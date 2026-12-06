@@ -286,6 +286,51 @@ def _integrity_error(result) -> str | None:
     return None
 
 
+def _known_download_bytes(dest: Path) -> int | None:
+    """The size a download is known to need before any header
+    arrives, or None when nothing on record says. Today only the
+    tier brain files carry one (MODEL_TIERS "gb", decimal GB) —
+    the multi-GB download where refusing before the socket opens
+    matters most. Every other asset learns its total from the
+    response Content-Length in _download_once instead; a total
+    that stays unknown there means no preflight refusal, never
+    a refusal on an invented number."""
+    found = model_tier_for(dest.name)
+    if not found:
+        return None
+    try:
+        gb = float(found[1].get("gb") or 0)
+    except (TypeError, ValueError):
+        return None
+    return int(gb * 1_000_000_000) if gb > 0 else None
+
+
+def _preflight_refusal(dest: Path, required_bytes: int) -> str | None:
+    """The free-space refusal for `dest` needing `required_bytes`
+    more, or None when the download fits. Phase 3 (B2): the
+    preflight_free_space() call every first-run download path
+    funnels through. A probe that itself fails (unreadable
+    volume) fails OPEN — no refusal on a measurement that never
+    happened — and the refusal names need vs free before any
+    byte is written."""
+    try:
+        from ..resilience import resilience_power as _rp
+        verdict = _rp.preflight_free_space(
+            str(dest.parent), int(required_bytes))
+    except Exception:  # noqa: BLE001 — unreadable preflight: open
+        return None
+    if verdict.get("error"):
+        return None
+    if verdict.get("ok"):
+        return None
+    try:
+        free = int(verdict.get("free") or 0)
+    except (TypeError, ValueError):
+        free = 0
+    return _rp.preflight_refusal_text(
+        str(dest.parent), int(required_bytes), free)
+
+
 def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
                   label: str,
                   cancel_event: threading.Event | None = None,
@@ -355,6 +400,27 @@ def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
             return "downloads paused by power/network policy"
     except Exception:  # noqa: BLE001 — unreadable policy: open
         pass
+    # Phase 3 (B2) preflight, before any socket opens: a brain
+    # tier's size is known up front (see _known_download_bytes),
+    # so a nearly-full disk refuses here with need vs free instead
+    # of failing mid-write. The header-based check in
+    # _download_once is the second gate (real total, resume-aware)
+    # for every asset, including ones with no known size.
+    _known = _known_download_bytes(dest)
+    if _known is not None:
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001 — _download_once mkdirs too
+            pass
+        _part = dest.with_suffix(dest.suffix + ".part")
+        _need = _known - _size(_part)
+        if _need > 0:
+            _refusal = _preflight_refusal(dest, _need)
+            if _refusal is not None:
+                if progress_asset:
+                    _la._progress_update(progress_asset, state="error",
+                                         error=_refusal)
+                return _refusal
     opener, proxy_desc = _build_opener()
     if proxy_desc:
         progress_cb(f"Downloading via proxy {proxy_desc}")
@@ -457,6 +523,26 @@ def _download_once(url: str, dest: Path, progress_cb: Callable[[str], None],
                 _la._progress_begin(progress_asset,  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
                                 total=total if total > 0 else None,
                                 done=downloaded)
+            # Phase 3 (B2) preflight, before the .part is opened
+            # for writing — no byte lands when the disk cannot hold
+            # the rest of this file. The need is the remaining
+            # bytes (total minus what the .part already holds on a
+            # resume); when the server declared no total, a known
+            # tier size stands in, and when neither exists there is
+            # no refusal — never one on an invented number.
+            if total > 0:
+                _need = total - downloaded
+            else:
+                _known_total = _known_download_bytes(dest)
+                _need = (_known_total - downloaded
+                         if _known_total is not None else 0)
+            if _need > 0:
+                _refusal = _preflight_refusal(dest, _need)
+                if _refusal is not None:
+                    if progress_asset:
+                        _la._progress_update(progress_asset, done=downloaded,  # INTENTIONAL: facade-at-call-time (batch 3 owns progress)
+                                         state="error", error=_refusal)
+                    return _refusal
             tracked = downloaded
             if total > 0:
                 last_pct = int(downloaded * 100 / total)
