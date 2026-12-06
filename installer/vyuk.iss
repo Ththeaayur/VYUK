@@ -218,7 +218,25 @@ end;
   file counts as 0 (the except swallows it and keeps whatever
   was counted so far), and a reparse point (junction/symlink,
   attribute $400) is never followed, so a loop can never hang
-  the uninstaller. }
+  the uninstaller. TFindRec has no Size field in Inno Setup
+  (Name and Attributes only), so a file's size is read with a
+  TFileStream, which also returns 0 for a locked file. }
+function GetFileSize(const FileName: String): Int64;
+var
+  Stream: TFileStream;
+begin
+  Result := 0;
+  try
+    Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyNone);
+    try
+      Result := Stream.Size;
+    finally
+      Stream.Free;
+    end;
+  except
+  end;
+end;
+
 function GetDirSize(const Dir: String): Int64;
 var
   FindRec: TFindRec;
@@ -239,7 +257,7 @@ begin
                 Result := Result + GetDirSize(Dir + '\' + FindRec.Name);
             end
             else
-              Result := Result + FindRec.Size;
+              Result := Result + GetFileSize(Dir + '\' + FindRec.Name);
           end;
         until not FindNext(FindRec);
       finally
