@@ -222,7 +222,10 @@ class LicenceAndWidgetSourceTests(unittest.TestCase):
         shell = _shell_source()
         self.assertIn('QKeySequence("Ctrl+K")', shell)
         self.assertIn("_show_command_palette", shell)
-        self.assertIn("_nav_page_indices = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 4]",
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries —
+        # Home and Chat share stack 0, then Activity 1, Memory 2,
+        # Skills 3, Settings 4.
+        self.assertIn("_nav_page_indices = [0, 0, 1, 2, 3, 4]",
                       shell)
         # GUI split #9 INTENTIONAL: CommandPalette lives in the nav module now.
         chat = (_ROOT / "gui" / "window_chat_nav.py").read_text()

@@ -19,9 +19,9 @@ import numpy as np
 from core.desktop import screen_capture as sc
 
 MONITORS = [
-    {"index": 0, "x": 0, "y": 0, "width": 1920, "height": 1080,
+    {"index": 1, "x": 0, "y": 0, "width": 1920, "height": 1080,
      "primary": True},
-    {"index": 1, "x": 1920, "y": 0, "width": 1280, "height": 1024,
+    {"index": 2, "x": 1920, "y": 0, "width": 1280, "height": 1024,
      "primary": False},
 ]
 
@@ -122,10 +122,10 @@ class TestListMonitors(_LoopGuard):
 class TestGrab(_LoopGuard):
     def test_grab_returns_frame_timestamp_monitor(self):
         be, clock = _fresh_backend()
-        got = sc.grab(monitor=0, backend=be, clock=clock)
+        got = sc.grab(monitor=1, backend=be, clock=clock)
         self.assertTrue(got["ok"], got["reason"])
         self.assertEqual(got["source"], "fresh-grab")
-        self.assertEqual(got["monitor"], 0)
+        self.assertEqual(got["monitor"], 1)
         self.assertEqual(got["region"], (0, 0, 1920, 1080))
         self.assertEqual((got["height"], got["width"]), (1080, 1920))
         self.assertEqual(got["timestamp"], 1000.0)
@@ -135,7 +135,7 @@ class TestGrab(_LoopGuard):
 
     def test_grab_region_returns_region_shape(self):
         be, _ = _fresh_backend()
-        got = sc.grab(monitor=1, region=(10, 20, 110, 120),
+        got = sc.grab(monitor=2, region=(10, 20, 110, 120),
                       backend=be)
         self.assertTrue(got["ok"], got["reason"])
         self.assertEqual(got["region"], (10, 20, 110, 120))
@@ -143,9 +143,9 @@ class TestGrab(_LoopGuard):
 
     def test_second_grab_is_a_new_frame(self):
         be, clock = _fresh_backend()
-        first = sc.grab(monitor=0, backend=be, clock=clock)
+        first = sc.grab(monitor=1, backend=be, clock=clock)
         clock.advance(0.5)
-        second = sc.grab(monitor=0, backend=be, clock=clock)
+        second = sc.grab(monitor=1, backend=be, clock=clock)
         self.assertTrue(first["ok"] and second["ok"])
         self.assertFalse(np.array_equal(first["frame"], second["frame"]))
         self.assertGreater(second["timestamp"], first["timestamp"])
@@ -157,34 +157,34 @@ class TestGrab(_LoopGuard):
         self.assertFalse(got["ok"])
         self.assertIsNone(got["frame"])
         self.assertIn("No monitor 9", got["reason"])
-        self.assertIn("[0, 1]", got["reason"])
+        self.assertIn("[1, 2]", got["reason"])
 
     def test_region_partly_off_screen_refused_never_clamped(self):
         be, _ = _fresh_backend()
-        got = sc.grab(monitor=0, region=(1800, 900, 2000, 1100),
+        got = sc.grab(monitor=1, region=(1800, 900, 2000, 1100),
                       backend=be)
         self.assertFalse(got["ok"])
         self.assertIsNone(got["frame"])
-        self.assertIn("outside monitor 0", got["reason"])
+        self.assertIn("outside monitor 1", got["reason"])
         self.assertIn("never clamped", got["reason"])
 
     def test_region_not_a_rectangle_refused(self):
         be, _ = _fresh_backend()
         for bad in ((100, 100, 100, 200), (100, 200, 50, 300),
                     (-10, 0, 100, 100), (0, 0, 100), "100,100,200,200"):
-            got = sc.grab(monitor=0, region=bad, backend=be)
+            got = sc.grab(monitor=1, region=bad, backend=be)
             self.assertFalse(got["ok"], bad)
             self.assertIsNone(got["frame"])
 
     def test_failed_grab_is_honest_failure_never_pixels(self):
         be, _ = _fresh_backend()
         be.fail_next = "none"
-        got = sc.grab(monitor=0, backend=be)
+        got = sc.grab(monitor=1, backend=be)
         self.assertFalse(got["ok"])
         self.assertIsNone(got["frame"])
         self.assertIn("no frame", got["reason"])
         be.fail_next = "raise"
-        got = sc.grab(monitor=0, backend=be)
+        got = sc.grab(monitor=1, backend=be)
         self.assertFalse(got["ok"])
         self.assertIsNone(got["frame"])
         self.assertIn("DXGI device lost", got["reason"])
@@ -192,13 +192,13 @@ class TestGrab(_LoopGuard):
     def test_black_frame_is_valid_pixels(self):
         be, _ = _fresh_backend()
         be.counter = 255  # next fill is 0 -> an all-black frame
-        got = sc.grab(monitor=0, region=(0, 0, 4, 4), backend=be)
+        got = sc.grab(monitor=1, region=(0, 0, 4, 4), backend=be)
         self.assertTrue(got["ok"], got["reason"])
         self.assertTrue(np.all(got["frame"] == 0))
 
     def test_frame_to_pil_converts_and_rejects(self):
         be, _ = _fresh_backend()
-        got = sc.grab(monitor=0, region=(0, 0, 8, 6), backend=be)
+        got = sc.grab(monitor=1, region=(0, 0, 8, 6), backend=be)
         image = sc.frame_to_pil(got["frame"])
         self.assertEqual(image.size, (8, 6))
         self.assertEqual(image.mode, "RGB")
@@ -232,7 +232,7 @@ class TestEngineAvailability(_LoopGuard):
         # with no injected backend fails honestly — never pixels,
         # and never by claiming the engine is missing (the engine
         # exists; the display does not).
-        got = sc.grab(monitor=0)
+        got = sc.grab(monitor=1)
         self.assertFalse(got["ok"])
         self.assertIsNone(got["frame"])
         self.assertIn("Could not read the monitor list", got["reason"])
@@ -251,12 +251,12 @@ class TestLoop(_LoopGuard):
 
     def test_latest_is_labelled_latest_buffered(self):
         be, clock = _fresh_backend()
-        started = sc.start_capture(monitor=1, backend=be, clock=clock)
+        started = sc.start_capture(monitor=2, backend=be, clock=clock)
         self.assertTrue(started["ok"], started["reason"])
         got = sc.latest_frame()
         self.assertTrue(got["ok"], got["reason"])
         self.assertEqual(got["source"], "latest-buffered")
-        self.assertEqual(got["monitor"], 1)
+        self.assertEqual(got["monitor"], 2)
         self.assertEqual(got["timestamp"], 1000.0)
 
     def test_second_start_refused(self):
@@ -288,7 +288,7 @@ class TestLoop(_LoopGuard):
 
     def test_collect_stops_at_duration_cap(self):
         be, clock = _fresh_backend()
-        got = sc.collect_frames(monitor=0, duration_s=1.0,
+        got = sc.collect_frames(monitor=1, duration_s=1.0,
                                 target_fps=10, max_frames=100,
                                 backend=be, clock=clock)
         self.assertTrue(got["ok"], got["reason"])
@@ -302,7 +302,7 @@ class TestLoop(_LoopGuard):
 
     def test_collect_stops_at_max_frames_cap(self):
         be, clock = _fresh_backend()
-        got = sc.collect_frames(monitor=0, duration_s=60.0,
+        got = sc.collect_frames(monitor=1, duration_s=60.0,
                                 target_fps=60, max_frames=5,
                                 backend=be, clock=clock)
         self.assertTrue(got["ok"], got["reason"])
@@ -320,7 +320,7 @@ class TestLoop(_LoopGuard):
 
     def test_collect_timestamps_advance(self):
         be, clock = _fresh_backend()
-        got = sc.collect_frames(monitor=0, duration_s=0.5,
+        got = sc.collect_frames(monitor=1, duration_s=0.5,
                                 target_fps=10, max_frames=100,
                                 backend=be, clock=clock)
         stamps = [f["timestamp"] for f in got["frames"]]

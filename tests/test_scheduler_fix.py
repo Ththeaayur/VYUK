@@ -409,7 +409,9 @@ class ShapeTests(_Base):
         rec = s.get_all_reminders()[0]
         self.assertEqual(set(rec.keys()),
                          {"label", "fire_at", "message", "repeat",
-                          "repeat_kind", "kind", "fired", "persistent"})
+                          "repeat_kind", "kind", "fired", "persistent",
+                          # Phase 21 §5: the event trigger rides the row.
+                          "trigger"})
         self.assertTrue(rec["persistent"])
         self.assertFalse(rec["fired"])
 

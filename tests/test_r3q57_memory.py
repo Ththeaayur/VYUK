@@ -98,8 +98,8 @@ class TestDesktopResidency(unittest.TestCase):
         # core, save/delete in neither); no new rule invented.
         self.assertNotIn("save_routine", CORE_TOOL_PRIORITY)
 
-    def test_core_resident_count_is_61(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
-        self.assertEqual(len(CORE_TOOL_PRIORITY), 61)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
+    def test_core_resident_count_is_61(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): resident 61 -> 62 — get_email_triage joins CORE_TOOL_PRIORITY (read); method name left stale, per convention
+        self.assertEqual(len(CORE_TOOL_PRIORITY), 62)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): resident 61 -> 62 — get_email_triage joins CORE_TOOL_PRIORITY (read)
 
     def test_every_desktop_resident_is_registered(self):
         names = {d["name"] for d in tools.get_declarations()}
@@ -118,17 +118,17 @@ class TestDesktopResidency(unittest.TestCase):
     def test_assistant_offered_is_73(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
         decls = profile_declarations(tools, "assistant")
         names = [d["name"] for d in decls]
-        # 61 resident + 11 routers + use_toolbox (the "61 offered; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
+        # 62 resident + 11 routers + use_toolbox (the "62 offered; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): resident 61 -> 62 — get_email_triage joins CORE_TOOL_PRIORITY
         # declarations" pin elsewhere counts router_declarations:
-        # 61 resident + use_toolbox, no routers — see below).; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
-        self.assertEqual(len(names), 73)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
+        # 62 resident + use_toolbox, no routers — see below).; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
+        self.assertEqual(len(names), 74)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): assistant 73 -> 74 — get_email_triage joins CORE_TOOL_PRIORITY
         self.assertEqual(names[-1], "use_toolbox")
 
     def test_router_declarations_is_62(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
         from core.funnel.toolbox import router_declarations
         decls = router_declarations(tools)
         names = [d["name"] for d in decls]
-        self.assertEqual(len(names), 62)  # 61 resident + use_toolbox; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
+        self.assertEqual(len(names), 63)  # 62 resident + use_toolbox; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): router 62 -> 63 — get_email_triage joins CORE_TOOL_PRIORITY
 
 
 class TestClassificationUnmoved(unittest.TestCase):

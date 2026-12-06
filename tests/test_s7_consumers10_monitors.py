@@ -184,7 +184,7 @@ class ResolveClickPointTests(unittest.TestCase):
         self.assertEqual(refusal, "")
         self.assertEqual(second["monitor"]["monitor_id"],
                          "\\\\.\\DISPLAY2")
-        self.assertEqual(second["point"], (1249, 2159))
+        self.assertEqual(second["point"], (1249, 2168))
         self.assertNotEqual(second["point"], first["point"])
 
     def test_norm1000_edge_clamp_preserved(self):

@@ -211,7 +211,11 @@ class PerceptionAdapterTests(unittest.TestCase):
             os.path.dirname(os.path.abspath(__file__))),
             "core", "desktop", "perception_adapter.py")  # INTENTIONAL (Phase 3 S7a): perception_adapter moved to core/desktop/
         tree = ast.parse(open(path, encoding="utf-8").read())
-        stdlib = {"hashlib", "itertools", "threading", "datetime"}
+        # Phase 10a D9: "time" is stdlib (per-stage timings) —
+        # same class as the existing stdlib imports, not a new
+        # external dependency.
+        stdlib = {"hashlib", "itertools", "threading", "datetime",
+                  "time"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:

@@ -171,7 +171,7 @@ class TestBuild3Window(WindowBase):
         self.app.processEvents()
 
     # ------------------------------------------------------------ sidebar
-    def test_fifteen_nav_buttons_in_v63_order_with_labels(self):
+    def test_six_nav_buttons_in_v63_order_with_labels(self):
         # Chat pass (2026-11-17): the sidebar is v6.3 again — seven
         # buttons in v6.3 order, section labels back, the Build 3
         # Skills button gone (Skills is Ctrl+K-only, as in v6.3).
@@ -186,6 +186,10 @@ class TestBuild3Window(WindowBase):
         # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): fifteen
         # buttons — Notes, Finance and Devices join as first-class
         # workspaces before Settings under the WORKSPACES section.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries —
+        # Home, Chat, Activity, Memory, Skills, Settings. No
+        # section labels; the other nine pages live grouped under
+        # the primaries or in Ctrl+K.
         # Stage 0 features batch 5: the labels are a comfort-width
         # property — offscreen the window opens at 760 (compact),
         # where the sidebar is the 64 px icon rail and the labels
@@ -195,45 +199,32 @@ class TestBuild3Window(WindowBase):
         self.window._fix_chat_width()
         self.app.processEvents()
         labels = [b.text() for b in self.window.nav_buttons]
-        self.assertEqual(labels, ["Home", "Activity", "Memory",
-                                  "Skills", "System Pulse", "Senses",
-                                  "Doctor", "Calendar", "Inbox",
-                                  "Contacts", "Calls", "Notes",
-                                  "Finance", "Devices", "Settings"])
+        self.assertEqual(labels, ["Home", "Chat", "Activity", "Memory",
+                                  "Skills", "Settings"])
         self.assertEqual(self.window.nav_buttons[-1].text(), "Settings")
         from PySide6.QtWidgets import QLabel
 
         # The buttons live in the sidebar's inner column: its labels
-        # are the brand, the wake label, the four section labels and
-        # the privacy card title.
+        # are the brand, the wake label and the privacy card title —
+        # no section labels anymore.
         inner = self.window.nav_buttons[0].parentWidget()
         seen = {lbl.text() for lbl in inner.findChildren(QLabel)}
-        # INTENTIONAL UPDATE (UI Phase 3, 2026-11-25): the
-        # section is WORKSPACES now.
         for label in ("CORE", "MISSION", "ARCHIVE", "CAPABILITIES",
                       "SYSTEM", "WORKSPACES"):
-            self.assertIn(label, seen,
-                          "a v6.3 section label is missing")
+            self.assertNotIn(label, seen,
+                             f"a pre-P6 section label survives: {label}")
         self.assertIn("Skills", labels)
 
     def test_nav_accessible_descriptions_v63(self):
         # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): fifteen
         # buttons — Notes, Finance and Devices join before
         # Settings under the WORKSPACES section.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries.
         expected = ["Show the Home page",
+                    "Show the Chat page",
                     "Show the Activity page",
                     "Show the Memory page",
                     "Show the Skills page",
-                    "Show the System Pulse page",
-                    "Show the Senses page",
-                    "Show the Doctor page",
-                    "Show the Calendar page",
-                    "Show the Inbox page",
-                    "Show the Contacts page",
-                    "Show the Calls page",
-                    "Show the Notes page — your notes, on this machine",
-                    "Show the Finance page — money you record yourself",
-                    "Show the Devices page — your home hub, on your network",
                     "Show the Settings page"]
         got = [b.accessibleDescription()
                for b in self.window.nav_buttons]
@@ -241,9 +232,11 @@ class TestBuild3Window(WindowBase):
 
     def test_skills_reachable_via_palette_and_sidebar(self):
         # UI Phase 2 (2026-11-25): Skills has its own sidebar
-        # button (nav_buttons[3], CAPABILITIES) AND stays one
-        # Ctrl+K palette row away — the palette row label now
-        # carries the live capability count.
+        # button AND stays one Ctrl+K palette row away — the
+        # palette row label now carries the live capability count.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): Skills is
+        # nav_buttons[4] now (Home / Chat / Activity / Memory /
+        # Skills / Settings).
         # Button labels are a comfort-width property: establish
         # 1280 first (offscreen the window opens at 760, where
         # the sidebar is the 64 px icon rail and labels hide).
@@ -266,7 +259,7 @@ class TestBuild3Window(WindowBase):
             self.app.processEvents()
             self.assertEqual(self.window.pages.currentIndex(), 3)
             # The Skills button highlights on its own page.
-            self.assertTrue(self.window.nav_buttons[3].isChecked())
+            self.assertTrue(self.window.nav_buttons[4].isChecked())
             self.window.nav_buttons[0].click()
             self.app.processEvents()
             self.assertEqual(self.window.pages.currentIndex(), 0)
@@ -287,20 +280,35 @@ class TestBuild3Window(WindowBase):
 
     # ----------------------------------------------------------- settings
     def test_search_is_first_with_new_placeholder(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the search box,
+        # summary header and Top tasks stay at the top of the
+        # Settings page, always visible — on the page layout,
+        # above the rail + scroll body. settings_content is the
+        # section on screen now, not the whole page. The rail
+        # lives inside the body's horizontal layout, so its
+        # order is proven by geometry (y on the page), not by a
+        # layout index.
+        from PySide6.QtCore import QPoint
         self._show_settings()
         self.assertEqual(self.window.settings_search.placeholderText(),
                          "Type what you want to change")
-        content_layout = self.window.settings_content.layout()
-        idx_search = content_layout.indexOf(self.window.settings_search)
+        page = self.window.pages.widget(4)
+        page_layout = page.layout()
+        idx_search = page_layout.indexOf(self.window.settings_search)
         header = self.window.settings_summary_label.parentWidget()
-        idx_header = content_layout.indexOf(header)
-        first_group = next(iter(
-            self.window._settings_group_headers.values()))
-        idx_group = content_layout.indexOf(first_group)
+        idx_header = page_layout.indexOf(header)
         self.assertLess(idx_search, idx_header,
                         "search must sit above the summary header")
-        self.assertLess(idx_header, idx_group,
-                        "summary header must sit above the groups")
+        from PySide6.QtWidgets import QFrame
+        rail = page.findChild(QFrame, "settingsRail")
+        y_search = self.window.settings_search.mapTo(
+            page, QPoint(0, 0)).y()
+        y_header = header.mapTo(page, QPoint(0, 0)).y()
+        y_rail = rail.mapTo(page, QPoint(0, 0)).y()
+        self.assertLess(y_search, y_header,
+                        "search must sit above the summary header")
+        self.assertLess(y_header, y_rail,
+                        "summary header must sit above the rail")
 
     def test_card_count_36_explained_card_gone(self):
         # INTENTIONAL UPDATE (Stage 0 features batch 1, 2026-11-22):
@@ -342,18 +350,30 @@ class TestBuild3Window(WindowBase):
         # prescratch with its own test_chat_ui.py reads 37 —
         # the product code is identical; the shim is the cause.
         # The live window's sectionTitle labels list all 40.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06):
+        # 44, not 40. The 40 pin was already stale at the 6bcae40
+        # baseline (probed: 42 cards live — the two extra are
+        # pf-widget inner cards whose sectionTitle labels the
+        # map counts). +2 P6 cards — "Usage & cost" (the cost
+        # summary card) and "Devices" (the link card to the
+        # Devices page). settings_content is the section on
+        # screen now, so the title census walks every section's
+        # content, not the one page content.
         self._show_settings()
-        self.assertEqual(len(self.window._settings_card_texts), 40)
+        self.assertEqual(len(self.window._settings_card_texts), 44)
         from PySide6.QtWidgets import QLabel
 
-        titles = {lbl.text() for lbl in
-                  self.window.settings_content.findChildren(
-                      QLabel, "sectionTitle")}
+        titles = set()
+        for info in self.window._settings_sections.values():
+            titles |= {lbl.text() for lbl in
+                       info["content"].findChildren(QLabel, "sectionTitle")}
         self.assertNotIn("What each setting does", titles,
                          "the explained card survives Build 3")
         self.assertIn("Remembered approvals", titles)
         self.assertIn("Quiet hours", titles)
         self.assertIn("Home hub", titles)
+        self.assertIn("Usage & cost", titles)
+        self.assertIn("Devices", titles)
 
     def test_approvals_card_names_always_allow(self):
         self._show_settings()
@@ -369,6 +389,9 @@ class TestBuild3Window(WindowBase):
         self.fail("Remembered approvals card not found")
 
     def test_search_no_match_shows_empty_state(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): no group
+        # headers exist anymore — the empty state lives in the
+        # results view.
         self._show_settings()
         self.window.settings_search.setText("zzzznope")
         self.app.processEvents()
@@ -377,10 +400,6 @@ class TestBuild3Window(WindowBase):
                       self.window.settings_search_empty_line.text())
         self.assertIn("clear the search",
                       self.window.settings_search_empty_next.text())
-        for hdr in self.window._settings_group_headers:
-            self.assertFalse(hdr.isVisible(),
-                             f"group header {hdr.text()!r} survives a "
-                             "no-match search")
 
     def test_search_matching_explanation_shows_row(self):
         self._show_settings()
@@ -398,21 +417,26 @@ class TestBuild3Window(WindowBase):
                       self.window.settings_search_empty_next.text())
 
     def test_search_match_hides_empty_state(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): a match hides
+        # the empty state and lists the card as a result row —
+        # the card itself stays in its section, not on screen.
         self._show_settings()
         self.window.settings_search.setText("microphone")
         self.app.processEvents()
         self.assertFalse(self.window.settings_search_empty.isVisible())
-        from PySide6.QtWidgets import QLabel
-
-        mic_visible = False
-        for card in self.window._settings_card_texts:
-            for lbl in card.findChildren(QLabel, "sectionTitle"):
-                if lbl.text() == "Microphone" and card.isVisible():
-                    mic_visible = True
-        self.assertTrue(mic_visible, "Microphone card hides on its "
-                                     "own search")
+        from PySide6.QtWidgets import QPushButton
+        rows = self.window._settings_search_rows_layout
+        titles = [rows.itemAt(i).widget().text()
+                  for i in range(rows.count())
+                  if isinstance(rows.itemAt(i).widget(), QPushButton)]
+        self.assertIn("Microphone", titles,
+                      "Microphone is not a search result on its own "
+                      "search")
 
     def test_search_cleared_restores_page(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): clearing the
+        # search hides the empty state and restores the section
+        # that was showing.
         self._show_settings()
         self.window.settings_search.setText("zzzznope")
         self.app.processEvents()
@@ -420,10 +444,13 @@ class TestBuild3Window(WindowBase):
         self.window.settings_search.setText("")
         self.app.processEvents()
         self.assertFalse(self.window.settings_search_empty.isVisible())
-        for hdr in self.window._settings_group_headers:
-            self.assertTrue(hdr.isVisible(),
-                            f"group header {hdr.text()!r} stays hidden "
-                            "after clearing the search")
+        self.assertEqual(
+            getattr(self.window, "_settings_current_section", None),
+            "Voice & language")
+        self.assertIs(
+            self.window._settings_stack.currentWidget(),
+            self.window._settings_sections["Voice & language"]
+            ["content"])
 
     # -------------------------------------------------------------- strip
     def test_vitals_strip_is_docked_not_floating(self):

@@ -340,7 +340,7 @@ class TestActivityGuards(unittest.TestCase):
         self.assertNotIn("activityHeadlineLabel", src)
         self.assertNotIn("activityHeadlineCompare", src)
 
-    def test_setstylesheet_count_still_307(self):
+    def test_setstylesheet_count_still_313(self):
         # UI rethink Build 3 (2026-11-16): 144 -> 150. The docked
         # status strip adds 4 call sites (row sheet, dot, word,
         # popover + its line labels) and the Settings search
@@ -542,10 +542,22 @@ class TestActivityGuards(unittest.TestCase):
         # One new site styles one new widget; no widget is styled
         # twice. Same count as the audit2s1 pin, same delta. The
         # audit2s1 ceiling pin moves with it (<= 306 -> <= 307).
+        # 10b #27 (2026-12-05): 307 -> 313. Net +6, proven with
+        # this test's own gui/*.py method on both trees (308 on
+        # the aa5f85e base, 313 on 73b4859 and on this branch —
+        # identical per-file counts, so the delta predates 10b):
+        # +5 is the Phase 7 hands-free widget
+        # (gui/hands_free_widget.py, commit 783930b) — the
+        # switch, panel, badge, wake line and button sheets,
+        # one site per widget, token-based; +1 was already
+        # present at the aa5f85e base (308 there), i.e. the pin
+        # was stale by one before the base — recorded as
+        # unattributed rather than invented. The audit2s1
+        # ceiling pin moves with it (<= 307 -> <= 313).
         count = 0
         for path in (ROOT / "gui").glob("*.py"):
             count += path.read_text().count("setStyleSheet")
-        self.assertEqual(count, 307)
+        self.assertEqual(count, 313)
 
     def test_error_paths_never_touch_the_orb(self):
         for path in ("gui/window_memory_activity.py",
