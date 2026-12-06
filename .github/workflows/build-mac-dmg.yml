@@ -36,9 +36,11 @@
 #   * installer/vyuk-mac.spec exists, is a BUNDLE spec whose
 #     bundle is named VYUK.app and whose executable is vyuk
 #     (Contents/MacOS/vyuk), target_arch universal2 (D-MAC-2),
-#     .icns icon from the mini orb, same datas shape as the
-#     Windows spec (assets/, gui/assets/, plugins/,
-#     browser_extension/, vyuk_oauth_codes.json, install manifest).
+#     .icns icon from the mini orb, same SLIM datas shape as the
+#     Windows spec (assets/whisper/ + assets/ocr/ only — never
+#     the whole assets/ tree — plus gui/assets/, plugins/,
+#     browser_extension/, vyuk_oauth_codes.json, install
+#     manifest; Mac catch-up M6, F-9, D-CATCH-3).
 #   * installer/check_mac_pack.py exists and gates the staged
 #     Mac pack with the flags `--require --verify-sha`, mirroring
 #     installer/check_lite_pack.py on Windows.
@@ -87,7 +89,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pyinstaller
+          pip install pyinstaller==6.22.3
 
       - name: Check OAuth codes are present (fails loudly if not)
         env:
@@ -98,12 +100,12 @@ jobs:
 
       - name: Stage the Whisper snapshot into assets/whisper
         run: |
-          # The Mac slim pack bundles Whisper (unlike Windows, where
-          # faster-whisper fetches it on first run): Whisper is the
-          # most necessary part of VYUK, so the .dmg must not ship
-          # a voice that cannot hear on first run. Same repo the
-          # app's own first-run downloader uses
-          # (Systran/faster-whisper-small — see
+          # The Mac slim pack bundles Whisper, as does the Windows
+          # Slim installer (install-phase1 stages Whisper there
+          # too): Whisper is the most necessary part of VYUK, so
+          # the .dmg must not ship a voice that cannot hear on
+          # first run. Same repo the app's own first-run
+          # downloader uses (Systran/faster-whisper-small — see
           # core/voice/local_assets_whisper.py whisper_repo_for),
           # fetched with curl -C - so an interrupted staging
           # download resumes instead of restarting. The Group A
@@ -182,6 +184,13 @@ jobs:
           GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
           GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
           VYUK_REQUIRE_OAUTH_CODES: "1"
+          # Mac catch-up M6: Whisper is the most necessary part of
+          # VYUK — the freeze fails loudly without the staged
+          # snapshot instead of shipping a voice assistant that
+          # cannot hear its first command (mirrors the Windows
+          # workflow; the check_mac_pack gate above already
+          # requires it, this is the second line of defence).
+          VYUK_REQUIRE_WHISPER: "1"
         run: pyinstaller --noconfirm --clean installer/vyuk-mac.spec
 
       - name: Copy the signed install manifest to the bundle root (Mac updater contract)
@@ -274,6 +283,28 @@ jobs:
 
       - name: Build the .dmg with hdiutil
         run: bash installer/build_mac_dmg.sh dist/VYUK.app installer/VYUK-6.3.0-mac.dmg
+
+      - name: Report build sizes (frozen .app + .dmg)
+        run: |
+          # Mac installer Phase 1 (mirror of Windows Phase 1
+          # "Report build sizes", U-1/U-2/U-3): the first green
+          # run's sizes are the measurement — print them in the
+          # run log, do not guess. Frozen .app bytes (all files
+          # under the bundle), .dmg bytes, and the weighed
+          # Whisper model.bin bytes (settles the 484 vs 486 MB
+          # question, Q-2, with a measured number). Fail at/over
+          # the 2 GiB GitHub Releases per-asset cap; warn over
+          # 1.9 GB. The .dmg builder (build_mac_dmg.sh) already
+          # fails at/over 2 GiB — this step reports, the script
+          # enforces.
+          APP_BYTES=$(find dist/VYUK.app -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s}')
+          echo "Frozen .app (dist/VYUK.app): $APP_BYTES bytes"
+          DMG_BYTES=$(stat -f%z installer/VYUK-6.3.0-mac.dmg)
+          echo ".dmg (installer/VYUK-6.3.0-mac.dmg): $DMG_BYTES bytes"
+          MODEL_BIN=$(find dist/VYUK.app -path '*whisper/model.bin' -print -quit)
+          if [ -n "$MODEL_BIN" ]; then echo "Whisper model.bin ($MODEL_BIN): $(stat -f%z "$MODEL_BIN") bytes"; else echo "FAIL: Whisper model.bin not found under dist/VYUK.app"; exit 1; fi
+          if [ "$DMG_BYTES" -ge 2147483648 ]; then echo "FAIL: .dmg is at/over the GitHub Releases 2 GiB per-asset cap — it cannot be published as a release asset. Slim bundles only Whisper (~484 MB) plus the frozen app; the GGUF and voices ride as first-run downloads, so a .dmg this big means the frozen app or the staged Whisper snapshot grew — check both before releasing."; exit 1; fi
+          if [ "$DMG_BYTES" -gt 1900000000 ]; then echo "WARNING: .dmg is over 1.9 GB — very close to the 2 GiB release cap; check the size before releasing."; fi
 
       - name: Upload Mac .dmg
         uses: actions/upload-artifact@v4
