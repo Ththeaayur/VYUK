@@ -14,6 +14,11 @@ from .music_player_evidence import _AUDIO_EXTS
 
 # ------------------------------------------------------------ rung 1
 def _spotify_installed() -> bool:
+    if sys.platform == "darwin":
+        # macOS: the App Store / .dmg install lives in /Applications.
+        return (Path("/Applications/Spotify.app").is_dir()
+                or shutil.which("Spotify") is not None
+                or shutil.which("spotify") is not None)
     if sys.platform != "win32":
         return False
     if shutil.which("Spotify.exe") or shutil.which("spotify"):
@@ -30,7 +35,15 @@ def _spotify_installed() -> bool:
 
 def _launch_spotify(uri: str) -> bool:
     """App-protocol launch semantics (v5.46 discipline: a
-    launch, not a navigation)."""
+    launch, not a navigation). macOS `open` handles spotify:
+    URIs the same way os.startfile does on Windows."""
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(["open", uri],
+                                  capture_output=True, timeout=30)
+            return proc.returncode == 0
+        except Exception:  # noqa: BLE001
+            return False
     try:
         os.startfile(uri)  # type: ignore[attr-defined]  # Windows
         return True

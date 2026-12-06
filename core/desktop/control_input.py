@@ -626,13 +626,15 @@ MIN_HOLD_S = 0.1
 #: retried once at twice the duration, still capped.
 _HOLD_RETRY_FACTOR = 2.0
 
-#: Cross-call holds live here: vk -> entry. An entry is owned
-#: by exactly one releaser — hold_key's watchdog thread or an
-#: explicit release_key call — whichever pops it from this dict
-#: first under _HELD_KEYS_LOCK. The failsafe registry is the
-#: OTHER record of the same hold (note_input_pressed at
-#: press time); both are cleared on release, and a failsafe
-#: trip releases the key through the failsafe's own path.
+#: Cross-call holds live here: vk -> entry on the Windows path,
+#: ("key", label) -> entry on a backend-routed path (M3). An
+#: entry is owned by exactly one releaser — hold_key's watchdog
+#: thread or an explicit release_key call — whichever pops it
+#: from this dict first under _HELD_KEYS_LOCK. The failsafe
+#: registry is the OTHER record of the same hold (note_input_pressed
+#: at press time); both are cleared on release, and a failsafe
+#: trip releases the key through the failsafe's own path — on
+#: the Windows path only (see _watchdog_release).
 _HELD_KEYS = {}
 _HELD_KEYS_LOCK = threading.Lock()
 
@@ -682,30 +684,167 @@ def _release_keys_up(sent):
     return failed
 
 
-def _watchdog_release(vk):
+def _watchdog_release(key):
     """The indefinite-hold watchdog: pop this key's entry (if
     still held — release_key may have owned it already) and
     release it. Called from the watchdog thread after
-    MAX_HOLD_S. Never raises; a release failure stays tracked
+    MAX_HOLD_S. ``key`` is the full ``_HELD_KEYS`` key:
+    ``("key", vk)`` on the Windows path, ``("key", label)`` on
+    a backend-routed path (M3). A Windows entry releases
+    through the SendInput hub (a release failure stays tracked
     by the failsafe and is named in the status surface, never
-    swallowed here."""
+    swallowed here); a backend entry releases through the
+    backend, whose own provider keeps the key recorded when
+    its key-up fails so a later explicit release can retry it.
+    Never raises."""
     with _HELD_KEYS_LOCK:
-        entry = _HELD_KEYS.pop(("key", vk), None)
+        entry = _HELD_KEYS.pop(key, None)
     if entry is None:
+        return
+    backend = entry.get("backend")
+    if backend is not None:
+        try:
+            backend.release_key(entry.get("label") or "")
+        except Exception:  # noqa: BLE001 — watchdog release never raises
+            pass
         return
     _release_keys_up(entry["sent"])
 
 
-def _hold_watchdog(vk, stop_event):
+def _hold_watchdog(key, stop_event):
     """Wait MAX_HOLD_S for the stop event (an explicit
     release_key), then auto-release. Daemon thread: if the
     process dies mid-hold the thread dies with it — the key
     can then only be released by the user, which the hold
-    result says plainly."""
+    result says plainly. ``key`` is the full ``_HELD_KEYS``
+    key (see :func:`_watchdog_release`)."""
     stop_event.wait(MAX_HOLD_S)
     if stop_event.is_set():
         return
-    _watchdog_release(vk)
+    _watchdog_release(key)
+
+
+def _hold_key_via_backend(backend, keys, label, duration_s):
+    """The backend-routed half of :func:`hold_key` (M3, Mac
+    catch-up): the key-down goes through the serving platform
+    backend (on macOS: CGEventPost key-down via MacNative),
+    and the duration / watchdog / failsafe-trip discipline
+    mirrors the Windows path exactly — same cap, same
+    sliced sleep so a trip ends a timed hold early, same
+    receipts. The one difference the caller must know: a
+    failsafe trip does NOT release a CROSS-CALL backend hold
+    (the failsafe's release path is SendInput-keyed); the
+    watchdog cap is the rescue there, and the receipt says
+    so instead of claiming the trip releases it."""
+    from .. import tool_outcome as _outcome  # R1b: seam wiring
+
+    _begin_assistant_gesture()
+    try:
+        from .. import state_bus_producers as _prod  # Phase 3 D2b: state_bus_producers stays flat in core/
+
+        _prod.emit_input_acquired(source="control_hold_key")
+        _prod.emit_agent_action("hold_key", label=label)
+    except Exception:  # noqa: BLE001 — cosmetic channel, never break
+        pass
+    try:
+        receipt = backend.hold_key(keys)
+    except Exception as exc:  # noqa: BLE001 — backend failure: no hold
+        _end_assistant_gesture()
+        return f"Could not hold '{label}': {exc}."
+    if not str(receipt or "").startswith("Holding "):
+        # An honest refusal from the backend (unknown key, the
+        # trust gate, a failed post) — nothing is down.
+        _end_assistant_gesture()
+        return str(receipt)
+    if duration_s is None:
+        # Cross-call hold: one entry for the whole combo (the
+        # backend owns the per-key record); the watchdog pops
+        # the entry to own the release, and release_key pops it
+        # to own it instead.
+        stop_event = threading.Event()
+        with _HELD_KEYS_LOCK:
+            _HELD_KEYS[("key", label)] = {
+                "backend": backend, "label": label,
+                "stop": stop_event,
+            }
+        thread = threading.Thread(
+            target=_hold_watchdog, args=(("key", label), stop_event),
+            daemon=True)
+        thread.start()
+        _end_assistant_gesture()
+        return _outcome.unverified(
+            f"Holding {label} (no duration given — call "
+            f"release_key('{label}') to end it; it releases "
+            f"itself after {MAX_HOLD_S:g} s at the latest. A "
+            "failsafe trip does not release a held key on this "
+            "system — the watchdog cap is the rescue, so release "
+            "it explicitly when done).",
+            "no OS read-back exists for a held key event")
+    # Timed hold: sleep in slices so a failsafe trip ends the
+    # hold early instead of sleeping through it. The release
+    # below runs in a finally — a timed hold always ends in
+    # this call.
+    tripped_early = False
+    release_failed_receipt = None
+    try:
+        deadline = time.monotonic() + duration_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+            if _input_blocked():
+                tripped_early = True
+                break
+    finally:
+        try:
+            release_receipt = backend.release_key(keys)
+        except Exception as exc:  # noqa: BLE001 — release failure named
+            release_failed_receipt = (
+                f"Could not release {label}: {exc} — {label} may "
+                "still be physically down. Tap the key yourself "
+                "to release it.")
+        else:
+            if str(release_receipt or "").startswith(
+                    "Could not release"):
+                release_failed_receipt = str(release_receipt)
+        _end_assistant_gesture()
+        try:
+            from .. import state_bus_producers as _prod  # Phase 3 D2b: state_bus_producers stays flat in core/
+
+            _prod.emit_input_released(source="control_hold_key")
+        except Exception:  # noqa: BLE001 — cosmetic channel, never break
+            pass
+    if release_failed_receipt is not None:
+        return (f"Held {label} for {duration_s:g} s — "
+                f"{release_failed_receipt}")
+    if tripped_early:
+        return (f"Held {label} until the failsafe tripped, then "
+                "released it immediately — the hold ended early "
+                "instead of running its full duration.")
+    return _outcome.unverified(
+        f"Held {label} for {duration_s:g} s (sent — whether the "
+        "app acted on it was not confirmed.)",
+        "no OS read-back exists for a held key event")
+
+
+def _release_key_via_backend(backend, keys, label):
+    """The backend-routed half of :func:`release_key` (M3):
+    cancel the watchdog entry for this combo, then release
+    through the backend. The backend's own receipt is the
+    answer (it names a stuck key and the rescue); a key-up
+    failure stays recorded in the provider, so a later
+    explicit release can retry it."""
+    with _HELD_KEYS_LOCK:
+        entry = _HELD_KEYS.pop(("key", label), None)
+    if entry is not None:
+        entry["stop"].set()
+    try:
+        return str(backend.release_key(keys))
+    except Exception as exc:  # noqa: BLE001 — backend failure: honest
+        return (f"Could not release {label}: the key-up could not "
+                f"be sent ({exc}) — {label} may still be physically "
+                "down. Tap the key yourself to release it.")
 
 
 def hold_key(keys: str, duration_s=None, mode: str = "vk") -> str:
@@ -729,16 +868,20 @@ def hold_key(keys: str, duration_s=None, mode: str = "vk") -> str:
     no OS read-back exists for whether the app acted on a held
     key. A hold interrupted by a failsafe trip releases the key
     immediately and says so — the key is never left down after
-    a trip.
+    a trip. (On a backend-routed host the trip releases a TIMED
+    hold the same way; a CROSS-CALL backend hold is released
+    only by its watchdog cap or an explicit release_key — the
+    failsafe's release path is SendInput-keyed — and the
+    cross-call receipt says so.)
 
-    Deliberately NOT routed through the platform backend
-    (unlike press_hotkey): the backend ABC would need new
-    abstract methods on every backend, including the Mac
-    backend this item must not touch, and the Mac backend in
-    this branch has no input engine at all — so the honest
-    answer on a non-Windows host is the _is_windows() refusal
-    below, not a backend call. A Mac hold belongs to the Mac
-    phases, which own the CGEventPost engine.
+    M3 (Mac catch-up): routed through the platform backend
+    when one serves (``backend.hold_key`` / ``backend.release_key``
+    — on macOS: CGEventPost key-down/up via MacNative). The
+    backend resolves key names itself (its CG keycode table);
+    ``mode="scancode"`` has no separate rung there — the
+    keycode IS the physical key — so a routed hold resolves
+    with the plain rung instead of refusing a part with no scan
+    code. The Windows path below is unchanged.
     """
     if not keys or not str(keys).strip():
         return "No keys given to hold. Example: hold_key('w', 3)."
@@ -760,12 +903,26 @@ def hold_key(keys: str, duration_s=None, mode: str = "vk") -> str:
                     f"and {MAX_HOLD_S} seconds (got {duration_s}). "
                     "A longer hold is refused, not clamped — a "
                     "stuck movement key is a runaway character.")
+    # M3: the serving backend is consulted before resolution —
+    # a routed hold resolves with the plain rung (see the
+    # docstring: no scan-code rung on macOS), and the resolved
+    # VKs below are then only the lock-key check + the label.
+    # The route fires only for a darwin backend: every backend
+    # carries the mixin methods, but only the macOS one has a
+    # real hold engine behind them — a Linux backend's hold
+    # would answer with its unavailable sentence, and the
+    # Windows refusal below stays the honest answer there.
+    _backend = _routed_backend()
+    _backend_hold = (
+        _backend is not None
+        and getattr(_backend, "name", "") == "darwin"
+        and callable(getattr(_backend, "hold_key", None)))
     # Resolution runs before the platform check: it is pure
     # (VK tables; the layout APIs fail soft off Windows), so an
     # unknown key or a lock key gets its own refusal instead of
     # the generic "not Windows" one.
     presses, _resolve_error = _resolve_hotkey_presses(
-        parts, force_scancode=(mode == "scancode"))
+        parts, force_scancode=(mode == "scancode" and not _backend_hold))
     if _resolve_error is not None:
         return _resolve_error
     for _events, _part in presses:
@@ -781,6 +938,9 @@ def hold_key(keys: str, duration_s=None, mode: str = "vk") -> str:
     expectation_block = _expectation_refusal()
     if expectation_block:
         return expectation_block
+    if _backend_hold:
+        return _hold_key_via_backend(
+            _backend, keys, "+".join(parts), duration_s)
     if not _is_windows():
         return ("Key hold unavailable: this build of VYUK sends "
                 "keys with the native Windows SendInput API, which "
@@ -813,7 +973,7 @@ def hold_key(keys: str, duration_s=None, mode: str = "vk") -> str:
                     "stop": stop_event,
                 }
             thread = threading.Thread(
-                target=_hold_watchdog, args=(vk, stop_event),
+                target=_hold_watchdog, args=(("key", vk), stop_event),
                 daemon=True)
             thread.start()
         _end_assistant_gesture()
@@ -877,10 +1037,11 @@ def release_key(keys: str) -> str:
     it does not release twice. A key VYUK was not recorded as
     holding still gets a key-up (a no-op in Windows when the
     key is already up) and the result says so — the call is a
-    rescue, not a claim. (Not backend-routed, like hold_key:
-    the Windows-only hold surface has no backend method to
-    route to, and the _is_windows() refusal below is the
-    honest answer on other platforms.)
+    rescue, not a claim. M3 (Mac catch-up): routed through the
+    platform backend when one serves (``backend.release_key``
+    — on macOS: CGEventPost key-up via MacNative); the backend
+    keeps a key recorded when its key-up fails, so a later
+    explicit release can retry it.
     """
     if not keys or not str(keys).strip():
         return "No keys given to release. Example: release_key('w')."
@@ -895,6 +1056,16 @@ def release_key(keys: str) -> str:
     blocked = _input_blocked()
     if blocked:
         return blocked
+    # M3: the serving backend owns the release (the hold it
+    # recorded lives in the backend's own record, not in the
+    # Windows VK table) — route before the platform check, but
+    # only for a darwin backend (see hold_key: only the macOS
+    # backend has a real release engine).
+    _backend = _routed_backend()
+    if _backend is not None and getattr(
+            _backend, "name", "") == "darwin" and callable(
+            getattr(_backend, "release_key", None)):
+        return _release_key_via_backend(_backend, keys, "+".join(parts))
     if not _is_windows():
         return ("Key release unavailable: this build of VYUK sends "
                 "keys with the native Windows SendInput API, which "

@@ -440,6 +440,12 @@ _SETTINGS_PANES = {
         "x-apple.systempreferences:com.apple.preference.security"
         "?Privacy_Microphone",
     ),
+    "camera": (
+        "Camera",
+        "System Settings → Privacy & Security → Camera",
+        "x-apple.systempreferences:com.apple.preference.security"
+        "?Privacy_Camera",
+    ),
 }
 
 _DENIALS_FILENAME = "mac_permission_denials.json"

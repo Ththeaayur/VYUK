@@ -135,6 +135,30 @@ What does NOT hold on Mac, stated plainly:
   The Windows divergence is recorded here, not fixed here:
   Windows behaviour must stay byte-identical.
 
+* Mac catch-up M6 — updates-track parity: ``download_and_stage``
+  / ``rollback_to_previous`` in updater.py forward the updates
+  track's Phase 3/4 arguments (``on_progress``,
+  ``allow_on_unknown_metered``, ``reason``) to this module
+  instead of dropping them at the dispatch; the journal carries
+  ``reason_code`` (revoked / would_not_start / user_requested /
+  interrupted / apply_failed, the Phase 4 vocabulary) and every
+  Mac rollback return names it. What M6 deliberately does NOT
+  do: the Phase 4 first-boot health gate (the updates track
+  itself skips frozen Mac applies — the result carries
+  ``relaunch_bundle`` — so a bad new bundle is never
+  auto-rolled-back on Mac yet), the bad-version store
+  (updater_records lives under the tree data dir, not the Mac
+  DATA_DIR, so a Mac gate would have nowhere Mac-correct to
+  record it), and the per-platform feed (the single
+  updates.json has one url/sha256 — the Windows tree zip — so
+  a Mac check that is offered a real update downloads a zip
+  with no .app in it and _extract_mac_app refuses it honestly;
+  Mac users get "up to date" correctly today only because the
+  feed is still the 6.3.0 manifest with no URL at all, and the
+  feed itself is not even live yet — see the M6 record).
+  Those three are named gaps for the updates track / M7, not
+  silent parity.
+
 UNVERIFIED: everything in this module is Linux-tested only
 (fake .app bundles in tmp). No real Mac has run it: the real
 ``.app`` layout, the rename of a running bundle, the
@@ -146,6 +170,7 @@ that was only designed.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import plistlib
@@ -173,6 +198,20 @@ from .updater_stage import _download_and_stage
 
 _MAC_KIND = "mac-app"
 _MAC_LOG_SOURCE = "updater-mac"
+
+# Rollback reason codes (Mac catch-up M6). Mirrors
+# core/health/updater_records.ROLLBACK_REASONS from the updates
+# track's Phase 4 — the same five reasons, the same vocabulary,
+# so a Mac rollback journal reads the same as a Windows one.
+# The tree's record_rollback() / rollback_reason_sentence() do
+# not exist on this tree yet (they land with the updates
+# track); until they do, the Mac side carries the code in the
+# journal and in the rollback return dict, and the sentence is
+# built by the updates-track surfaces from that code.
+_MAC_ROLLBACK_REASONS = (
+    "revoked", "would_not_start", "user_requested", "interrupted",
+    "apply_failed",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +453,32 @@ def _extract_mac_app(zip_path: Path, version: str,
     return {"files": inventory, "bundle": bundle_name, "kind": _MAC_KIND}
 
 
-def download_and_stage_mac(info: dict, data_dir=None) -> dict:
+def _stage_kwargs(*, on_progress=None,
+                  allow_on_unknown_metered: bool = False) -> dict:
+    """The Phase 3 kwargs for the shared stage pipeline, or {}
+    on a tree whose stage does not take them yet. The updates
+    track's Phase 3 added `on_progress` (progress callback) and
+    `allow_on_unknown_metered` (the user confirmed a download on
+    a connection whose metered state could not be determined)
+    to updater_stage._download_and_stage; this tree's stage
+    predates them. The signature is read, not guessed — a
+    TypeError retry would re-download — so the forward turns on
+    by itself when the updates track lands, and a Mac user who
+    confirmed the download is never silently refused by a
+    dispatch that dropped their confirmation."""
+    try:
+        params = inspect.signature(_download_and_stage).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "on_progress" in params and "allow_on_unknown_metered" in params:
+        return {"on_progress": on_progress,
+                "allow_on_unknown_metered": allow_on_unknown_metered}
+    return {}
+
+
+def download_and_stage_mac(info: dict, data_dir=None, *,
+                           on_progress=None,
+                           allow_on_unknown_metered: bool = False) -> dict:
     """Downloads the update described by a check() "available"
     result, verifies it, and stages the .app bundle for the next
     startup's apply. Never touches live files. Never raises.
@@ -426,12 +490,22 @@ def download_and_stage_mac(info: dict, data_dir=None) -> dict:
     write) with the Mac extractor plugged in. The marker gains
     ``"bundle"`` and ``"kind": "mac-app"``; every other field is
     the Windows shape. States: "staged", "integrity", "error".
+
+    Mac catch-up M6: `on_progress` / `allow_on_unknown_metered`
+    arrive from updater.download_and_stage() and are forwarded
+    to the shared pipeline when it accepts them (see
+    _stage_kwargs); on this tree the pipeline predates them, so
+    a Mac download here behaves exactly as before — there is no
+    metered-unknown refusal on this tree to confirm past, and
+    no progress callback to fire.
     """
     try:
         return _download_and_stage(
             info,
             extract=partial(_extract_mac_app, data_dir=data_dir),
-            staging_dir=_mac_staging_dir(data_dir))
+            staging_dir=_mac_staging_dir(data_dir),
+            **_stage_kwargs(on_progress=on_progress,
+                            allow_on_unknown_metered=allow_on_unknown_metered))
     except Exception as exc:  # noqa: BLE001 — report, never raise
         return {"state": "error",
                 "message": f"Mac staging failed: {exc}"[:300]}
@@ -764,6 +838,7 @@ def _apply_staged_mac(bundle, data_dir, launcher) -> dict:
                            f"({failure}); rolled back to "
                            f"{from_version}")
         return {"state": "rolled_back", "version": version,
+                "reason_code": "apply_failed",
                 "reason": f"apply failed partway ({failure}); the "
                           f"previous build was restored"}
     # 3) Post-swap verification: the bundle in place must report
@@ -796,6 +871,7 @@ def _apply_staged_mac(bundle, data_dir, launcher) -> dict:
                            f"bundle reports the wrong version; "
                            f"rolled back to {from_version}")
         return {"state": "rolled_back", "version": version,
+                "reason_code": "apply_failed",
                 "reason": "the swapped-in bundle reports the wrong "
                           "version; the previous build was restored"}
     # 4) Success: mark the journal done, record, clear staging,
@@ -882,6 +958,7 @@ def _recover_interrupted_mac(journal: dict, bundle, data_dir) -> dict:
         _log_mac(data_dir, f"interrupted Mac update to {version} "
                            f"rolled back to {from_version}")
         return {"state": "rolled_back", "version": version,
+                "reason_code": "interrupted",
                 "reason": "the previous update was interrupted "
                           "partway; the previous build was restored "
                           "and the staged update discarded"}
@@ -895,6 +972,7 @@ def _recover_interrupted_mac(journal: dict, bundle, data_dir) -> dict:
                            f"the old build was still in place; "
                            f"staging discarded")
         return {"state": "rolled_back", "version": version,
+                "reason_code": "interrupted",
                 "reason": "the previous update was interrupted "
                           "before swapping; the previous build was "
                           "still in place and the staged update "
@@ -945,6 +1023,7 @@ def _recover_interrupted_mac(journal: dict, bundle, data_dir) -> dict:
     _log_mac(data_dir, f"interrupted Mac update to {version} rolled "
                        f"back to {from_version}")
     return {"state": "rolled_back", "version": version,
+            "reason_code": "interrupted",
             "reason": "the previous update was interrupted "
                       "partway; the previous build was restored and "
                       "the staged update discarded"}
@@ -1037,6 +1116,14 @@ def _perform_rollback_mac(journal: dict, bundle, data_dir) -> dict:
                            "reinstall VYUK by hand to be safe"}
     _clear_mac_staging(data_dir)
     _remove_mac_journal(data_dir)
+    # Mac catch-up M6: the build being left is the one on disk,
+    # not the journal's claim about it — the Info.plist version
+    # of the bundle that was actually moved aside is the truth
+    # (mirrors the updates track's Phase 4 fix in the tree
+    # _perform_rollback, which reads the live version file).
+    # Read it BEFORE the aside bundle is deleted below.
+    leaving_version = _bundle_version(aside) if moved_aside else None
+    leaving_version = leaving_version or from_version
     if moved_aside:
         shutil.rmtree(aside, ignore_errors=True)
     if backup_dir is not None:
@@ -1048,10 +1135,16 @@ def _perform_rollback_mac(journal: dict, bundle, data_dir) -> dict:
         _mac_applied_path(data_dir).unlink(missing_ok=True)
     except OSError:
         pass
-    _log_mac(data_dir, f"Mac rolled back {from_version} -> {version}; "
+    # And the rollback carries its reason code (see
+    # rollback_to_previous_mac): the updates track records WHY,
+    # and the Mac return must name it the same way.
+    reason_code = journal.get("reason_code")
+    if reason_code not in _MAC_ROLLBACK_REASONS:
+        reason_code = "user_requested"
+    _log_mac(data_dir, f"Mac rolled back {leaving_version} -> {version}; "
                        f"restart to run the previous build")
     return {"state": "rolled_back", "version": version,
-            "from": from_version,
+            "from": leaving_version, "reason_code": reason_code,
             "relaunch_bundle": str(target),
             "detail": "the previous build was restored — relaunching "
                       "it now"}
@@ -1120,7 +1213,8 @@ def rollback_available_mac(data_dir=None) -> dict:
             "from_version": VERSION, "backup_dir": str(best[2])}
 
 
-def rollback_to_previous_mac(bundle=None, data_dir=None) -> dict:
+def rollback_to_previous_mac(bundle=None, data_dir=None,
+                             reason: str = "user_requested") -> dict:
     """Request a rollback to the previous build. Writes a
     rollback journal and returns {"state": "rollback_pending",
     ...} — the restore itself runs inside apply_staged_mac() at
@@ -1128,7 +1222,18 @@ def rollback_to_previous_mac(bundle=None, data_dir=None) -> dict:
     own bundle. Refuses when there is nothing to roll back to,
     when an interrupted apply's journal is still pending
     recovery, or when a newer update is already staged. Never
-    raises."""
+    raises.
+
+    Mac catch-up M6: `reason` is WHY the rollback is happening
+    (updates track Phase 4 vocabulary: revoked /
+    would_not_start / user_requested / interrupted /
+    apply_failed). It is stored as ``reason_code`` in the
+    journal and returned, so _perform_rollback_mac can report
+    it and the updates-track surfaces can build their sentence
+    from it. Any other value reads as "user_requested" rather
+    than inventing a reason."""
+    if reason not in _MAC_ROLLBACK_REASONS:
+        reason = "user_requested"
     try:
         avail = rollback_available_mac(data_dir)
         if not avail.get("available"):
@@ -1159,6 +1264,7 @@ def rollback_to_previous_mac(bundle=None, data_dir=None) -> dict:
                    "backup_dir": f"{_BACKUP_DIRNAME}/{version}",
                    "bundle": current.name if current is not None
                    else "VYUK.app",
+                   "reason_code": reason,
                    "inventory": sorted(str(r) for r in inventory)}
         try:
             _write_mac_journal(journal, data_dir)
@@ -1176,7 +1282,8 @@ def rollback_to_previous_mac(bundle=None, data_dir=None) -> dict:
                        "the rollback restores the whole previous "
                        "bundle as-is)")
         return {"state": "rollback_pending", "version": version,
-                "from_version": VERSION, "detail": detail}
+                "from_version": VERSION, "reason_code": reason,
+                "detail": detail}
     except Exception as exc:  # noqa: BLE001 — a rollback request
         return {"state": "error",  # must never break Settings
                 "message": f"couldn't request the rollback: {exc}"}

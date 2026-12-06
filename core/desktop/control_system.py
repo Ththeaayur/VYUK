@@ -771,7 +771,39 @@ def diagnose_input_blocked(pid, *, system=None, own_pid=None) -> dict:
     — the session refuses to start blind rather than spend
     moves the game will silently ignore. The reason is the
     pre-flight refusal line, verbatim-ready.
+
+    M3 (Mac catch-up): UIPI does not exist on macOS, so a
+    darwin host with no injected ``system`` returns
+    ``blocked=False, checked=True`` here instead of the
+    unreadable-level refusal — macOS gates input per call
+    through the Accessibility trust check (the backend's
+    undeliverable sentence), not through process integrity
+    levels, so there is no higher-integrity wall for a game to
+    hide behind. Any other non-Windows host (Linux) keeps the
+    fail-closed refusal below — there is no Mac input engine
+    there to gate through. A test that injects a fake
+    ``system`` still runs the Windows comparison below.
     """
+    if system is None and not _is_windows():
+        try:
+            from ..platform import get_backend as _get_backend
+
+            _darwin = _get_backend()
+        except Exception:  # noqa: BLE001 — no backend: fail closed
+            _darwin = None
+        if _darwin is not None and getattr(
+                _darwin, "name", "") == "darwin":
+            return {
+                "blocked": False, "checked": True,
+                "reason": (
+                    "process integrity levels are a Windows (UIPI) "
+                    "concept — macOS has no UIPI, so no game can sit "
+                    "above VYUK's integrity and silently drop its "
+                    "input; input is gated per call by the macOS "
+                    "Accessibility trust check instead."),
+                "target": None,
+                "own": None,
+            }
     target = get_process_integrity_level(pid, system=system)
     own = get_process_integrity_level(own_pid, system=system)
     if not target["ok"]:

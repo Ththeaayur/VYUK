@@ -152,7 +152,14 @@ _MANIFESTS_FILE_NAME = "scheduled_agents_manifests.json"
 _DIGESTS_FILE_NAME = "digests.jsonl"
 _ACTIVITY_FILE_NAME = "activity.log"
 
-_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# The scheduler store root: config.DATA_DIR on a frozen build
+# (~/Library/Application Support/VYUK/data on macOS), the tree
+# data/ dir in dev. The name stays _DATA_DIR — tests monkeypatch
+# it directly (tests/test_phase14_briefing.py).
+try:
+    from .config import DATA_DIR as _DATA_DIR
+except Exception:  # noqa: BLE001 — config import must not break the scheduler
+    _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 # The manifest vocabularies. A manifest may only name data sources and
 # side effects from these sets — an unknown entry is refused at

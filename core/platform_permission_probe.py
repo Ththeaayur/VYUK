@@ -335,7 +335,56 @@ def _device_from_info(info):
             "detail": ("Default microphone is %s." % name)}
 
 
-def diagnose_microphone(vyuk_state, os_state, device):
+def _diagnose_microphone_darwin(vyuk_state, device):
+    """macOS branch of diagnose_microphone (Mac catch-up M7,
+    M4-4). There is no Windows-style master/desktop switch to
+    read on macOS — the OS side is the TCC Microphone grant,
+    which this module's registry probe cannot see — so the
+    diagnosis is built from the VYUK-side grant and the device
+    probe only, and every fix names System Settings, never
+    Windows privacy settings. The user's stored denial still
+    wins (D2 §5.4)."""
+    vyuk = vyuk_state if vyuk_state in ("granted", "denied") \
+        else UNKNOWN
+    if isinstance(device, dict):
+        dev = device.get("device", UNKNOWN)
+        detail = device.get("detail", "")
+    else:
+        dev = device if device in ("present", "absent") else UNKNOWN
+        detail = ""
+    if vyuk == "denied":
+        return (
+            "Off — you switched VYUK's microphone off.",
+            "Flip the microphone switch on in Settings, then "
+            "check System Settings → Privacy & Security → "
+            "Microphone and make sure VYUK is listed and on.")
+    if dev == "absent":
+        detail_text = (detail or "not usable").strip()
+        if detail_text.startswith("Default microphone is "):
+            detail_text = detail_text[
+                len("Default microphone is "):].rstrip(".")
+        return (
+            "macOS allows the microphone, but no microphone "
+            "is usable.",
+            "The default microphone is %s — plug it in or "
+            "enable it in System Settings → Sound. VYUK and "
+            "macOS both allow it; there is just no working "
+            "device." % detail_text)
+    if dev == "present":
+        return (
+            "Microphone should work — VYUK on, device present.",
+            "If it still fails, check System Settings → Privacy "
+            "& Security → Microphone and make sure VYUK is "
+            "listed and on — macOS doesn't report its "
+            "microphone state here.")
+    return (
+        "macOS microphone state couldn't be read — "
+        "unknown, not a denial.",
+        "Open System Settings → Privacy & Security → "
+        "Microphone and check VYUK is listed and on.")
+
+
+def diagnose_microphone(vyuk_state, os_state, device, platform=None):
     """The mic-arc three-way distinction, as (headline, fix).
 
     ``vyuk_state``: "granted"/"denied"/"unknown" from the VYUK
@@ -346,7 +395,18 @@ def diagnose_microphone(vyuk_state, os_state, device):
     denial always wins over the OS report (D2 §5.4): "denied by
     you" is the headline whenever VYUK is off, whatever
     Windows says.
+
+    ``platform``: "darwin" takes the macOS branch (System
+    Settings paths, no Windows switches — the registry probe
+    this module reads does not exist on macOS, so the Windows
+    branches below would name Windows on a Mac). Defaults to
+    sys.platform. Mac catch-up M7 (M4-4).
     """
+    import sys as _sys
+
+    _platform = platform if platform is not None else _sys.platform
+    if _platform == "darwin":
+        return _diagnose_microphone_darwin(vyuk_state, device)
     vyuk = vyuk_state if vyuk_state in ("granted", "denied") \
         else UNKNOWN
     if isinstance(os_state, dict):

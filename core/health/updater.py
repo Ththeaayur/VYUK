@@ -162,13 +162,20 @@ def download_and_stage(info: dict, *, on_progress=None,
     must contain one .app bundle, staged under the frozen data
     dir.
 
-    Updates Phase 3: `on_progress` / `allow_on_unknown_metered`
-    are forwarded to the tree updater only — the Mac dispatch
-    takes no extra arguments, so on a frozen Mac the download
-    still refuses on an unknown metered state by default (the
-    honest behaviour); the Mac side owns its own confirm flow.
+    Mac catch-up M6: `on_progress` / `allow_on_unknown_metered`
+    are forwarded to the Mac dispatch AND to the tree updater —
+    the updates track's Phase 3 added them to the tree stage
+    (progress callback and the metered-unknown confirm), and
+    before merge #6 its updater.py dropped them at the Mac
+    dispatch, so a Mac user who confirmed a download on an
+    unknown connection would still have been refused; the Mac
+    side owns its own confirm flow, but it must RECEIVE the
+    confirmation. The tree call below forwards them too, now
+    that the updates track has landed (merge #5).
     """
-    mac = _dispatch_mac("download_and_stage_mac", info)
+    mac = _dispatch_mac("download_and_stage_mac", info,
+                        on_progress=on_progress,
+                        allow_on_unknown_metered=allow_on_unknown_metered)
     if mac is not _NOT_MAC:
         return mac
     return _download_and_stage_tree(
@@ -199,8 +206,18 @@ def rollback_available() -> dict:
 def rollback_to_previous(reason: str = "user_requested") -> dict:
     """Requests a rollback (see
     updater_rollback.rollback_to_previous). On a frozen Mac run
-    this writes the Mac rollback journal."""
-    mac = _dispatch_mac("rollback_to_previous_mac")
+    this writes the Mac rollback journal.
+
+    Mac catch-up M6: `reason` is forwarded to the Mac dispatch
+    (the updates track's Phase 4 records WHY a rollback
+    happened — revoked / would_not_start / user_requested /
+    interrupted / apply_failed — and before merge #6 its
+    updater.py dropped the reason at the Mac dispatch, so a Mac
+    rollback was recorded with no reason at all). The tree call
+    below forwards it too, now that the updates track has landed
+    (merge #5).
+    """
+    mac = _dispatch_mac("rollback_to_previous_mac", reason=reason)
     if mac is not _NOT_MAC:
         return mac
     return _rollback_to_previous_tree(reason=reason)

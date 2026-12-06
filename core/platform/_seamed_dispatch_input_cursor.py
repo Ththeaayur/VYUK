@@ -100,6 +100,98 @@ class SeamedBackendDispatchInputCursorMixin(PlatformBackend):
             return result
         return self._session_block("input") or self._input_unavailable
 
+    def hold_key(self, keys: str) -> str:
+        """Hold ``keys`` down (down events only — the matching
+        ups come from :meth:`release_key`). M3 (Mac catch-up):
+        the down-only half of a hotkey, for games and pro apps.
+        The caller owns the duration, the cross-call watchdog
+        cap and the failsafe-trip slice — this method only
+        posts the key-down events through the seam / OS hook
+        (on macOS: CGEventPost key-down via MacNative). A
+        backend with no hold engine returns the honest
+        unavailable sentence; ``mode`` is deliberately not a
+        parameter here — the caller resolves the spelling, and
+        on macOS the keycode IS the physical key, so there is
+        no separate scan-code rung to select."""
+        if not keys or not str(keys).strip():
+            return "No keys given to hold. Example: hold_key('w', 3)."
+        parts = [p.strip().lower() for p in str(keys).split("+") if p.strip()]
+        if not parts:
+            return "No keys given to hold. Example: hold_key('w', 3)."
+        handled, result = self._call("input", "hold_key", "+".join(parts))
+        if handled:
+            return result
+        handled, result = self._os_input("hold_key", "+".join(parts))
+        if handled:
+            return result
+        return self._session_block("input") or self._input_unavailable
+
+    def release_key(self, keys: str) -> str:
+        """Release ``keys`` VYUK is holding — the end of a
+        cross-call :meth:`hold_key`, or the rescue for a key
+        whose release failed. Same seam/OS-hook shape as
+        :meth:`hold_key` (on macOS: CGEventPost key-up via
+        MacNative). A key VYUK did not record as held still
+        gets a key-up (a no-op when already up) and the receipt
+        says so."""
+        if not keys or not str(keys).strip():
+            return "No keys given to release. Example: release_key('w')."
+        parts = [p.strip().lower() for p in str(keys).split("+") if p.strip()]
+        if not parts:
+            return "No keys given to release. Example: release_key('w')."
+        handled, result = self._call("input", "release_key", "+".join(parts))
+        if handled:
+            return result
+        handled, result = self._os_input("release_key", "+".join(parts))
+        if handled:
+            return result
+        return self._session_block("input") or self._input_unavailable
+
+    def cursor_position(self):
+        """``(x, y)`` cursor position in true pixels, or None
+        when it cannot be read. M3 (Mac catch-up): the tuple
+        form of :meth:`get_cursor_position` (which phrases the
+        sentence) — callers that need coordinates (the teach
+        observer, the game drivers' cursor read) use this
+        instead of parsing the sentence. An injected seam wins,
+        else the OS hook; unhandled is unknown, never (0, 0)."""
+        handled, pos = self._call("input", "cursor_position")
+        if handled:
+            if pos is None:
+                return None
+            try:
+                return (int(pos[0]), int(pos[1]))
+            except (TypeError, ValueError, IndexError):
+                return None
+        handled, pos = self._os_input("cursor_position")
+        if handled:
+            if pos is None:
+                return None
+            try:
+                return (int(pos[0]), int(pos[1]))
+            except (TypeError, ValueError, IndexError):
+                return None
+        return None
+
+    def mouse_button_state(self, button: str = "left"):
+        """True when ``button`` ("left" / "right" / "middle")
+        is down right now, False when up, None when the state
+        cannot be read. M3 (Mac catch-up): the teach observer's
+        click edge — a read through the HID state, no Input
+        Monitoring grant needed (unlike a tap). An injected
+        seam wins, else the OS hook; unhandled is unknown,
+        never False."""
+        button = (button or "left").strip().lower()
+        handled, state = self._call(
+            "input", "mouse_button_state", button)
+        if handled:
+            return None if state is None else bool(state)
+        handled, state = self._os_input(
+            "mouse_button_state", button)
+        if handled:
+            return None if state is None else bool(state)
+        return None
+
     def mouse_control(self, action: str, x: int = None, y: int = None,
                       amount: int = 3) -> str:
         action = (action or "").strip().lower()

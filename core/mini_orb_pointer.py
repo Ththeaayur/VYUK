@@ -57,7 +57,35 @@ def clear_active_target() -> None:
 # ---------------------------------------------------------------------------
 
 def _default_list_windows():
-    """The topmost-first window list, or None when no engine exists."""
+    """The topmost-first window list, or None when no engine exists.
+
+    M3 (Mac catch-up): on darwin the list comes from the
+    serving backend's enum_window_rects() — (hwnd, title,
+    left, top, right, bottom) in true pixels — mapped into
+    the pywinctl shape {"ok", "windows": [{handle, title,
+    left, top, width, height}]} this module's callers expect.
+    The pid is not carried: the Mac window list has no owner
+    pid (same honest gap as skills_games._default_find_window)."""
+    try:
+        from .platform import get_backend as _get_backend
+
+        _backend = _get_backend()
+    except Exception:  # noqa: BLE001 — no backend here
+        _backend = None
+    if _backend is not None and getattr(_backend, "name", "") == "darwin":
+        try:
+            rects = _backend.enum_window_rects()
+        except Exception:  # noqa: BLE001 — unknown list
+            rects = None
+        if rects is not None:
+            return {"ok": True, "windows": [
+                {"handle": h, "title": str(t or ""),
+                 "left": int(l), "top": int(tp),
+                 "width": int(r) - int(l),
+                 "height": int(b) - int(tp)}
+                for (h, t, l, tp, r, b) in rects]}
+        # rects None (unknown): fall through to the pywinctl
+        # path below, which returns None on Mac.
     try:
         from .desktop.pywinctl_wrapper import list_windows as _list
     except Exception:  # noqa: BLE001 — dual-import trap

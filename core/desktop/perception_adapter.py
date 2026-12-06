@@ -80,6 +80,7 @@ backend; the live app uses the default backend.
 
 import hashlib
 import itertools
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -154,12 +155,17 @@ def _run_section_timed(backend, name, *args):
     (items, note, elapsed_ms). Never raises."""
     started = time.monotonic()
     try:
-        try:
-            import ctypes as _ctypes
+        # M1 (Mac catch-up): COM initialisation is Windows-only —
+        # on darwin there is no windll and no COM to initialise,
+        # so skip it outright instead of relying on the
+        # AttributeError below. The section runs anyway either way.
+        if sys.platform == "win32":
+            try:
+                import ctypes as _ctypes
 
-            _ctypes.windll.ole32.CoInitializeEx(None, 0)
-        except Exception:  # noqa: BLE001 — non-Windows, or COM
-            pass  # already initialised: the section runs anyway
+                _ctypes.windll.ole32.CoInitializeEx(None, 0)
+            except Exception:  # noqa: BLE001 — COM already initialised
+                pass
         items, note = _run_section(backend, name, *args)
     except Exception as exc:  # noqa: BLE001 — _run_section
         items, note = [], "section '%s' failed: %s" % (name, exc)

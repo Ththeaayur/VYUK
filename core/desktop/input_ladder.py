@@ -124,6 +124,16 @@ RUNG_PASTE = "paste"
 #: calls it once instead of re-climbing. The rung recorded in
 #: memory for type is this mechanism, not an inner rung.
 RUNG_TYPING_LADDER = "typing-ladder"
+#: M3 (Mac catch-up) — the Mac rung vocabulary. The Mac ladder
+#: climbs the same shapes through the Mac engine: R0' is the
+#: accessibility tree (AXUIElement patterns — the app is told,
+#: not pressed, exactly like UIA), R1' is CGEventPost (the Mac
+#: hub — the keycode IS the physical key, so there is no
+#: separate scan-code rung to climb). The timing rung is the
+#: same idea on both hosts (the mechanism done carefully:
+#: held durations, stepped movement, one longer retry).
+RUNG_A11Y = "a11y"
+RUNG_CGEVENT = "cgevent"
 
 RUNG_DISPLAY = {
     RUNG_UIA: "UIA pattern",
@@ -133,6 +143,8 @@ RUNG_DISPLAY = {
     RUNG_PASTE: "clipboard paste",
     RUNG_TYPING_LADDER: "typing ladder (UIA value / keystrokes / "
                         "scan-code / paste, with read-back)",
+    RUNG_A11Y: "AXUIElement pattern",
+    RUNG_CGEVENT: "CGEventPost",
 }
 
 #: Rungs each action climbs, weakest -> strongest. A rung an
@@ -145,6 +157,21 @@ RUNGS_FOR_ACTION = {
     "hotkey": (RUNG_VK, RUNG_SCANCODE, RUNG_TIMING),
     "drag": (RUNG_VK, RUNG_TIMING),
     "hold": (RUNG_VK, RUNG_SCANCODE, RUNG_TIMING),
+}
+
+#: The Mac ladder's rungs (M3): same actions, the Mac
+#: vocabulary. Type still delegates to the typing ladder
+#: (uia_type_text climbs its own rungs through the backend);
+#: the timing rung is shared (its "SendInput + timing"
+#: display is the Windows name for the same careful-delivery
+#: idea — on Mac the careful delivery is CGEventPost with
+#: held durations and stepped movement).
+MAC_RUNGS_FOR_ACTION = {
+    "type": (RUNG_TYPING_LADDER,),
+    "click": (RUNG_A11Y, RUNG_CGEVENT, RUNG_TIMING),
+    "hotkey": (RUNG_CGEVENT, RUNG_TIMING),
+    "drag": (RUNG_CGEVENT, RUNG_TIMING),
+    "hold": (RUNG_CGEVENT, RUNG_TIMING),
 }
 
 ACTIONS = tuple(RUNGS_FOR_ACTION)
@@ -193,7 +220,8 @@ def is_silent_drop(delivered: bool, accepted: int, total: int,
         return False
 
 
-def plan_attempt_order(action: str, params=None, remembered=None):
+def plan_attempt_order(action: str, params=None, remembered=None,
+                       rungs=None):
     """The rungs an attempt climbs, in order.
 
     No remembered rung: weakest -> strongest. A remembered rung
@@ -205,8 +233,12 @@ def plan_attempt_order(action: str, params=None, remembered=None):
     hint, never a claim: the attempt still verifies, and a
     failed remembered rung clears the record (step down).
     A cross-call hold (duration None) drops the timing rung:
-    there is no duration to lengthen."""
-    base = list(RUNGS_FOR_ACTION.get(action, ()))
+    there is no duration to lengthen. ``rungs`` (M3) overrides
+    the vocabulary for this attempt — the Mac ladder passes
+    MAC_RUNGS_FOR_ACTION[action]; None keeps the Windows
+    vocabulary."""
+    base = list(rungs if rungs is not None
+                else RUNGS_FOR_ACTION.get(action, ()))
     if action == "hold" and isinstance(params, dict) \
             and params.get("duration_s") is None \
             and RUNG_TIMING in base:
@@ -442,12 +474,17 @@ class RungMemory:
 
     def remembered(self, app: str, action: str):
         """The rung that last verified for (app, action), or
-        None. A hint, never a claim."""
+        None. A hint, never a claim. A rung counts when it
+        belongs to EITHER vocabulary for the action (Windows
+        or Mac — M3: the same app key on a Mac remembers the
+        Mac rung it verified with, and the memory must not
+        discard it for not being a Windows rung)."""
         entry = self._data.get(self._key(app, action))
         if not entry:
             return None
         rung = entry.get("rung")
         return rung if rung in RUNGS_FOR_ACTION.get(action, ()) \
+            or rung in MAC_RUNGS_FOR_ACTION.get(action, ()) \
             or rung == RUNG_TYPING_LADDER else None
 
     def record(self, app: str, action: str, rung, ok: bool) -> None:
@@ -505,7 +542,7 @@ class LadderOutcome:
 
 
 def run_ladder(action: str, params, *, executor, memory=None,
-               app: str = "", expect: str = ""):
+               app: str = "", expect: str = "", rungs=None):
     """Climb the ladder for one input. ``executor`` is an object
     with ``attempt(rung, action, params, expect) -> dict``:
     {"rung", "delivered" (bool), "accepted" (int), "total"
@@ -514,14 +551,15 @@ def run_ladder(action: str, params, *, executor, memory=None,
     "none"), "note" (str)}. Pure orchestration — no OS calls,
     no input sent here; the executor sends it. Never raises:
     an executor failure reads as a delivery failure for that
-    rung."""
+    rung. ``rungs`` (M3) overrides the vocabulary — the Mac
+    ladder passes MAC_RUNGS_FOR_ACTION[action]."""
     remembered = None
     if memory is not None:
         try:
             remembered = memory.remembered(app, action)
         except Exception:  # noqa: BLE001 — memory never breaks input
             remembered = None
-    order = plan_attempt_order(action, params, remembered)
+    order = plan_attempt_order(action, params, remembered, rungs=rungs)
     attempts = []
     for rung in order:
         try:
@@ -674,6 +712,19 @@ _DELIVERED_PREFIXES = {
     ("hold", RUNG_VK): ("Held ", "Holding "),
     ("hold", RUNG_SCANCODE): ("Held ", "Holding "),
     ("hold", RUNG_TIMING): ("Held ", "Holding "),
+    # M3 (Mac catch-up): the same success receipts through
+    # the Mac engine — uia_click_control's "Clicked 'name'"
+    # for the a11y rung, the backend's "Clicked at (x, y)",
+    # "Pressed hotkey: ", "Dragged from ...", "Held /
+    # Holding " for the CGEventPost rungs. The timing rung's
+    # prefixes are shared (its delivery is hold_key through
+    # the backend on both hosts).
+    ("click", RUNG_A11Y): ("Clicked ", "Invoked "),
+    ("click", RUNG_CGEVENT): ("Clicked ", "Double-clicked ",
+                              "Right-clicked "),
+    ("hotkey", RUNG_CGEVENT): ("Pressed hotkey: ",),
+    ("drag", RUNG_CGEVENT): ("Dragged ",),
+    ("hold", RUNG_CGEVENT): ("Held ", "Holding "),
 }
 
 
@@ -997,6 +1048,51 @@ class ProductionExecutor:
 
 
 # ---------------------------------------------------------------------------
+# The Mac executor (M3, Mac catch-up): the same ladder, the Mac
+# rungs. The delivery tools are the SAME routed tools the
+# Windows executor calls (uia_click_control, mouse_control,
+# press_hotkey, drag_mouse, hold_key, uia_type_text /
+# type_text) — on darwin each routes through the serving
+# backend, so the executor only translates the rung names:
+# a11y -> the UIA delivery shape (the app is told, via the
+# AXUIElement tree), cgevent -> the vk delivery shape (the
+# app is pressed, via CGEventPost). The timing rung is
+# inherited unchanged (its hold_key calls route, and its
+# "Held "/"Holding " prefixes are shared). Verification is
+# inherited too: the expectation channel reads the AX tree
+# through the same snapshot seam, and the screen-diff channel
+# reads the platform capture loop. A scan-code rung never
+# appears in the Mac vocabulary — there is no scan-code rung
+# on macOS to translate it to.
+# ---------------------------------------------------------------------------
+
+class MacExecutor(ProductionExecutor):
+    """The executor run_ladder drives on macOS."""
+
+    def _deliver(self, rung, action, params):
+        if rung == RUNG_A11Y:
+            return super()._deliver(RUNG_UIA, action, params)
+        if rung == RUNG_CGEVENT:
+            return super()._deliver(RUNG_VK, action, params)
+        return super()._deliver(rung, action, params)
+
+
+def _darwin_backend():
+    """The serving platform backend when it is the macOS one
+    (a real Mac, or VYUK_PLATFORM=darwin under test), else
+    None. Never raises."""
+    try:
+        from ..platform import get_backend as _get_backend
+
+        backend = _get_backend()
+    except Exception:  # noqa: BLE001 — no backend here
+        return None
+    if backend is None or getattr(backend, "name", "") != "darwin":
+        return None
+    return backend
+
+
+# ---------------------------------------------------------------------------
 # The thin registry tool.
 # ---------------------------------------------------------------------------
 
@@ -1024,7 +1120,11 @@ def input_attempt(action: str = "", target: str = "", control: str = "",
 
     Windows-only: the rungs are UIA patterns and SendInput
     shapes, so a non-Windows host refuses outright instead of
-    pretending the rungs apply.
+    pretending the rungs apply. M3 (Mac catch-up): on darwin
+    the ladder runs with the Mac vocabulary instead —
+    AXUIElement patterns and CGEventPost, through the serving
+    backend (MacExecutor + MAC_RUNGS_FOR_ACTION). A Linux
+    host with no darwin backend still gets the refusal below.
     """
     action = str(action or "").strip().lower()
     if action not in RUNGS_FOR_ACTION:
@@ -1037,7 +1137,13 @@ def input_attempt(action: str = "", target: str = "", control: str = "",
     missing = _missing_params(action, params)
     if missing:
         return missing
-    if not _is_windows():
+    if _is_windows():
+        executor = ProductionExecutor()
+        rungs = None
+    elif _darwin_backend() is not None:
+        executor = MacExecutor()
+        rungs = MAC_RUNGS_FOR_ACTION.get(action, ())
+    else:
         return ("The input ladder is Windows-only (UIA patterns "
                 "and SendInput rungs) — this system is not "
                 "Windows, so no rung applies. On a Mac, the Mac "
@@ -1051,8 +1157,9 @@ def input_attempt(action: str = "", target: str = "", control: str = "",
     if refusal:
         return refusal
     memory = RungMemory()
-    outcome = run_ladder(action, params, executor=ProductionExecutor(),
-                         memory=memory, app=app, expect=expect or "")
+    outcome = run_ladder(action, params, executor=executor,
+                         memory=memory, app=app, expect=expect or "",
+                         rungs=rungs)
     message = str(outcome)
     if notes:
         message += " (" + "; ".join(notes) + ")"

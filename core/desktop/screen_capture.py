@@ -344,7 +344,14 @@ def _imagegrab_module():
 #: The cache is keyed on the probe functions themselves, so a
 #: test that patches ``_real_backend`` / ``_imagegrab_module``
 #: never reads a stale selection; ``invalidate_backend_cache``
-#: drops it when a grab raises an engine error.
+#: drops it when a grab raises an engine error. It is ALSO
+#: keyed on the name of the serving platform backend (M1):
+#: a process that switches the serving backend from
+#: ImageGrab-land to darwin must not keep the memoised
+#: ImageGrab selection — that was Phase 4's three
+#: test-order-only failures. On a real Mac the serving
+#: backend is always darwin, so the first selection there is
+#: the platform backend, unchanged.
 _SELECTED_BACKEND = None
 _SELECTED_BACKEND_PROBES = None
 
@@ -377,18 +384,23 @@ def _select_backend(backend):
     if backend is not None:
         return backend
     global _SELECTED_BACKEND, _SELECTED_BACKEND_PROBES
-    probes = (_real_backend, _imagegrab_module)
-    if (_SELECTED_BACKEND is not None
-            and _SELECTED_BACKEND_PROBES == probes):
-        return _SELECTED_BACKEND
+    # M1: consult the serving backend BEFORE the memoised
+    # selection — the cache key includes its name, so a
+    # darwin serving backend is never hidden behind an
+    # ImageGrab selection memoised under another backend.
     try:
         from ..platform import get_backend as _get_backend
 
         _serving = _get_backend()
     except Exception:  # noqa: BLE001 — seam failure: legacy path
         _serving = None
-    if _serving is not None and getattr(_serving, "name", "") == "darwin":
+    _serving_name = getattr(_serving, "name", "") or ""
+    if _serving is not None and _serving_name == "darwin":
         return _PlatformBackend(_serving)
+    probes = (_real_backend, _imagegrab_module, _serving_name)
+    if (_SELECTED_BACKEND is not None
+            and _SELECTED_BACKEND_PROBES == probes):
+        return _SELECTED_BACKEND
     try:
         selected = _real_backend()
     except _EngineUnavailable:
@@ -423,6 +435,24 @@ class _PlatformBackend:
             from ..platform import get_backend as _get_backend
 
             self._backend = _get_backend()
+        # M3 (Mac catch-up): the capture-loop state, mirroring
+        # _ImageGrabBackend — the reflex loop's start_capture
+        # needs a loop, and the platform backend is the only
+        # engine on macOS. The loop is repeated one-shot grabs
+        # in a daemon thread (one full-desktop ScreenCaptureKit
+        # grab per iteration, cropped to the region); it keeps
+        # the latest frame and does not promise the target rate
+        # — a full-desktop grab is the slow half of the loop,
+        # so the loop tops out near the ImageGrab rate, not at
+        # DXcam's. The real per-frame cost is a field-check
+        # item for M7; the reflex session marks itself degraded
+        # for this backend (see reflex_loop.ReflexSession).
+        self._loop_thread = None
+        self._loop_stop = None
+        self._loop_lock = threading.Lock()
+        self._loop_latest = None  # (array, timestamp) or None
+        self._loop_output = None
+        self._loop_region = None
 
     def outputs(self) -> list:
         displays = None
@@ -504,6 +534,58 @@ class _PlatformBackend:
         left, top, right, bottom = (int(v) for v in bbox)
         image = self._full_image()
         return self._crop_array(image, left, top, right, bottom)
+
+    def start_loop(self, output: int, region, target_fps: int) -> None:
+        if self._loop_thread is not None \
+                and self._loop_thread.is_alive():
+            raise CaptureFailed(
+                "a capture loop is already running — stop it first")
+        stop = threading.Event()
+        self._loop_stop = stop
+        self._loop_output = int(output)
+        self._loop_region = tuple(int(v) for v in region)
+        self._loop_latest = None
+
+        def _run():
+            interval = 1.0 / max(1, int(target_fps))
+            while not stop.is_set():
+                try:
+                    frame = self.grab_frame(self._loop_output,
+                                            self._loop_region)
+                except Exception:  # noqa: BLE001 — a failed
+                    # loop grab keeps the last good frame; the
+                    # loop itself never dies on a grab (a denied
+                    # grant mid-loop surfaces as a stale frame,
+                    # never a crash — the reflex session's
+                    # staleness check is the honest signal).
+                    frame = None
+                if frame is not None:
+                    with self._loop_lock:
+                        self._loop_latest = (frame, time.monotonic())
+                stop.wait(interval)
+
+        thread = threading.Thread(target=_run, daemon=True,
+                                  name="platform-capture-loop")
+        self._loop_thread = thread
+        thread.start()
+
+    def latest_loop_frame(self):
+        with self._loop_lock:
+            return self._loop_latest
+
+    def stop_loop(self) -> None:
+        stop, self._loop_stop = self._loop_stop, None
+        thread, self._loop_thread = self._loop_thread, None
+        self._loop_output = None
+        self._loop_region = None
+        if stop is not None:
+            stop.set()
+        if thread is not None:
+            thread.join(timeout=2.0)
+
+    def is_loop_running(self) -> bool:
+        return self._loop_thread is not None \
+            and self._loop_thread.is_alive()
 
 
 def dxcam_available() -> dict:
