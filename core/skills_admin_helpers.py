@@ -127,15 +127,26 @@ def _save(category: str, key: str, payload: dict) -> bool:
     the 100-fact cap), but the credential guard is applied
     here instead — a credential-shaped admin value is refused
     before anything is written, exactly as save_fact refuses
-    it for user-fact categories.
+    it for user-fact categories. The guard is run per
+    (field, value), NOT over the JSON blob: the blob's
+    punctuation inflates tokens (a camera URL serialises as
+    '"rtsp://127.0.0.1:44659/stream",' and the quotes+comma
+    trip the high-entropy token test) so a whole camera config
+    was refused for containing a URL — a false positive that
+    bricked camera setup (10b follow-up). Bare values keep
+    every real refusal (password/api_key/token fields, a note
+    naming a password); a URL is user-supplied config, not an
+    accidentally stored secret, so it passes.
     """
     from .memory.memory import looks_like_credential
-    text = json.dumps(payload)
-    if looks_like_credential(key, text):
+    if looks_like_credential(key, "") or any(
+            looks_like_credential(field, str(value))
+            for field, value in payload.items()):
         raise ValueError(
             "I can't store that — it looks like a password, "
             "token or other secret, and secrets are never "
             "stored as facts. Keep it in your password manager.")
+    text = json.dumps(payload)
     existed = _store().get_fact(category, key) is not None
     landed = _store().save_fact(category, key, text)
     if not landed:

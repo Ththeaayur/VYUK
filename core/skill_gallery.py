@@ -20,24 +20,30 @@ this module is shaped like a storefront: no catalogue admission
 for outsiders, no catalogue listing for outsiders, and no
 commercial catalogue flow of any kind.
 
-STANDALONE BY DESIGN
---------------------
-This module imports NO other VYUK skill module at import time
-(no Leaf 1 format module, no Leaf 2 gate/signing module) — the
-signing check is a lazy import inside the verify functions,
-so importing the catalogue model stays cheap and acyclic.
-The coordinator composes this catalogue model with the signing
-gate afterwards. This module therefore defines its model
-against plain skill-record dicts, and checks ADMISSION POLICY:
-source, signer key-id pin, cryptographic signature
-verification (Tier 7, E-H4 — presence alone never passed;
-admit() verifies the Ed25519 signature over the pinned-hash
-manifest against the catalogue's pinned public key), and hash
-pin. A caller that holds a cryptographically verified
-signature passes an entry whose ``signature`` field is
-present, and this module still refuses the entry if its source
-is not first-party, its signer key differs from the catalogue
-pin, or its hashes do not match.
+STANDALONE BY DESIGN — SUPERSEDED, Phase 10 item 10b (#22)
+-----------------------------------------------------------
+This module USED to import no other VYUK skill module (no Leaf 1
+format module, no Leaf 2 gate/signing module): the coordinator was
+meant to compose this catalogue model with the signing gate
+afterwards, and this module checked ADMISSION POLICY only — source,
+signer key-id pin, signature presence, and hash pin — while
+cryptographic signature verification lived in the S2 gate/signing
+module. That split left a hole: `admission_refusal` checked that a
+signature blob was PRESENT, never that it VERIFIED, so any blob
+(including the `make_entry` placeholder string) passed as "signed"
+— and no caller in the tree ever performed the verification the
+design assumed. The L13/L14 fix moves verification INTO `admit()`:
+it now verifies the entry's signature cryptographically over the
+entry's canonical manifest bytes (skill_signing's
+`verify_manifest_signature`, the same primitive the signed-manifest
+verifier uses), and refuses when no public key is supplied — a
+signature blob on its own proves nothing. `sign_entry` is the
+release-time signing step; the signed manifest must be regenerated
++ re-signed at release time (a release step, not a ruling).
+No network I/O anywhere in this module: imports are hashlib,
+zipfile, copy, base64, and skill_signing (pure stdlib, no network
+library). The suite rigs socket/urllib and asserts zero calls, and
+scans this source for network imports.
 
 SKILL-RECORD DICT FIELDS (the contract the coordinator wires)
 --------------------------------------------------------------
@@ -83,9 +89,9 @@ CATALOGUE DICT FIELDS
 BEHAVIOURS
 ----------
 - Single-source + pinned: ``load_catalogue`` admits an entry
-  only when its source, signer key, cryptographic signature
-  verification, and hashes all check out. Anything else lands in
-  ``refused`` with a plain reason. A refused entry is never loaded hopefully.
+  only when its source, signer key, signature verification, and
+  hashes all check out. Anything else lands in ``refused`` with
+  a plain reason. A refused entry is never loaded hopefully.
 - Inspect-before-run: ``inspect_entry`` returns the card and
   step list for reading WITHOUT admitting or executing anything.
   It is a pure function: it mutates nothing and records no
@@ -110,10 +116,13 @@ exists here, by design, until the section 14.20 counsel gate is
 cleared and the owner rules otherwise.
 """
 
+import base64
 import copy
 import hashlib
 import zipfile
 from pathlib import Path
+
+from . import skill_signing as _signing  # Phase 10 item 10b (#22): admit() verifies signatures cryptographically; see the docstring note above
 
 __all__ = [
     "SOURCE_FIRST_PARTY",
@@ -129,6 +138,8 @@ __all__ = [
     "export_record",
     "hash_mismatches",
     "verify_hashes",
+    "verify_entry_signature",
+    "sign_entry",
     "admission_refusal",
     "admit",
     "inspect_entry",
@@ -215,19 +226,17 @@ def export_record(entry):
 def make_entry(name, version, capabilities, card, steps, files,
                source=SOURCE_FIRST_PARTY,
                signer_key_id=FIRST_PARTY_SIGNER_KEY_ID,
-               signature=None):
+               signature="signed-by-first-party"):
     """Build a well-formed skill-record dict with hashes pinned.
 
     ``files`` must include ``"SKILL.md"``. The export record is
     attached by construction, so every entry made this way
     carries the EOL/export promise from birth.
 
-    Tier 7 (E-H4): ``signature`` defaults to None (unsigned) —
-    the old ``"signed-by-first-party"`` placeholder satisfied
-    the admission check by fiat. A real entry is signed with
-    :func:`sign_entry` (base64 Ed25519 over the canonical
-    pinned-hash manifest); :func:`admit` verifies that
-    signature cryptographically and refuses anything else.
+    The default ``signature`` is a PLACEHOLDER, not a
+    cryptographic signature: ``admit()`` refuses the entry until
+    ``sign_entry()`` signs it with the catalogue key (the
+    release-time step). A placeholder proves nothing.
     """
     if "SKILL.md" not in files:
         raise ValueError("a skill record must include SKILL.md")
@@ -273,95 +282,67 @@ def verify_hashes(entry):
     return hash_mismatches(entry) == []
 
 
+def verify_entry_signature(entry, public_key):
+    """True only when ``entry["signature"]`` is a valid Ed25519
+    signature over the entry's canonical manifest bytes.
+
+    The signed bytes are ``skill_signing.manifest_bytes()`` of the
+    entry's ``pinned_hashes`` — the same canonical form
+    ``write_signed_manifest`` signs over — so a catalogue entry is
+    verified exactly like a signed skill directory, without a
+    directory round-trip. The signature field is base64 of the
+    64-byte detached signature (the ``.sig`` sidecar convention).
+    ``public_key`` is 32 bytes, or a 64-hex-char str (the trust
+    store's ``public_key_hex`` form). Never raises: malformed
+    anything reads as unverified.
+    """
+    try:
+        if isinstance(public_key, str):
+            public_key = bytes.fromhex(public_key)
+        signature = entry.get("signature")
+        if not isinstance(signature, str) or not signature.strip():
+            return False
+        signature_bytes = base64.b64decode(signature.strip(),
+                                           validate=True)
+        manifest = entry.get("pinned_hashes") or {}
+        if not isinstance(manifest, dict):
+            return False
+        return bool(_signing.verify_manifest_signature(
+            public_key, manifest, signature_bytes))
+    except Exception:  # noqa: BLE001 — malformed anything is unverified
+        return False
+
+
 def sign_entry(entry, seed):
-    """Sign an entry in place (Tier 7, E-H4): the base64 Ed25519
-    signature over the canonical pinned-hash manifest, from an
-    externally supplied 32-byte seed (the seed is never stored).
-    Sets ``signature`` and ``signer_key_id`` (the public key's
-    hex, per core/skill_signing.py) and returns the entry. This
-    is the only way a make_entry() record becomes admissible:
-    an entry whose signature was not produced here does not
-    pass :func:`admit` unless it verifies the same way.
+    """Sign an entry's pinned hashes with an externally supplied
+    32-byte seed; stores the base64 detached signature in
+    ``entry["signature"]`` and returns it. Release-time use only:
+    the seed is supplied by the caller and never stored. The
+    signed bytes are the canonical manifest bytes of the entry's
+    ``pinned_hashes`` — the same form ``verify_entry_signature``
+    checks — so the signed manifest must be regenerated +
+    re-signed whenever the entry's files change (release step).
     """
-    import base64
-
-    from . import skill_signing as _ss
-    manifest = entry.get("pinned_hashes") or compute_pinned_hashes(
-        entry.get("files") or {})
-    signature = _ss.sign_manifest_bytes(seed, manifest)
+    signature = _signing.sign_manifest_bytes(
+        seed, entry.get("pinned_hashes") or {})
     entry["signature"] = base64.b64encode(signature).decode("ascii")
-    entry["signer_key_id"] = _ss.key_id_for_public_key(
-        _ss.public_key_from_seed(seed))
-    return entry
+    return entry["signature"]
 
 
-def verify_entry_signature(entry, catalogue_signer_key_id):
-    """Cryptographic admission check (Tier 7, E-H4): (True, "")
-    only when the entry's signature is a valid base64 64-byte
-    Ed25519 signature over its pinned-hash manifest, made by
-    the catalogue's pinned signer key. Anything else —
-    missing, malformed, wrong key, or failing verification —
-    is (False, reason). Presence alone never passes.
-    """
-    import base64
-
-    from . import skill_signing as _ss
-    signature = entry.get("signature")
-    if not signature or not isinstance(signature, str):
-        return False, (
-            "Refused: unsigned entry. Only first-party signed "
-            "skills are admitted to the Gallery, and this entry "
-            "carries no signature.")
-    try:
-        raw = base64.b64decode(signature.strip(), validate=True)
-    except Exception:  # noqa: BLE001 — not base64 at all
-        return False, (
-            "Refused: the entry's signature is not valid base64, "
-            "so it cannot be a real signature.")
-    if len(raw) != 64:
-        return False, (
-            "Refused: the entry's signature is not 64 bytes, so "
-            "it cannot be a real Ed25519 signature.")
-    key_id = entry.get("signer_key_id")
-    if key_id != catalogue_signer_key_id:
-        return False, (
-            "Refused: signer key does not match the catalogue "
-            "pin. The entry's signer key changed, so it is not "
-            "admitted under the pinned first-party key.")
-    try:
-        public_key = bytes.fromhex(str(key_id))
-    except ValueError:
-        return False, (
-            "Refused: the catalogue's pinned signer key-id is "
-            "not a public-key hex value, so no signature under "
-            "it can verify.")
-    if len(public_key) != 32:
-        return False, (
-            "Refused: the pinned signer key is not a 32-byte "
-            "public key, so no signature under it can verify.")
-    manifest = entry.get("pinned_hashes") or compute_pinned_hashes(
-        entry.get("files") or {})
-    try:
-        verified = _ss.verify_manifest_signature(
-            public_key, manifest, raw)
-    except Exception:  # noqa: BLE001 — verification never raises
-        verified = False
-    if not verified:
-        return False, (
-            "Refused: the entry's signature does not verify "
-            "against the catalogue's pinned first-party key for "
-            "its pinned file hashes — the entry was not signed "
-            "by the catalogue signer, or its files changed "
-            "after signing.")
-    return True, ""
-
-
-def admission_refusal(entry, catalogue_signer_key_id):
+def admission_refusal(entry, catalogue_signer_key_id, public_key=None):
     """Plain reason the entry may NOT be admitted, or None.
 
     Check order is deliberate: source first (the counsel-gate
     refusal is the headline for every outside entry), then
-    cryptographic signature verification, then hash pin.
+    signature presence, then signer-key pin, then hash pin, then
+    cryptographic verification of the signature over the pinned
+    hashes (Phase 10 item 10b, #22 — presence alone used to pass
+    any blob as "signed"). Verification runs AFTER the hash pin:
+    the signature covers the pins, so it is only meaningful once
+    the files match the pins. ``public_key`` is the catalogue's
+    pinned public key (32 bytes, or 64-hex-char str); without it
+    the signature cannot be verified and the entry is refused —
+    fail-closed, never presence-only.
     """
     source = entry.get("source")
     if source != SOURCE_FIRST_PARTY:
@@ -374,10 +355,18 @@ def admission_refusal(entry, catalogue_signer_key_id):
                 "routed in as a catalogue entry."
             )
         return COUNSEL_GATE_REASON
-    _verified, reason = verify_entry_signature(
-        entry, catalogue_signer_key_id)
-    if not _verified:
-        return reason
+    if not entry.get("signature"):
+        return (
+            "Refused: unsigned entry. Only first-party signed "
+            "skills are admitted to the Gallery, and this entry "
+            "carries no signature."
+        )
+    if entry.get("signer_key_id") != catalogue_signer_key_id:
+        return (
+            "Refused: signer key does not match the catalogue "
+            "pin. The entry's signer key changed, so it is not "
+            "admitted under the pinned first-party key."
+        )
     bad = hash_mismatches(entry)
     if bad:
         return (
@@ -386,12 +375,33 @@ def admission_refusal(entry, catalogue_signer_key_id):
             "mismatched entry is refused, never loaded "
             "hopefully." % ", ".join(bad)
         )
+    if public_key is None:
+        return (
+            "Refused: the entry's signature cannot be verified — "
+            "no catalogue public key was supplied. A signature "
+            "blob on its own proves nothing; only a signature "
+            "that verifies against the catalogue's pinned public "
+            "key admits an entry."
+        )
+    if not verify_entry_signature(entry, public_key):
+        return (
+            "Refused: the entry's signature does not verify "
+            "against the catalogue's public key (wrong key, or a "
+            "file changed after signing). The entry is not "
+            "admitted under the pinned first-party key."
+        )
     return None
 
 
-def admit(entry, catalogue_signer_key_id):
-    """Admit-or-refuse for one entry: (admitted, reason|None)."""
-    reason = admission_refusal(entry, catalogue_signer_key_id)
+def admit(entry, catalogue_signer_key_id, public_key=None):
+    """Admit-or-refuse for one entry: (admitted, reason|None).
+
+    ``public_key`` is the catalogue's pinned public key (32 bytes,
+    or 64-hex-char str). It is REQUIRED for admission: without it
+    the signature cannot be verified and the entry is refused.
+    """
+    reason = admission_refusal(entry, catalogue_signer_key_id,
+                               public_key=public_key)
     return (reason is None, reason)
 
 
@@ -445,7 +455,7 @@ def diff_update(old, new):
 
 
 def propose_update(old, new, catalogue_signer_key_id, scan_clean,
-                   scan_verified=False):
+                   scan_verified=False, public_key=None):
     """Propose a pinned update, with its consent requirement.
 
     Rules (same rule as the import gate):
@@ -453,6 +463,9 @@ def propose_update(old, new, catalogue_signer_key_id, scan_clean,
       signed, pinned key, hashes verify, and -- when the
       catalogue carries pins for it -- matching the catalogue
       pins). Otherwise the proposal is invalid with a reason.
+      "Signed" means cryptographically verified against
+      ``public_key`` (Phase 10 item 10b, #22); without the key
+      the candidate is refused, like ``admit()`` refuses.
     - ``requires_reconsent`` is True on ANY capability gain.
     - The auto-apply lane is open ONLY when there is no
       capability gain AND the scan is clean AND the scan was
@@ -464,7 +477,8 @@ def propose_update(old, new, catalogue_signer_key_id, scan_clean,
       closes the lane.
     - The diff is always shown, even for auto-apply updates.
     """
-    admitted, reason = admit(new, catalogue_signer_key_id)
+    admitted, reason = admit(new, catalogue_signer_key_id,
+                             public_key=public_key)
     if not admitted:
         return {
             "valid": False,

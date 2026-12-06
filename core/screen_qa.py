@@ -42,6 +42,7 @@ never drags in Qt, Tesseract, or pywinauto.
 from __future__ import annotations
 
 import re
+import time
 
 __all__ = [
     "matches_screen_question",
@@ -51,6 +52,7 @@ __all__ = [
     # of this file).
     "read_cell_grid",
     "calibrate_grid",
+    "changed_cells",
     "cell_centre",
     "revealed_cell",
     "CLASSIC_NUMBER_COLOURS",
@@ -215,8 +217,38 @@ def _score(question_tokens: set[str], line: str) -> int:
     return overlap
 
 
+def _provider_result(fn, default):
+    """Run one evidence provider on a worker thread (Phase
+    17.5 P1): COM is initialised first on Windows — a UIA walk
+    needs it per thread (the ``core/device_watch.py`` precedent)
+    — the provider's own duration is timed, and a failure yields
+    the default, never a raise. Returns (value, elapsed_ms)."""
+    started = time.monotonic()
+    try:
+        try:
+            import ctypes as _ctypes
+
+            _ctypes.windll.ole32.CoInitializeEx(None, 0)
+        except Exception:  # noqa: BLE001 — non-Windows, or COM
+            pass  # already initialised: the provider runs anyway
+        value = fn()
+    except Exception:  # noqa: BLE001 — a provider failure is
+        value = default  # recorded by the caller, never thrown
+    return value, round((time.monotonic() - started) * 1000.0, 1)
+
+
+def _coerce_controls(got):
+    """The controls provider's post-processing (shared by the
+    parallel and serial paths): a string result splits into
+    lines, anything else coerces element-wise to str."""
+    if isinstance(got, str):
+        got = [ln.strip() for ln in got.splitlines() if ln.strip()]
+    return [str(c) for c in (got or [])]
+
+
 def collect_screen_evidence(*, capture=None, ocr=None,
-                            window=None, controls=None) -> dict:
+                            window=None, controls=None,
+                            question=None, purpose="") -> dict:
     """Capture one frame and gather the screen evidence.
 
     Returns a dict with keys: ``blocked`` (denylist refusal
@@ -224,7 +256,25 @@ def collect_screen_evidence(*, capture=None, ocr=None,
     ``window`` (line or ""), ``ocr_text`` ("" when unavailable),
     ``ocr_note`` ("" on success, else the honest reason),
     ``controls`` (list of "Name (Type)" lines),
-    ``sensitive_refusal`` ("" or the verbatim refusal string).
+    ``sensitive_refusal`` ("" or the verbatim refusal string),
+    ``ocr_skipped`` (True when OCR never ran — see below),
+    ``timings`` (per-stage ``*_ms``, ``time.monotonic``),
+    ``turn_id`` (the open turn's id, or None outside a turn),
+    ``re_read_violation`` (True when this frame was already
+    collected in the same turn — Phase 17.5 P4).
+
+    Phase 10a (D1 — UIA-first): window + controls run BEFORE
+    OCR, and OCR is skipped entirely when the question is
+    answered from controls alone — every question token
+    appears in some control name (the union rule; the
+    ``_score`` +2 rule is per-line, this is per-token across
+    the control list). The fastest OCR is the one that never
+    runs. Describe mode (``question`` None/"") always runs
+    OCR: its answer quotes screen text, so skipping it would
+    silently drop lines the existing describe contract
+    promises. A skipped OCR reports ``ocr_ms`` 0.0 and
+    ``ocr_skipped`` True, so the timers — not the answer —
+    prove the fast path was taken.
     Never raises: a provider failure is recorded, not thrown.
     """
     evidence: dict = {
@@ -235,8 +285,13 @@ def collect_screen_evidence(*, capture=None, ocr=None,
         "ocr_note": "",
         "controls": [],
         "sensitive_refusal": "",
+        "ocr_skipped": False,
+        "image_bytes": b"",
+        "timings": {},
     }
+    timings: dict = {}
     capture_fn = capture or _default_capture
+    started = time.monotonic()
     try:
         data = capture_fn()
     except Exception as exc:  # noqa: BLE001 — capture failure is
@@ -245,6 +300,9 @@ def collect_screen_evidence(*, capture=None, ocr=None,
         # verbatim; any other failure names itself as a capture
         # error. Matched by class name so this module never imports
         # the guard just to ask what kind of failure it was.
+        timings["capture_ms"] = round((time.monotonic() - started)
+                                      * 1000.0, 1)
+        evidence["timings"] = timings
         if type(exc).__name__ == "CaptureBlockedError":
             evidence["blocked"] = str(exc) or (
                 "Screen capture was refused.")
@@ -252,16 +310,94 @@ def collect_screen_evidence(*, capture=None, ocr=None,
             evidence["capture_error"] = (
                 f"Screen capture failed: {exc}")
         return evidence
+    timings["capture_ms"] = round((time.monotonic() - started)
+                                  * 1000.0, 1)
     if not data:
         evidence["capture_error"] = (
             "Screen capture returned no data.")
+        evidence["timings"] = timings
+        return evidence
+    evidence["image_bytes"] = data
+    # Phase 17.5 (P4): the re-read check runs on every collected
+    # frame, automatically — the same frame hash twice in one
+    # turn is a violation (recorded in turn_machine_state, never
+    # raised). ``purpose`` lets the log tell a planner re-read
+    # from a verify re-read; both still count.
+    evidence["turn_id"] = None
+    evidence["re_read_violation"] = False
+    try:
+        import hashlib as _hashlib
+
+        from .brain import turn_machine_state as _tms
+
+        _frame_hash = _hashlib.sha256(bytes(data)).hexdigest()[:16]
+        evidence["turn_id"] = _tms.current_turn_id()
+        evidence["re_read_violation"] = bool(
+            _tms.note_screen_read(_frame_hash, purpose=purpose))
+    except Exception:  # noqa: BLE001 — the check never breaks a read
+        pass
+
+    # UIA-first (D1): window + controls before OCR. Phase 17.5
+    # (P1): the two run concurrently — they read independent
+    # sources (the win32gui title vs the UIA walk) and neither
+    # feeds the other, so the OCR skip rule below still runs
+    # after both, with unchanged semantics. A pool failure falls
+    # back to the serial reads, never to missing evidence.
+    window_fn = window or _default_window
+    controls_fn = controls or _default_controls
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            _fut_window = pool.submit(_provider_result, window_fn, "")
+            _fut_controls = pool.submit(
+                _provider_result, controls_fn, [])
+            _window_value, _window_ms = _fut_window.result()
+            _controls_value, _controls_ms = _fut_controls.result()
+        evidence["window"] = str(_window_value or "")
+        timings["window_ms"] = _window_ms
+        evidence["controls"] = _coerce_controls(_controls_value)
+        timings["controls_ms"] = _controls_ms
+    except Exception:  # noqa: BLE001 — serial fallback: the reads
+        started = time.monotonic()  # as they ran before P1
+        try:
+            evidence["window"] = str(window_fn() or "")
+        except Exception:  # noqa: BLE001 — window title is optional
+            evidence["window"] = ""
+        timings["window_ms"] = round((time.monotonic() - started)
+                                     * 1000.0, 1)
+        started = time.monotonic()
+        try:
+            got = controls_fn()
+        except Exception:  # noqa: BLE001 — controls are optional
+            got = []
+        timings["controls_ms"] = round((time.monotonic() - started)
+                                       * 1000.0, 1)
+        evidence["controls"] = _coerce_controls(got)
+
+    # Skip OCR only when every question token is matched by
+    # some control name. A question that merely overlaps
+    # controls still runs OCR as today.
+    question_tokens = _tokens(question) if question else set()
+    control_tokens: set[str] = set()
+    for line in evidence["controls"]:
+        control_tokens |= _tokens(line)
+    skip_ocr = bool(question_tokens) and bool(control_tokens) \
+        and question_tokens <= control_tokens
+    if skip_ocr:
+        evidence["ocr_skipped"] = True
+        timings["ocr_ms"] = 0.0
+        evidence["timings"] = timings
         return evidence
 
     ocr_fn = ocr or _default_ocr
+    started = time.monotonic()
     try:
         text, note = ocr_fn(data)
     except Exception:  # noqa: BLE001 — OCR failure removes OCR only
         text, note = "", "Text reading failed on this screen."
+    timings["ocr_ms"] = round((time.monotonic() - started)
+                              * 1000.0, 1)
     evidence["ocr_text"] = text or ""
     evidence["ocr_note"] = note or ""
 
@@ -283,20 +419,7 @@ def collect_screen_evidence(*, capture=None, ocr=None,
                 evidence["sensitive_refusal"] = str(refusal)
             evidence["ocr_text"] = ""
 
-    window_fn = window or _default_window
-    try:
-        evidence["window"] = str(window_fn() or "")
-    except Exception:  # noqa: BLE001 — window title is optional
-        evidence["window"] = ""
-
-    controls_fn = controls or _default_controls
-    try:
-        got = controls_fn()
-    except Exception:  # noqa: BLE001 — controls are optional
-        got = []
-    if isinstance(got, str):
-        got = [ln.strip() for ln in got.splitlines() if ln.strip()]
-    evidence["controls"] = [str(c) for c in (got or [])]
+    evidence["timings"] = timings
     return evidence
 
 
@@ -312,17 +435,30 @@ def _truncate(line: str) -> str:
 
 
 def answer_screen_question(question: str, *, capture=None, ocr=None,
-                           window=None, controls=None) -> str:
+                           window=None, controls=None,
+                           describe_image_fn=None, cloud_describe=None) -> str:
     """Answer ``question`` from the screen, grounded or refused.
 
     ``question`` "" means "describe what's on screen". The answer
     quotes the screen verbatim for what matched, names the window,
     and says plainly when nothing matched — it never invents an
     answer. Never raises.
+
+    Phase 17.1 — the meaning step runs AFTER the structure/OCR
+    answer, only when the question needs meaning: the kind is a
+    meaning kind (chart / diagram / photo / handwriting /
+    document — the OCR text grounds the VLM answer), or the kind
+    is unknown and NOTHING matched (a generic describe as the
+    last resort before "couldn't find that"). Describe mode ("")
+    never runs the VLM: OCR + controls IS the describe contract.
+    ``describe_image_fn`` is the seam (default: the vision
+    backend's describe_image, lazy import); ``cloud_describe``
+    is the cloud rung callable or None (no cloud rung here).
     """
     try:
         evidence = collect_screen_evidence(
-            capture=capture, ocr=ocr, window=window, controls=controls)
+            capture=capture, ocr=ocr, window=window, controls=controls,
+            question=question)
     except Exception as exc:  # noqa: BLE001 — evidence collection
         # promises never to raise; this is the belt under it.
         return f"I couldn't look at your screen just now ({exc})."
@@ -377,6 +513,15 @@ def answer_screen_question(question: str, *, capture=None, ocr=None,
     control_hits = [(score, c) for score, _i, c in ranked_controls
                     if score > 0]
 
+    # 17.1 meaning step (the ladder's rung 3+): only when the
+    # question needs meaning. The meaning text is APPENDED to
+    # the grounded answer, never a replacement for it — the OCR
+    # lines stay the evidence, the meaning is the interpretation.
+    meaning = _meaning_answer(
+        question, evidence, hits, control_hits,
+        describe_image_fn=describe_image_fn,
+        cloud_describe=cloud_describe)
+
     if not hits and not control_hits:
         out.append("I couldn't find that on your screen.")
         if lines:
@@ -389,6 +534,8 @@ def answer_screen_question(question: str, *, capture=None, ocr=None,
             out.append("Controls here:")
             out.extend(f"• {_truncate(c)}"
                        for c in controls_list[:_MAX_CONTROLS_SHOWN])
+        if meaning:
+            out.append(meaning)
         return "\n".join(out)
 
     out.append("On your screen:")
@@ -398,7 +545,74 @@ def answer_screen_question(question: str, *, capture=None, ocr=None,
         out.append("Matching controls:")
         for _score_value, c in control_hits[:_MAX_CONTROLS_SHOWN]:
             out.append(f"• {_truncate(c)}")
+    if meaning:
+        out.append(meaning)
     return "\n".join(out)
+
+
+_MEANING_KINDS = ("chart", "diagram", "photo", "handwriting",
+                  "document")
+_MEANING_RUNG_LABELS = {
+    "local-vlm": "the on-device vision model",
+    "local-document": "the on-device document reader",
+    "cloud": "the cloud model",
+}
+
+
+def _meaning_answer(question: str, evidence: dict, hits, control_hits,
+                    *, describe_image_fn=None, cloud_describe=None
+                    ) -> str:
+    """The 17.1 meaning section for a screen question, or "".
+
+    Runs the describe seam only when the question needs meaning
+    (see answer_screen_question): a meaning kind, or an unknown
+    kind with no structure/OCR hits. The section names its rung
+    ("from the on-device vision model") so the answer's
+    provenance is spoken, and carries the grounding note when
+    the answer is hedged. A seam result of ocr-only /
+    cannot-tell adds nothing — the OCR answer already stands.
+    Never raises; a broken seam is silence, not a crash."""
+    try:
+        image_bytes = evidence.get("image_bytes") or b""
+        if not image_bytes:
+            return ""
+        from .vision_backend import classify_kind
+        kind = classify_kind(question, evidence.get("ocr_text") or "",
+                             evidence.get("controls") or [])
+        needs_meaning = (kind in _MEANING_KINDS
+                         or (kind == "unknown"
+                             and not hits and not control_hits))
+        if not needs_meaning:
+            return ""
+        if describe_image_fn is None:
+            from .vision_backend import describe_image as _seam
+            describe_image_fn = _seam
+        result = describe_image_fn(
+            image_bytes, question, kind=kind,
+            ocr_text=evidence.get("ocr_text") or "",
+            control_names=evidence.get("controls") or [],
+            cloud_describe=cloud_describe)
+        if not isinstance(result, dict) or not result.get("ok"):
+            return ""
+        rung = str(result.get("rung") or "")
+        label = _MEANING_RUNG_LABELS.get(rung)
+        if label is None:
+            return ""
+        text = str(result.get("text") or "").strip()
+        if not text:
+            return ""
+        section = (f"What it means (from {label}, reading this as "
+                   f"a {kind}):\n{text}")
+        if not result.get("grounded"):
+            note = str(result.get("grounding_note") or "").strip()
+            if note:
+                section += f"\n(Note: {note})"
+        timings = evidence.setdefault("timings", {})
+        for key, value in (result.get("timings") or {}).items():
+            timings[key] = value
+        return section
+    except Exception:  # noqa: BLE001 — meaning never sinks an answer
+        return ""
 
 
 # ------------------------------------------------------------------
@@ -636,11 +850,17 @@ def _sample_points(cell_size: int) -> list[int]:
     return seen
 
 
-def _classify_cell(arr, left: int, top: int, cell_size: int,
-                   colour_map, tolerance: float) -> str:
+def _classify_cell_python(arr, left: int, top: int, cell_size: int,
+                          colour_map, tolerance: float) -> str:
     """One cell's value from its sampled pixels (face first,
     then the glyph that belongs to that face). Returns
-    CELL_UNKNOWN when the pixels match no known signature."""
+    CELL_UNKNOWN when the pixels match no known signature.
+
+    The original pure-Python loop, kept verbatim as the
+    fallback (and the equivalence oracle in tests) for the
+    numpy-vectorised :func:`_classify_cell`: the rule is the
+    elegant part and is preserved exactly; only the arithmetic
+    changes shape. Used when numpy cannot be imported."""
     offsets = _sample_points(cell_size)
     pixels = []
     for dy in offsets:
@@ -687,6 +907,179 @@ def _classify_cell(arr, left: int, top: int, cell_size: int,
     if len(winners) == 1:
         return winners[0]
     return face  # a lone stray glyph pixel is noise, not a glyph
+
+
+def _classify_cell(arr, left: int, top: int, cell_size: int,
+                   colour_map, tolerance: float) -> str:
+    """One cell's value from its sampled pixels — the
+    numpy-vectorised form of :func:`_classify_cell_python`
+    (Phase 10a D5). Same rule (face first, then the glyph that
+    belongs to that face, 2-vote minimum, half the samples for
+    a face), same return values: distances for all sampled
+    pixels × all references are computed in one numpy
+    operation instead of a Python loop, with first-on-tie
+    ordering matching the loop's strict ``<`` (numpy's argmin
+    also keeps the first minimum). Falls back to the Python
+    loop when numpy cannot be imported. Returns CELL_UNKNOWN
+    when the pixels match no known signature."""
+    try:
+        import numpy as np
+    except ImportError:
+        return _classify_cell_python(arr, left, top, cell_size,
+                                     colour_map, tolerance)
+    arr = np.asarray(arr)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        return CELL_UNKNOWN
+    offsets = _sample_points(cell_size)
+    height, width = int(arr.shape[0]), int(arr.shape[1])
+    rows = []
+    for dy in offsets:
+        y = top + dy
+        if 0 <= y < height:
+            for dx in offsets:
+                x = left + dx
+                if 0 <= x < width:
+                    rows.append(arr[y, x])
+    if not rows:
+        return CELL_UNKNOWN
+    pixels = np.asarray(rows, dtype=np.int32)  # (N, 3)
+    count = len(rows)
+
+    def _best_per_group(names):
+        """(N, len(names)) min distance per name (inf when no
+        reference is within tolerance)."""
+        best = np.full((count, len(names)), np.inf)
+        for i, name in enumerate(names):
+            refs = np.asarray(colour_map[name], dtype=np.int32)
+            dist = np.sqrt(
+                ((pixels[:, None, :] - refs[None, :, :]) ** 2)
+                .sum(axis=2))
+            best[:, i] = dist.min(axis=1)
+        return np.where(best <= tolerance, best, np.inf)
+
+    face_best = _best_per_group(_FACE_VALUES)
+    face_idx = np.argmin(face_best, axis=1)
+    has_face = np.isfinite(
+        face_best[np.arange(count), face_idx])
+    face_votes = np.zeros(len(_FACE_VALUES), dtype=int)
+    np.add.at(face_votes, face_idx[has_face], 1)
+    face_pos = int(np.argmax(face_votes))
+    if face_votes[face_pos] * 2 < count:
+        return CELL_UNKNOWN
+    face = _FACE_VALUES[face_pos]
+    glyphs = _FACE_GLYPHS[face]
+    if not glyphs:
+        return face
+    glyph_best = _best_per_group(glyphs)
+    glyph_idx = np.argmin(glyph_best, axis=1)
+    has_glyph = np.isfinite(
+        glyph_best[np.arange(count), glyph_idx])
+    glyph_votes = np.zeros(len(glyphs), dtype=int)
+    np.add.at(glyph_votes, glyph_idx[has_glyph], 1)
+    winners = [g for g, votes in zip(glyphs, glyph_votes)
+               if votes >= _GLYPH_MIN_VOTES]
+    if len(winners) > 1:
+        return CELL_UNKNOWN  # two glyphs claim this cell
+    if len(winners) == 1:
+        return winners[0]
+    return face  # a lone stray glyph pixel is noise, not a glyph
+
+
+#: Mean per-channel lattice-sample difference (0-255) above
+#: which a board cell counts as changed by
+#: :func:`changed_cells` (the mean is over the classifier's
+#: 25 lattice samples per cell, not all its pixels). A glyph
+#: appearing on an unchanged face moves the lattice mean by
+#: ~50 or more at 32 px cells (the glyph block hits ~9 of the
+#: 25 samples); a face change moves it by far more; a digit
+#: changing into another digit moves it by ~30+. Identical
+#: frames diff to exactly 0 (these are exact screen pixels,
+#: not JPEG). The threshold is deliberately LOW: a false
+#: positive costs one ~0.15 ms classify, while a missed
+#: change returns a stale board — so 4.0 sits far below the
+#: smallest real change and above the zero of an unchanged
+#: cell.
+_CHANGED_CELL_THRESHOLD = 4.0
+
+
+def _validated_previous_board(previous_board, rows: int,
+                              cols: int):
+    """A carried board, or None when it cannot be trusted.
+
+    The previous board must have exactly the geometry's shape
+    and contain only known cell values. Anything else falls
+    back to a full re-parse, never to a guess."""
+    allowed = frozenset(_REQUIRED_MAP_VALUES)
+    if not isinstance(previous_board, (list, tuple)):
+        return None
+    if len(previous_board) != rows:
+        return None
+    carried: list[list[str]] = []
+    for line in previous_board:
+        if not isinstance(line, (list, tuple)):
+            return None
+        if len(line) != cols:
+            return None
+        if any(value not in allowed for value in line):
+            return None
+        carried.append(list(line))
+    return carried
+
+
+def changed_cells(frame, previous_frame, geometry, *,
+                  threshold: float = _CHANGED_CELL_THRESHOLD):
+    """[(row, col)] whose pixels changed between two frames.
+
+    Phase 10a (D4): the diff gate for the board reader. The
+    two frames are compared cell-by-cell through the cached
+    geometry; a cell counts as changed when its mean
+    per-channel pixel difference exceeds ``threshold``.
+    Returns None when the diff cannot be trusted (frames
+    differ in shape, geometry invalid, conversion fails) —
+    the caller then falls back to a full re-parse, never to a
+    guess. Never raises.
+
+    Only the classifier's own lattice is compared (25 samples
+    per cell, the same points :func:`_classify_cell` reads) —
+    a change invisible to the lattice is invisible to the
+    classifier too, so diffing every pixel would buy nothing
+    and would cost the whole budget at 16x30 (a full-board
+    pixel diff measures ~20 ms there; the lattice diff is
+    ~1 ms). The lattice points always lie inside the board
+    rect, which geometry validation already proved in-frame.
+    """
+    try:
+        arr = _frame_to_rgb_array(frame)
+        prev = _frame_to_rgb_array(previous_frame)
+    except ValueError:
+        return None
+    if arr.shape != prev.shape:
+        return None
+    height, width = int(arr.shape[0]), int(arr.shape[1])
+    errors = _validate_geometry(geometry, width, height)
+    if errors:
+        return None
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    x0, y0 = geometry["origin"]
+    size = geometry["cell_size"]
+    rows, cols = geometry["rows"], geometry["cols"]
+    offsets = _sample_points(size)
+    # (len(offsets)**2, rows, cols): mean abs channel diff at
+    # each lattice point, gathered by striding the board.
+    diffs = []
+    for dy in offsets:
+        for dx in offsets:
+            now = arr[y0 + dy:y0 + rows * size + dy:size,
+                      x0 + dx:x0 + cols * size + dx:size].astype(np.int16)
+            then = prev[y0 + dy:y0 + rows * size + dy:size,
+                        x0 + dx:x0 + cols * size + dx:size].astype(np.int16)
+            diffs.append(np.abs(now - then).mean(axis=2))
+    per_cell = np.stack(diffs).mean(axis=0)
+    return [(r, c) for r in range(rows) for c in range(cols)
+            if per_cell[r, c] > threshold]
 
 
 def _validate_geometry(geometry, width: int, height: int) -> list[str]:
@@ -749,7 +1142,8 @@ def cell_centre(geometry, row: int, col: int):
 
 
 def read_cell_grid(frame, geometry, colour_map, *,
-                   tolerance: float = _DEFAULT_TOLERANCE) -> dict:
+                   tolerance: float = _DEFAULT_TOLERANCE,
+                   previous_board=None, changed=None) -> dict:
     """Parse a board grid from a frame.
 
     ``frame`` is a ``grab_virtual`` frame dict (or a raw RGB
@@ -758,14 +1152,26 @@ def read_cell_grid(frame, geometry, colour_map, *,
     in frame pixels; ``colour_map`` maps every cell value to
     its reference colours (see ``_validate_colour_map``).
 
+    Phase 10a (D4): ``previous_board`` + ``changed`` (the
+    ``[(row, col)]`` from :func:`changed_cells`) parse only
+    what changed — unchanged cells are carried over verbatim
+    from the previous board. A changed cell that reads unknown
+    still fails the whole board, exactly as a full re-parse
+    would, and a previous board or changed list that cannot be
+    trusted (wrong shape, unknown values, out-of-range cells)
+    falls back to a full re-parse, never to a guess. With no
+    changed cells the carried board is returned untouched
+    (``parse_mode`` ``"unchanged"``).
+
     Returns ``{"ok": True, "board": [[cell, ...], ...],
-    "unknown_cells": []}`` — or ``{"ok": False, "reason": ...,
-    "unknown_cells": [...], "board": <partial>}`` when any cell
-    is unrecognised. An unrecognised cell fails the whole
-    board: the chain halts rather than play on a half-read
-    board, and the reason names the cells so the user (or the
-    field check) can see exactly what the reader could not
-    place. Never raises.
+    "unknown_cells": [], "parse_mode": "full" |
+    "changed-only" | "unchanged", "classified": n}`` — or
+    ``{"ok": False, "reason": ..., "unknown_cells": [...],
+    "board": <partial>}`` when any cell is unrecognised. An
+    unrecognised cell fails the whole board: the chain halts
+    rather than play on a half-read board, and the reason
+    names the cells so the user (or the field check) can see
+    exactly what the reader could not place. Never raises.
     """
     try:
         arr = _frame_to_rgb_array(frame)
@@ -784,19 +1190,8 @@ def read_cell_grid(frame, geometry, colour_map, *,
     x0, y0 = geometry["origin"]
     size = geometry["cell_size"]
     rows, cols = geometry["rows"], geometry["cols"]
-    board: list[list[str]] = []
-    unknown_cells: list[tuple[int, int]] = []
-    for row in range(rows):
-        line: list[str] = []
-        for col in range(cols):
-            value = _classify_cell(
-                arr, x0 + col * size, y0 + row * size, size,
-                colour_map, tolerance)
-            if value == CELL_UNKNOWN:
-                unknown_cells.append((row, col))
-            line.append(value)
-        board.append(line)
-    if unknown_cells:
+
+    def _unknown_result(board, unknown_cells):
         cells = ", ".join(f"row {r + 1}, column {c + 1}"
                           for r, c in unknown_cells)
         return {
@@ -811,11 +1206,61 @@ def read_cell_grid(frame, geometry, colour_map, *,
             "unknown_cells": unknown_cells,
             "board": board,
         }
-    return {"ok": True, "board": board, "unknown_cells": []}
+
+    # Changed-cells-only path (D4).
+    if previous_board is not None and changed is not None:
+        carried = _validated_previous_board(previous_board, rows,
+                                            cols)
+        try:
+            changed_set = {(int(r), int(c)) for r, c in changed}
+        except (TypeError, ValueError):
+            changed_set = None
+        if carried is not None and changed_set is not None and all(
+                0 <= r < rows and 0 <= c < cols
+                for r, c in changed_set):
+            if not changed_set:
+                return {"ok": True, "board": carried,
+                        "unknown_cells": [],
+                        "parse_mode": "unchanged", "classified": 0}
+            board = [list(line) for line in carried]
+            unknown_cells: list[tuple[int, int]] = []
+            for row, col in sorted(changed_set):
+                value = _classify_cell(
+                    arr, x0 + col * size, y0 + row * size, size,
+                    colour_map, tolerance)
+                if value == CELL_UNKNOWN:
+                    unknown_cells.append((row, col))
+                board[row][col] = value
+            if unknown_cells:
+                return _unknown_result(board, unknown_cells)
+            return {"ok": True, "board": board,
+                    "unknown_cells": [],
+                    "parse_mode": "changed-only",
+                    "classified": len(changed_set)}
+        # Untrusted previous board / changed list: fall through
+        # to the full re-parse below, never to a guess.
+
+    board: list[list[str]] = []
+    unknown_cells: list[tuple[int, int]] = []
+    for row in range(rows):
+        line: list[str] = []
+        for col in range(cols):
+            value = _classify_cell(
+                arr, x0 + col * size, y0 + row * size, size,
+                colour_map, tolerance)
+            if value == CELL_UNKNOWN:
+                unknown_cells.append((row, col))
+            line.append(value)
+        board.append(line)
+    if unknown_cells:
+        return _unknown_result(board, unknown_cells)
+    return {"ok": True, "board": board, "unknown_cells": [],
+            "parse_mode": "full", "classified": rows * cols}
 
 
 def calibrate_grid(frame, anchors, *, colour_map=None,
-                   tolerance: float = _DEFAULT_TOLERANCE) -> dict:
+                   tolerance: float = _DEFAULT_TOLERANCE,
+                   hint_rect=None) -> dict:
     """Find the board in a frame by pixel anchors and derive
     its geometry.
 
@@ -828,7 +1273,11 @@ def calibrate_grid(frame, anchors, *, colour_map=None,
     mine-hit faces (so a mid-game board still calibrates) and
     every derived cell centre is verified against the map;
     without one, calibration assumes a fresh all-covered board
-    and verifies the centres are covered.
+    and verifies the centres are covered. ``hint_rect`` (Phase
+    10a) is the last-known board rect in frame pixels: the
+    neighbourhood around it is scanned first and the
+    full-frame scan runs only when it holds no board; the
+    result reports ``hint_used``.
 
     Returns ``{"ok": True, "geometry": {...}, "anchor_pixels":
     n, "fill": f}`` or ``{"ok": False, "reason": ...}``.
@@ -880,13 +1329,57 @@ def calibrate_grid(frame, anchors, *, colour_map=None,
         face_refs = [[tuple(covered)]]
 
     height, width = int(arr.shape[0]), int(arr.shape[1])
-    # Board mask: every pixel matching any board face colour.
+    # Phase 10a (region calibration): try the last-known board
+    # neighbourhood first (``hint_rect`` in frame pixels,
+    # expanded by a quarter of its size on each side so a
+    # board that moved a little is still found inside it);
+    # fall back to the full-frame scan only when the hint
+    # region holds no board. The full-frame failure reason is
+    # what a failed calibration reports, so a hint that misses
+    # never changes the answer — only the cost.
+    regions: list[tuple[tuple[int, int, int, int], bool]] = []
+    if hint_rect is not None:
+        try:
+            hx0, hy0, hx1, hy1 = (int(v) for v in hint_rect)
+            pad_x = max(32, (hx1 - hx0) // 4)
+            pad_y = max(32, (hy1 - hy0) // 4)
+            regions.append(((
+                max(0, hx0 - pad_x), max(0, hy0 - pad_y),
+                min(width, hx1 + pad_x), min(height, hy1 + pad_y),
+            ), True))
+        except (TypeError, ValueError):
+            pass  # a malformed hint is ignored, never fatal
+    regions.append(((0, 0, width, height), False))
+    failure = None
+    for region, is_hint in regions:
+        result = _calibrate_scan(
+            arr, face_refs, tol, min_fill, rows, cols, colour_map,
+            covered, region)
+        if result.get("ok"):
+            result["hint_used"] = is_hint
+            return result
+        failure = result
+    return failure
+
+
+def _calibrate_scan(arr, face_refs, tol, min_fill, rows, cols,
+                    colour_map, covered, region) -> dict:
+    """One calibration mask scan inside ``region`` (frame
+    pixels, ``(left, top, right, bottom)``). Same checks as
+    :func:`calibrate_grid` always ran over the whole frame —
+    board mask, square cells, fill, cell-by-cell verify —
+    restricted to the region. Returns the calibrate result
+    dict; the caller decides whether to fall back to a wider
+    region."""
     import numpy as np
 
-    mask = np.zeros((height, width), dtype=bool)
+    rx0, ry0, rx1, ry1 = region
+    crop = arr[ry0:ry1, rx0:rx1]
+    # Board mask: every pixel matching any board face colour.
+    mask = np.zeros(crop.shape[:2], dtype=bool)
     for refs in face_refs:
         for ref in refs:
-            dist = ((arr.astype(np.int32) - np.array(ref, dtype=np.int32)) ** 2).sum(axis=2) ** 0.5
+            dist = ((crop.astype(np.int32) - np.array(ref, dtype=np.int32)) ** 2).sum(axis=2) ** 0.5
             mask |= dist <= tol
     anchor_pixels = int(mask.sum())
     if anchor_pixels == 0:
@@ -899,8 +1392,8 @@ def calibrate_grid(frame, anchors, *, colour_map=None,
                 "any pop-up covering the board."),
         }
     ys, xs = np.where(mask)
-    left, top = int(xs.min()), int(ys.min())
-    right, bottom = int(xs.max()) + 1, int(ys.max()) + 1
+    left, top = rx0 + int(xs.min()), ry0 + int(ys.min())
+    right, bottom = rx0 + int(xs.max()) + 1, ry0 + int(ys.max()) + 1
     box_w, box_h = right - left, bottom - top
     cell_w, cell_h = box_w / cols, box_h / rows
     if cell_w < _MIN_CELL_SIZE or cell_h < _MIN_CELL_SIZE:

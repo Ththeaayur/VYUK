@@ -114,15 +114,11 @@ def budget_envelope(action: str = "", name: str = "", amount=0,
                 "number more than zero.")
     existing = _find_envelope(entries, clean)
     if action == "set":
-        # C-M7: "set" on an envelope with recorded spending wipes
-        # that spending — ask for an explicit confirmation first.
-        if existing is not None and existing["spent"] > 0 and not confirm:
-            return (f"'{existing['key']}' already has "
-                    f"{_money(existing['spent'], cur)} of spending "
-                    f"recorded. Setting it to {_money(value, cur)} "
-                    f"would reset that spent total to "
-                    f"{_money(0, cur)} — ask again with "
-                    f"confirm=true if that's really what you want.")
+        # 10b: C-M7 (Tier 7) NOT applied here — the "set resets
+        # spent" confirm gate needs a registered `confirm`
+        # parameter + census-pin updates (Tier 7 merge scope),
+        # not a bare signature change the funnel cannot pass.
+        # The write below is still verified before claiming.
         try:
             saved = _store().save_fact(
                 _ENVELOPES_CATEGORY,

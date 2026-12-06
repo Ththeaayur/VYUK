@@ -204,6 +204,27 @@ def register_all(registry) -> None:
         },
         handler=play_game,
     )
+    # Phase 12 reflex entry (Wave 3 load-bearing fix-up,
+    # 2026-12-05): the fast loop for Dino / the clicker — the
+    # rule-set factories and ReflexSession live in
+    # core/desktop/reflex_loop.py; this tool is the voice entry
+    # that observes the screen, arms the loop and stops it.
+    registry.register(
+        name="reflex_game",
+        description="Play Chrome's Dino game (or the moving-target clicker) with VYUK's real-time reflex loop — the fast loop that reads only what changed on screen many times a second and reacts in milliseconds. action 'start' opens the game if it isn't already on screen (Dino: chrome://dino), finds the game from a slow look at the screen, arms the reflex loop (60 fps; Dino jumps by pressing Space the moment an obstacle enters the trigger strip), and says when it's running; 'stop' halts it within one iteration and reports the run; 'status' reports the live run (iterations, jumps, p50/p95 step time). Say 'play dino' to start Dino, 'stop' to end it. VYUK never plays ranked or online games, and stops the moment you say stop.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": _action(["start", "stop", "status"]),
+                "game": {"type": "string",
+                         "description": "For action 'start': which reflex game — 'dino' (Chrome's offline Dino, default) or 'clicker' (the moving-target clicker page, which must already be open)"},
+                "max_seconds": {"type": "integer",
+                                "description": "For action 'start': longest the loop may run before it stops itself, in seconds (default 300, max 3600)"},
+            },
+            "required": ["action"],
+        },
+        handler=reflex_game,
+    )
 
 # ---------------------------------------------------------------------------
 # Phase 9b — on-screen game sessions (plan §4g/§4i/§5a, Part B).
@@ -1105,11 +1126,26 @@ def _read_observe_board(args, *, state, providers) -> dict:
     """The driver's ``observe_board`` read: capture guard first,
     then one fresh frame of the board rect, then parse it into
     the grid. Returns {"ok", "board_ok", "board", "board_hash",
-    "capture_ms", "parse_ms", "geometry"} — or {"ok": False,
+    "capture_ms", "parse_ms", "geometry", "diff_ms",
+    "changed_cells", "parse_mode"} — or {"ok": False,
     "board_ok": False, "reason"} on any failure. The geometry
     is calibrated once per session and cached in the state; a
     failed parse halts the chain with the reason (never a
-    half-read board). Never raises."""
+    half-read board). Never raises.
+
+    Phase 10a (D4/D6): the parse is diff-first — the frame is
+    diffed against the last accepted frame (kept in
+    ``state["last_frame"]`` with its board in
+    ``state["last_board"]``; the builder's ``state["board"]``
+    is never touched here) and only changed cells are
+    re-classified; an unchanged board is carried over without
+    classifying a single cell. A parse failure with cached
+    geometry retries once after recalibrating from the
+    last-known board neighbourhood (the board may have moved);
+    the original failure is what is reported when that also
+    fails. The verify re-read is the same fast loop on the
+    board rect — the grab was already region-only, so the
+    verify's saving is the diff + changed-cells parse."""
     profile = GAME_PROFILES[state["profile_id"]]
     clock = providers["clock"]
     try:
@@ -1127,12 +1163,15 @@ def _read_observe_board(args, *, state, providers) -> dict:
                 "reason": "the session has no board rect — the "
                           "game window was never found."}
     try:
-        from .screen_qa import calibrate_grid, read_cell_grid
+        from .screen_qa import (
+            calibrate_grid, read_cell_grid, changed_cells,
+            _frame_to_rgb_array)
     except Exception as exc:  # noqa: BLE001 — reader unavailable
         return {"ok": False, "board_ok": False,
                 "reason": f"the board reader is unavailable ({exc})."}
     colour_map = profile["read"]["colour_map"]
     tolerance = float(profile["read"].get("tolerance", 20.0))
+    anchors = profile["calibration"]["anchors"]
     capture_started = clock()
     try:
         frame = providers["capture"](rect)
@@ -1147,8 +1186,8 @@ def _read_observe_board(args, *, state, providers) -> dict:
         return {"ok": False, "board_ok": False,
                 "reason": f"the screen grab failed ({reason})."}
     geometry = state.get("geometry")
+    fresh_geometry = geometry is None
     if geometry is None:
-        anchors = profile["calibration"]["anchors"]
         try:
             calibrated = calibrate_grid(
                 frame, anchors, colour_map=colour_map,
@@ -1166,24 +1205,95 @@ def _read_observe_board(args, *, state, providers) -> dict:
         state["origin"] = (int(rect[0]) + int(geometry["origin"][0]),
                            int(rect[1]) + int(geometry["origin"][1]))
     parse_started = clock()
+    diff_ms = 0.0
+    changed = None
+    prev_board = state.get("last_board")
+    prev_frame = state.get("last_frame")
+    if prev_board is not None and prev_frame is not None:
+        diff_started = clock()
+        try:
+            changed = changed_cells(frame, prev_frame, geometry)
+        except Exception:  # noqa: BLE001 — an untrusted diff
+            changed = None  # falls back to a full re-parse
+        diff_ms = (clock() - diff_started) * 1000.0
     try:
-        parsed = read_cell_grid(frame, geometry, colour_map,
-                                tolerance=tolerance)
+        parsed = read_cell_grid(
+            frame, geometry, colour_map, tolerance=tolerance,
+            previous_board=prev_board if changed is not None else None,
+            changed=changed)
     except Exception as exc:  # noqa: BLE001 — a failed parse
         return {"ok": False, "board_ok": False,
                 "reason": f"the board parse failed ({exc})."}
     parse_ms = (clock() - parse_started) * 1000.0
+    if not parsed.get("ok") and not fresh_geometry:
+        # The board may have moved under the cached geometry:
+        # recalibrate once from the last-known board
+        # neighbourhood, then re-parse in full. A failure here
+        # reports the ORIGINAL parse failure, never the
+        # recalibration's.
+        original_reason = str(parsed.get("reason") or
+                              "the board could not be read.")
+        try:
+            hint = (geometry or {}).get("board_rect")
+            recalibrated = calibrate_grid(
+                frame, anchors, colour_map=colour_map,
+                tolerance=tolerance, hint_rect=hint)
+        except Exception:  # noqa: BLE001 — recalibration failed
+            recalibrated = None
+        if (isinstance(recalibrated, dict) and recalibrated.get("ok")
+                and recalibrated.get("geometry") != geometry):
+            geometry = recalibrated["geometry"]
+            state["geometry"] = geometry
+            state["cell_size"] = geometry["cell_size"]
+            state["origin"] = (int(rect[0])
+                               + int(geometry["origin"][0]),
+                               int(rect[1])
+                               + int(geometry["origin"][1]))
+            try:
+                parsed = read_cell_grid(
+                    frame, geometry, colour_map, tolerance=tolerance)
+            except Exception:  # noqa: BLE001 — re-parse failed
+                parsed = {"ok": False}
+            parse_ms = (clock() - parse_started) * 1000.0
+            if parsed.get("ok"):
+                changed = None
+                diff_ms = 0.0
+            else:
+                return {"ok": False, "board_ok": False,
+                        "reason": original_reason,
+                        "capture_ms": round(capture_ms, 1),
+                        "parse_ms": round(parse_ms, 1),
+                        "diff_ms": round(diff_ms, 1),
+                        "parse_mode": "full"}
+        else:
+            return {"ok": False, "board_ok": False,
+                    "reason": original_reason,
+                    "capture_ms": round(capture_ms, 1),
+                    "parse_ms": round(parse_ms, 1),
+                    "diff_ms": round(diff_ms, 1),
+                    "parse_mode": "full"}
     if not parsed.get("ok"):
         return {"ok": False, "board_ok": False,
                 "reason": str(parsed.get("reason") or
                               "the board could not be read."),
                 "capture_ms": round(capture_ms, 1),
-                "parse_ms": round(parse_ms, 1)}
+                "parse_ms": round(parse_ms, 1),
+                "diff_ms": round(diff_ms, 1),
+                "parse_mode": "full"}
     board = parsed["board"]
+    try:
+        state["last_frame"] = _frame_to_rgb_array(frame)
+    except Exception:  # noqa: BLE001 — an unreadable frame is
+        state["last_frame"] = None  # simply uncached next time
+    state["last_board"] = board
     return {"ok": True, "board_ok": True, "board": board,
             "board_hash": _board_hash(board),
             "capture_ms": round(capture_ms, 1),
             "parse_ms": round(parse_ms, 1),
+            "diff_ms": round(diff_ms, 1),
+            "changed_cells": len(changed) if changed is not None
+                           else None,
+            "parse_mode": parsed.get("parse_mode", "full"),
             "geometry": geometry}
 
 
@@ -2877,4 +2987,574 @@ def play_game(action: str = "status",
         return stop_game_session()
     if verb == "status":
         return game_session_status()
+    return _unknown_action(verb, "start, stop, status")
+
+
+# ---------------------------------------------------------------------------
+# Phase 12 reflex entry (Wave 3 load-bearing fix-up, 2026-12-05).
+#
+# ReflexEngine / ReflexSession (core/desktop/reflex_loop.py) had zero
+# production callers — "Play Dino" could not start. This section is
+# the voice entry: reflex_game (start / stop / status).
+#
+# Start, in order: (1) a slow observe grabs one full-screen frame
+# and derives the ROI + trigger strip from the pixels actually on
+# screen — the Dino ground line + dino blob, or the clicker target
+# blob; (2) if the game is not visible, Dino is opened through the
+# existing slow tier (launch_application chrome chrome://dino) and
+# the observe runs again — the clicker has no shippable page, so
+# it refuses honestly when its page is not already open; (3) the
+# rule set is compiled from the observed geometry with the
+# factories in reflex_loop.py (dino_rule_set / clicker_rule_set) —
+# no per-game module; (4) ReflexSession.start() runs the capture
+# guard + input pre-flight + capture warm-up; (5) Space is pressed
+# once to start the Dino game itself (the game sits paused until
+# the first Space — the loop's jump rule can only fire once the
+# game is scrolling), then the engine runs on a daemon worker
+# thread and the tool returns the start confirmation at once.
+#
+# Stop: the stop word (or action "stop") sets the run's stop
+# event; the engine reads its stop check every iteration (R-STOP),
+# so it halts within one iteration, releases holds and stops the
+# capture on every exit path (ReflexSession.run's finally), and
+# the tool reports the run (iterations, jumps, p50/p95 step).
+# The failsafe stop-flag file trips the same check, so the Home
+# Stop button stops a reflex run too.
+#
+# Providers are injectable through _REFLEX_INJECT (tests point
+# the frame source, capture fns, actuator, guard and preflight
+# at fakes); production reads the real seams lazily, so importing
+# this module never drags Win32 / numpy in on a machine without
+# them. One run at a time, like play_game.
+# ---------------------------------------------------------------------------
+
+#: Injectable providers for the reflex run. Tests set keys;
+#: production leaves them None and the real seams are used.
+_REFLEX_INJECT = {}
+
+_REFLEX_LOCK = threading.Lock()
+_REFLEX_RUN = {
+    "session": None,      # ReflexSession while a run is live
+    "thread": None,       # worker thread running session.run()
+    "stop_event": None,   # threading.Event the engine polls
+    "game": None,         # "dino" | "clicker"
+    "started_at": None,   # time.monotonic() at arm time
+    "last_report": None,  # report dict of the last finished run
+    "last_game": None,
+}
+
+#: Reflex games the tool can start, by the name the voice
+#: command uses. The clicker has no shippable page (its proof
+#: page is a test fixture), so it has no opener — the observe
+#: must already see it.
+_REFLEX_GAMES = {
+    "dino": {"display": "Dino", "title": "Dino",
+             "url": "chrome://dino"},
+    "clicker": {"display": "the moving-target clicker", "title": "",
+                "url": None},
+}
+
+
+def _reflex_stop_requested() -> bool:
+    """The reflex stop predicate: the failsafe stop-flag file or
+    a tripped failsafe (the Home Stop button). Never raises — a
+    broken check reads as stopped, never as clear."""
+    try:
+        from .failsafe import stop_flag_present, tripped
+
+        return bool(stop_flag_present() or tripped())
+    except Exception:  # noqa: BLE001 — fail closed toward stop
+        return True
+
+
+def _reflex_grab_frame():
+    """One full-screen frame as a numpy array, or None with the
+    reason. Production starts the threaded capture loop, polls
+    for a frame, and stops it again — the session's own ROI
+    capture starts afterwards, and two loops cannot run at
+    once. Tests inject _REFLEX_INJECT[\"frame\"] (a callable
+    returning an array, or None)."""
+    injected = _REFLEX_INJECT.get("frame")
+    if injected is not None:
+        try:
+            return injected()
+        except Exception:  # noqa: BLE001 — a broken fake is no frame
+            return None
+    try:
+        from .desktop import screen_capture
+    except Exception:  # noqa: BLE001 — no capture module, no frame
+        return None
+    try:
+        started = screen_capture.start_capture(
+            monitor=1, region=None, target_fps=30)
+        if not started.get("ok"):
+            return None
+        frame = None
+        try:
+            for _ in range(60):
+                got = screen_capture.latest_frame()
+                if isinstance(got, dict) and got.get("ok"):
+                    frame = got.get("frame")
+                    if frame is not None:
+                        break
+                time.sleep(0.05)
+        finally:
+            try:
+                screen_capture.stop_capture()
+            except Exception:  # noqa: BLE001 — the loop is stopped
+                pass
+        return frame
+    except Exception:  # noqa: BLE001 — an unreadable screen refuses
+        return None
+
+
+def _observe_dino(frame):
+    """Derive (roi, strip, dino_rect) from one full-screen frame
+    of the Dino page, or None when the game is not visible.
+    The ground line is the row with the most dark pixels (a
+    long horizontal line); the dino is the dark blob above it
+    in the left quarter. Rects are (x0, y0, x1, y1); the ROI is
+    screen coords, the strip and dino rect are ROI-relative —
+    the convention dino_rule_set and the engine use."""
+    try:
+        import numpy as np
+    except Exception:  # noqa: BLE001 — no numpy, no observe
+        return None
+    try:
+        arr = np.asarray(frame)
+        if arr.ndim != 3 or arr.shape[0] < 60 or arr.shape[1] < 200:
+            return None
+        height, width = int(arr.shape[0]), int(arr.shape[1])
+        gray = arr[..., :3].astype(np.float32).mean(axis=2)
+        dark = gray < 100.0
+        rows = dark.sum(axis=1)
+        ground_y = int(np.argmax(rows))
+        if int(rows[ground_y]) < int(0.30 * width):
+            return None
+        xs = np.nonzero(dark[ground_y])[0]
+        if xs.size < 2:
+            return None
+        ground_x0, ground_x1 = int(xs[0]), int(xs[-1])
+        # The dino: dark pixels above the ground line, left
+        # quarter, up to 160 px up (it may be mid-jump).
+        band_top = max(0, ground_y - 160)
+        band = dark[band_top:max(band_top + 1, ground_y - 1),
+                    ground_x0:ground_x0 + max(
+                        50, (ground_x1 - ground_x0) // 4)]
+        ys, xss = np.nonzero(band)
+        if ys.size == 0:
+            return None
+        dino = (int(xss.min()) + ground_x0, int(ys.min()) + band_top,
+                int(xss.max()) + 1 + ground_x0,
+                int(ys.max()) + 1 + band_top)
+        roi = (max(0, ground_x0 - 10), max(0, dino[1] - 30),
+               min(width, ground_x1 + 10), min(height, ground_y + 25))
+        if roi[2] - roi[0] < 200 or roi[3] - roi[1] < 40:
+            return None
+        # Trigger strip: ahead of the dino at ground level, wide
+        # enough to see a cactus coming, narrow enough to react.
+        strip = (dino[2] - roi[0] + 10, ground_y - roi[1] - 45,
+                 dino[2] - roi[0] + 150, ground_y - roi[1] - 5)
+        strip = (max(0, strip[0]), max(0, strip[1]),
+                 min(roi[2] - roi[0], strip[2]),
+                 min(roi[3] - roi[1], strip[3]))
+        if strip[2] - strip[0] < 40 or strip[3] - strip[1] < 10:
+            return None
+        dino_rect = (dino[0] - roi[0], dino[1] - roi[1],
+                     dino[2] - roi[0], dino[3] - roi[1])
+        return ([int(v) for v in roi], [int(v) for v in strip],
+                [int(v) for v in dino_rect])
+    except Exception:  # noqa: BLE001 — an unparsable frame refuses
+        return None
+
+
+def _observe_clicker(frame):
+    """Derive (roi, strip, template) from one full-screen frame
+    of the moving-target page, or None when no single target is
+    visible. The target is the one small dark blob on the page;
+    the template is cropped from the frame itself, and the strip
+    is the horizontal band the target travels in."""
+    try:
+        import numpy as np
+    except Exception:  # noqa: BLE001 — no numpy, no observe
+        return None
+    try:
+        arr = np.asarray(frame)
+        if arr.ndim != 3 or arr.shape[0] < 60 or arr.shape[1] < 200:
+            return None
+        height, width = int(arr.shape[0]), int(arr.shape[1])
+        gray = arr[..., :3].astype(np.float32).mean(axis=2)
+        dark = gray < 100.0
+        ys, xs = np.nonzero(dark)
+        if ys.size == 0:
+            return None
+        x0, x1 = int(xs.min()), int(xs.max()) + 1
+        y0, y1 = int(ys.min()), int(ys.max()) + 1
+        # One small target, not a page full of dark pixels.
+        if x1 - x0 > 120 or y1 - y0 > 120:
+            return None
+        if int(dark.sum()) > int(0.05 * height * width):
+            return None
+        template = np.ascontiguousarray(arr[y0:y1, x0:x1])
+        strip = (max(0, x0 - 40), max(0, y0 - 25),
+                 min(width, x1 + 420), min(height, y1 + 25))
+        roi = (max(0, strip[0] - 10), max(0, strip[1] - 10),
+               min(width, strip[2] + 10), min(height, strip[3] + 10))
+        if roi[2] - roi[0] < 100 or roi[3] - roi[1] < 30:
+            return None
+        strip_rel = (strip[0] - roi[0], strip[1] - roi[1],
+                     strip[2] - roi[0], strip[3] - roi[1])
+        return ([int(v) for v in roi], [int(v) for v in strip_rel],
+                template)
+    except Exception:  # noqa: BLE001 — an unparsable frame refuses
+        return None
+
+
+def _reflex_open_game(game: str):
+    """Open the game's page through the existing slow tier
+    (launch_application in the user's real browser), or None
+    when the game has no page to open. Returns the open
+    result's message; the caller re-observes afterwards and
+    refuses honestly when the game still is not visible."""
+    spec = _REFLEX_GAMES.get(game or "")
+    if spec is None or not spec.get("url"):
+        return None
+    opener = _REFLEX_INJECT.get("open_game")
+    if opener is not None:
+        try:
+            return opener(game)
+        except Exception as exc:  # noqa: BLE001 — a broken fake
+            return "the game could not be opened (%s)" % exc
+    try:
+        from .funnel.tools_registry import tools as _registry
+        result = _registry.execute(
+            "launch_application",
+            {"app_name": "chrome", "arguments": spec["url"]})
+        if isinstance(result, dict):
+            return str(result.get("result") or result.get("message")
+                       or result)
+        return str(result)
+    except Exception as exc:  # noqa: BLE001 — the open itself failed
+        return "the game could not be opened (%s)" % exc
+
+
+def _reflex_report_bits(report):
+    """(iterations, detail, escalation-words) for a run report
+    — the shared numbers for the stop line and the status
+    line. Never invented: iterations, jumps (actions fired),
+    p50/p95 step, escalation reason."""
+    if not isinstance(report, dict):
+        return 0, "", ""
+    iters = int(report.get("iterations") or 0)
+    timings = report.get("timings") or {}
+    stages = timings.get("stages") or {}
+    step = stages.get("step_ms") or {}
+    actions = timings.get("actions")
+    bits = []
+    if actions is not None:
+        bits.append("%d jump(s)" % int(actions))
+    if step:
+        bits.append("step p50 %.0f ms, p95 %.0f ms"
+                    % (float(step.get("p50") or 0),
+                       float(step.get("p95") or 0)))
+    esc = report.get("escalation")
+    esc_words = ""
+    if isinstance(esc, dict) and esc.get("reason"):
+        esc_words = " — paused: %s" % esc.get("reason")
+    elif isinstance(esc, str) and esc:
+        esc_words = " — paused: %s" % esc
+    return iters, (", ".join(bits) + ".") if bits else "", esc_words
+
+
+def _reflex_report_summary(report, game: str) -> str:
+    """One spoken line for a finished reflex run, from the
+    engine report — never invented. The timing ring is the
+    same numbers the 12-reflex-timing-report entry asks for."""
+    if not isinstance(report, dict):
+        return "No reflex run report is available."
+    display = (_REFLEX_GAMES.get(game or {}) or {}).get(
+        "display") or game or "the game"
+    outcome = str(report.get("outcome") or "ended")
+    verb = {"running": "is running", "stopped": "stopped"}.get(
+        outcome, outcome)
+    iters, detail, esc_words = _reflex_report_bits(report)
+    return ("%s %s after %d iteration(s). %s%s"
+            % (display, verb, iters, detail, esc_words)).strip()
+
+
+def _run_reflex_session(session, stop_event, game: str):
+    """The worker-thread run: session.run() blocks until the
+    loop stops / pauses / times out, then ends the session
+    (capture stopped, holds released) on every exit path.
+    The finished report is stored for stop/status to read."""
+    try:
+        session.run()
+    except Exception as exc:  # noqa: BLE001 — a driver failure
+        # is a finished run with the reason, never a silent
+        # thread death.
+        try:
+            session.end()
+        except Exception:  # noqa: BLE001 — end is idempotent
+            pass
+        with _REFLEX_LOCK:
+            if _REFLEX_RUN.get("session") is session:
+                _REFLEX_RUN["session"] = None
+                _REFLEX_RUN["thread"] = None
+                _REFLEX_RUN["last_report"] = {
+                    "outcome": "error", "iterations": 0,
+                    "escalation": {"reason": str(exc)},
+                    "timings": None}
+                _REFLEX_RUN["last_game"] = game
+        return
+    report = None
+    try:
+        report = session.engine.report() if session.engine else None
+    except Exception:  # noqa: BLE001 — no report, no summary
+        report = None
+    # Phase 22 (§4c/§5.2): the finished run's attempt
+    # ledger + timings feed the review/report tools. Never
+    # breaks the run's own reporting.
+    try:
+        from . import phase22_tools as _phase22
+        entries = []
+        if session.engine is not None and \
+                getattr(session.engine, "attempts", None) is not None:
+            entries = session.engine.attempts.entries()
+        _phase22.note_reflex_run(game, report or {}, entries=entries)
+    except Exception:  # noqa: BLE001 — noting never breaks a run
+        pass
+    with _REFLEX_LOCK:
+        if _REFLEX_RUN.get("session") is session:
+            _REFLEX_RUN["session"] = None
+            _REFLEX_RUN["thread"] = None
+            _REFLEX_RUN["last_report"] = report or {
+                "outcome": "ended", "iterations": 0, "timings": None}
+            _REFLEX_RUN["last_game"] = game
+
+
+def start_reflex_run(game: str = "dino", max_seconds=300) -> str:
+    """Arm a reflex run. Confirm-gated by the caller (the
+    funnel confirm on the tool path) — this function never asks
+    itself. Returns the start confirmation, or the plain-words
+    refusal when the run cannot start. Never raises."""
+    with _REFLEX_LOCK:
+        running = _REFLEX_RUN.get("session")
+    if running is not None:
+        display = (_REFLEX_GAMES.get(_REFLEX_RUN.get("game") or {})
+                   or {}).get("display") or "a reflex run"
+        return (f"A reflex run is already going ({display}). "
+                "Stop it first — one run at a time.")
+    game = (game or "dino").strip().lower()
+    spec = _REFLEX_GAMES.get(game)
+    if spec is None:
+        return (f"I can run the reflex loop on Dino or the "
+                f"moving-target clicker — '{game}' is not one of "
+                "them, so I won't start it.")
+    try:
+        max_seconds = int(max_seconds or 300)
+    except (TypeError, ValueError):
+        max_seconds = 300
+    max_seconds = max(10, min(3600, max_seconds))
+    observe = _observe_dino if game == "dino" else _observe_clicker
+    observed = observe(_reflex_grab_frame())
+    if observed is None:
+        # The game is not on screen yet — open it through the
+        # slow tier and look again (a few seconds for the page
+        # to load). The clicker has no page to open, so its
+        # observe is the only chance and this step is skipped.
+        opened = _reflex_open_game(game)
+        if opened is None and game != "dino":
+            return (f"I can't see {spec['display']} on screen — "
+                    "open its page first and ask again.")
+        for _ in range(10):
+            time.sleep(0.5)
+            observed = observe(_reflex_grab_frame())
+            if observed is not None:
+                break
+        if observed is None:
+            return (f"I opened {spec['display']} but I still can't "
+                    "see the game on screen — is the game window "
+                    "in front? I won't press keys into a window I "
+                    "can't see.")
+    try:
+        from .desktop.reflex_loop import (
+            HubActuator, ReflexSession, clicker_rule_set,
+            dino_rule_set)
+    except Exception as exc:  # noqa: BLE001 — no reflex module
+        return ("I can't start the reflex loop — the reflex "
+                "engine is unavailable (%s)." % exc)
+    if game == "dino":
+        roi, strip, dino_rect = observed
+        # The rule-set factories take ROI-relative rects (the
+        # engine reads ROI-cropped frames, so its frame space
+        # starts at the ROI's top-left): the roi handed to the
+        # factory is the frame-space rect, NOT the screen-coord
+        # ROI the session passes to start_capture. Passing the
+        # screen ROI here makes compile_rule_set refuse every
+        # real observe (the strip sits far outside it).
+        frame_roi = [0, 0, roi[2] - roi[0], roi[3] - roi[1]]
+        raw = dino_rule_set(frame_roi, strip=strip,
+                            dino_rect=dino_rect)
+    else:
+        roi, strip, template = observed
+        frame_roi = [0, 0, roi[2] - roi[0], roi[3] - roi[1]]
+        raw = clicker_rule_set(frame_roi, template=template,
+                               strip=strip)
+    stop_event = threading.Event()
+
+    def _stop_check():
+        return bool(stop_event.is_set()) or _reflex_stop_requested()
+
+    actuator = _REFLEX_INJECT.get("actuator")
+    if actuator is None:
+        try:
+            actuator = HubActuator()
+        except Exception:  # noqa: BLE001 — no hub, no input
+            actuator = None
+    session = ReflexSession(
+        raw, app="chrome", monitor=1, target_fps=60,
+        title=spec.get("title") or "",
+        actuator=actuator, stop_check=_stop_check,
+        capture_fns=_REFLEX_INJECT.get("capture_fns"),
+        guard=_REFLEX_INJECT.get("guard"),
+        preflight=_REFLEX_INJECT.get("preflight"),
+        clock=_REFLEX_INJECT.get("clock"),
+        # The screen rect to capture: the observe's ROI. The
+        # rule set's roi is the frame rect (see above) — without
+        # this the session would capture the screen origin.
+        region=tuple(roi))
+    started = session.start()
+    if not started.get("ok"):
+        return ("I can't start the reflex loop — %s"
+                % (started.get("reason")
+                   or "the pre-flight refused."))
+    if game == "dino":
+        # The game sits paused until the first Space — the
+        # loop's jump rule can only fire once it is scrolling.
+        # One press, through the same actuator the loop uses;
+        # a press Windows would not accept refuses the run
+        # rather than arming a loop that can never jump.
+        try:
+            pressed = bool(actuator) and bool(actuator.press(
+                "space", rung="scancode"))
+        except Exception:  # noqa: BLE001 — a failed press refuses
+            pressed = False
+        if not pressed:
+            try:
+                session.end()
+            except Exception:  # noqa: BLE001 — end is idempotent
+                pass
+            return ("I can't start Dino — the first key press was "
+                    "not accepted, so the game would never start "
+                    "moving. I stopped rather than arm a loop that "
+                    "cannot play.")
+    timer = threading.Timer(float(max_seconds), stop_event.set)
+    thread = threading.Thread(
+        target=_run_reflex_session,
+        args=(session, stop_event, game), daemon=True)
+    with _REFLEX_LOCK:
+        _REFLEX_RUN["session"] = session
+        _REFLEX_RUN["thread"] = thread
+        _REFLEX_RUN["stop_event"] = stop_event
+        _REFLEX_RUN["game"] = game
+        _REFLEX_RUN["started_at"] = time.monotonic()
+        _REFLEX_RUN["last_report"] = None
+    timer.daemon = True
+    timer.start()
+    thread.start()
+    degraded = " (degraded capture — slower than real time)" \
+        if started.get("degraded") else ""
+    return (f"{spec['display']} is running — the reflex loop is "
+            f"armed at 60 fps and jumps the moment an obstacle "
+            f"enters the trigger strip{degraded}. Say 'stop' to "
+            "end it.")
+
+
+def stop_reflex_run() -> str:
+    """End the running reflex run at once. Stopping is always
+    free — no confirm. Sets the stop event; the engine halts
+    within one iteration and reports where it stopped. Never
+    raises."""
+    with _REFLEX_LOCK:
+        session = _REFLEX_RUN.get("session")
+        thread = _REFLEX_RUN.get("thread")
+        stop_event = _REFLEX_RUN.get("stop_event")
+        game = _REFLEX_RUN.get("game") or "dino"
+        last = _REFLEX_RUN.get("last_report")
+        last_game = _REFLEX_RUN.get("last_game")
+    if session is None:
+        if last:
+            return ("No reflex run is going right now. Last run: "
+                    + _reflex_report_summary(last, last_game or game))
+        return "No reflex run is going right now."
+    if stop_event is not None:
+        stop_event.set()
+    try:
+        if session.engine is not None:
+            session.engine.request_stop()
+    except Exception:  # noqa: BLE001 — the event alone stops it
+        pass
+    if thread is not None:
+        thread.join(timeout=5.0)
+        if thread.is_alive():
+            return ("Stopping %s — the loop halts within one "
+                    "iteration and I'll report when it lands."
+                    % ((_REFLEX_GAMES.get(game) or {}).get("display")
+                       or game))
+    with _REFLEX_LOCK:
+        report = _REFLEX_RUN.get("last_report")
+        report_game = _REFLEX_RUN.get("last_game") or game
+    if report is None:
+        return "Stopped %s." % (
+            (_REFLEX_GAMES.get(game) or {}).get("display") or game)
+    # The summary already says "Dino run stopped after ..." —
+    # it IS the stop message, not a suffix to one.
+    return _reflex_report_summary(report, report_game)
+
+
+def reflex_run_status() -> str:
+    """The reflex run status — live while a run goes; the last
+    run's summary after it ends. Never invented."""
+    with _REFLEX_LOCK:
+        session = _REFLEX_RUN.get("session")
+        game = _REFLEX_RUN.get("game") or "dino"
+        started_at = _REFLEX_RUN.get("started_at")
+        last = _REFLEX_RUN.get("last_report")
+        last_game = _REFLEX_RUN.get("last_game")
+    if session is None:
+        if last:
+            return ("No reflex run is going right now. Last run: "
+                    + _reflex_report_summary(last, last_game or game))
+        return "No reflex run is going right now."
+    display = (_REFLEX_GAMES.get(game) or {}).get("display") or game
+    try:
+        elapsed = time.monotonic() - (started_at or time.monotonic())
+    except Exception:  # noqa: BLE001 — a broken clock still reports
+        elapsed = 0.0
+    report = None
+    try:
+        report = session.engine.report() if session.engine else None
+    except Exception:  # noqa: BLE001 — no live report, no numbers
+        report = None
+    if report is None:
+        return f"{display} — running for {elapsed:.1f} second(s)."
+    iters, detail, esc_words = _reflex_report_bits(report)
+    return (f"{display} — running for {elapsed:.1f} second(s), "
+            f"{iters} iteration(s). {detail}{esc_words}".strip())
+
+
+def reflex_game(action: str = "status", game: str = "dino",
+                max_seconds: int = 300) -> str:
+    """The reflex_game tool handler (Phase 12): start / stop /
+    status only. The work is done by the reflex engine — this
+    handler does the slow observe, the pre-flight and the arming,
+    never the per-iteration loop. \"start\" is confirm-gated by
+    the funnel before this runs; stopping is always free."""
+    verb = (action or "").strip().lower()
+    if verb == "start":
+        return start_reflex_run(game or "dino", max_seconds)
+    if verb == "stop":
+        return stop_reflex_run()
+    if verb == "status":
+        return reflex_run_status()
     return _unknown_action(verb, "start, stop, status")

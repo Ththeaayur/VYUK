@@ -321,9 +321,74 @@ def click_and_drag_path(points: str, duration_seconds: float = 2.0) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _grab_screen_bytes():
+    """(jpeg_bytes, pil_image) of the current screen, or
+    (None, None) when the screen cannot be grabbed. The cheap
+    frame source for the settle/diff gates — best-effort only:
+    a failed grab means the gate is unavailable, never a
+    failure of the scroll itself."""
+    image, err = _grab_screen_image()
+    if err or image is None:
+        return None, None
+    try:
+        import io
+
+        buf = io.BytesIO()
+        image.convert("RGB").save(buf, format="JPEG", quality=80)
+        return buf.getvalue(), image
+    except Exception:  # noqa: BLE001 — an unencodable frame
+        return None, None  # simply means "no gate this round"
+
+
+def _pil_change_fraction(previous, current):
+    """Fraction of pixels changed between two PIL images, or
+    None when it cannot be computed. The screen_diff math
+    (480-wide greyscale, per-pixel threshold 30) without its
+    on-disk baseline — the same coarse gate, in memory."""
+    if previous is None or current is None:
+        return None
+    try:
+        from PIL import ImageChops, ImageStat
+
+        prev = previous.convert("RGB")
+        curr = current.convert("RGB")
+        if curr.size != prev.size:
+            curr = curr.resize(prev.size)
+        scale = min(1.0, 480 / prev.width)
+        small = (max(3, int(prev.width * scale)),
+                 max(3, int(prev.height * scale)))
+        diff = ImageChops.difference(
+            prev.convert("L").resize(small),
+            curr.convert("L").resize(small))
+        mask = diff.point(lambda p: 255 if p > _DIFF_THRESHOLD else 0)
+        return ImageStat.Stat(mask).mean[0] / 255.0
+    except Exception:  # noqa: BLE001 — undecodable frames: no gate
+        return None
+
+
+def _record_scroll_timings(timings, rounds, total_started):
+    if isinstance(timings, dict):
+        timings["rounds"] = rounds
+        timings["total_ms"] = round(
+            (time.monotonic() - total_started) * 1000.0, 1)
+
+
 def scroll_until_found(text: str, max_attempts: int = 6,
-                       scroll_amount: int = 5) -> str:
-    """Scroll down step by step until `text` appears on screen (OCR)."""
+                       scroll_amount: int = 5, timings=None) -> str:
+    """Scroll down step by step until `text` appears on screen (OCR).
+
+    Phase 10a (D7): each round diffs first and settles by
+    hash-stability instead of a fixed 0.6 s sleep. A page that
+    stopped moving is reported without paying for another OCR
+    round (the 480-wide diff gate, same math as screen_diff),
+    and a fast redraw costs ~0 ms of waiting — the 0.6 s
+    budget is the cap, never the charge. When the gates cannot
+    run (no display, grab failure) the loop behaves exactly
+    as before, OCR + signature check included. ``timings``
+    (an optional dict the caller passes in) is filled with
+    per-round ``ocr_ms`` / ``settle_ms`` / ``settle_polls`` /
+    ``settled`` / ``diff_fraction`` and ``total_ms``.
+    """
     phrase = (text or "").strip()
     if not phrase:
         return "Tell me what word or phrase to scroll for."
@@ -344,11 +409,21 @@ def scroll_until_found(text: str, max_attempts: int = 6,
         from .desktop.cursor import scroll_cursor  # Phase 3 D4d: cursor hub moved to core/desktop/
     except Exception as e:  # noqa: BLE001
         return f"Scrolling is unavailable on this PC: {e}"
+    from . import eyes as _eyes  # Phase 10a D6: settle primitive
+
     previous_signature = None
     scrolls_done = 0
+    rounds: list[dict] = []
+    total_started = time.monotonic()
     for round_no in range(attempts + 1):
+        round_info: dict = {"round": round_no}
+        ocr_started = time.monotonic()
         words, err = _ocr_words()
+        round_info["ocr_ms"] = round(
+            (time.monotonic() - ocr_started) * 1000.0, 1)
         if err:
+            rounds.append(round_info)
+            _record_scroll_timings(timings, rounds, total_started)
             return err
         centres = _phrase_centres(words, phrase)
         if centres:
@@ -357,18 +432,26 @@ def scroll_until_found(text: str, max_attempts: int = 6,
                     if len(centres) > 1 else "")
             scrolled = (f" after {scrolls_done} scroll(s)"
                         if scrolls_done else " — it was already on screen")
+            rounds.append(round_info)
+            _record_scroll_timings(timings, rounds, total_started)
             return (f"Found '{phrase}'{scrolled}, at about ({x}, {y}) "
                     f"on screen{more}.")
         signature = " ".join(w["text"] for w in words)
         if round_no > 0 and signature == previous_signature:
+            rounds.append(round_info)
+            _record_scroll_timings(timings, rounds, total_started)
             return (f"I scrolled {scrolls_done} time(s), but the page "
                     f"stopped moving — the screen reads the same as "
                     f"before the last scroll — and '{phrase}' never "
-                    "appeared. It may not be on this page, or this "
-                    "window doesn't scroll with the wheel.")
+                    f"appeared. It may not be on this page, or this "
+                    f"window doesn't scroll with the wheel.")
         previous_signature = signature
         if round_no == attempts:
+            rounds.append(round_info)
             break
+        # The diff gate's "before" picture (best effort — a
+        # failed grab simply disables the gate this round).
+        _pre_bytes, pre_frame = _grab_screen_bytes()
         # D-03: scroll where the inspection happened — the OCR
         # content's centre, else the last capture's crop centre —
         # never wherever the pointer happens to be.
@@ -378,9 +461,44 @@ def scroll_until_found(text: str, max_attempts: int = 6,
         else:
             result = scroll_cursor(-amount)  # negative = down, revealing more
         if not result.startswith("Scrolled"):
+            rounds.append(round_info)
+            _record_scroll_timings(timings, rounds, total_started)
             return result
         scrolls_done += 1
-        time.sleep(0.6)
+        # Settle by hash-stability (D6), not a fixed sleep: poll
+        # the cheap frame hash until it is stable or the 0.6 s
+        # budget expires. A settle that cannot run (no display)
+        # returns at once and the loop proceeds to the OCR read.
+        last_frame: dict = {}
+
+        def _capture_settle_frame():
+            data, pil = _grab_screen_bytes()
+            if pil is not None:
+                last_frame["frame"] = pil
+            return data
+
+        settle = _eyes.wait_for_settled(
+            _capture_settle_frame, budget_s=0.6, poll_s=0.05)
+        round_info["settle_ms"] = settle["waited_ms"]
+        round_info["settle_polls"] = settle["polls"]
+        round_info["settled"] = settle["settled"]
+        # Diff-before-OCR: if the post-scroll picture is
+        # essentially the pre-scroll picture, the page did not
+        # move — say so without paying for another OCR round.
+        post_frame = last_frame.get("frame")
+        fraction = _pil_change_fraction(pre_frame, post_frame)
+        round_info["diff_fraction"] = fraction
+        rounds.append(round_info)
+        if (pre_frame is not None and post_frame is not None
+                and fraction is not None
+                and fraction < _DIFF_QUIET):
+            _record_scroll_timings(timings, rounds, total_started)
+            return (f"I scrolled {scrolls_done} time(s), but the page "
+                    f"stopped moving — the screen reads the same as "
+                    f"before the last scroll — and '{phrase}' never "
+                    f"appeared. It may not be on this page, or this "
+                    f"window doesn't scroll with the wheel.")
+    _record_scroll_timings(timings, rounds, total_started)
     return (f"Scrolled {scrolls_done} time(s) looking for '{phrase}' and "
             "read the screen after each one — it never appeared. It may "
             "be worded differently, or OCR may have missed it (small or "
@@ -824,7 +942,7 @@ def _ocr_words_in_rect(frame, rect, monitors=None):
             return None, local_assets.tesseract_missing_reason()
         from .desktop.control import _ocr_image_words  # Phase 3 D4a: control hub moved to core/desktop/
 
-        words, _note = _ocr_image_words(
+        words, _note, _cached = _ocr_image_words(
             crop, {"crop_left": left, "crop_top": top},
             pytesseract, Output)
     except Exception as e:  # noqa: BLE001 — the seam must not raise

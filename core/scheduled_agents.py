@@ -38,8 +38,8 @@ WHAT THIS MODULE ADDS (own stdlib code — nothing adopted):
   (scheduled_agents setup_digest, confirm-gated) — never
   auto-enabled at install.
 * The tool `scheduled_agents` (list / status / setup_digest /
-  cancel / run_now / digest / save_routine / run_routine) — the
-  user-facing surface.
+  cancel / run_now / digest / save_routine / run_routine /
+  create_away_job / away_report) — the user-facing surface.
 * RET-2 (2026-11-15): named saved routines — two new actions on
   this tool, save_routine (confirm-gated) and run_routine (free
   dispatch). A save confirms the routine's SHAPE (name, schedule,
@@ -51,13 +51,23 @@ WHAT THIS MODULE ADDS (own stdlib code — nothing adopted):
   at run time), reports per-step outcomes, and deletes the
   manifest. Args are frozen literals at save; a step whose tool
   vanished since save refuses the whole run before anything runs.
+* Phase 15 fix-up (15.1, 2026-12-05): two more actions on this
+  tool, create_away_job (confirm-gated) and away_report (free
+  read). create_away_job is the voice path for "work while I'm
+  away": it creates the ledger task + manifest together via
+  create_away_job, with no pre-approvals (a gated/irreversible
+  step without one pauses with needs_you instead of running).
+  The creation confirmation shows the FULL step list, like a
+  save. away_report reads back the saved completion report —
+  the latest one, or one job's — as the speech generated FROM
+  the saved record, so the spoken report and the file agree.
 
 GATING (stated plainly):
-* setup_digest / cancel / run_now / save_routine are
-  confirm-gated (they create, remove, immediately run, or save a
-  persisted job/routine). The args-aware branch in
-  core/funnel/tools_gate.py gates only those four actions;
-  list / status / digest are free reads, and run_routine is free
+* setup_digest / cancel / run_now / save_routine / create_away_job are
+  confirm-gated (they create, remove, immediately run, save, or
+  schedule-unattended a persisted job/routine). The args-aware branch in
+  core/funnel/tools_gate.py gates only those five actions;
+  list / status / digest / away_report are free reads, and run_routine is free
   dispatch — the run itself asks nothing, but every gated STEP
   still asks at run time through the funnel.
 * A digest run speaks under the manifest the user approved at
@@ -148,6 +158,8 @@ _KNOWN_DATA_SOURCES = frozenset({
     "job_store",          # the scheduler's own job list (list/status)
     "reminders",          # RET-1: the scheduler's reminders (nudge counts only)
     "routines",           # RET-1: data/routines.json (nudge counts only)
+    "email",              # Phase 14 (14d): 14a triage, counts + needs-reply senders only
+    "away_report_store",  # Phase 15 (15.1): the away-job report files
 })
 _KNOWN_SIDE_EFFECTS = frozenset({
     "speak_digest",  # speak the digest text aloud (speak_text)
@@ -155,10 +167,12 @@ _KNOWN_SIDE_EFFECTS = frozenset({
     "run_tool",      # run a funnel tool (steps jobs only)
     "speak_nudge",   # RET-1: speak the daily nudge aloud (speak_text)
     "store_nudge",   # RET-1: record the nudge outcome in daily_count.json
+    "store_away_report",  # Phase 15 (15.1): write the away-job report file
 })
 
 _ACTIONS = ("list", "status", "setup_digest", "cancel", "run_now",
-            "digest", "save_routine", "run_routine")
+            "digest", "save_routine", "run_routine",
+            "create_away_job", "away_report")
 _GATED_ACTIONS = frozenset({"setup_digest", "cancel", "run_now"})
 
 # Words too common to prove a summary mentioned an item (same
@@ -171,7 +185,7 @@ _TITLE_STOPWORDS = frozenset({
 
 _TOOL_DESCRIPTION = (
     "Scheduled agents: manage VYUK's scheduled jobs and the morning "
-    "digest. list/status/digest are reads. setup_digest creates the "
+    "digest. list/status/digest/away_report are reads. setup_digest creates the "
     "morning-digest job (7am, Asia/Kolkata) — confirm-gated, and only "
     "on your explicit setup, never auto-enabled. cancel removes a "
     "scheduled job; run_now runs one immediately under its manifest. "
@@ -179,7 +193,12 @@ _TOOL_DESCRIPTION = (
     "args, optional schedule) — confirm-gated, and the confirmation "
     "shows the full step list; run_routine re-runs one by name "
     "through the same manifest path, each gated step still asking "
-    "at run time. "
+    "at run time. create_away_job starts a job that works while you "
+    "are away (ledger task + manifest, created together) — "
+    "confirm-gated, and the confirmation shows the full step list; "
+    "a gated step without a pre-approval pauses instead of running. "
+    "away_report reads back a finished away job's report — the "
+    "latest one, or one job's — as the speech from the saved record. "
     "Every job runs under an OperatorManifest that declares exactly "
     "what it may do; a job that tries anything outside its manifest "
     "is refused, not run."
@@ -259,10 +278,34 @@ def validate_manifest(manifest, known_tools=None):
         if not isinstance(payload, dict):
             return False, "manifest payload must be a dict"
         kind = payload.get("kind")
-        if kind not in ("digest", "steps", "daily_nudge"):
+        if kind not in ("digest", "steps", "daily_nudge", "away"):
             return False, ("manifest payload kind must be 'digest', "
-                           "'steps' or 'daily_nudge'")
-        if kind == "steps":
+                           "'steps', 'daily_nudge' or 'away'")
+        if kind == "away":
+            # Phase 15 (15.1) D1: an away job is a ledger task + a
+            # manifest, created together. The manifest must name
+            # the ledger task it belongs to, or it is not an away
+            # job — a manifest without a ledger task is refused.
+            if not isinstance(payload.get("ledger_task_id"), str) or not payload.get("ledger_task_id", "").strip():
+                return False, ("manifest payload for an away job must "
+                               "name its ledger_task_id")
+            max_dur = payload.get("max_duration_s")
+            if not isinstance(max_dur, (int, float)) or isinstance(max_dur, bool) or max_dur <= 0:
+                return False, ("manifest payload for an away job must "
+                               "carry a positive max_duration_s")
+            pre = payload.get("pre_approved")
+            if not isinstance(pre, list) or not all(isinstance(i, int) and i >= 0 for i in pre):
+                return False, ("manifest payload for an away job must "
+                               "carry pre_approved as a list of step indexes")
+            targets = payload.get("targets")
+            if targets is not None and (not isinstance(targets, list) or not all(isinstance(t, str) for t in targets)):
+                return False, ("manifest payload targets must be a list "
+                               "of strings")
+            queued = payload.get("queued_after")
+            if queued is not None and (not isinstance(queued, str) or not queued.strip()):
+                return False, ("manifest payload queued_after must be a "
+                               "job id string")
+        if kind in ("steps", "away"):
             steps = payload.get("steps")
             if not isinstance(steps, list) or not steps:
                 return False, "manifest payload steps must be a non-empty list"
@@ -301,14 +344,16 @@ def create_manifest(job_id, name, allowed_tools, allowed_data,
 
 
 def digest_manifest():
-    """The morning digest's manifest: it may read the activity log
-    and the upcoming calendar, speak the digest, and store the digest
-    record — and call exactly one funnel tool (speak_text). Anything
-    else is outside it and is refused."""
+    """The morning digest's manifest: it may read the activity log,
+    the upcoming calendar, the stored digest, and the email triage
+    (14d — counts + needs-reply senders only), speak the digest,
+    and store the digest record — and call exactly one funnel tool
+    (speak_text). Anything else is outside it and is refused."""
     return create_manifest(
         DIGEST_JOB_ID, DIGEST_JOB_NAME,
         allowed_tools=["speak_text"],
-        allowed_data=["activity_log", "calendar_upcoming", "digest_store"],
+        allowed_data=["activity_log", "calendar_upcoming", "digest_store",
+                      "email"],
         side_effects=["speak_digest", "store_digest"],
         confirm_required=True,
         payload={"job_id": DIGEST_JOB_ID, "kind": "digest"},
@@ -502,11 +547,50 @@ def _read_calendar(calendar_fn, within_hours=DIGEST_WINDOW_HOURS,
     return events, True, ""
 
 
-def collect_digest_inputs(now=None, activity=None, calendar_fn=None):
+def _read_email_triage(triage_fn):
+    """The digest's email input (Phase 14, 14d): 14a's triage as
+    counts + needs-reply senders — never titles or bodies (the
+    digest's counts-only rule, RET-1, applied to mail). A failed
+    fetch is an unavailable input with its reason, never an
+    empty inbox. `triage_fn` is the injectable triage_inbox;
+    None means the live triage (lazy import — the Gmail module
+    is heavy). Never raises."""
+    if triage_fn is None:
+        try:
+            from .google_services_gmail import triage_inbox as _triage
+            triage_fn = _triage
+        except Exception as exc:  # noqa: BLE001 — no triage, no input
+            return {"available": False,
+                    "reason": "email triage unavailable (%s)" % exc,
+                    "unread": 0, "needs": 0, "senders": []}
+    try:
+        data = triage_fn()
+    except Exception as exc:  # noqa: BLE001 — a dead triage is unavailable
+        return {"available": False,
+                "reason": "couldn't read your mail just now (%s)" % exc,
+                "unread": 0, "needs": 0, "senders": []}
+    if not isinstance(data, dict) or not data.get("ok"):
+        error = (data.get("error") if isinstance(data, dict)
+                 else "couldn't read your mail just now.")
+        return {"available": False, "reason": str(error),
+                "unread": 0, "needs": 0, "senders": []}
+    needs = data.get("needs_reply") or []
+    return {"available": True, "reason": "",
+            "unread": int(data.get("unread") or 0),
+            "needs": len(needs),
+            "senders": [str(r.get("sender") or "Unknown sender")
+                        for r in needs]}
+
+
+def collect_digest_inputs(now=None, activity=None, calendar_fn=None,
+                          triage_fn=None, include_email=True):
     """Collect the digest's inputs: the last 24h of activity + the
     next 24h of calendar. `now` and `activity` are injectable for
     tests (activity is a path; None means the real log). Returns a
-    plain dict the prompt builder and the self-eval both read."""
+    plain dict the prompt builder and the self-eval both read.
+    `include_email` gates the 14d email input (the manifest must
+    allow the "email" source — a stored pre-14d manifest does not,
+    and the digest then runs without mail, saying so)."""
     now = now or datetime.datetime.now()
     path = activity if activity is not None else activity_path()
     activity_data = _read_activity(path, now)
@@ -521,6 +605,16 @@ def collect_digest_inputs(now=None, activity=None, calendar_fn=None):
     except Exception:  # noqa: BLE001 — the count is an input, never a blocker
         daily = {"available": False, "this_week": 0, "last_week": 0,
                  "week_start": "", "display": ""}
+    # Phase 14 (14d): the email triage rides the same input path
+    # (D1-A — Gmail is a picked daily-job surface). Counts +
+    # needs-reply senders only, fetched at fire time like the
+    # other inputs — never a background slurp.
+    if include_email:
+        email = _read_email_triage(triage_fn)
+    else:
+        email = {"available": False,
+                 "reason": "email not allowed by this manifest",
+                 "unread": 0, "needs": 0, "senders": []}
     return {
         "now": now.isoformat(timespec="seconds"),
         "window_hours": DIGEST_WINDOW_HOURS,
@@ -532,6 +626,7 @@ def collect_digest_inputs(now=None, activity=None, calendar_fn=None):
         "calendar_available": calendar_available,
         "calendar_reason": calendar_reason,
         "daily_count": daily,
+        "email": email,
     }
 
 
@@ -592,6 +687,18 @@ def _build_digest_prompt(items, tight=False):
     else:
         lines.append("Calendar unavailable: %s"
                      % items.get("calendar_reason", "unknown"))
+    email = items.get("email") or {}
+    if email.get("available"):
+        if email.get("unread", 0) == 0:
+            lines.append("Email: inbox zero.")
+        else:
+            line = ("Email: %d unread, %d need a reply"
+                    % (email.get("unread", 0), email.get("needs", 0)))
+            if email.get("senders"):
+                line += " — from %s" % ", ".join(email["senders"][:3])
+            lines.append(line + ".")
+    elif email.get("reason"):
+        lines.append("Email unavailable: %s" % email["reason"])
     return "\n".join(lines)
 
 
@@ -642,6 +749,18 @@ def _extractive_digest(items):
             for e in items["events"][:5]))
     else:
         lines.append("Nothing on the calendar in the next 24 hours.")
+    email = items.get("email") or {}
+    if email.get("available"):
+        if email.get("unread", 0) == 0:
+            lines.append("Email: inbox zero.")
+        else:
+            line = ("Email: %d unread, %d need a reply"
+                    % (email.get("unread", 0), email.get("needs", 0)))
+            if email.get("senders"):
+                line += " — from %s" % ", ".join(email["senders"][:3])
+            lines.append(line + ".")
+    elif email.get("reason"):
+        lines.append("Email unavailable: %s" % email["reason"])
     lines.append("(Extractive list — no LLM summary was available.)")
     return " ".join(lines)
 
@@ -742,7 +861,8 @@ def _default_speak_fn(registry):
 
 
 def run_digest(now=None, summariser=None, speak_fn=None, registry=None,
-               activity=None, calendar_fn=None, speak=True):
+               activity=None, calendar_fn=None, speak=True,
+               triage_fn=None, include_email=True):
     """Run one morning digest: collect -> summarise (self-eval,
     regenerate once if weak, extractive fallback) -> speak (when
     `speak` is True) -> store. Returns {"ok": bool, "digest": record}
@@ -753,7 +873,9 @@ def run_digest(now=None, summariser=None, speak_fn=None, registry=None,
     outcome."""
     now = now or datetime.datetime.now()
     items = collect_digest_inputs(now=now, activity=activity,
-                                  calendar_fn=calendar_fn)
+                                  calendar_fn=calendar_fn,
+                                  triage_fn=triage_fn,
+                                  include_email=include_email)
     summ = summariser if summariser is not None else resolve_summariser()
     text = None
     kind = "extractive"
@@ -821,6 +943,7 @@ def run_digest(now=None, summariser=None, speak_fn=None, registry=None,
             "activity_available": items.get("activity_available"),
             "calendar_available": items.get("calendar_available"),
             "daily_count": daily,
+            "email": items.get("email") or {},
         },
     }
     ok, reason = _store_digest(record)
@@ -860,7 +983,10 @@ def run_job(payload, registry=None, summariser=None, speak_fn=None,
     3. Digest kind: the manifest must allow the two reads
        (activity_log, calendar_upcoming) and the store side effect
        (store_digest); speaking happens only when the manifest
-       allows speak_digest AND the speak_text tool.
+       allows speak_digest AND the speak_text tool. The email
+       input is read only when the manifest also allows the
+       "email" source (a stored pre-14d manifest runs without
+       mail, saying so).
     4. Daily-nudge kind (RET-1): the manifest must allow the three
        pinned reads (activity_log, calendar_upcoming, reminders,
        routines) and both nudge side effects (speak_nudge,
@@ -909,6 +1035,8 @@ def run_job(payload, registry=None, summariser=None, speak_fn=None,
                               calendar_fn=calendar_fn)
     if kind == "steps":
         return _run_steps_job(job_id, manifest, payload, registry)
+    if kind == "away":
+        return _run_away_job(job_id, manifest, payload, registry)
     return _refuse_run(job_id, "unknown job kind %r" % (kind,), payload)
 
 
@@ -933,7 +1061,8 @@ def _run_digest_job(job_id, manifest, registry, summariser=None,
              and "speak_text" in manifest.get("allowed_tools", []))
     result = run_digest(summariser=summariser, speak_fn=speak_fn,
                         registry=registry, activity=activity,
-                        calendar_fn=calendar_fn, speak=speak)
+                        calendar_fn=calendar_fn, speak=speak,
+                        include_email=("email" in allowed_data))
     if not result.get("ok"):
         _record_run("scheduled_agent_run", {
             "job_id": job_id, "kind": "digest", "ok": False,
@@ -1086,6 +1215,722 @@ def _run_steps_job(job_id, manifest, payload, registry):
     })
     return {"ok": True, "job_id": job_id, "kind": "steps",
             "steps": outcomes, "steps_run": len(outcomes)}
+
+
+# ---------------------------------------------------------------------------
+# Away jobs (Phase 15, item 15.1) — work while you're away.
+#
+# A job as a thing: a TaskLedger task (the memory) + a manifest (the
+# permission), created together (D1). Neither alone is a job: a
+# manifest without a ledger task is refused (nothing to resume); a
+# ledger task without a manifest never runs unattended (nothing
+# bounds it). The manifest is the permission; the ledger is the
+# memory.
+#
+# D2 — the unattended allow-list is narrower than the watched one.
+# A step the funnel would confirm-gate when watched is REFUSED in
+# an away job unless the owner pre-approved that exact step, for
+# that exact job, in advance (per-job, per-step, recorded in the
+# manifest, expiring when the job ends). A gated step with no
+# pre-approval pauses the job with a pending_approval record and
+# the job waits for the owner's return; it never runs unconfirmed
+# and never silently skips. Sends, deletes, purchases and anything
+# irreversible are refused by default even if the same tool is
+# un-gated when watched.
+#
+# D3 — every away job ends in exactly one report record in the
+# fixed shape below, built ONLY from ledger-verified outcomes. A
+# step with an intent but no outcome is "unknown — needs you",
+# never "done". A report that does not cover every step is refused
+# by the builder, not written.
+#
+# D4 — delivery: spoken on return (the startup-recovery offer
+# gains a completed-job line, gui/pending_recovery.py) + saved as
+# a file under data/away_reports/ (one file per job, named by job
+# id + date). The spoken text is generated FROM the saved record,
+# never composed separately, so the two agree by construction.
+# Which briefing surface the spoken report rides on is ruling
+# R15-1 — this code does not pick it; the delivery surface
+# question is recorded as open (see away_report_speech).
+#
+# D5 — kills are 10c's three kills, applied to a job nobody is
+# watching, with one deliberate tightening: after ANY kill, an
+# away job waits for the owner before any effectful step. A
+# pure-reads remainder may re-run ONLY to complete the report.
+# away_resume_gate() is the gate: "wait_owner" or "reads_only".
+#
+# D6 — missed, late and overlapping jobs are reported, never
+# dropped. Overlapping manifests queue (queued_after); a job
+# whose scheduled start passed while the PC was off gets a
+# "missed" report (away_missed_report). A job that runs longer
+# than its manifest's max_duration_s pauses with needs_you.
+#
+# D7 — "away" is the command, not a sensor. No idle/lock
+# detection is built here. The job runs under away rules because
+# the owner said "while I'm away", whether or not they left.
+# ---------------------------------------------------------------------------
+
+_AWAY_REPORTS_DIR_NAME = "away_reports"
+_AWAY_REPORTS_INDEX = "away_reports.jsonl"
+_AWAY_DEFAULT_MAX_DURATION_S = 3600
+
+# Tool-name fragments that are never pre-approvable in an away job,
+# however the manifest reads: sends, deletes, purchases, and other
+# irreversible effects. The list is a denylist over names, not a
+# judgement about a tool's intent — a tool whose name carries one
+# of these fragments needs a human in the room, full stop.
+_AWAY_NEVER_PREAPPROVABLE = (
+    "send", "delete", "remove", "purchase", "buy", "uninstall",
+    "format", "shutdown", "reboot", "wipe", "purge",
+)
+
+_AWAY_REPORT_STATUSES = ("done", "partial", "stopped", "failed",
+                        "refused", "missed")
+
+
+def away_reports_path():
+    """Path of the away-reports index (one JSON object per line)."""
+    return _DATA_DIR / _AWAY_REPORTS_INDEX
+
+
+def away_report_file_path(job_id, date_str=None):
+    """The saved file for one away job's report."""
+    date_str = date_str or datetime.datetime.now().strftime("%Y-%m-%d")
+    safe_job = "".join(c if c.isalnum() or c in "-_" else "_"
+                       for c in str(job_id))
+    return _DATA_DIR / _AWAY_REPORTS_DIR_NAME / ("%s-%s.json"
+                                                % (safe_job, date_str))
+
+
+def _away_step_needs_preapproval(tool, args):
+    """True when an away step needs a per-job pre-approval to run.
+
+    A pure local read never needs one. Anything else — a write, a
+    network read, an unknown/unclassifiable tool — does, and a tool
+    whose name carries an irreversible fragment always does, even
+    if the read classifier would call it a read.
+    """
+    name = str(tool or "").lower()
+    if any(fragment in name for fragment in _AWAY_NEVER_PREAPPROVABLE):
+        return True
+    try:
+        from .funnel.tools_gate_readclass import _is_read_class
+        from .funnel.tools_gate import _is_egress_read
+    except Exception:  # noqa: BLE001 — no classifier, no trust
+        return True
+    try:
+        if not _is_read_class(tool, args or {}):
+            return True
+        if _is_egress_read(tool):
+            return True
+    except Exception:  # noqa: BLE001 — an unclassifiable step never runs free
+        return True
+    return False
+
+
+def build_away_report_for_steps(job_id, steps, step_results, *, status,
+                                started_at, finished_at, ledger_task_id="",
+                                refusal_reason="", report_id="",
+                                cloud_calls=0):
+    """Build one away-job report in the §1c D3 shape.
+
+    ``steps`` is the job's full step list (dicts with at least
+    "tool"); ``step_results`` is one entry per step, in step order,
+    each {"step": int, "tool": str, "label": str, "status":
+    "success" | "failed" | "refused" | "unknown" | "skipped" |
+    "needs_you", "verified_how": str, "kind": str, "reason": str,
+    "what": str, "what_to_say": str}. The
+    coverage check refuses (ValueError) a report whose results do
+    not cover every step index exactly once — a report that omits
+    a step is never written. A step with no outcome must be passed
+    as status "unknown" by the caller; the builder also maps any
+    result whose status is missing to "unknown — interrupted
+    before the outcome landed".
+    """
+    if status not in _AWAY_REPORT_STATUSES:
+        raise ValueError("unknown away report status %r" % (status,))
+    n_steps = len(steps or [])
+    results = list(step_results or [])
+    seen = [int(r.get("step", -1)) for r in results
+            if isinstance(r, dict)]
+    if sorted(seen) != list(range(n_steps)):
+        raise ValueError(
+            "away report for job %r covers steps %s, not every step "
+            "0..%d — refusing to write an incomplete report"
+            % (job_id, seen, n_steps - 1))
+    did, couldnt, needs_you, skipped = [], [], [], []
+    for index, result in enumerate(results):
+        step = steps[index] if index < len(steps) else {}
+        tool = str(result.get("tool") or step.get("tool") or "")
+        label = str(result.get("label") or step.get("label") or tool)
+        entry_status = str(result.get("status") or "unknown")
+        verified = str(result.get("verified_how") or "")
+        reason = str(result.get("reason") or "")
+        if entry_status == "success":
+            did.append({"step": index, "tool": tool, "label": label,
+                        "outcome": "success",
+                        "verified_how": verified or "funnel success"})
+        elif entry_status == "skipped":
+            skipped.append({"step": index, "tool": tool, "label": label,
+                            "reason": reason or "skipped by the job"})
+        elif entry_status == "needs_you":
+            needs_you.append({
+                "step": index, "tool": tool, "label": label,
+                "what": str(result.get("what") or label),
+                "why": reason or "needs the owner's decision",
+                "what_to_say": str(result.get("what_to_say")
+                                   or "Say continue or stop for step %d."
+                                   % (index + 1))})
+        else:
+            # failed / refused / unknown (and anything unrecognised
+            # — an unrecognised status is unknown, never "done").
+            if entry_status not in ("failed", "refused"):
+                entry_status = "unknown"
+                reason = (reason or "unknown — interrupted before the "
+                          "outcome landed")
+            couldnt.append({"step": index, "tool": tool, "label": label,
+                            "kind": entry_status, "reason": reason})
+    now = datetime.datetime.now().isoformat(timespec="seconds")
+    return {
+        "job_id": str(job_id),
+        "kind": "away",
+        "report_id": report_id or "away-%s-%s" % (job_id, now),
+        "ledger_task_id": str(ledger_task_id or ""),
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "status": status,
+        "did": did,
+        "couldnt": couldnt,
+        "needs_you": needs_you,
+        "skipped": skipped,
+        "spent": {"steps": n_steps, "cloud_calls": int(cloud_calls),
+                  "estimated_cost": "$0"},
+        "refusal_reason": refusal_reason or "",
+        "receipts": [],
+    }
+
+
+def save_away_report(report, data_dir=None):
+    """Save one away report: one file per job + an index line.
+
+    Returns (ok, path-or-reason). The file is the record the
+    spoken report is generated from, so saving is what makes the
+    spoken report checkable.
+    """
+    base = Path(data_dir) if data_dir is not None else _DATA_DIR
+    job_id = str((report or {}).get("job_id") or "")
+    if not job_id:
+        return False, "report has no job_id"
+    finished = str((report or {}).get("finished_at") or "")
+    date_str = finished[:10] if len(finished) >= 10 else None
+    safe_job = "".join(c if c.isalnum() or c in "-_" else "_"
+                       for c in job_id)
+    rel = "%s-%s.json" % (safe_job, date_str or datetime.datetime.now().strftime("%Y-%m-%d"))
+    path = base / _AWAY_REPORTS_DIR_NAME / rel
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(report, indent=1, sort_keys=True),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+        index_path = base / _AWAY_REPORTS_INDEX
+        with open(index_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(
+                {"job_id": job_id, "status": report.get("status"),
+                 "finished_at": report.get("finished_at"),
+                 "file": rel}) + "\n")
+    except OSError as exc:
+        return False, "away report unwritable: %s" % exc
+    return True, str(path)
+
+
+def load_away_report(job_id, data_dir=None):
+    """The saved report for a job, or (None, reason). Never raises."""
+    base = Path(data_dir) if data_dir is not None else _DATA_DIR
+    try:
+        index_path = base / _AWAY_REPORTS_INDEX
+        lines = index_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        lines = []
+    rel = None
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("job_id") == job_id:
+            rel = entry.get("file")
+            break
+    if not rel:
+        return None, "no saved report for job %r" % job_id
+    try:
+        report = json.loads(
+            (base / _AWAY_REPORTS_DIR_NAME / rel).read_text(
+                encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, "saved report for job %r unreadable: %s" % (job_id, exc)
+    if not isinstance(report, dict):
+        return None, "saved report for job %r is not an object" % job_id
+    return report, None
+
+
+def list_away_reports(data_dir=None):
+    """Saved away reports, newest first. Never raises."""
+    base = Path(data_dir) if data_dir is not None else _DATA_DIR
+    try:
+        lines = (base / _AWAY_REPORTS_INDEX).read_text(
+            encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    reports = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or not entry.get("job_id"):
+            continue
+        report, _err = load_away_report(entry["job_id"], data_dir=base)
+        if report is not None:
+            reports.append(report)
+    reports.sort(key=lambda r: str(r.get("finished_at") or ""),
+                 reverse=True)
+    return reports
+
+
+def away_report_speech(report):
+    """The spoken completion report, generated FROM the saved record.
+
+    The speech and the file agree by construction: this function
+    reads only the report dict, so the spoken lines and the saved
+    lines cannot drift apart. R15-1 (open): which briefing surface
+    this speech rides on is the owner's pick — this function is
+    the text, not the channel.
+    """
+    report = report or {}
+    job_id = str(report.get("job_id") or "that job")
+    status = str(report.get("status") or "unknown")
+    did = report.get("did") or []
+    couldnt = report.get("couldnt") or []
+    needs_you = report.get("needs_you") or []
+    skipped = report.get("skipped") or []
+    if status == "refused":
+        return ("While you were away, the job %s was refused: %s. "
+                "Nothing ran."
+                % (job_id, report.get("refusal_reason") or "no reason given"))
+    if status == "missed":
+        return ("While you were away, the job %s was missed: %s. "
+                "It did not run. Say run it now, or skip it."
+                % (job_id, report.get("refusal_reason") or "the PC was off"))
+    lines = ["While you were away, I finished the job %s." % job_id]
+    if did:
+        lines.append("I did %d step%s: %s." % (
+            len(did), "s" if len(did) != 1 else "",
+            "; ".join(str(d.get("label") or d.get("tool")) for d in did)))
+    else:
+        lines.append("I finished no steps.")
+    for entry in couldnt:
+        lines.append("I could not do %s: %s." % (
+            entry.get("label") or entry.get("tool"),
+            entry.get("reason") or "no reason recorded"))
+    for entry in needs_you:
+        lines.append("%s needs you: %s." % (
+            entry.get("what") or entry.get("label") or "A step",
+            entry.get("why") or "it needs your decision"))
+    if skipped:
+        lines.append("I skipped %d step%s: %s." % (
+            len(skipped), "s" if len(skipped) != 1 else "",
+            "; ".join(str(s.get("label") or s.get("tool")) for s in skipped)))
+    if status == "stopped":
+        lines.append("The job was stopped, not failed — say resume to continue it.")
+    elif status == "partial":
+        lines.append("The job is partial — the steps above that need you are waiting.")
+    return " ".join(lines)
+
+
+def away_missed_report(job_id, scheduled_at, reason, *, steps=None,
+                       ledger_task_id=""):
+    """A report for a job whose start passed while the PC was off.
+
+    A missed run is reported, never silently dropped (the job
+    scheduler's get_missed is the engine-level record; this is
+    the away layer's owner-readable one). Status "missed", zero
+    steps run.
+    """
+    steps = steps or []
+    results = [{"step": i, "tool": str(s.get("tool") or ""),
+                "label": str(s.get("label") or s.get("tool") or ""),
+                "status": "skipped",
+                "reason": "missed — did not run"}
+               for i, s in enumerate(steps)]
+    report = build_away_report_for_steps(
+        job_id, steps, results, status="missed",
+        started_at=str(scheduled_at or ""),
+        finished_at=datetime.datetime.now().isoformat(timespec="seconds"),
+        ledger_task_id=ledger_task_id,
+        refusal_reason=str(reason or "scheduled start passed while the PC was off"))
+    return report
+
+
+def away_resume_gate(record):
+    """The D5 gate: what may happen to an interrupted away job.
+
+    ``record`` is a ledger record dict (task_ledger shape). Returns
+    {"decision": "not_interrupted" | "wait_owner" | "reads_only",
+    "reason": str, "remaining": [step dicts]}. After ANY kill, an
+    away job waits for the owner before any effectful step — the
+    10c all-pure-reads auto-resume is deliberately tightened here:
+    a pure-reads remainder may re-run ONLY to complete the report,
+    never to re-execute an effectful step.
+    """
+    record = record or {}
+    state = str(record.get("state") or "")
+    steps = record.get("steps") or []
+    outcomes = record.get("outcomes") or []
+    if state not in ("interrupted", "paused"):
+        return {"decision": "not_interrupted",
+                "reason": "job state %r is not interrupted" % state,
+                "remaining": []}
+    done = 0
+    for outcome in outcomes:
+        if isinstance(outcome, dict) and str(outcome.get("status") or "") == "success":
+            done += 1
+        else:
+            break
+    remaining = list(steps[done:])
+    if not remaining:
+        return {"decision": "reads_only",
+                "reason": "no steps remain; only the report is outstanding",
+                "remaining": []}
+    try:
+        from .brain.task_ledger import remaining_all_reads
+        reads_only = remaining_all_reads(remaining)
+    except Exception:  # noqa: BLE001 — no classifier, no trust
+        reads_only = False
+    if reads_only:
+        return {"decision": "reads_only",
+                "reason": ("remaining %d step(s) are pure local reads — "
+                           "they may re-run only to complete the report"
+                           % len(remaining)),
+                "remaining": remaining}
+    return {"decision": "wait_owner",
+            "reason": ("interrupted with %d effectful step(s) remaining — "
+                       "waiting for the owner before touching anything "
+                       "effectful again" % len(remaining)),
+            "remaining": remaining}
+
+
+def check_away_overlap(job_id, targets, manifests=None):
+    """(conflicting_job_id-or-None, reason).
+
+    Two away jobs whose manifests name the same targets (files,
+    folders, apps) do not run concurrently: the second queues
+    behind the first (queued_after) and starts only after the
+    first's report is written. No targets means no overlap to
+    check — a targetless job cannot collide.
+    """
+    targets = [str(t) for t in (targets or []) if str(t).strip()]
+    if not targets:
+        return None, ""
+    if manifests is None:
+        manifests, _err = load_manifests()
+    for other_id, manifest in (manifests or {}).items():
+        if str(other_id) == str(job_id):
+            continue
+        payload = (manifest or {}).get("payload") or {}
+        if payload.get("kind") != "away":
+            continue
+        other_targets = [str(t) for t in (payload.get("targets") or [])]
+        if set(targets) & set(other_targets):
+            # An already-reported job is done — it no longer blocks.
+            _report, err = load_away_report(other_id)
+            if err is None:
+                continue
+            return (str(other_id),
+                    "job %r targets %s, which job %r already targets — "
+                    "queued behind it" % (
+                        job_id,
+                        sorted(set(targets) & set(other_targets)),
+                        other_id))
+    return None, ""
+
+
+def create_away_job(job_id, name, steps, *, pre_approved=(),
+                    max_duration_s=_AWAY_DEFAULT_MAX_DURATION_S,
+                    targets=(), ledger=None, data_dir=None,
+                    known_tools=None):
+    """Create an away job: ledger task + manifest, together (D1).
+
+    ``steps`` is a list of {tool, args, label} dicts. ``pre_approved``
+    is the list of step indexes the owner approved in advance for
+    THIS job (per-job, per-step, expiring when the job ends) —
+    a gated/irreversible step not in it pauses with
+    pending_approval instead of running. Either half missing is a
+    refusal: a manifest-store failure rolls the ledger task back
+    (abandoned), and a ledger failure stores no manifest.
+    Returns {"ok": True, "job_id", "task_id", "queued_after"} or
+    {"ok": False, "reason"}.
+    """
+    from .brain.task_coordinator_steps import StepDef
+    from .brain.task_coordinator_task import Task
+    from .brain.task_ledger import TaskLedger
+
+    if not isinstance(job_id, str) or not job_id.strip():
+        return {"ok": False, "reason": "job_id must be a non-empty string"}
+    if not isinstance(name, str) or not name.strip():
+        return {"ok": False, "reason": "name must be a non-empty string"}
+    if not isinstance(steps, list) or not steps:
+        return {"ok": False, "reason": "an away job needs at least one step"}
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or not isinstance(step.get("tool"), str):
+            return {"ok": False,
+                    "reason": "step %d is not a tool call" % index}
+        if not isinstance(step.get("args", {}), dict):
+            return {"ok": False,
+                    "reason": "step %d args must be a dict" % index}
+    pre = sorted({int(i) for i in (pre_approved or [])})
+    if any(i < 0 or i >= len(steps) for i in pre):
+        return {"ok": False,
+                "reason": "pre_approved names a step that does not exist"}
+    # D2, enforced at creation: a step that can never be
+    # pre-approved (irreversible by name) in pre_approved is a
+    # creation refusal, not a runtime surprise.
+    for index in pre:
+        step = steps[index]
+        if _away_step_needs_preapproval(step["tool"], step.get("args", {})):
+            name_frag = [f for f in _AWAY_NEVER_PREAPPROVABLE
+                         if f in str(step["tool"]).lower()]
+            if name_frag:
+                return {"ok": False,
+                        "reason": ("step %d (%s) can never be pre-approved "
+                                   "in an away job — it is irreversible"
+                                   % (index, step["tool"]))}
+    base = Path(data_dir) if data_dir is not None else _DATA_DIR
+    own_ledger = ledger if ledger is not None else TaskLedger()
+    # (1) The memory: a ledger task with the full step definitions.
+    task = Task(title=name, classification="away",
+                steps=[StepDef(tool=str(s["tool"]),
+                               args=dict(s.get("args", {}) or {}),
+                               label=str(s.get("label") or s["tool"]))
+                       for s in steps])
+    try:
+        own_ledger.upsert_task(task)
+    except Exception as exc:  # noqa: BLE001 — no ledger, no job
+        return {"ok": False,
+                "reason": "ledger task could not be created: %s" % exc}
+    # D6: overlapping jobs queue behind the first.
+    queued_after, overlap_reason = check_away_overlap(
+        job_id, list(targets or []))
+    # (2) The permission: a manifest naming exactly the tools /
+    # data / side effects those steps may use, kind "away", and
+    # the ledger task id. Narrow by construction: allowed_tools
+    # is exactly the steps' tools, nothing more.
+    payload = {
+        "job_id": job_id,
+        "kind": "away",
+        "steps": [{"tool": str(s["tool"]),
+                   "args": dict(s.get("args", {}) or {}),
+                   "label": str(s.get("label") or s["tool"])}
+                  for s in steps],
+        "ledger_task_id": task.id,
+        "max_duration_s": max_duration_s,
+        "pre_approved": pre,
+        "targets": [str(t) for t in (targets or [])],
+    }
+    if queued_after:
+        payload["queued_after"] = queued_after
+    manifest = create_manifest(
+        job_id, name,
+        allowed_tools=sorted({str(s["tool"]) for s in steps}),
+        allowed_data=["away_report_store"],
+        side_effects=["run_tool", "store_away_report"],
+        confirm_required=True,
+        payload=payload)
+    ok, reason = store_manifest(manifest, known_tools=known_tools)
+    if not ok:
+        # Either half missing is a refusal: roll the ledger task
+        # back so no orphan task can ever run unattended. A fresh
+        # task is "pending", not interrupted, so abandon_record
+        # (interrupted-only) cannot take it — instead the task is
+        # re-recorded as cancelled, which is honest history: it
+        # was created, its manifest could not be stored, it will
+        # never run.
+        try:
+            task.state = "cancelled"
+            own_ledger.upsert_task(task)
+        except Exception:  # noqa: BLE001 — rollback best-effort
+            pass
+        return {"ok": False, "reason": reason}
+    _record_run("scheduled_agent_run", {
+        "job_id": job_id, "kind": "away", "ok": True,
+        "ledger_task_id": task.id,
+        "queued_after": queued_after or "",
+        "reason": overlap_reason,
+    })
+    return {"ok": True, "job_id": job_id, "task_id": task.id,
+            "queued_after": queued_after or ""}
+
+
+def _run_away_job(job_id, manifest, payload, registry):
+    """Run an away job's steps under its manifest, then report.
+
+    Mirrors _run_steps_job's dispatch (funnel execute, halt on
+    refusal) with the away rules layered on: queued jobs wait,
+    gated/irreversible steps without pre-approval pause with
+    pending_approval, max_duration pauses with needs_you, and
+    EVERY run — done, partial, stopped, failed, refused — ends in
+    exactly one saved report built from ledger-verified outcomes.
+    """
+    started_at = datetime.datetime.now().isoformat(timespec="seconds")
+    started_mono = time.monotonic()
+    # The scheduler fires with the manifest payload, but run_job may
+    # also be called with just {job_id, kind} — the manifest payload
+    # is the fallback for every away field.
+    mpayload = manifest.get("payload") or {}
+    merged = dict(mpayload)
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if value not in (None, "", [], {}):
+                merged[key] = value
+    payload = merged
+    ledger_task_id = str(payload.get("ledger_task_id") or "")
+
+    def _finish(status, results, refusal_reason=""):
+        report = build_away_report_for_steps(
+            job_id, payload.get("steps") or [], results, status=status,
+            started_at=started_at,
+            finished_at=datetime.datetime.now().isoformat(timespec="seconds"),
+            ledger_task_id=ledger_task_id,
+            refusal_reason=refusal_reason)
+        ok, saved = save_away_report(report)
+        _record_run("scheduled_agent_run", {
+            "job_id": job_id, "kind": "away",
+            "ok": status in ("done", "partial", "stopped"),
+            "status": status, "ledger_task_id": ledger_task_id,
+            "report_saved": bool(ok), "report_path": saved if ok else "",
+            "reason": refusal_reason,
+        })
+        return {"ok": status in ("done", "partial", "stopped"),
+                "job_id": job_id, "kind": "away", "status": status,
+                "report": report, "report_saved": bool(ok),
+                "reason": refusal_reason}
+
+    if "run_tool" not in manifest.get("side_effects", []):
+        reason = "manifest does not allow running tools"
+        _record_run("scheduled_agent_run", {
+            "job_id": job_id, "kind": "away", "ok": False,
+            "reason": reason})
+        return _finish("refused", [], refusal_reason=reason)
+    queued_after = payload.get("queued_after")
+    if queued_after:
+        _report, err = load_away_report(queued_after)
+        if err is not None:
+            return {"ok": False, "job_id": job_id, "kind": "away",
+                    "status": "queued",
+                    "reason": ("queued behind job %r — it has no report "
+                               "yet, so this job waits" % queued_after),
+                    "queued_after": queued_after}
+    allowed = set(manifest.get("allowed_tools", []))
+    steps = payload.get("steps") or []
+    if not isinstance(steps, list) or not steps:
+        reason = "away job has no steps"
+        _record_run("scheduled_agent_run", {
+            "job_id": job_id, "kind": "away", "ok": False,
+            "reason": reason})
+        return _finish("refused", [], refusal_reason=reason)
+    max_duration = payload.get("max_duration_s") or _AWAY_DEFAULT_MAX_DURATION_S
+    pre_approved = set(payload.get("pre_approved") or [])
+    results = []
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or not isinstance(step.get("tool"), str):
+            results.append({"step": index, "tool": "",
+                            "status": "failed",
+                            "reason": "step %d is not a tool call" % index})
+            for rest in range(index + 1, len(steps)):
+                results.append({"step": rest,
+                                "tool": str(steps[rest].get("tool") or ""),
+                                "status": "unknown",
+                                "reason": "never reached — the run stopped"})
+            return _finish("failed", results,
+                           refusal_reason="step %d is not a tool call" % index)
+        tool = step["tool"]
+        args = step.get("args", {}) or {}
+        # D6: max_duration pauses with needs_you, never open-ended.
+        if time.monotonic() - started_mono > max_duration:
+            results.append({
+                "step": index, "tool": tool, "status": "needs_you",
+                "label": str(step.get("label") or tool),
+                "what": str(step.get("label") or tool),
+                "reason": ("still running after %s seconds — say continue "
+                           "or stop" % max_duration),
+                "what_to_say": "Say continue or stop for this job."})
+            for rest in range(index + 1, len(steps)):
+                results.append({"step": rest,
+                                "tool": str(steps[rest].get("tool") or ""),
+                                "status": "unknown",
+                                "reason": "never reached — the job paused"})
+            return _finish("partial", results)
+        if tool not in allowed:
+            results.append({"step": index, "tool": tool, "status": "refused",
+                            "reason": "tool %r is outside the manifest — "
+                                      "refused, not run" % tool})
+            for rest in range(index + 1, len(steps)):
+                results.append({"step": rest,
+                                "tool": str(steps[rest].get("tool") or ""),
+                                "status": "unknown",
+                                "reason": "never reached — the run stopped"})
+            return _finish("refused", results,
+                           refusal_reason="tool %r is outside the manifest"
+                                          % tool)
+        # D2: a gated/irreversible step without a per-job
+        # pre-approval pauses with pending_approval — it never
+        # runs unconfirmed and never silently skips.
+        if (_away_step_needs_preapproval(tool, args)
+                and index not in pre_approved):
+            results.append({
+                "step": index, "tool": tool, "status": "needs_you",
+                "label": str(step.get("label") or tool),
+                "what": str(step.get("label") or tool),
+                "reason": ("needs your approval first — away jobs never "
+                           "run a gated step unconfirmed"),
+                "what_to_say": ("Say approve step %d, or stop this job."
+                                % (index + 1))})
+            for rest in range(index + 1, len(steps)):
+                results.append({"step": rest,
+                                "tool": str(steps[rest].get("tool") or ""),
+                                "status": "unknown",
+                                "reason": "never reached — waiting for you"})
+            return _finish("partial", results)
+        t0 = time.monotonic()
+        try:
+            result = registry.execute(tool, args)
+        except Exception as exc:  # noqa: BLE001 — a dead funnel is a failed step
+            result = {"status": "error", "kind": "exception",
+                      "message": str(exc)}
+        duration_ms = int(round((time.monotonic() - t0) * 1000))
+        if not isinstance(result, dict) or result.get("status") != "success":
+            reason = ""
+            if isinstance(result, dict):
+                reason = str(result.get("message") or result.get("kind")
+                             or "funnel refused the step")
+            results.append({"step": index, "tool": tool, "status": "failed",
+                            "label": str(step.get("label") or tool),
+                            "reason": reason, "kind": str(
+                                result.get("kind") if isinstance(result, dict)
+                                else "unknown")})
+            for rest in range(index + 1, len(steps)):
+                results.append({"step": rest,
+                                "tool": str(steps[rest].get("tool") or ""),
+                                "status": "unknown",
+                                "reason": "never reached — the run stopped"})
+            return _finish("failed", results,
+                           refusal_reason="step %d (%s) refused: %s"
+                                          % (index, tool, reason))
+        results.append({"step": index, "tool": tool, "status": "success",
+                        "label": str(step.get("label") or tool),
+                        "verified_how": "funnel success in %d ms"
+                                        % duration_ms})
+    return _finish("done", results)
 
 
 def operative_agent_handler(payload):
@@ -1375,6 +2220,57 @@ def _routine_report(name, steps, result, elapsed_ms, manifest_note):
     return report
 
 
+def _create_away_job_action(job_id, name, steps, registry=None):
+    """create_away_job's work, separated from the handler so the suite
+    and prover can drive it with a fake registry. Parses the steps
+    (a list of {tool, args} calls, or a JSON string of the same —
+    the save_routine shape), validates every step against the live
+    registry, then creates the away job: ledger task + manifest,
+    together. No pre-approvals are ever passed from the voice path
+    (there is no pre_approved property on this tool): a gated or
+    irreversible step without one pauses with pending_approval
+    instead of running — the D2-safe default. Returns the
+    tool-shaped dict."""
+    from .brain import planner_routines as _proutines
+    clean_id = str(job_id or "").strip()
+    if not clean_id:
+        return {"ok": False, "reason": "create_away_job needs a job_id"}
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        return {"ok": False, "reason": "create_away_job needs a name"}
+    parsed, error = _proutines._parse_actions(steps)
+    if error:
+        return {"ok": False,
+                "reason": "could not create away job %r: %s" % (clean_id, error)}
+    ok, reason = _validate_routine_steps(parsed, registry)
+    if not ok:
+        return {"ok": False,
+                "reason": "could not create away job %r: %s" % (clean_id, reason)}
+    return create_away_job(clean_id, clean_name, parsed)
+
+
+def _away_report_action(job_id):
+    """away_report's work: read back a saved away-job completion
+    report as the speech generated FROM the saved record (the
+    spoken report and the file agree by construction). With a
+    job_id, that job's report; without one, the latest report.
+    A job with no saved report yet is named, never invented."""
+    clean_id = str(job_id or "").strip()
+    if clean_id:
+        report, _err = load_away_report(clean_id)
+        if report is None:
+            return {"ok": False,
+                    "reason": "no away report for job %r yet" % clean_id}
+        return {"ok": True, "job_id": clean_id, "report": report,
+                "speech": away_report_speech(report)}
+    reports = list_away_reports()
+    if not reports:
+        return {"ok": False, "reason": "no away reports saved yet"}
+    report = reports[0]
+    return {"ok": True, "job_id": str(report.get("job_id") or ""),
+            "report": report, "speech": away_report_speech(report)}
+
+
 def _run_routine_action(name, registry=None):
     """run_routine's work, separated from the handler so the suite
     and prover can drive it with a fake registry. The run action
@@ -1442,10 +2338,11 @@ def _run_routine_action(name, registry=None):
 def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
                      name="", steps=None, schedule=None):
     """The user-facing tool. Actions: list / status / setup_digest /
-    cancel / run_now / digest / save_routine / run_routine.
-    setup_digest, cancel, run_now and save_routine are
+    cancel / run_now / digest / save_routine / run_routine /
+    create_away_job / away_report.
+    setup_digest, cancel, run_now, save_routine and create_away_job are
     confirm-gated (the args-aware branch in tools_gate.py); the
-    other four are free reads, except run_routine, which is free
+    other five are free reads, except run_routine, which is free
     dispatch — the run itself asks nothing, but every gated STEP
     still asks at run time through the funnel. list is the ONE
     listing for all three schedulers (agent jobs, reminders,
@@ -1614,6 +2511,10 @@ def scheduled_agents(action, job_id="", timezone=DIGEST_TIMEZONE,
         return _save_routine_action(name, steps, schedule)
     if action == "run_routine":
         return _run_routine_action(name)
+    if action == "create_away_job":
+        return _create_away_job_action(job_id, name, steps)
+    if action == "away_report":
+        return _away_report_action(job_id)
     return {"ok": False, "reason": "unhandled action %r" % action}
 
 
@@ -1628,11 +2529,11 @@ def register_all(registry):
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "list, status, setup_digest, cancel, run_now, digest, save_routine, or run_routine",
+                    "description": "list, status, setup_digest, cancel, run_now, digest, save_routine, run_routine, create_away_job, or away_report",
                 },
                 "job_id": {
                     "type": "string",
-                    "description": "Job id, for cancel and run_now (morning_digest for the digest)",
+                    "description": "Job id, for cancel, run_now, create_away_job and away_report (morning_digest for the digest)",
                 },
                 "timezone": {
                     "type": "string",
@@ -1640,11 +2541,11 @@ def register_all(registry):
                 },
                 "name": {
                     "type": "string",
-                    "description": "Routine name, for save_routine and run_routine",
+                    "description": "Routine name, for save_routine and run_routine; job name, for create_away_job",
                 },
                 "steps": {
                     "type": ["array", "string"],
-                    "description": "Ordered steps for save_routine: a list of {tool, args} calls, or a JSON string of the same (frozen args — never re-resolved from live state)",
+                    "description": "Ordered steps for save_routine and create_away_job: a list of {tool, args} calls, or a JSON string of the same (frozen args — never re-resolved from live state)",
                 },
                 "schedule": {
                     "type": "string",
