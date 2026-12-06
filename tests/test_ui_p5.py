@@ -1205,43 +1205,54 @@ class TestDevicesPageQt(_P5PageCase):
 # ---------------------------------------------------------- Qt: full window
 @unittest.skipUnless(_QT, "Qt unavailable")
 class TestP5Window(WindowBase):
-    """The wired window: 15 buttons, stack 12/13/14, palette
-    rows, no new badge, the Home hub card in Settings."""
+    """The wired window: 6 primaries, stack 12/13/14 reachable
+    via Ctrl+K, palette rows, no new badge, the Home hub card in
+    Settings."""
 
     @classmethod
     def setUpClass(cls):
         import gui.w9_wiring_proof  # noqa: F401 — E-F209 pre-import
 
-    def test_fifteen_nav_buttons_in_visual_order(self):
-        self.assertEqual(len(self.window.nav_buttons), 15)
+    def test_six_nav_buttons_in_visual_order(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries,
+        # not fifteen — the other nine pages live grouped under
+        # them or in Ctrl+K.
+        self.assertEqual(len(self.window.nav_buttons), 6)
         # The buttons are icon-only in the test window's tier, so
         # their text is empty — the accessible description is the
         # stable identifier (the test_ui_p3 shape).
         self.assertEqual(
             [b.accessibleDescription()
              for b in self.window.nav_buttons],
-            ["Show the Home page", "Show the Activity page",
-             "Show the Memory page", "Show the Skills page",
-             "Show the System Pulse page", "Show the Senses page",
-             "Show the Doctor page", "Show the Calendar page",
-             "Show the Inbox page", "Show the Contacts page",
-             "Show the Calls page",
-             "Show the Notes page — your notes, on this machine",
-             "Show the Finance page — money you record yourself",
-             "Show the Devices page — your home hub, on your "
-             "network",
-             "Show the Settings page"])
+            ["Show the Home page", "Show the Chat page",
+             "Show the Activity page", "Show the Memory page",
+             "Show the Skills page", "Show the Settings page"])
         self.assertEqual(self.window._nav_page_indices,
-                         [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11,
-                          12, 13, 14, 4])
+                         [0, 0, 1, 2, 3, 4])
 
     def test_nav_buttons_show_stack_12_13_14(self):
-        for button, index in ((11, 12), (12, 13), (13, 14)):
-            self.window.nav_buttons[button].click()
-            _qt_app().processEvents()
-            self.assertEqual(self.window.pages.currentIndex(), index)
-            self.assertTrue(
-                self.window.nav_buttons[button].isChecked())
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): Notes / Finance
+        # / Devices have no sidebar button anymore — they are
+        # one Ctrl+K row away, and the Activity primary highlights
+        # while one of them shows (they are grouped under it).
+        from gui.window_widgets_palette import CommandPalette
+        palette = CommandPalette(self.window)
+        try:
+            commands = palette._build_commands()
+            for name, index in (("Notes", 12), ("Finance", 13),
+                                ("Devices", 14)):
+                rows = [c for c in commands
+                        if c["label"].startswith(f"Go to {name}")]
+                self.assertEqual(len(rows), 1,
+                                 f"the palette lost its Go to {name} row")
+                rows[0]["action"]()
+                _qt_app().processEvents()
+                self.assertEqual(self.window.pages.currentIndex(), index)
+                self.assertTrue(
+                    self.window.nav_buttons[2].isChecked(),
+                    f"Activity does not highlight on the {name} page")
+        finally:
+            palette.close()
 
     def test_checked_nav_button_fully_visible_at_1280(self):
         # UI Phase 5: fifteen buttons overflow the sidebar at
@@ -1249,20 +1260,20 @@ class TestP5Window(WindowBase):
         # view, so the selected workspace is never half-cut
         # below the fold (first render pass: Finance half-cut,
         # Devices off the fold entirely).
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries
+        # never overflow — the checked button is the owning
+        # primary (Activity for the grouped pages 12/13/14,
+        # Settings for page 4).
         from PySide6.QtCore import QPoint
         self.window.resize(1280, 800)
         _qt_app().processEvents()
         self.window._fix_chat_width()
         _qt_app().processEvents()
         scroll = self.window._sidebar_scroll
-        pages = getattr(self.window, "_nav_page_indices", None)
-        for index in (12, 13, 14, 4):
+        for index, button_idx in ((12, 2), (13, 2), (14, 2), (4, 5)):
             self.window._show_page(index)
             _qt_app().processEvents()
-            button = next(
-                b for i, b in enumerate(self.window.nav_buttons)
-                if (pages[i] if pages and i < len(pages) else i)
-                == index)
+            button = self.window.nav_buttons[button_idx]
             self.assertTrue(button.isChecked())
             top = button.mapTo(scroll.viewport(), QPoint(0, 0)).y()
             self.assertGreaterEqual(
@@ -1292,17 +1303,24 @@ class TestP5Window(WindowBase):
         self.assertFalse(hasattr(self.window, "_badge_notes"))
         self.assertFalse(hasattr(self.window, "_badge_finance"))
         self.assertFalse(hasattr(self.window, "_badge_devices"))
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): both badges ride
+        # the Activity button (nav_buttons[2]) now.
         self.assertIs(self.window._badge_activity.parent(),
-                      self.window.nav_buttons[1])
+                      self.window.nav_buttons[2])
         self.assertIs(self.window._badge_inbox.parent(),
-                      self.window.nav_buttons[8])
+                      self.window.nav_buttons[2])
 
     def test_home_hub_card_in_settings(self):
         _show(self.window, 4)
         from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton
-        titles = {lbl.text() for lbl in
-                  self.window.settings_content.findChildren(
-                      QLabel, "sectionTitle")}
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): settings_content
+        # is the section on screen (Voice & language) — Home hub
+        # lives in Connections, so census every section.
+        titles = set()
+        for info in self.window._settings_sections.values():
+            titles |= {lbl.text() for lbl in
+                       info["content"].findChildren(
+                           QLabel, "sectionTitle")}
         self.assertIn("Home hub", titles)
         host = self.window._ha_host_edit
         self.assertIsInstance(host, QLineEdit)

@@ -17,8 +17,8 @@ owed.
 
 NARRATOR FIELD CHECKLIST (real Windows, in order):
 1. Start Narrator (Ctrl+Win+Enter), Tab from the sidebar: hear
-   Home, Activity, Memory, System Pulse, Senses, Doctor,
-   Settings in that order, each announced as "Show the X page".
+   Home, Chat, Activity, Memory, Skills, Settings in that order,
+   each announced as "Show the X page".
 2. Tab into the stage: voice chip, briefing, goal stop, speech
    pause/skip, pace buttons — each named, pace buttons announce
    their speed.

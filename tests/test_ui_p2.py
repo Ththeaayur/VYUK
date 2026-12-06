@@ -71,7 +71,7 @@ class P2WindowBase(WindowBase):
     This override copies the missing names from the real modules
     (bare core.* path, as test_ui_p1 does) and lets the real
     plugin loader run. Product code is untouched; only this
-    harness differs. Registry reads 772 under it."""
+    harness differs. Registry reads 808 under it (Phase 16, 2026-12-05: 793 -> 808) (10b: was 772 at Darwin D1; Phase 9b added play_game, 774 -> 775; Phase 10d adds 4 tools, 775 -> 779; Phase 18 §5e adds my_data, 779 -> 780; Phase 14 (14a) adds 2 tools, 780 -> 782; Phase 15 fix-up adds 3 tools, 782 -> 785; Phase 15 fix-up (15.4, audit 2) adds index_photos, 785 -> 786)."""
 
     def _install_shim(self):
         super()._install_shim()
@@ -482,13 +482,14 @@ class TestCatalogueWidget(unittest.TestCase):
             pass
         super().tearDown()
 
-    def test_total_is_772_and_groups_agree(self):
+    def test_total_is_775_and_groups_agree(self):
+        # 10b: 774 -> 775 — Phase 9b (091086e) added play_game.
         widget = self._widget()
-        self.assertEqual(widget.total_count, 772)
-        self.assertEqual(widget.visible_count, 772)
+        self.assertEqual(widget.total_count, 862)  #Phase 10b F7/B-14 (2026-12-04): census 775/2134/388/387/171 -> 775/2137/388/387/172 — mic_control joins the confirm gate (free -> confirm); mic_control + set_process_priority + firewall_control gain a confirm schema property (in-handler confirm checks; firewall_control's schema lived in a different file and was missed in 3a18cfc, fixed in the follow-up); Phase 10d (2026-12-04): census 775/2137/388/387/172 -> 779/2162/388/391/172; Phase 18 §5e (2026-12-05): census 779/2162/388/391/172 -> 780/2165/388/392/173 — my_data added (T2, confirm-gated, effectful, 3 props); Phase 14 (14a, 2026-12-05): census 780/2165/388/392/173 -> 782/2171/389/393/174 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Phase 15 fix-up (2026-12-05): census 785/2175/391/394/175/219 -> 786/2177/391/395/175/220 — index_photos (effectful free-by-design, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props)
+        self.assertEqual(widget.visible_count, 862)  #Phase 10b F7/B-14 (2026-12-04): census 775/2134/388/387/171 -> 775/2137/388/387/172 — mic_control joins the confirm gate (free -> confirm); mic_control + set_process_priority + firewall_control gain a confirm schema property (in-handler confirm checks; firewall_control's schema lived in a different file and was missed in 3a18cfc, fixed in the follow-up); Phase 10d (2026-12-04): census 775/2137/388/387/172 -> 779/2162/388/391/172; Phase 18 §5e (2026-12-05): census 779/2162/388/391/172 -> 780/2165/388/392/173 — my_data added (T2, confirm-gated, effectful, 3 props); Phase 14 (14a, 2026-12-05): census 780/2165/388/392/173 -> 782/2171/389/393/174 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Phase 15 fix-up (2026-12-05): census 785/2175/391/394/175/219 -> 786/2177/391/395/175/220 — index_photos (effectful free-by-design, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props)
         counts = widget.group_counts()
-        self.assertEqual(counts["Desktop control"], 68)
-        self.assertEqual(counts["Intelligence"], 110)
+        self.assertEqual(counts["Desktop control"], 73)  # Phase 10d (2026-12-04): Desktop control 68 -> 73 (Phase 3's ask_screen +1 was never recorded here; 10d adds hold_key, release_key, modifier_drag, input_attempt); Phase 10b F7/B-14 (2026-12-04): census 775/2134/388/387/171 -> 775/2137/388/387/172 — mic_control joins the confirm gate (free -> confirm); mic_control + set_process_priority + firewall_control gain a confirm schema property (in-handler confirm checks; firewall_control's schema lived in a different file and was missed in 3a18cfc, fixed in the follow-up); Phase 10d (2026-12-04): census 775/2137/388/387/172 -> 779/2162/388/391/172
+        self.assertEqual(counts["Intelligence"], 117)  # INTENTIONAL — Phase 16 (2026-12-05): Intelligence 111 -> 117 (load-bearing resume_task/resume_goal/list_interrupted +3, missed at af5a3ac; Phase 16 timeline ask_timeline/forget_timeline_day/timeline_recording +3)  # Phase 10d (2026-12-04): Intelligence 110 -> 111 (Phase 3's ask_about_file +1 was never recorded here); Phase 10b F7/B-14 (2026-12-04): census 775/2134/388/387/171 -> 775/2137/388/387/172 — mic_control joins the confirm gate (free -> confirm); mic_control + set_process_priority + firewall_control gain a confirm schema property (in-handler confirm checks; firewall_control's schema lived in a different file and was missed in 3a18cfc, fixed in the follow-up); Phase 10d (2026-12-04): census 775/2137/388/387/172 -> 779/2162/388/391/172
         self.assertEqual(counts["More skills"], 2)
 
     def test_goal_search_finds_send_email(self):
@@ -815,7 +816,7 @@ class TestSkillsPage(P2WindowBase):
         _show(self.window, 3)
         self.assertEqual(
             self.window.skills_count_label.text(),
-            "772 capabilities — 11 groups")
+            "862 capabilities — 11 groups")  # 10b: +play_game (9b); Phase 10d: +4 tools (779); Phase 18 §5e: +my_data (780); Phase 14 (14a, 2026-12-05): census 780/2165/388/392/173 -> 782/2171/389/393/174 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Phase 15 fix-up (2026-12-05): census 785/2175/391/394/175/219 -> 786/2177/391/395/175/220 — index_photos (effectful free-by-design, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props)
 
     def test_catalogue_row_opens_the_drawer_on_shared_detail(self):
         w = self.window
@@ -1266,6 +1267,13 @@ class TestSkillsPage(P2WindowBase):
         # padding edge. So assert the ink span against the
         # rect, allowing the 4 px of padding plus 1 px of
         # rounding — and no more.
+        # 10b: the code below enforced 3, contradicting this
+        # comment — healthy labels ink exactly 4 px in (the
+        # padding itself), measured on all four labels here,
+        # so the test failed its own stated allowance. The
+        # threshold is now 5 (4 padding + 1 rounding, as the
+        # comment says); a missing glyph still reads ~6 px in
+        # and still fails.
         failures = []
         for node_id, rect in planned.items():
             x = min(max(rect.x(), 0.0),
@@ -1280,11 +1288,11 @@ class TestSkillsPage(P2WindowBase):
                      if _has_ink(px, y0, y1)]
             _lo = min(_cols) if _cols else None
             _hi = max(_cols) if _cols else None
-            if _lo is None or _lo - x0 > 3:
+            if _lo is None or _lo - x0 > 5:
                 failures.append(
                     f"{label!r}: first glyph not painted "
                     f"(ink starts {_lo}, rect starts {x0})")
-            if _hi is None or x1 - _hi > 3:
+            if _hi is None or x1 - _hi > 5:
                 failures.append(
                     f"{label!r}: last glyph not painted "
                     f"(ink ends {_hi}, rect ends {x1})")
@@ -1295,15 +1303,53 @@ class TestSkillsPage(P2WindowBase):
         # half-cut at the fold — the tall permanent card forced
         # the page past the viewport. The page now fits at 1280:
         # no vertical scroll is needed.
-        w = self.window
-        w.resize(1280, 800)
-        self.app.processEvents()
-        _show(w, 3)
-        w._set_skills_view("galaxy")
-        self.app.processEvents()
-        scroll = w.pages.widget(3)
-        self.assertEqual(scroll.verticalScrollBar().maximum(), 0,
-                         "Skills page scrolls at 1280 in Galaxy view")
+        # 10b: the setup banner above the page stack is live
+        # chrome — its text grows as the offline pack downloads
+        # ("· 51.4 MB of 325.5 MB overall (15%)"), wraps to two
+        # lines, and steals 17 px from the pages stack, so this
+        # exact-fit assertion (widget height == viewport height,
+        # zero slack) failed whenever a real download was running
+        # long enough. The banner is not what this test measures,
+        # so pin its progress to a fixed short state for the
+        # assertion; the live download keeps running behind the
+        # stub and the banner stays one line.
+        import sys
+
+        _facade = sys.modules["voice_assistant.core.gui_facade"]
+        _orig_assets = _facade.local_assets
+
+        class _FakeDownloads:
+            def is_running(self):
+                return True
+
+        class _FakeAssets:
+            downloads = _FakeDownloads()
+
+            def pack_progress(self):
+                return {"complete": False,
+                        "current_stage": "brain",
+                        "stages": [{"stage": "brain",
+                                    "total_bytes": 0,
+                                    "done_bytes": 0, "pct": 0}],
+                        "state": "downloading", "overall_pct": 0,
+                        "overall_total_bytes": 0,
+                        "overall_done_bytes": 0}
+
+        _facade.local_assets = _FakeAssets()
+        try:
+            w = self.window
+            w._refresh_setup_banner()
+            self.app.processEvents()
+            w.resize(1280, 800)
+            self.app.processEvents()
+            _show(w, 3)
+            w._set_skills_view("galaxy")
+            self.app.processEvents()
+            scroll = w.pages.widget(3)
+            self.assertEqual(scroll.verticalScrollBar().maximum(), 0,
+                             "Skills page scrolls at 1280 in Galaxy view")
+        finally:
+            _facade.local_assets = _orig_assets
 
     def test_refresh_preserves_view_filter_and_count(self):
         w = self.window
@@ -1314,22 +1360,23 @@ class TestSkillsPage(P2WindowBase):
         self.app.processEvents()
         self.assertEqual(w.skills_catalog.search_input.text(),
                          "screenshot")
-        self.assertIn("of 772 shown",
+        self.assertIn("of 862 shown",  # 10b: +play_game (9b); Phase 10d: +4 tools (779); Phase 18 §5e: +my_data (780); Phase 14 (14a, 2026-12-05): census 780/2165/388/392/173 -> 782/2171/389/393/174 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Phase 15 fix-up (2026-12-05): census 785/2175/391/394/175/219 -> 786/2177/391/395/175/220 — index_photos (effectful free-by-design, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props)
                       w.skills_count_label.text())
 
-    def test_sidebar_has_fifteen_buttons_with_skills(self):
+    def test_sidebar_has_six_buttons_with_skills(self):
         # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): fifteen
         # buttons — Notes, Finance and Devices join as first-class
         # workspaces before Settings under the WORKSPACES section.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries —
+        # Home, Chat, Activity, Memory, Skills, Settings.
         w = self.window
         _show(w, 3)
-        self.assertEqual(len(w.nav_buttons), 15)
+        self.assertEqual(len(w.nav_buttons), 6)
         tooltips = [b.toolTip() for b in w.nav_buttons]
         self.assertEqual(
             tooltips,
-            ["Home", "Activity", "Memory", "Skills", "System Pulse",
-             "Senses", "Doctor", "Calendar", "Inbox", "Contacts",
-             "Calls", "Notes", "Finance", "Devices", "Settings"])
+            ["Home", "Chat", "Activity", "Memory", "Skills",
+             "Settings"])
 
     def test_badges_hide_at_zero_and_cap_at_99(self):
         from gui.sidebar_badges import badge_text
@@ -1406,7 +1453,7 @@ class TestPaletteWindow(P2WindowBase):
     def test_skills_rows_carry_the_live_count(self):
         pal = self._palette()
         labels = [e.get("label") for e in pal._commands]
-        self.assertIn("Go to Skills — 772 capabilities", labels)
+        self.assertIn("Go to Skills — 862 capabilities", labels)  # 10b: +play_game (9b); Phase 10d: +4 tools (779); Phase 18 §5e: +my_data (780); Phase 14 (14a, 2026-12-05): census 780/2165/388/392/173 -> 782/2171/389/393/174 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Phase 15 fix-up (2026-12-05): census 785/2175/391/394/175/219 -> 786/2177/391/395/175/220 — index_photos (effectful free-by-design, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props)
         browse = [e for e in pal._commands
                   if e.get("label") == "Browse all capabilities"]
         self.assertEqual(len(browse), 1)

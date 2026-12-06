@@ -104,29 +104,21 @@ def _attr_calls(func_node, attr):
 
 
 EXPECTED_DEFS = [("Home", "spark", 0),
+                 # INTENTIONAL UPDATE (UI P6, 2026-12-06): Chat
+                 # joins as the second primary (stack 0, the
+                 # conversation on Home, composer focused).
+                 ("Chat", "chat", 0),
                  ("Activity", "clock", 1),
                  ("Memory", "database", 2),
                  # UI Phase 2 (2026-11-25): Skills gains its own
                  # sidebar button ("shapes", stack 3).
                  ("Skills", "shapes", 3),
-                 ("System Pulse", "pulse", 5),
-                 ("Senses", "senses", 6),
-                 # UI Phase 2 (2026-11-25): Doctor / Contacts /
-                 # Calls move to their Phosphor icons.
-                 ("Doctor", "heartbeat", 7),
-                 # Stage 0 features batch 1 (Group D): the views —
-                 # Calendar / Inbox / Contacts / Calls (stack 8–11),
-                 # before the footer Settings.
-                 ("Calendar", "grid", 8),
-                 ("Inbox", "send", 9),
-                 ("Contacts", "address-book", 10),
-                 ("Calls", "phone-call", 11),
-                 # UI Phase 5 (2026-11-27): Notes / Finance /
-                 # Devices join as workspace buttons (stack 12–14),
-                 # before the footer Settings.
-                 ("Notes", "note", 12),
-                 ("Finance", "currency-dollar", 13),
-                 ("Devices", "house", 14),
+                 # INTENTIONAL UPDATE (UI P6, 2026-12-06): the
+                 # other nine pages (System Pulse, Senses, Doctor,
+                 # Calendar, Inbox, Contacts, Calls, Notes,
+                 # Finance, Devices) are grouped under the
+                 # primaries or in Ctrl+K — they hold no sidebar
+                 # button anymore.
                  ("Settings", "sliders", 4)]
 
 
@@ -148,17 +140,15 @@ class TestSidebarStructure(unittest.TestCase):
         # UI Phase 2 (2026-11-25): Skills takes stack 3.
         # UI Phase 5 (2026-11-27): Notes / Finance / Devices take
         # stack 12–14; Settings stays the footer (stack 4).
-        self.assertEqual(indices, [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11,
-                                   12, 13, 14, 4])
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries —
+        # Home and Chat share stack 0, then Activity 1, Memory 2,
+        # Skills 3, Settings 4.
+        self.assertEqual(indices, [0, 0, 1, 2, 3, 4])
         icons = _assign_value(func, "_nav_icon_names")
         icon_vals = [e.value for e in icons.elts
                      if isinstance(e, ast.Constant)]
-        self.assertEqual(icon_vals, ["spark", "clock", "database",
-                                     "shapes", "pulse", "senses",
-                                     "heartbeat", "grid", "send",
-                                     "address-book", "phone-call",
-                                     "note", "currency-dollar",
-                                     "house", "sliders"])
+        self.assertEqual(icon_vals, ["spark", "chat", "clock",
+                                     "database", "shapes", "sliders"])
         self.assertEqual(len(indices), len(icon_vals))
         self.assertEqual(len(indices), len(EXPECTED_DEFS))
         # Every def's page matches the indices list at its position.
@@ -171,62 +161,55 @@ class TestSidebarStructure(unittest.TestCase):
         # same buttons, same order, same stack indices. The old
         # "Advanced / Explore" label is replaced by SYSTEM.
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries,
+        # no section labels — five rail buttons, then a stretch,
+        # then Settings in the footer at nav_buttons[5].
         src = _source("window_shell_sidebar.py")
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
         func = _func(_tree("window_shell_sidebar.py"), "_build_sidebar")
         segment = ast.get_source_segment(src, func)
         # Code lines only (bare substrings would match the header
         # comment and the brand row's addStretch first).
-        order = ['_core_label = QLabel("CORE")',
-                 "layout.addWidget(self.nav_buttons[0])",
-                 '_mission_label = QLabel("MISSION")',
-                 "layout.addWidget(self.nav_buttons[1])",
-                 '_archive_label = QLabel("ARCHIVE")',
-                 "layout.addWidget(self.nav_buttons[2])",
-                 # UI Phase 2 (2026-11-25): CAPABILITIES for Skills.
-                 '_capabilities_label = QLabel("CAPABILITIES")',
-                 "layout.addWidget(self.nav_buttons[3])",
-                 '_system_label = QLabel("SYSTEM")',
-                 "for btn in self.nav_buttons[4:7]:",
-                 # Stage 0 features batch 1 (Group D): the VIEWS
-                 # section sits between SYSTEM and the stretch.
-                 # INTENTIONAL UPDATE (UI Phase 3, 2026-11-25): the
-                 # section is WORKSPACES now.
-                 # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): the
-                 # section holds seven workspace buttons now
-                 # (Calendar / Inbox / Contacts / Calls / Notes /
-                 # Finance / Devices, nav_buttons[7:14]).
-                 '_views_label = QLabel("WORKSPACES")',
-                 "for btn in self.nav_buttons[7:14]:",
+        order = ["for btn in self.nav_buttons[:5]:",
+                 "layout.addSpacing(12)",
                  "layout.addStretch()",
-                 "layout.addWidget(self.nav_buttons[14])"]
+                 "footer_layout.addWidget(self.nav_buttons[5])"]
         positions = [segment.index(marker) for marker in order]
         self.assertEqual(positions, sorted(positions),
-                         "sidebar layout order is not CORE -> "
-                         "MISSION -> ARCHIVE -> CAPABILITIES -> SYSTEM -> "
-                         "VIEWS -> stretch -> footer Settings")
+                         "sidebar layout order is not five primaries "
+                         "-> spacing -> stretch -> footer Settings")
         self.assertNotIn('QLabel("Advanced / Explore")', segment,
                          "the old Advanced / Explore label survives")
         self.assertNotIn("_adv_label", segment,
                          "the old Advanced / Explore label variable "
                          "survives")
-        self.assertIn('QLabel("CAPABILITIES")', segment,
-                      "CAPABILITIES groups the Skills button since "
-                      "UI Phase 2")
+        for label in ("CORE", "MISSION", "ARCHIVE", "CAPABILITIES",
+                      "SYSTEM", "WORKSPACES"):
+            self.assertNotIn(f'QLabel("{label}")', segment,
+                             f"the pre-P6 {label} section label survives")
 
     def test_skills_button_present_no_renames(self):
         # UI Phase 2 (2026-11-25): Skills HAS a sidebar button
-        # now (nav_buttons[3], CAPABILITIES) — the S1 palette-only
-        # shape is gone. The internal names stay unrenamed.
+        # now — the S1 palette-only shape is gone.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the six
+        # primaries are Home / Chat / Activity / Memory / Skills
+        # / Settings; the other nine pages (System Pulse, Senses,
+        # Doctor, Calendar, Inbox, Contacts, Calls, Notes,
+        # Finance, Devices) live grouped under them or in Ctrl+K
+        # — their names stay unrenamed in the nav map, not as
+        # sidebar buttons.
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
         func = _func(_tree("window_shell_sidebar.py"), "_build_sidebar")
         defs = _const_list(_assign_value(func, "_nav_defs"))
         labels = [label for label, _, _ in defs]
+        self.assertEqual(labels, ["Home", "Chat", "Activity", "Memory",
+                                  "Skills", "Settings"])
         self.assertIn("Skills", labels,
                       "Skills must have a sidebar button since UI Phase 2")
         for kept in ("System Pulse", "Senses", "Doctor"):
-            self.assertIn(kept, labels,
-                          f"internal name {kept!r} was renamed or lost")
+            self.assertNotIn(kept, labels,
+                             f"{kept!r} is a grouped page since UI P6, "
+                             "not a sidebar button")
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
         segment = ast.get_source_segment(_source("window_shell_sidebar.py"), func)
         # UI Phase 2 (2026-11-25): "Capabilities" leaves the held
@@ -245,7 +228,7 @@ class TestSidebarStructure(unittest.TestCase):
         self.assertEqual(defs[-1][0], "Settings")
         self.assertEqual(defs[:3],
                          EXPECTED_DEFS[:3],
-                         "primary list is not exactly Home/Activity/Memory")
+                         "primary list is not exactly Home/Chat/Activity")
 
 
 class TestStackUnchanged(unittest.TestCase):
@@ -382,9 +365,9 @@ class TestRoutesPreserved(unittest.TestCase):
         for call in _calls(func):
             if isinstance(call.func, ast.Name) \
                     and call.func.id == "go" \
-                    and len(call.args) == 2 \
+                    and len(call.args) >= 2 \
                     and all(isinstance(a, ast.Constant)
-                            for a in call.args):
+                            for a in call.args[:2]):
                 rows.add((call.args[0].value, call.args[1].value))
         for expected in ((0, "Go to Home"), (0, "Go to Assistant"),
                          (1, "Go to Activity"),
@@ -392,11 +375,28 @@ class TestRoutesPreserved(unittest.TestCase):
                          (6, "Go to Senses"), (7, "Go to Doctor"),
                          # Stage 0 features batch 1 (Group D).
                          (8, "Go to Calendar"), (9, "Go to Inbox"),
-                         (10, "Go to Contacts"), (11, "Go to Calls")):
+                         (10, "Go to Contacts"), (11, "Go to Calls"),
+                         # UI Phase 5 (2026-11-27): the three new
+                         # workspaces — stack 12–14.
+                         (12, "Go to Notes"), (13, "Go to Finance"),
+                         (14, "Go to Devices")):
             self.assertIn(expected, rows, f"palette row {expected} missing")
+        # UI P6: the grouped rows carry a description naming the
+        # owning primary (plan §6.1) — a third go() argument.
+        # ast.dump renders constants single-quoted, so check the
+        # raw source text.
+        src = _source("window_widgets_palette.py")
+        self.assertIn('"in Activity"', src)
+        self.assertIn('"in Memory · Notes"', src)
+        self.assertIn('"in Settings"', src)
+        # UI P6: Chat is a primary with its own row (a dict
+        # literal, not a go() call — it routes through
+        # _show_chat_page, not _show_page).
+        self.assertIn('"Go to Chat"', src)
+        self.assertIn('"page_chat"', src)
         # UI Phase 2 (2026-11-25): the Skills row is no longer a
         # literal go(3, "Go to Skills") — its label carries the
-        # live capability count ("Go to Skills — 772 capabilities"),
+        # live capability count ("Go to Skills — 774 capabilities"),
         # and a "Browse all capabilities" row (page_3_browse) opens
         # the Centre directly.
         dump = ast.dump(func)
