@@ -223,7 +223,9 @@ kokoro-onnx>=0.4
 # declared and shipped; the wrapper only makes the voice identity,
 # language rule and render verification explicit.
 faster-whisper>=1.0
-vosk>=0.3.45
+vosk==0.3.45; sys_platform != "darwin"
+vosk==0.3.44; sys_platform == "darwin"
+
 pyttsx3>=2.90
 # v5.56 (Wave 2, CC-1): huggingface_hub + onnxruntime declared as direct
 # dependencies (previously undeclared direct imports, v5.55 sweep item 5).
