@@ -42,6 +42,7 @@ never drags in Qt, Tesseract, or pywinauto.
 from __future__ import annotations
 
 import re
+import sys
 import time
 
 __all__ = [
@@ -225,12 +226,17 @@ def _provider_result(fn, default):
     the default, never a raise. Returns (value, elapsed_ms)."""
     started = time.monotonic()
     try:
-        try:
-            import ctypes as _ctypes
+        # M1 (Mac catch-up): COM initialisation is Windows-only.
+        # On darwin there is no windll and no COM to initialise —
+        # skip it outright instead of relying on the AttributeError
+        # below. The provider runs anyway either way.
+        if sys.platform == "win32":
+            try:
+                import ctypes as _ctypes
 
-            _ctypes.windll.ole32.CoInitializeEx(None, 0)
-        except Exception:  # noqa: BLE001 — non-Windows, or COM
-            pass  # already initialised: the provider runs anyway
+                _ctypes.windll.ole32.CoInitializeEx(None, 0)
+            except Exception:  # noqa: BLE001 — COM already initialised
+                pass
         value = fn()
     except Exception:  # noqa: BLE001 — a provider failure is
         value = default  # recorded by the caller, never thrown

@@ -336,6 +336,46 @@ def drag_mouse(x1: int, y1: int, x2: int, y2: int, steps: int = 20,
         clamp_notes.append(f"end ({x2}, {y2}) clamped to ({fx2}, {fy2})")
     clamp_note = (" (" + "; ".join(clamp_notes)
                   + " — targets are fenced to the screen)") if clamp_notes else ""
+    # M3 (Mac catch-up): when a platform backend serves, the
+    # drag goes through it (on macOS: CGEventPost left-down,
+    # a glide, left-up via MacNative) — the Windows SendInput
+    # mouse below is never touched. The backend fences again
+    # internally and glides in its own fixed steps, so the
+    # caller's steps/step_ms shape the receipt only here, not
+    # the motion; the receipt says the drag was dispatched,
+    # never that the drop landed.
+    from .control_base import _routed_backend
+
+    _drag_backend = _routed_backend()
+    if _drag_backend is not None and getattr(
+            _drag_backend, "name", "") == "darwin" and callable(
+            getattr(_drag_backend, "drag_cursor", None)):
+        id_note = ""
+        fg_before = None
+        try:
+            from .cursor import _identify_click_point  # Phase 3 D4d: cursor hub now in core/desktop/; D2b interim closed
+
+            id_note, fg_before = _identify_click_point(fx1, fy1)
+        except Exception:  # noqa: BLE001 — receipt is best-effort
+            id_note, fg_before = "", None
+        try:
+            receipt = _drag_backend.drag_cursor(fx1, fy1, fx2, fy2)
+        except Exception as e:  # noqa: BLE001
+            return (f"Could not drag the mouse (no display / input "
+                    f"access on this system?): {e}")
+        focus_note = ""
+        try:
+            from .cursor import _focus_change_note  # Phase 3 D4d: cursor hub now in core/desktop/; D2b interim closed
+
+            focus_note = _focus_change_note(fg_before)
+        except Exception:  # noqa: BLE001 — receipt is best-effort
+            focus_note = ""
+        from .. import tool_outcome as _outcome  # R1b: seam wiring
+
+        return _outcome.unverified(
+            f"{receipt}{clamp_note}" + id_note + focus_note +
+            " (Drag dispatched; the drop landing was not confirmed.)",
+            "no drop-landing observation exists for a raw mouse drag")
     # The mouse is driven with the native Windows SendInput API
     # through the cursor hub — the same handle the cursor tools
     # use. Off Windows there is no drag engine in this build.
@@ -459,6 +499,55 @@ def modifier_drag(modifiers: str, x1: int, y1: int, x2: int, y2: int,
     blocked = _input_blocked()
     if blocked:
         return blocked
+    # M3 (Mac catch-up): when a platform backend serves, the
+    # modifier is held through it (on macOS: CGEventPost
+    # key-down/up via MacNative) and the drag goes through
+    # drag_mouse, which routes the same way. The keys are
+    # released in a finally even when the drag fails; a
+    # release failure names the stuck key (the backend's own
+    # receipt) and stays recorded there for a later retry.
+    # The failsafe trip does not release a backend-held
+    # modifier — the watchdog cap on a cross-call hold is the
+    # rescue there; a modifier_drag hold is scoped to this
+    # call, so the finally below is the rescue.
+    from .control_base import _routed_backend
+
+    _mod_backend = _routed_backend()
+    if _mod_backend is not None and getattr(
+            _mod_backend, "name", "") == "darwin" and callable(
+            getattr(_mod_backend, "hold_key", None)) and callable(
+            getattr(_mod_backend, "release_key", None)):
+        label = "+".join(parts)
+        try:
+            hold_receipt = _mod_backend.hold_key(modifiers)
+        except Exception as exc:  # noqa: BLE001 — hold failed: no drag
+            return (f"Could not hold '{label}' for the drag: {exc}.")
+        if not str(hold_receipt or "").startswith("Holding "):
+            return (f"Could not hold '{label}' for the drag: "
+                    f"{hold_receipt}")
+        try:
+            result = drag_mouse(x1, y1, x2, y2, steps=steps,
+                                step_ms=step_ms)
+        finally:
+            try:
+                release_receipt = _mod_backend.release_key(modifiers)
+            except Exception as exc:  # noqa: BLE001 — release failure named
+                release_receipt = (
+                    f"Could not release {label}: {exc} — {label} "
+                    "may still be physically down. Tap the key "
+                    "yourself to release it.")
+        from .. import tool_outcome as _outcome_mod
+
+        def _appended(text):
+            if isinstance(result, _outcome_mod.Outcome):
+                return _outcome_mod.Outcome(
+                    result.verified, str(result) + text,
+                    result.evidence, result.kind)
+            return str(result) + text
+
+        if str(release_receipt or "").startswith("Could not release"):
+            return _appended(f" {release_receipt}")
+        return _appended(f" (with {label} held during the drag.)")
     if not _is_windows():
         return ("Modifier drag unavailable: this build of VYUK drags "
                 "with the native Windows SendInput API, which is not "

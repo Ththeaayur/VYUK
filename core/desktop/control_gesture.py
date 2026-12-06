@@ -169,9 +169,18 @@ def _foreground_title() -> str | None:
     """Title of the foreground window, or None when it can't be
     determined (non-Windows, no foreground window, untitled window,
     API failure). Used for receipts that name where dispatched input
-    actually went (H13) — best-effort, never raises."""
+    actually went (H13) — best-effort, never raises. M3 (Mac
+    catch-up): on darwin the title comes from the serving
+    platform backend (MacNative foreground window); a read,
+    never a guess."""
     if not _is_windows():
-        return None
+        backend = _routed_backend()
+        if backend is None:
+            return None
+        try:
+            return backend.foreground_title()
+        except Exception:  # noqa: BLE001 — identity is best-effort
+            return None
     try:
         import ctypes
 
@@ -261,6 +270,26 @@ def _foreground_identity():
                     "proc": None}
     title = _foreground_title()
     hwnd = pid = None
+    if not _is_windows():
+        # M3 (Mac catch-up): the hwnd is the CG window number
+        # of the window whose title matches the foreground
+        # title exactly (the backend's window list is the only
+        # source of window numbers on macOS). No exact match
+        # means no hwnd — never a neighbouring window's number.
+        # The pid stays None: MacNative's window list carries
+        # no owner pid, and guessing one from the process name
+        # would be a lie. The proc below already routes to the
+        # backend via input_guard on darwin.
+        backend = _routed_backend()
+        if backend is not None and getattr(
+                backend, "name", "") == "darwin" and title:
+            try:
+                for _h, _t in backend.enum_windows():
+                    if str(_t) == title:
+                        hwnd = _h
+                        break
+            except Exception:  # noqa: BLE001 — identity is best-effort
+                hwnd = None
     if _is_windows():
         try:
             import ctypes

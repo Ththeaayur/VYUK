@@ -46,6 +46,7 @@ from __future__ import annotations
 import datetime
 import json
 import shutil
+import sys
 from pathlib import Path
 
 from core.funnel.tools_registry_core import _funnel_only_fn
@@ -103,6 +104,20 @@ HUMAN_STEP_ADMIN = {
     "next_step": ("Do this step yourself in an administrator window, "
                   "then say 'try again' and I will re-check."),
 }
+# Mac catch-up M2: the same human steps, worded for macOS — there
+# is no chkdsk, no Device Manager, no administrator Command Prompt
+# on a Mac. The Windows strings above stay untouched.
+HUMAN_STEP_DISK_MAC = {
+    "what": "disk error check",
+    "why": ("the disk reports errors that only a filesystem check "
+            "can settle, and it needs administrator rights"),
+    "next_step": ("Open Disk Utility (Applications → Utilities → "
+                  "Disk Utility), select the disk, and run First Aid, "
+                  "then tell me the result."),
+}
+HUMAN_STEP_WIFI_MAC_NEXT = ("Turn Wi-Fi off and back on in System "
+                            "Settings → Wi-Fi, then say 'try the "
+                            "Wi-Fi again'.")
 
 
 def human_step(what, why, next_step):
@@ -501,9 +516,12 @@ def default_wifi_rungs(*, reconnect_fn=None):
          "human": dict(HUMAN_STEP_ADMIN, what="Wi-Fi adapter",
                        why="the adapter is disabled or missing, and "
                            "enabling it needs administrator rights",
-                       next_step="Enable the Wi-Fi adapter in Settings "
-                                 "or Device Manager, then say 'try the "
-                                 "Wi-Fi again'.")},
+                       next_step=(HUMAN_STEP_WIFI_MAC_NEXT
+                                  if sys.platform == "darwin"
+                                  else "Enable the Wi-Fi adapter in "
+                                       "Settings or Device Manager, "
+                                       "then say 'try the Wi-Fi "
+                                       "again'."))},
         {"name": "Wi-Fi scan", "check": _scan_check, "fix": None,
          "human": {"what": "Wi-Fi networks in range",
                    "why": "no networks are visible, so the PC cannot see "
@@ -607,9 +625,12 @@ def default_disk_rungs(*, root="home"):
                                 "and tell me which to move or delete — I "
                                 "never delete a file you did not name."}},
         {"name": "disk health", "check": _health_check, "fix": None,
-         "human": dict(HUMAN_STEP_CHKDSK, what="disk health",
+         "human": dict(HUMAN_STEP_DISK_MAC if sys.platform == "darwin"
+                       else HUMAN_STEP_CHKDSK, what="disk health",
                        why="the disk reports a failing health status",
-                       next_step=HUMAN_STEP_CHKDSK["next_step"])},
+                       next_step=(HUMAN_STEP_DISK_MAC["next_step"]
+                                  if sys.platform == "darwin"
+                                  else HUMAN_STEP_CHKDSK["next_step"]))},
         {"name": "largest files", "check": _largest_check, "fix": None,
          "diagnostic": True, "human": None},
         {"name": "duplicate files",

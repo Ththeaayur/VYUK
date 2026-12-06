@@ -21,9 +21,24 @@ _failsafe_consult_warned = False
 def _read_cursor_position():
     """(x, y) of the mouse cursor in screen pixels via user32
     GetCursorPos (Windows), or None anywhere else / on failure.
+    M3 (Mac catch-up): on darwin the read goes through the
+    serving backend's ``cursor_position()`` (a read — no trust
+    gate — returning true pixels, or None when unreadable).
     Never raises."""
     if not _is_windows():
-        return None
+        backend = _darwin_backend()
+        if backend is None:
+            return None
+        try:
+            pos = backend.cursor_position()
+        except Exception:  # noqa: BLE001 — backend failure: unreadable
+            return None
+        if pos is None:
+            return None
+        try:
+            return int(pos[0]), int(pos[1])
+        except (TypeError, ValueError, IndexError):
+            return None
     try:
         import ctypes
 

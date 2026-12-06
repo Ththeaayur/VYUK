@@ -427,6 +427,21 @@ _FIX_MESSAGES_PERMISSION = ("allow messages in Phone Link: open "
                             "notifications permission.")
 
 
+# D-CATCH-2 (Mac catch-up M2): Phone Link is a Windows-only app —
+# Microsoft makes no macOS version, and it exposes no public API,
+# so there is no Mac Phone Link to build against. On darwin the
+# app_present check can never pass, and the Windows fix (install
+# from the Microsoft Store) is impossible there, so the check
+# carries a Mac sentence instead: call from the phone itself.
+_FIX_APP_MAC = ("Phone Link is a Windows-only app — Microsoft "
+                "doesn't make it for Mac, so VYUK on this Mac can't "
+                "place calls through your phone. Call from the phone "
+                "itself instead.")
+_DETAIL_APP_MAC = ("Phone Link is a Windows app — this system is "
+                   "macOS, and Microsoft doesn't make Phone Link "
+                   "for Mac")
+
+
 def check_phone_link_preconditions(driver=None, include_messages=False):
     """All four precondition checks, in order, as dicts.
 
@@ -473,6 +488,14 @@ def check_phone_link_preconditions(driver=None, include_messages=False):
             status = "unknown"
         checks.append({"check": key, "label": label, "status": status,
                        "fix": fix, "detail": str(detail or "")})
+    if sys.platform == "darwin":
+        # D-CATCH-2: on macOS the app can never be present and the
+        # Windows fix is impossible — say so plainly, in the one
+        # check every Phone Link caller reads first.
+        for check in checks:
+            if check["check"] == "app_present":
+                check["fix"] = _FIX_APP_MAC
+                check["detail"] = _DETAIL_APP_MAC
     return checks
 
 
@@ -862,6 +885,15 @@ class WindowsPhoneLinkDriver(PhoneLinkDriver):
 
     def _uia_click(self, name, control_type=""):
         """(True, result) when the UIA click landed, else (False, reason)."""
+        # M1 (Mac catch-up): the winreg/ms-phone probes above are
+        # sys.platform-guarded, but these UIA methods were not —
+        # they degraded only via the routed backend + try/except.
+        # Guard them explicitly so every Windows call site in this
+        # driver names the Mac refusal up front. The Mac story
+        # itself (companion vs refusal) is M2's decision.
+        if sys.platform != "win32":
+            return False, ("Phone Link is a Windows app — this "
+                           "system is not Windows")
         try:
             from .desktop.uia_click import uia_click_control
             result = uia_click_control(
@@ -877,6 +909,9 @@ class WindowsPhoneLinkDriver(PhoneLinkDriver):
 
     def _read_tree(self):
         """The Phone Link UIA tree as text, or "" when unreadable."""
+        # M1: same explicit darwin guard as _uia_click (see above).
+        if sys.platform != "win32":
+            return ""
         try:
             from .desktop.uia_discover import uia_read_tree
             return str(uia_read_tree(
@@ -1347,6 +1382,13 @@ def phone_link_status_message(driver=None, store=None,
         status = read_phone_link_status(driver=driver, store=store)
         state = str(status.get("call_state") or "unknown")
         if status.get("app_present") is False:
+            if sys.platform == "darwin":
+                # D-CATCH-2: no Microsoft Store install exists on
+                # macOS — name the reason, not a fix that can't run.
+                return ("Phone Link is a Windows-only app — "
+                        "Microsoft doesn't make it for Mac, so "
+                        "there's no Phone Link call state to read "
+                        "on this Mac.")
             return ("Phone Link isn't installed on this PC. To fix "
                     "it: %s" % _FIX_APP)
         if state == "setup" or status.get("phone_paired") is False:

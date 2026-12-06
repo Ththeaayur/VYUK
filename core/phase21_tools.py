@@ -165,9 +165,25 @@ def _click_text(text: str) -> str:
 def _launch_app(name: str) -> str:
     """Launch an app by name. Production default is os.startfile
     on the app's shell path (the Scan app is a UWP app — Q-21-2
-    owns confirming this path on the real PC)."""
+    owns confirming this path on the real PC); on macOS it is
+    `open -a <name>`, the same open the rest of the Mac build
+    uses to launch apps."""
     if "launch" in _PHASE21_INJECT:
         return str(_PHASE21_INJECT["launch"](name))
+    if sys.platform == "darwin":
+        try:
+            import subprocess
+
+            proc = subprocess.run(["open", "-a", name],
+                                  capture_output=True, text=True,
+                                  timeout=30)
+        except Exception as e:  # noqa: BLE001
+            return f"Could not launch {name}: {e}"
+        if proc.returncode != 0:
+            return ("Could not launch %s: %s"
+                    % (name, (proc.stderr or "").strip()
+                       or "open reported failure"))
+        return f"Launched {name}."
     if not _is_windows():
         return "Launching apps this way is a Windows feature."
     try:
@@ -427,6 +443,17 @@ def scan_page_handler(output_folder: str = "", read_back: bool = False,
     The flatbed step is physical — the owner puts the page on
     the scanner (L-21-3)."""
     if not _is_windows() and "launch" not in _PHASE21_INJECT:
+        if sys.platform == "darwin":
+            # The full flow (launch Image Capture, click Scan,
+            # wait for the file) needs the Mac click leg + a
+            # real-Mac check of Image Capture's UI — M3's. Until
+            # then the refusal points at the Mac app, not a
+            # Windows PC the owner may not have.
+            return _error(
+                "Scanning drives the Windows Scan app, and this "
+                "system is macOS — scan the page in Image Capture "
+                "instead (Applications → Image Capture), save it, "
+                "and I can read the file once it's saved.")
         return _error(
             "Scanning drives the Windows Scan app, and this system "
             "is not Windows — put the page on the scanner on the "
@@ -1285,6 +1312,23 @@ def stop_sharing_handler(app: str = "") -> str:
 def _open_file(path: str) -> str:
     if "open" in _PHASE21_INJECT:
         return str(_PHASE21_INJECT["open"](path))
+    if sys.platform == "darwin":
+        # macOS `open` hands the file to its default app — the
+        # same contract as the Windows leg (success "Opened …",
+        # failure "Could not open …", which present_file checks).
+        try:
+            import subprocess
+
+            proc = subprocess.run(["open", path],
+                                  capture_output=True, text=True,
+                                  timeout=30)
+        except Exception as e:  # noqa: BLE001
+            return f"Could not open {path}: {e}"
+        if proc.returncode != 0:
+            return ("Could not open %s: %s"
+                    % (path, (proc.stderr or "").strip()
+                       or "open reported failure"))
+        return f"Opened {path}."
     if not _is_windows():
         return "Opening files this way is a Windows feature."
     try:

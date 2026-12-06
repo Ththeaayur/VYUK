@@ -109,13 +109,23 @@ _STORE_LOCK = threading.RLock()
 
 
 def default_store_path() -> Path:
-    """data/daily_count.json under the tree root."""
-    return Path(__file__).resolve().parent.parent / "data" / STORE_FILENAME
+    """The daily-count store: config.DATA_DIR on a frozen build
+    (~/Library/Application Support/VYUK/data on macOS), the tree
+    data/ dir in dev — never a tree-relative path on a frozen Mac."""
+    try:
+        from .config import DATA_DIR
+    except Exception:  # noqa: BLE001 — config import must not break the store
+        return Path(__file__).resolve().parent.parent / "data" / STORE_FILENAME
+    return Path(DATA_DIR) / STORE_FILENAME
 
 
 def default_activity_path() -> Path:
-    """data/activity.log under the tree root."""
-    return Path(__file__).resolve().parent.parent / "data" / "activity.log"
+    """The activity log: same DATA_DIR rule as the store."""
+    try:
+        from .config import DATA_DIR
+    except Exception:  # noqa: BLE001 — config import must not break the store
+        return Path(__file__).resolve().parent.parent / "data" / "activity.log"
+    return Path(DATA_DIR) / "activity.log"
 
 
 class DailyCountStore:

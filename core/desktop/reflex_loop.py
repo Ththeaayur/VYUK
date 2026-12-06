@@ -718,6 +718,131 @@ class HubActuator:
         return ok
 
 
+class BackendActuator:
+    """The macOS actuator (M3, Mac catch-up): the same method
+    shape as HubActuator, dispatching directly through the
+    serving darwin backend (never through tools/funnel —
+    R-DISP, per-iteration gating would blow the step budget).
+    Every method returns True only on the backend's success
+    receipt ("Pressed hotkey: " / "Clicked at (" /
+    "Double-clicked at (" / "Moved cursor to (" /
+    "Scrolled " / "Holding " / "Released "); False when no
+    darwin backend serves or the receipt says otherwise.
+    ``rung``/``vk``/``scan`` are accepted for the shared shape
+    and ignored: on macOS the keycode IS the physical key, so
+    there is no separate scan-code rung to select. A hold is
+    NOT failsafe-registered here (the failsafe's release path
+    is SendInput-keyed); the session's end() releases holds
+    through this actuator, and the cross-call watchdog cap in
+    control_input is the rescue for holds made through the
+    tools. Never raises."""
+
+    def _backend(self):
+        try:
+            from ..platform import get_backend as _get_backend
+
+            backend = _get_backend()
+        except Exception:  # noqa: BLE001 — no backend here
+            return None
+        if backend is None or getattr(backend, "name", "") != "darwin":
+            return None
+        return backend
+
+    def _receipt_ok(self, receipt, prefixes):
+        text = str(receipt or "")
+        return any(text.startswith(p) for p in prefixes)
+
+    def press(self, key, rung="scancode", vk=None, scan=None) -> bool:
+        backend = self._backend()
+        if backend is None:
+            return False
+        try:
+            receipt = backend.press_hotkey(str(key))
+        except Exception:  # noqa: BLE001 — backend failure: False
+            return False
+        return self._receipt_ok(receipt, ("Pressed hotkey: ",))
+
+    def click(self, x, y, button="left") -> bool:
+        backend = self._backend()
+        if backend is None:
+            return False
+        try:
+            receipt = backend.click_cursor(
+                str(button or "left"), count=1, x=int(x), y=int(y))
+        except Exception:  # noqa: BLE001 — backend failure: False
+            return False
+        return self._receipt_ok(
+            receipt, ("Clicked at (", "Double-clicked at ("))
+
+    def move(self, x, y) -> bool:
+        backend = self._backend()
+        if backend is None:
+            return False
+        try:
+            receipt = backend.move_cursor(x=int(x), y=int(y))
+        except Exception:  # noqa: BLE001 — backend failure: False
+            return False
+        return self._receipt_ok(receipt, ("Moved cursor to (",))
+
+    def scroll(self, dx=0, dy=0) -> bool:
+        backend = self._backend()
+        if backend is None:
+            return False
+        try:
+            # Vertical first (the reflex rules scroll
+            # vertically); a horizontal component scrolls
+            # after it, and the call fails if either fails.
+            if dy:
+                receipt = backend.scroll_cursor(int(dy))
+                if not self._receipt_ok(receipt, ("Scrolled ",)):
+                    return False
+            if dx:
+                receipt = backend.scroll_cursor(
+                    int(dx), horizontal=True)
+                if not self._receipt_ok(receipt, ("Scrolled ",)):
+                    return False
+            return True
+        except Exception:  # noqa: BLE001 — backend failure: False
+            return False
+
+    def hold_down(self, key, rung="scancode", vk=None, scan=None) -> bool:
+        backend = self._backend()
+        if backend is None:
+            return False
+        try:
+            receipt = backend.hold_key(str(key))
+        except Exception:  # noqa: BLE001 — backend failure: False
+            return False
+        return self._receipt_ok(receipt, ("Holding ",))
+
+    def release(self, key, rung="scancode", vk=None, scan=None) -> bool:
+        backend = self._backend()
+        if backend is None:
+            return False
+        try:
+            receipt = backend.release_key(str(key))
+        except Exception:  # noqa: BLE001 — backend failure: False
+            return False
+        return self._receipt_ok(receipt, ("Released ",))
+
+
+def default_actuator():
+    """The production actuator for this host: BackendActuator
+    when a darwin backend serves, else HubActuator (Windows /
+    Linux behaviour byte-identical — the hub's own contract
+    already returns False off Windows). Reflex callers use
+    this instead of constructing HubActuator directly."""
+    try:
+        from ..platform import get_backend as _get_backend
+
+        backend = _get_backend()
+    except Exception:  # noqa: BLE001 — no backend here
+        backend = None
+    if backend is not None and getattr(backend, "name", "") == "darwin":
+        return BackendActuator()
+    return HubActuator()
+
+
 class NullActuator:
     """Headless actuator: records every call, sends nothing.
     The tests drive the engine through this."""
@@ -1548,11 +1673,17 @@ class ReflexSession:
         # refuses honestly). The frame dict carries the backend
         # name — an ImageGrab loop tops out near 10 fps, so a
         # run on it is DEGRADED, never a real-time pass (§10).
+        # M3: the platform (macOS ScreenCaptureKit) loop is the
+        # same shape — one full-desktop grab per iteration, so
+        # it tops out near the ImageGrab rate, not DXcam's —
+        # and is degraded for the same reason. The real
+        # per-frame cost is a field-check item for M7.
         warm_ok = 0
         for _ in range(240):
             got = latest_frame()
             if isinstance(got, dict) and got.get("ok"):
-                if str(got.get("backend", "")) == "imagegrab":
+                if str(got.get("backend", "")) in ("imagegrab",
+                                                   "platform"):
                     self.degraded = True
                 warm_ok += 1
                 if warm_ok >= 2:

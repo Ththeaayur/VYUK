@@ -276,7 +276,15 @@ def daily_job_surfaces():
 
 
 def _data_dir():
-    return _Path(__file__).resolve().parent.parent / "data"
+    """The briefing store root: config.DATA_DIR on a frozen build
+    (~/Library/Application Support/VYUK/data on macOS), the tree
+    data/ dir in dev — never a tree-relative path on a frozen Mac."""
+    try:
+        from .config import DATA_DIR as _DATA_DIR
+
+        return _Path(_DATA_DIR)
+    except Exception:  # noqa: BLE001 — config import must not break the briefing
+        return _Path(__file__).resolve().parent.parent / "data"
 
 
 def _warnings_path(path=None):

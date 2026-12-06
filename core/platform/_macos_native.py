@@ -499,6 +499,13 @@ class MacNative:
         self._last_grab_info = None
         self._window_titles = {}  # CG window number -> title, last list
         self._a11y_live = {}  # id(element dict) -> live AX record (3c)
+        # M3 (Mac catch-up): keys currently held down by
+        # input_hold_key, name -> {"kind", "code", "flags"}.
+        # The watchdog that caps a cross-call hold lives in the
+        # caller (core/desktop/control_input.py), which releases
+        # through input_release_key; this dict is only the record
+        # of what is down, so a release posts the matching key-up.
+        self._held_keys: dict = {}
 
     # -- framework loading ------------------------------------------
 
@@ -2895,6 +2902,65 @@ class MacNative:
         _ok, receipt = self._type_text_impl(text)
         return receipt
 
+    def _resolve_key_parts(self, keys, verb="pressed"):
+        """Parse a ``+``-combo into ``(combo, modifiers, key,
+        keycode, error)`` — the resolution ``_press_hotkey_impl``
+        and the M3 hold/release pair share, so one spelling
+        never resolves differently in the two paths. ``modifiers``
+        is the ordered modifier names, ``key`` the single
+        non-modifier part (or None for a modifiers-only hold),
+        ``keycode`` its CG keycode (or None for a single
+        character with no US keycode, which travels via the
+        Unicode-string event). ``error`` is the refusal string
+        when the combo cannot be pressed/held, else None —
+        ``verb`` phrases it ("pressed" for a press, "held" for
+        a hold). The trust gate is NOT checked here: the caller
+        checks it after resolution, so an unknown key gets its
+        own refusal instead of the generic undeliverable one."""
+        parts = [p.strip().lower()
+                 for p in str(keys or "").split("+") if p.strip()]
+        if not parts:
+            return None, [], None, None, (
+                "No keys given. Example: 'ctrl+c', "
+                "'alt+tab' or 'enter'.")
+        combo = "+".join(parts)
+        modifiers = []
+        key = None
+        for part in parts:
+            if part in self._INPUT_MODIFIERS:
+                modifiers.append(part)
+            elif key is None:
+                key = part
+            else:
+                return combo, modifiers, key, None, (
+                    f"Hotkey '{combo}' has more than one "
+                    "non-modifier key — only one key plus "
+                    f"modifiers can be {verb}, so nothing was "
+                    f"{verb}.")
+        # The unknown-key refusal is NOT raised here: the caller
+        # checks it AFTER the trust gate (the original press
+        # order — an untrusted system gets the undeliverable
+        # sentence, not the unknown-key one). See
+        # _unknown_key_error.
+        keycode = self._KEYCODE_MAP.get(key) \
+            if key is not None else None
+        return combo, modifiers, key, keycode, None
+
+    @staticmethod
+    def _unknown_key_error(key, verb="pressed"):
+        """The unknown-key refusal for a resolved ``key`` (a
+        multi-character name with no CG keycode), or None when
+        the key is known / a single character (Unicode path).
+        Called AFTER the trust gate, preserving the press order."""
+        if key is not None and key not in MacNative._KEYCODE_MAP \
+                and len(key) != 1:
+            return (f"Unknown key: '{key}' — nothing was "
+                    f"{verb}. Known keys include return, enter, "
+                    "tab, space, escape, backspace, delete, the "
+                    "arrow keys, home, end, pageup, pagedown, "
+                    "f1–f12, and single characters.")
+        return None
+
     def _press_hotkey_impl(self, keys):
         """``(ok, receipt)`` for pressing a ``+``-combo. Unknown
         key names are refused BY NAME (handled, so the call never
@@ -2904,36 +2970,16 @@ class MacNative:
         press itself raises. A keycode is used where one is known
         (a combo needs a real keycode); a single character with
         no US keycode goes through the Unicode-string event."""
-        parts = [p.strip().lower()
-                 for p in str(keys or "").split("+") if p.strip()]
-        if not parts:
-            return False, ("No keys given. Example: 'ctrl+c', "
-                           "'alt+tab' or 'enter'.")
-        combo = "+".join(parts)
+        combo, modifiers, key, keycode, error = \
+            self._resolve_key_parts(keys, verb="pressed")
+        if error is not None:
+            return False, error
         undeliverable = self._input_undeliverable()
         if undeliverable is not None:
             return False, undeliverable
-        modifiers = []
-        key = None
-        for part in parts:
-            if part in self._INPUT_MODIFIERS:
-                modifiers.append(part)
-            elif key is None:
-                key = part
-            else:
-                return False, (f"Hotkey '{combo}' has more than one "
-                               "non-modifier key — only one key plus "
-                               "modifiers can be pressed, so nothing was "
-                               "pressed.")
-        if key is not None and key not in self._KEYCODE_MAP \
-                and len(key) != 1:
-            return False, (f"Unknown key: '{key}' — nothing was "
-                           "pressed. Known keys include return, enter, "
-                           "tab, space, escape, backspace, delete, the "
-                           "arrow keys, home, end, pageup, pagedown, "
-                           "f1–f12, and single characters.")
-        keycode = self._KEYCODE_MAP.get(key) \
-            if key is not None else None
+        error = self._unknown_key_error(key, verb="pressed")
+        if error is not None:
+            return False, error
         pressed = []  # (name, flag, keycode) modifiers currently down
         flags = 0
         press_error = None
@@ -2978,6 +3024,161 @@ class MacNative:
         ``_press_hotkey_impl``)."""
         _ok, receipt = self._press_hotkey_impl(keys)
         return receipt
+
+    # -- key hold / release (M3, Mac catch-up) ----------------------
+    #
+    # The down-only / up-only halves of a hotkey, through the same
+    # CGEventPost engine press_hotkey uses (same keycode table,
+    # same trust gate, same flags discipline). Games and pro apps
+    # need them: hold W to walk, hold Shift while dragging.
+    # The caller (core/desktop/control_input.py) owns the
+    # duration, the cross-call watchdog cap and the failsafe-trip
+    # slice — this provider only posts the events and records
+    # what is down, so a release posts the matching key-up.
+    # One honest limit, stated here and in the M3 record: a
+    # failsafe trip does NOT release a cross-call Mac hold (the
+    # failsafe's release path is SendInput-keyed); the watchdog
+    # cap in the caller is the rescue for a hold nobody releases.
+    # A release of a key VYUK did not record as held still posts
+    # a key-up (a no-op when the key is already up) and says so
+    # — the call is a rescue, not a claim, mirroring Windows.
+
+    def _hold_key_event(self, kind, code, down, flags):
+        """Post one held-key event: "keycode" posts the CG
+        keycode, "unicode" the single character."""
+        if kind == "unicode":
+            self._unicode_key_event(code, down, flags)
+        else:
+            self._key_event(code, down, flags)
+
+    def _hold_parts(self, combo, modifiers, key, keycode):
+        """The down-order event list for a resolved combo:
+        ``[(name, kind, code, flags)]`` — modifiers first (flags
+        accumulating), then the key with the full flags. A
+        modifiers-only combo holds just the modifiers."""
+        parts = []
+        flags = 0
+        for name in modifiers:
+            _label, flag, code = self._INPUT_MODIFIERS[name]
+            flags |= flag
+            parts.append((name, "keycode", code, flags))
+        if key is not None:
+            if keycode is not None:
+                parts.append((key, "keycode", keycode, flags))
+            else:
+                parts.append((key, "unicode", key, flags))
+        return parts
+
+    def input_hold_key(self, keys):
+        """The receipt string for holding ``keys`` down (down
+        events only — the matching ups come from
+        ``input_release_key``). ``"Holding {combo}."`` on
+        success; the refusal names the reason (unknown key, the
+        trust gate, a failed post) and nothing is left down
+        after a failed hold — keys that already went down are
+        released here before returning."""
+        combo, modifiers, key, keycode, error = \
+            self._resolve_key_parts(keys, verb="held")
+        if error is not None:
+            return error
+        undeliverable = self._input_undeliverable()
+        if undeliverable is not None:
+            return undeliverable
+        error = self._unknown_key_error(key, verb="held")
+        if error is not None:
+            return error
+        parts = self._hold_parts(combo, modifiers, key, keycode)
+        sent = []
+        try:
+            for name, kind, code, flags in parts:
+                self._hold_key_event(kind, code, True, flags)
+                sent.append((name, kind, code, flags))
+        except Exception as exc:  # noqa: BLE001 — a failed hold
+            # releases what already went down, never a partial combo.
+            for name, kind, code, flags in reversed(sent):
+                try:
+                    self._hold_key_event(kind, code, False, flags)
+                except Exception:  # noqa: BLE001 — release best-effort
+                    pass
+            return (f"Could not hold '{combo}' "
+                    f"({type(exc).__name__}: {exc}) — nothing is "
+                    "being held.")
+        for name, kind, code, flags in sent:
+            self._held_keys[name] = {"kind": kind, "code": code,
+                                     "flags": flags}
+        return f"Holding {combo}."
+
+    def input_release_key(self, keys):
+        """The receipt string for releasing ``keys`` VYUK is
+        holding — the end of a cross-call hold, or the rescue
+        for a key whose release failed. ``"Released {combo}."``
+        when every part was recorded as held; a key VYUK did
+        not record still gets a key-up (a no-op when already
+        up) and the receipt says so. A failed key-up names the
+        stuck key; the entry stays recorded so a later release
+        can retry it."""
+        combo, modifiers, key, keycode, error = \
+            self._resolve_key_parts(keys, verb="held")
+        if error is not None:
+            return error
+        undeliverable = self._input_undeliverable()
+        if undeliverable is not None:
+            return undeliverable
+        error = self._unknown_key_error(key, verb="held")
+        if error is not None:
+            return error
+        parts = self._hold_parts(combo, modifiers, key, keycode)
+        was_held = []
+        failed = []
+        for name, kind, code, flags in reversed(parts):
+            recorded = self._held_keys.get(name)
+            if recorded is not None:
+                was_held.append(name)
+            try:
+                self._hold_key_event(kind, code, False, flags)
+            except Exception:  # noqa: BLE001 — a stuck key is named
+                failed.append(name)
+                continue
+            self._held_keys.pop(name, None)
+        if failed:
+            names = ", ".join(failed)
+            return (f"Could not release {combo}: the key-up was not "
+                    f"accepted for {names} — {names} may still be "
+                    "physically down. Tap the key yourself to release "
+                    "it — there is no automatic rescue on this path.")
+        if was_held:
+            return f"Released {combo} (was held by VYUK)."
+        return (f"Released {combo}. It was not recorded as held by "
+                "VYUK — a key-up was sent anyway as a rescue, which "
+                "is a no-op when the key is already up.")
+
+    def mouse_button_state(self, button="left"):
+        """True / False for a mouse button's current HID state,
+        or None when it cannot be read. ``CGEventSourceButtonState``
+        — a HID-state read, not an event tap: no Input Monitoring
+        grant is needed to ask whether the button is down right
+        now. The teach observer polls this to see the user's
+        clicks (keystrokes, which need a tap, are out of scope).
+        Never raises."""
+        name = (button or "left").strip().lower()
+        mapping = {"left": self._CG_MOUSE_BUTTON_LEFT,
+                   "right": self._CG_MOUSE_BUTTON_RIGHT,
+                   "middle": self._CG_MOUSE_BUTTON_CENTER}
+        code = mapping.get(name)
+        if code is None:
+            return None
+        try:
+            quartz = self._quartz()
+            if quartz is None:
+                return None
+            fn = getattr(quartz, "CGEventSourceButtonState", None)
+            if fn is None:
+                return None
+            state = self._quartz_const(
+                "kCGEventSourceStateHIDSystemState", 1)
+            return bool(fn(state, int(code)))
+        except Exception:  # noqa: BLE001 — unreadable state is unknown
+            return None
 
     def input_move(self, tx, ty):
         """The receipt string for gliding the cursor to ``(tx,
@@ -3290,7 +3491,11 @@ class MacNative:
         """The ``_os_input`` seam: ``(handled, result)``.
 
         ``type_text`` → the receipt string; ``press_hotkey`` →
-        the receipt string; ``mouse`` → the receipt string;
+        the receipt string; ``hold_key`` / ``release_key`` → the
+        receipt string (M3: down-only / up-only halves of a
+        hotkey); ``mouse_button_state`` → True/False/None (M3:
+        the left/right button's state right now, for the teach
+        observer's click edge); ``mouse`` → the receipt string;
         ``move`` / ``click`` / ``scroll`` / ``drag`` → the
         receipt string; ``cursor_position`` → ``(x, y)`` true
         pixels or ``(False, None)``. Unknown methods are
@@ -3302,7 +3507,8 @@ class MacNative:
         from the gated methods — the input is refused, never
         silently dropped. Never raises."""
         method = (method or "").strip()
-        if method not in ("type_text", "press_hotkey", "mouse",
+        if method not in ("type_text", "press_hotkey", "hold_key",
+                          "release_key", "mouse_button_state", "mouse",
                           "move", "click", "scroll", "drag",
                           "cursor_position"):
             return False, None
@@ -3322,6 +3528,15 @@ class MacNative:
             if method == "press_hotkey":
                 keys = args[0] if args else kw.get("keys", "")
                 return True, self.input_press_hotkey(keys)
+            if method == "hold_key":
+                keys = args[0] if args else kw.get("keys", "")
+                return True, self.input_hold_key(keys)
+            if method == "release_key":
+                keys = args[0] if args else kw.get("keys", "")
+                return True, self.input_release_key(keys)
+            if method == "mouse_button_state":
+                button = args[0] if args else kw.get("button", "left")
+                return True, self.mouse_button_state(button)
             if method == "mouse":
                 action = args[0] if args else kw.get("action", "")
                 x = kw.get("x", args[1] if len(args) > 1 else None)

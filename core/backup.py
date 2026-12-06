@@ -1505,6 +1505,14 @@ def recycle_bin_empty_finished() -> None:
 
 def _default_recycle_shell():
     """The Windows Shell COM object, or None with the reason."""
+    # M1 (Mac catch-up): the Recycle Bin is Windows-only — refuse
+    # before even attempting the lazy win32com import, so the
+    # darwin path is an explicit honest refusal, not an import
+    # error dressed up as one.
+    if sys.platform != "win32":
+        return None, ("The Recycle Bin is a Windows feature — this "
+                      "system is not Windows, so I can't look in the "
+                      "Recycle Bin here.")
     try:
         import win32com.client  # noqa: PLC0415 — Windows-only, lazy
     except Exception as exc:  # noqa: BLE001 — no COM: honest refusal
@@ -1571,6 +1579,16 @@ def restore_deleted_file(name: str, *, _shell=None) -> str:
                 "won't try to restore while that runs, or the file "
                 "could vanish under me. Ask again in a moment.")
     if _shell is None and sys.platform != "win32":
+        if sys.platform == "darwin":
+            # No Trash restore is implemented: a file in the macOS
+            # Trash has no reliable record of its original path
+            # once moved, so the honest answer points at Put Back
+            # instead of pretending to restore it.
+            return ("There's no Windows Recycle Bin on this Mac — "
+                    "deleted files go to the Trash. I can't restore "
+                    "from the Trash myself; open the Trash, find the "
+                    "file, and choose Put Back to return it to where "
+                    "it was.")
         return ("The Recycle Bin is a Windows feature — this "
                 "system is not Windows, so I can't restore deleted "
                 "files here.")
