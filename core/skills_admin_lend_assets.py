@@ -848,20 +848,49 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
         key = "|".join((clean_location, clean_item)).lower()
         old = next((e for e in entries if e.get("_key") == key), None)
         new_qty = (old["quantity"] if old else 0) + qty
+        # Tier 7 (L23): capacity is a limit, not a label — a
+        # receive that would take a location past its capacity
+        # is refused before anything is written. The cap is the
+        # one given here, else the location's stored capacity.
+        effective_cap = cap
+        if effective_cap is None:
+            try:
+                locations, _lbroken = _load_warehouse_locations()
+            except Exception:  # noqa: BLE001 — no stored cap
+                locations = []
+            stored = next(
+                (loc for loc in locations
+                 if loc["location"].lower() == clean_location.lower()),
+                None)
+            effective_cap = stored["capacity"] if stored else None
+        if effective_cap is not None and new_qty > effective_cap:
+            return (f"That would take {clean_location} to "
+                    f"{new_qty} units, past its capacity of "
+                    f"{effective_cap} — nothing was received.")
         payload = {"item": clean_item, "location": clean_location,
                    "quantity": new_qty,
                    "detail": clean_detail or (old["detail"] if old
                                               else "")}
+        # Tier 7 (E-H6): verify-then-commit — the stock save is
+        # the effect; the capacity record and the ledger are
+        # bookkeeping. A failure in bookkeeping must not be
+        # reported as "couldn't receive" when the stock landed.
         try:
             _save(_WAREHOUSE_STOCK_CATEGORY, key, payload)
+        except Exception as e:  # noqa: BLE001
+            return f"Couldn't receive the stock: {e}"
+        ledger_note = ""
+        try:
             if cap is not None:
                 _save(_WAREHOUSE_LOCATION_CATEGORY,
                       clean_location.lower(),
                       {"location": clean_location, "capacity": cap})
             _warehouse_record_move("receive", clean_item, "",
                                    clean_location, qty)
-        except Exception as e:  # noqa: BLE001
-            return f"Couldn't receive the stock: {e}"
+        except Exception as e:  # noqa: BLE001 — stock already landed
+            ledger_note = (f" (The stock itself landed, but the "
+                           f"capacity/ledger record did not: {e} — "
+                           f"check the warehouse list.)")
         try:
             entries, _broken = _load_warehouse_stock()
         except Exception:  # noqa: BLE001
@@ -876,7 +905,7 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
                   f"{clean_location} ({new_qty} on hand now).")
         if cap is not None:
             result += f" Capacity set to {cap} units."
-        return result
+        return result + ledger_note
     if action == "ship":
         clean_location = _clean(location)
         if not clean_location:
@@ -899,14 +928,23 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
                     f"hand at {clean_location} — nothing was "
                     "shipped.")
         new_qty = row["quantity"] - qty
+        # Tier 7 (E-H6): the stock save is the effect; a ledger
+        # failure after it must not be reported as "couldn't
+        # ship" when the stock already left.
         try:
             _save(_WAREHOUSE_STOCK_CATEGORY, key, {
                 "item": clean_item, "location": clean_location,
                 "quantity": new_qty, "detail": row["detail"]})
-            _warehouse_record_move("ship", clean_item,
-                                   clean_location, "", qty)
         except Exception as e:  # noqa: BLE001
             return f"Couldn't ship the stock: {e}"
+        ledger_note = ""
+        try:
+            _warehouse_record_move("ship", clean_item,
+                                   clean_location, "", qty)
+        except Exception as e:  # noqa: BLE001 — stock already shipped
+            ledger_note = (f" (The stock itself shipped, but the "
+                           f"ledger record did not: {e} — check the "
+                           f"warehouse list.)")
         try:
             entries, _broken = _load_warehouse_stock()
         except Exception:  # noqa: BLE001
@@ -919,7 +957,7 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
             return ("The shipment did not land in the warehouse — "
                     "nothing was stored. Try again.")
         return (f"Shipped {qty} × '{clean_item}' from "
-                f"{clean_location} ({new_qty} left).")
+                f"{clean_location} ({new_qty} left).{ledger_note}")
     # action == "move"
     clean_from = _clean(from_location)
     clean_to = _clean(to_location)
@@ -949,18 +987,66 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
     dst = next((e for e in entries if e.get("_key") == dst_key), None)
     new_src = src["quantity"] - qty
     new_dst = (dst["quantity"] if dst else 0) + qty
+    # Tier 7 (L23): a move that would take the destination past
+    # its stored capacity is refused before anything moves.
+    try:
+        locations, _lbroken = _load_warehouse_locations()
+    except Exception:  # noqa: BLE001 — no stored cap to check
+        locations = []
+    stored_cap = next(
+        (loc for loc in locations
+         if loc["location"].lower() == clean_to.lower()), None)
+    if stored_cap is not None and stored_cap["capacity"] is not None \
+            and new_dst > stored_cap["capacity"]:
+        return (f"Moving that would take {clean_to} to {new_dst} "
+                f"units, past its capacity of "
+                f"{stored_cap['capacity']} — nothing was moved.")
+    # Tier 7 (E-H6): verify-then-commit. The source debit lands
+    # first; if the destination credit then fails, the debit is
+    # compensated (the source row is written back) and the
+    # failure is reconciled against a fresh re-read before
+    # anything is reported — a failed move leaves both sides
+    # unchanged, never stock that left without arriving.
     try:
         _save(_WAREHOUSE_STOCK_CATEGORY, src_key, {
             "item": clean_item, "location": clean_from,
             "quantity": new_src, "detail": src["detail"]})
+    except Exception as e:  # noqa: BLE001 — nothing moved yet
+        return f"Couldn't move the stock: {e}"
+    try:
         _save(_WAREHOUSE_STOCK_CATEGORY, dst_key, {
             "item": clean_item, "location": clean_to,
             "quantity": new_dst,
             "detail": (dst["detail"] if dst else src["detail"])})
+    except Exception as e:  # noqa: BLE001 — compensate the debit
+        _restored = False
+        try:
+            _save(_WAREHOUSE_STOCK_CATEGORY, src_key, {
+                "item": clean_item, "location": clean_from,
+                "quantity": src["quantity"], "detail": src["detail"]})
+            entries, _broken = _load_warehouse_stock()
+            _back = next((x for x in entries
+                          if x.get("_key") == src_key), None)
+            _restored = (_back is not None
+                         and _back["quantity"] == src["quantity"])
+        except Exception:  # noqa: BLE001 — restore itself failed
+            _restored = False
+        if _restored:
+            return (f"Couldn't move the stock: {e} — the source "
+                    "was put back, so nothing was moved.")
+        return (f"Couldn't move the stock: {e} — and the source "
+                "could NOT be put back automatically. The stock "
+                "may have left the source without arriving: check "
+                "the warehouse list at both locations before "
+                "trying again.")
+    ledger_note = ""
+    try:
         _warehouse_record_move("move", clean_item, clean_from,
                                clean_to, qty)
-    except Exception as e:  # noqa: BLE001
-        return f"Couldn't move the stock: {e}"
+    except Exception as e:  # noqa: BLE001 — both rows already landed
+        ledger_note = (f" (The stock itself moved, but the ledger "
+                       f"record did not: {e} — check the warehouse "
+                       f"list.)")
     try:
         entries, _broken = _load_warehouse_stock()
     except Exception:  # noqa: BLE001
@@ -976,4 +1062,4 @@ def warehouse_stock(action: str = "", item: str = "", location: str = "",
                 "was stored. Try again.")
     return (f"Moved {qty} × '{clean_item}' from {clean_from} to "
             f"{clean_to} ({new_src} left at {clean_from}, "
-            f"{new_dst} at {clean_to}).")
+            f"{new_dst} at {clean_to}).{ledger_note}")

@@ -801,6 +801,70 @@ def approve_plan(task_id, steps, indices):
     return {"approved": approved, "refused": refused}
 
 
+def approve_reissue(task_id, step, index):
+    """Record a pending-dialog approval for ONE re-issued step.
+
+    10b ruling #23 (M11 double-ask, 2026-12-05): an already-approved
+    compensate/reconcile asked once more through the funnel popup.
+    The approval carries a token so the popup is skipped — the token
+    is this one-step record, in the SAME store and with the SAME
+    re-verification as a plan approval (covering_call re-checks
+    digest, epoch, taint, money, provenance and eligibility at
+    dispatch, and consumes a pending-source record on first use,
+    so it is single-use like the coordinator's one-shot re-issue).
+    Only the popup is skipped: every other funnel gate still runs,
+    and a step that is not plan-approvable (send / delete /
+    purchase, never-set kinds) is refused here, so the funnel pops
+    as before. Called ONLY by resolve_pending(approved=True) —
+    the GUI dialog's approval, never by the model (a model-set
+    flag on the step's args is never consulted as approval) and
+    never for a step the dialog did not approve. Returns the
+    approve_plan shape: {\"approved\": [index] or [],
+    \"refused\": [{\"index\", \"reason\"}]}. Never raises.
+    """
+    task_id = str(task_id or "")
+    if not task_id or not isinstance(index, int) or index < 0:
+        return {"approved": [],
+                "refused": [{"index": index,
+                             "reason": "no task id or step — asks "
+                                       "individually"}]}
+    epoch = _read_epoch()
+    if epoch is None:
+        return {"approved": [],
+                "refused": [{"index": index,
+                             "reason": "session epoch unreadable — "
+                                       "asks individually"}]}
+    try:
+        tool = str(getattr(step, "tool", "") or "")
+        args = getattr(step, "args", {}) or {}
+        ok, reason = is_plan_approvable(tool, args, plan=[step])
+        route = _approvable_route(tool, args, plan=[step])
+    except Exception:  # noqa: BLE001 — undecidable: refuse
+        return {"approved": [],
+                "refused": [{"index": index,
+                             "reason": "asks individually"}]}
+    if not ok:
+        return {"approved": [],
+                "refused": [{"index": index, "reason": reason}]}
+    record = {index: {
+        "tool": tool,
+        "digest": _digest(args),
+        "label": str(getattr(step, "label", "") or tool),
+        "epoch": epoch,
+        "route": route,
+        # Source marker: the funnel's audit value names the
+        # pending dialog, never "plan-approved", and covering_call
+        # consumes a pending-source record on first use (single-use,
+        # like the one-shot re-issue it carries).
+        "source": "pending",
+    }}
+    with _LOCK:
+        existing = _APPROVALS.get(task_id, {})
+        existing.update(record)
+        _APPROVALS[task_id] = existing
+    return {"approved": [index], "refused": []}
+
+
 def clear(task_id) -> None:
     """Drop a task's plan approval (terminal state, cancel).
     Never raises."""
@@ -833,7 +897,8 @@ def _injected_handle_args():
         return {"window_handle_id", "target_handle_id"}
 
 
-def begin_step_dispatch(task, step, final_args, index=None):
+def begin_step_dispatch(task, step, final_args, index=None,
+                        extra_strip=()):
     """Arm the dispatch channel for ONE step's funnel call.
 
     Returns the contextvar token when this exact dispatch
@@ -851,6 +916,16 @@ def begin_step_dispatch(task, step, final_args, index=None):
     points at the group's first step). None means "the
     task's current step", exactly as before — sequential
     callers pass nothing and behaviour is unchanged.
+
+    10b ruling #23 (M11): ``extra_strip`` names keys the
+    dispatcher itself injected for THIS dispatch only — the
+    pending re-issue's confirm-arg (e.g. "confirmed") —
+    stripped from BOTH sides of the digest comparison, and
+    ONLY when the record is a pending-source record (a plan
+    record never has its keys stripped). The confirm-arg is
+    the approval token's own injection, not part of the step
+    the human approved; without the strip the re-issued
+    call could never match its record and would pop again.
     """
     try:
         task_id = str(getattr(task, "id", "") or "")
@@ -870,6 +945,17 @@ def begin_step_dispatch(task, step, final_args, index=None):
         if _digest(declared) != record.get("digest"):
             return None
         injected = _injected_handle_args()
+        if record.get("source") == "pending":
+            # 10b ruling #23: the re-issue's own confirm-arg
+            # injection is not part of the approved step — strip
+            # it on both sides, so the re-issued call matches
+            # its record. Plan records never strip (see the
+            # docstring): a plan-approved step's args must match
+            # exactly, modulo handle keys only.
+            try:
+                injected = set(injected) | set(extra_strip or ())
+            except Exception:  # noqa: BLE001 — undecidable: ask
+                return None
         stripped_declared = {k: v for k, v in declared.items()
                              if k not in injected}
         stripped_final = {k: v for k, v in final.items()
@@ -966,7 +1052,12 @@ def current():
 def covering_call(tool_name: str, args):
     """The funnel confirm stage's question: is THIS call
     covered by a plan approval? Returns {"task_id",
-    "index", "label"} when covered, else None. Every
+    "index", "label", "source"} when covered, else None.
+    "source" is "plan" for a plan-dialog approval or
+    "pending" for a pending-dialog re-issue approval (10b
+    ruling #23) — a pending-source record is CONSUMED on
+    this return (single-use, like the one-shot re-issue),
+    so a retry needs a fresh approval. Every
     check below re-runs at dispatch time; any failure
     reads as "ask individually":
       * the dispatch channel is set, for this tool, with
@@ -1083,8 +1174,21 @@ def covering_call(tool_name: str, args):
                     return None
             except Exception:  # noqa: BLE001 — undecidable: ask
                 return None
+    # 10b ruling #23 (M11): a pending-source record is single-use,
+    # like the coordinator's one-shot re-issue it carries — consume
+    # it on the first covering dispatch, so a retry of the same step
+    # needs a fresh approval instead of replaying this one. Plan
+    # records are NOT consumed here (Fix 8: a retried plan step
+    # stays covered by the plan approval).
+    source = record.get("source") or "plan"
+    if source == "pending":
+        with _LOCK:
+            _task_records = _APPROVALS.get(task_id, {})
+            _task_records.pop(index, None)
+            if not _task_records:
+                _APPROVALS.pop(task_id, None)
     return {"task_id": task_id, "index": index,
-            "label": record.get("label") or tool}
+            "label": record.get("label") or tool, "source": source}
 
 
 # -- cross-thread ask (Fix 9: voice plan approval) -------------------------

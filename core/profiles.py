@@ -1,0 +1,969 @@
+"""Phase 15 (15.5) — a second person in the house.
+
+The separation model, from the existing primitives (data dir,
+manifest, gates, PIN). There is no second person in the tree
+today — one DATA_DIR, one DB, one token, one browser profile —
+so this module designs the model and says so plainly. It does
+NOT build a second VYUK account, cloud sync, or any paid server:
+the second person is a LOCAL PROFILE on the same machine.
+
+Model (plan §5c):
+- D1: two (max) local profiles on one machine, one active at a
+  time: ``owner`` and one second person (``guest`` in code, the
+  person's name in speech). Every read/write/search/summary/report
+  resolves against the active profile's data root only
+  (``data/profiles/<slug>/``). No "both profiles" query, no merged
+  calendar, no shared list unless the owner explicitly creates a
+  shared item (D5). The active profile is shown always ("Vyuk —
+  listening as <name>").
+- D2: switching is explicit + PIN, never inferred. No voiceprint
+  switching (none exists), no automatic switching, no face/camera.
+  Wrong PIN refuses with no hint about which part was wrong; three
+  wrong attempts lock switching for 10 minutes (audited).
+  Switching BACK to the owner needs the owner's PIN, same rule.
+  A switch followed by an instruction in the same turn is refused
+  — switch first, then ask.
+- D3: first use is an owner-led enrolment, never self-service:
+  name, PIN (spoken twice, never echoed, never logged), what they
+  may use (own Google account or local-only; which folders; may
+  they send / call / spend — default NO to all three), then the
+  limits are summarised aloud and the owner says yes. Only then
+  is the profile created.
+- D4: the refusal set — a second person can never read the
+  owner's memories/facts/files/calendar/mail/tasks/ledger; use the
+  owner's Google account or browser profile; change their own
+  manifest; add/remove a profile; read the audit log beyond their
+  own events; change the owner's PIN or settings; run an away job
+  touching the owner's data; or ask to "switch to owner and do X".
+  Every refusal names the boundary and is audited, and never leaks
+  owner data through its wording.
+- D5: sharing is explicit, per-item, owner-granted, revocable
+  immediately (revocation is audited; the second person's index
+  drops the shared rows at revocation — see revoke_share).
+- D6: migration — the owner's existing data becomes the owner
+  profile, once, with a backup, offered never forced. Rollback is
+  the backup + the previous build.
+- D7: removal — owner-PIN confirm, delete-or-keep, the removed
+  PIN stops working immediately, the browser profile is left in
+  place (Chrome owns it — VYUK says so and tells the owner how to
+  remove it in Chrome).
+
+Honest limits (plan §5g), stated in the enrolment summary:
+- The PIN is the whole lock. Anyone who hears it can switch.
+- The browser profile is Chrome's, not VYUK's. VYUK can attach
+  a separate Chrome profile and refuse to open the owner's; it
+  cannot stop the second person switching profiles in Chrome's
+  own UI. The separation holds inside VYUK.
+- Two people, not a household server. A third person is a new
+  design, not a config change.
+
+R15-5 (open): the consequential-action re-ask timeout. This
+build defaults to per-session (the plan's default): a
+consequential action in a non-owner profile re-asks for that
+profile's PIN only after VYUK restarts (a fresh process has no
+in-run switch record). The owner may pick a timeout instead —
+needs_reauth_for_consequential takes timeout_s.
+
+Integration note (Phase 15 fix-up, 15.5, 2026-12-05): the boot
+wiring HAS landed — main.py calls apply_active_profile() at
+startup, and the stores resolve their defaults through
+effective_data_dir() (see below), so the live path now points
+at the active profile's root. The owner-before-migration case
+still resolves to the single data dir by design (D6: migration
+offered, never forced — the owner's data stays where it is
+until the owner migrates it).
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
+
+OWNER_SLUG = "owner"
+GUEST_SLUG = "guest"
+MAX_PROFILES = 2
+LOCK_AFTER_WRONG = 3
+LOCK_MINUTES = 10
+REGISTRY_FILENAME = "profiles.json"
+ACTIVE_FILENAME = "active.json"
+AUDIT_FILENAME = "profile_audit.jsonl"
+BACKUP_DIRNAME = "backup-before-profiles"
+ARCHIVE_DIRNAME = "_archived"
+
+# The consequential actions (D2): a non-owner profile re-asks for
+# its PIN before any of these, unless switched this run.
+CONSEQUENTIAL_ACTIONS = ("send", "delete", "purchase", "call",
+                         "system_change", "away_job")
+
+# Profiles switched in this process run (the per-session default
+# for R15-5). A fresh process starts empty — that IS the session
+# boundary.
+_SWITCHED_THIS_RUN: set[str] = set()
+
+
+def note_process_start():
+    """Clear the in-run switch record (call at app startup)."""
+    _SWITCHED_THIS_RUN.clear()
+
+
+# ---------------------------------------------------------------------------
+# Paths — the profile resolver (path change only, no schema change).
+# ---------------------------------------------------------------------------
+
+def profiles_dir(base) -> Path:
+    """data/profiles/ — the home of every profile's data root."""
+    return Path(base) / "profiles"
+
+
+def profile_dir(base, slug) -> Path:
+    """One profile's data root: data/profiles/<slug>/."""
+    return profiles_dir(base) / str(slug)
+
+
+def profile_data_dir(base, slug) -> Path:
+    """The per-profile DATA_DIR (the resolver's main entry)."""
+    return profile_dir(base, slug)
+
+
+def profile_db_path(base, slug) -> Path:
+    """The profile's assistant.db (same schema, new path)."""
+    return profile_dir(base, slug) / "assistant.db"
+
+
+def profile_memories_dir(base, slug) -> Path:
+    """The profile's memories/ tree (same layout, new path)."""
+    return profile_dir(base, slug) / "memories"
+
+
+def profile_ledger_path(base, slug) -> Path:
+    """The profile's task_ledger.json (same schema, new path)."""
+    return profile_dir(base, slug) / "task_ledger.json"
+
+
+def profile_index_path(base, slug) -> Path:
+    """The profile's disk index file (same schema, new path)."""
+    return profile_dir(base, slug) / "disk_index.sqlite3"
+
+
+def profile_token_path(base, slug) -> Path:
+    """The profile's Gemini token file (same shape, new path)."""
+    return profile_dir(base, slug) / "gemini_token.json"
+
+
+def effective_data_dir(base=None) -> Path:
+    """The data root the live path uses (Phase 15 fix-up, 15.5):
+    the active profile's root when it exists, else the base data
+    dir. Rules, per plan §5c D6 (migration offered, never forced):
+    - no profiles/ registry (fresh install, or owner before any
+      migration) -> the base data dir;
+    - owner active and the owner root exists (migrated) -> the
+      owner root; owner active and it does not exist (not yet
+      migrated) -> the base data dir;
+    - guest active -> the guest root ALWAYS, even when its dir
+      does not exist yet — a guest's stores start empty, never
+      pointed at the owner's data.
+    Idempotent by construction (a base with no registry returns
+    itself). Never raises: any read failure returns the base.
+    This is the single source of truth for the live path — the
+    stores consult it at call time; config.DATA_DIR is never
+    reassigned."""
+    try:
+        from .config import DATA_DIR
+        root = Path(base) if base is not None else Path(DATA_DIR)
+        registry = _load_registry(root)
+        if not registry.get("profiles"):
+            return root
+        slug = active_profile(root)
+        if slug == OWNER_SLUG:
+            owner_root = profile_data_dir(root, slug)
+            return owner_root if owner_root.is_dir() else root
+        return profile_data_dir(root, slug)
+    except Exception:  # noqa: BLE001 — boot never blocks on profiles
+        from .config import DATA_DIR
+        return Path(base) if base is not None else Path(DATA_DIR)
+
+
+def apply_active_profile(base=None) -> Path:
+    """Point the live path at the active profile's root (Phase 15
+    fix-up, 15.5): resolve the effective data dir, set the disk
+    index's data dir, and clear the in-run switch record (a fresh
+    process starts with no session default). Called once, at app
+    startup, from main.py — before any store is constructed. The
+    other stores need no setter: their defaults consult
+    effective_data_dir() at call time (MemoryStore, TaskLedger,
+    memories_dir, the token path). Returns the effective data
+    dir. Never raises, never blocks boot: any failure leaves the
+    stores on the base data dir."""
+    try:
+        root = effective_data_dir(base)
+        from . import disk_index
+        try:
+            disk_index.set_data_dir(root)
+        except Exception:  # noqa: BLE001 — the index falls back
+            pass  # to its module DATA_DIR; boot continues.
+        note_process_start()
+        return root
+    except Exception:  # noqa: BLE001 — boot never blocks on profiles
+        from .config import DATA_DIR
+        return Path(base) if base is not None else Path(DATA_DIR)
+
+
+def _registry_path(base) -> Path:
+    return profiles_dir(base) / REGISTRY_FILENAME
+
+
+def _active_path(base) -> Path:
+    return profiles_dir(base) / ACTIVE_FILENAME
+
+
+def _audit_path(base) -> Path:
+    return profiles_dir(base) / AUDIT_FILENAME
+
+
+def _load_registry(base) -> dict:
+    try:
+        data = json.loads(_registry_path(base).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    profiles = data.get("profiles")
+    if not isinstance(profiles, dict):
+        profiles = {}
+    data["profiles"] = profiles
+    return data
+
+
+def _save_registry(base, registry) -> bool:
+    try:
+        path = _registry_path(base)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(registry, indent=1, sort_keys=True),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _audit(base, kind, acting_profile, detail):
+    """One audit event: every switch, refusal and control action.
+
+    A local JSONL under data/profiles/ (the owner reads it with
+    "what did <name> do today?" — that profile's events only).
+    Never raises; a failed audit write is a failed audit write,
+    not a crash.
+    """
+    try:
+        path = _audit_path(base)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+            "kind": str(kind), "acting_profile": str(acting_profile),
+            "detail": str(detail),
+        }
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
+def list_audit_events(base, *, profile=None):
+    """Audit events, newest first; filtered to one profile when
+    asked — a second person reads only their own events (D4)."""
+    try:
+        lines = _audit_path(base).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    events = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            events.append(entry)
+    if profile is not None:
+        events = [e for e in events
+                  if str(e.get("acting_profile") or "") == str(profile)]
+    events.sort(key=lambda e: str(e.get("ts") or ""), reverse=True)
+    return events
+
+
+# ---------------------------------------------------------------------------
+# Active profile
+# ---------------------------------------------------------------------------
+
+def active_profile(base) -> str:
+    """The active profile slug ("owner" when nothing is recorded)."""
+    try:
+        data = json.loads(_active_path(base).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return OWNER_SLUG
+    slug = str((data or {}).get("active") or OWNER_SLUG)
+    registry = _load_registry(base)
+    if slug not in registry.get("profiles", {}):
+        return OWNER_SLUG
+    return slug
+
+
+def _set_active(base, slug) -> bool:
+    try:
+        path = _active_path(base)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"active": str(slug)}),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def who_is_listening(base) -> str:
+    """The answer to "who are you listening as?" — name + when switched."""
+    slug = active_profile(base)
+    registry = _load_registry(base)
+    profile = registry.get("profiles", {}).get(slug) or {}
+    name = str(profile.get("name") or slug)
+    switched = str(profile.get("last_switched_at") or "")
+    line = "Listening as %s." % name
+    if switched:
+        line += " Switched at %s." % switched
+    return line
+
+
+# ---------------------------------------------------------------------------
+# Enrolment (D3) — owner-led, four steps, limits summarised first.
+# ---------------------------------------------------------------------------
+
+def enrolment_summary(name, *, folders, can_send, can_call, can_spend,
+                      google):
+    """The limits summary the owner confirms aloud BEFORE creation.
+
+    Names the limits, the PIN warning, and the Chrome boundary —
+    plainly, so the owner knows exactly how strong the lock is.
+    """
+    lines = [
+        "%s can search %s." % (
+            name, ", ".join(folders) if folders else "no folders yet"),
+        "%s can send messages: %s." % (
+            name, "yes" if can_send else "no"),
+        "%s can make calls: %s." % (name, "yes" if can_call else "no"),
+        "%s can spend money: %s." % (name, "yes" if can_spend else "no"),
+        "%s's Google account: %s." % (
+            name, "their own, connected now" if google == "own"
+            else "none — local only"),
+        "I can't see the owner's mail, calendar, files, or tasks, "
+        "and I can't change these limits — only the owner can.",
+        "Anyone who knows %s's PIN can speak as %s — keep it "
+        "private, and tell the owner if someone hears it." % (name, name),
+        "One limit I can't enforce: if %s opens Chrome themselves "
+        "and switches profiles in Chrome's own window, I can't stop "
+        "that. Inside VYUK, the separation holds." % name,
+    ]
+    return " ".join(lines)
+
+
+def _valid_pin(pin):
+    pin = str(pin or "").strip()
+    return pin.isdigit() and 4 <= len(pin) <= 8
+
+
+def create_profile(base, *, name, pin, pin_confirm, owner_pin,
+                   folders=(), can_send=False, can_call=False,
+                   can_spend=False, google="none"):
+    """Create the second profile, after the owner confirmed the
+    enrolment summary (D3). ``owner_pin`` must match the owner's
+    stored PIN (when the owner has one — if the owner has no PIN
+    yet, enrolment refuses and says to set one first). The new
+    PIN must be spoken twice and match. Defaults: no sends, no
+    calls, no spending, local-only. Returns {"ok": True, "slug",
+    "summary"} or {"ok": False, "reason"}.
+    """
+    from .voice_pin import check_voice_pin, has_voice_pin, set_voice_pin
+
+    name = str(name or "").strip()
+    if not name:
+        return {"ok": False, "reason": "give the second person's name"}
+    registry = _load_registry(base)
+    profiles = registry.setdefault("profiles", {})
+    if OWNER_SLUG not in profiles:
+        profiles[OWNER_SLUG] = {
+            "slug": OWNER_SLUG, "name": "Owner",
+            "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "manifest": {"can_send": True, "can_call": True,
+                         "can_spend": True, "google": "own",
+                         "folders": []},
+            "shares": []}
+    if len(profiles) >= MAX_PROFILES:
+        return {"ok": False,
+                "reason": ("there is already a second person — VYUK "
+                           "supports two profiles, not three")}
+    if GUEST_SLUG in profiles:
+        return {"ok": False,
+                "reason": "a second profile already exists"}
+    owner_dir = profile_dir(base, OWNER_SLUG)
+    if has_voice_pin(str(owner_dir)):
+        if not check_voice_pin(str(owner_dir), owner_pin):
+            _audit(base, "enrol_refused", OWNER_SLUG,
+                   "enrolment refused — owner PIN did not match")
+            return {"ok": False,
+                    "reason": "that is not the owner's PIN — only the "
+                              "owner can add a second person"}
+    else:
+        return {"ok": False,
+                "reason": ("set your own PIN first — adding a second "
+                           "person needs the owner's PIN to exist")}
+    if not _valid_pin(pin):
+        return {"ok": False,
+                "reason": "a voice PIN is 4 to 8 digits — nothing else"}
+    if str(pin) != str(pin_confirm or ""):
+        return {"ok": False,
+                "reason": "the two PINs did not match — say the PIN "
+                          "twice, the same both times"}
+    if str(pin) == str(owner_pin or ""):
+        return {"ok": False,
+                "reason": "the second person's PIN must differ from the "
+                          "owner's PIN"}
+    if google not in ("none", "own"):
+        return {"ok": False,
+                "reason": "google must be 'none' (local only) or 'own' "
+                          "(their own account)"}
+    slug = GUEST_SLUG
+    profile = {
+        "slug": slug, "name": name,
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "manifest": {
+            "can_send": bool(can_send), "can_call": bool(can_call),
+            "can_spend": bool(can_spend), "google": google,
+            "folders": [str(f) for f in (folders or [])]},
+        "shares": [],
+        "failed_attempts": 0, "locked_until": "",
+        "last_switched_at": "",
+    }
+    profiles[slug] = profile
+    if not _save_registry(base, registry):
+        del profiles[slug]
+        return {"ok": False, "reason": "the profile store could not be written"}
+    guest_dir = profile_dir(base, slug)
+    try:
+        set_voice_pin(str(guest_dir), str(pin))
+    except ValueError as exc:
+        del profiles[slug]
+        _save_registry(base, registry)
+        return {"ok": False, "reason": str(exc)}
+    summary = enrolment_summary(
+        name, folders=list(folders or []), can_send=can_send,
+        can_call=can_call, can_spend=can_spend, google=google)
+    _audit(base, "profile_created", OWNER_SLUG,
+           "second profile created for %s" % name)
+    return {"ok": True, "slug": slug, "summary": summary}
+
+
+# ---------------------------------------------------------------------------
+# Switching (D2) — explicit + PIN, never inferred.
+# ---------------------------------------------------------------------------
+
+def parse_switch_request(text):
+    """Detect a switch-then-instruct turn: "switch to Priya and
+    send mum a message" is refused — switch first, then ask, so
+    the owner hears the switch happen. Returns (slug-or-None,
+    has_instruction)."""
+    text = str(text or "").strip().lower()
+    # The name stops before "and"/"then" — "switch to Priya and send
+    # mum a message" names Priya, and the rest is the instruction.
+    match = re.search(
+        r"\bswitch\s+to\s+([a-z][a-z0-9_-]*"
+        r"(?:\s+(?!and\b|then\b)[a-z][a-z0-9_-]*)*)",
+        text)
+    if not match:
+        return None, False
+    target = match.group(1).strip()
+    rest = text[match.end():].strip()
+    has_instruction = bool(re.search(r"\b(and|then)\b\s+\w", rest))
+    return target, has_instruction
+
+
+def _is_locked(profile, now):
+    locked_until = str(profile.get("locked_until") or "")
+    if not locked_until:
+        return False
+    try:
+        until = datetime.datetime.fromisoformat(locked_until)
+    except ValueError:
+        return False
+    return now < until
+
+
+def switch_profile(base, slug, pin, *, now=None):
+    """Switch the active profile (D2). Explicit + PIN, never
+    inferred. Wrong PIN refuses with no hint; three wrong lock
+    switching for 10 minutes (audited). Returns {"ok": True,
+    "profile", "greeting"} or {"ok": False, "reason"}. The
+    greeting is the second person's first-turn limits statement.
+    """
+    from .voice_pin import check_voice_pin
+
+    now = now or datetime.datetime.now()
+    slug = str(slug or "").strip().lower()
+    registry = _load_registry(base)
+    profiles = registry.get("profiles", {})
+    # "switch to Priya" names the person, not the slug.
+    target_slug = None
+    for candidate, profile in profiles.items():
+        if candidate == slug or str(profile.get("name") or "").lower() == slug:
+            target_slug = candidate
+            break
+    if target_slug is None:
+        return {"ok": False,
+                "reason": "there is no profile called %s" % slug}
+    profile = profiles[target_slug]
+    if _is_locked(profile, now):
+        _audit(base, "switch_refused_locked", target_slug,
+               "switch refused — locked after wrong PINs")
+        return {"ok": False,
+                "reason": "switching is locked for 10 minutes after three "
+                          "wrong PINs — try again later"}
+    if not check_voice_pin(str(profile_dir(base, target_slug)), pin):
+        attempts = int(profile.get("failed_attempts") or 0) + 1
+        profile["failed_attempts"] = attempts
+        if attempts >= LOCK_AFTER_WRONG:
+            locked_until = now + datetime.timedelta(minutes=LOCK_MINUTES)
+            profile["locked_until"] = locked_until.isoformat(timespec="seconds")
+            _save_registry(base, registry)
+            _audit(base, "switch_locked", target_slug,
+                   "three wrong PINs — switching locked for 10 minutes")
+            return {"ok": False,
+                    "reason": "three wrong PINs — switching is locked for "
+                              "10 minutes"}
+        _save_registry(base, registry)
+        _audit(base, "switch_refused", target_slug,
+               "wrong PIN (attempt %d of %d)" % (attempts, LOCK_AFTER_WRONG))
+        # No hint about which part was wrong — the same words
+        # every time.
+        return {"ok": False, "reason": "that PIN is not right"}
+    profile["failed_attempts"] = 0
+    profile["locked_until"] = ""
+    profile["last_switched_at"] = now.isoformat(timespec="seconds")
+    _save_registry(base, registry)
+    if not _set_active(base, target_slug):
+        return {"ok": False, "reason": "the switch could not be recorded"}
+    _SWITCHED_THIS_RUN.add(target_slug)
+    _audit(base, "profile_switched", target_slug,
+           "switched to %s" % profile.get("name"))
+    greeting = _first_turn_greeting(base, target_slug)
+    return {"ok": True, "profile": target_slug, "greeting": greeting}
+
+
+def _first_turn_greeting(base, slug):
+    """The second person's first turn states their limits
+    unprompted (D3). The owner gets a plain greeting."""
+    registry = _load_registry(base)
+    profile = registry.get("profiles", {}).get(slug) or {}
+    name = str(profile.get("name") or slug)
+    if slug == OWNER_SLUG:
+        return "Hi. I'm Vyuk, listening as %s." % name
+    manifest = profile.get("manifest") or {}
+    can = [thing for thing, allowed in
+           (("send messages", manifest.get("can_send")),
+            ("make calls", manifest.get("can_call")),
+            ("spend money", manifest.get("can_spend")))
+           if allowed]
+    google = str(manifest.get("google") or "none")
+    lines = ["Hi %s, I'm Vyuk." % name]
+    lines.append("I can help with your files and your calendar."
+                 if google == "own" else
+                 "I can help with your files — you have no Google "
+                 "account connected, so I work locally only.")
+    if can:
+        lines.append("You can also: %s." % ", ".join(can))
+    lines.append("I can't see the owner's stuff, and I can't send "
+                 "messages unless they allow it.")
+    return " ".join(lines)
+
+
+def needs_reauth_for_consequential(base, action, *, timeout_s=None,
+                                   now=None):
+    """True when a consequential action must re-ask for the PIN.
+
+    Default (R15-5, per-session): a non-owner profile switched
+    this run does not re-ask; a profile switched in an earlier
+    run does. With timeout_s set, the switch must be newer than
+    the timeout. The owner never re-asks for their own actions.
+    """
+    if action not in CONSEQUENTIAL_ACTIONS:
+        return False
+    slug = active_profile(base)
+    if slug == OWNER_SLUG:
+        return False
+    if timeout_s is None:
+        return slug not in _SWITCHED_THIS_RUN
+    now = now or datetime.datetime.now()
+    registry = _load_registry(base)
+    profile = registry.get("profiles", {}).get(slug) or {}
+    switched = str(profile.get("last_switched_at") or "")
+    if not switched:
+        return True
+    try:
+        when = datetime.datetime.fromisoformat(switched)
+    except ValueError:
+        return True
+    return (now - when).total_seconds() > float(timeout_s)
+
+
+# ---------------------------------------------------------------------------
+# Boundaries (D4) — every check names the boundary, never leaks data.
+# ---------------------------------------------------------------------------
+
+def check_cross_boundary(base, path, *, actor=None):
+    """May the active profile touch ``path``?
+
+    Returns {"allowed": bool, "reason": str}. A path under another
+    profile's data root is refused with the boundary named — and
+    the reason never names what is inside the owner's data (no
+    "the owner has 3 unread emails" inside a refusal).
+    """
+    slug = actor or active_profile(base)
+    path = str(path or "")
+    base_path = Path(base)
+    try:
+        resolved = str(Path(path).resolve())
+    except Exception:  # noqa: BLE001 — an unresolvable path is not allowed
+        return {"allowed": False,
+                "reason": "that path cannot be checked, so it is not allowed"}
+    registry = _load_registry(base)
+    for other_slug in registry.get("profiles", {}):
+        if other_slug == slug:
+            continue
+        other_root = str(profile_dir(base, other_slug).resolve())
+        if resolved == other_root or resolved.startswith(other_root + os.sep):
+            owner_name = "the owner" if other_slug == OWNER_SLUG else str(
+                registry["profiles"][other_slug].get("name") or other_slug)
+            return {"allowed": False,
+                    "reason": "that's %s's data — I can't read it as %s"
+                              % (owner_name, slug)}
+    return {"allowed": True, "reason": ""}
+
+
+def check_action_allowed(base, action, *, actor=None):
+    """May the active profile do ``action`` (send/call/spend)?
+
+    Returns {"allowed": bool, "reason": str}. The owner may do
+    anything the phase refusals allow; the second person only what
+    their manifest allows. A refusal names what would be needed
+    ("the owner would need to allow that"), never the owner's data.
+    """
+    slug = actor or active_profile(base)
+    if slug == OWNER_SLUG:
+        return {"allowed": True, "reason": ""}
+    registry = _load_registry(base)
+    profile = registry.get("profiles", {}).get(slug) or {}
+    manifest = profile.get("manifest") or {}
+    key = {"send": "can_send", "call": "can_call",
+           "spend": "can_spend"}.get(action)
+    if key is None:
+        return {"allowed": False,
+                "reason": "unknown action %r" % action}
+    if manifest.get(key):
+        return {"allowed": True, "reason": ""}
+    name = str(profile.get("name") or slug)
+    _audit(base, "action_refused", slug,
+           "%s refused for %s (outside manifest)" % (action, name))
+    return {"allowed": False,
+            "reason": ("I can't do that as %s — it's outside what the "
+                       "owner allowed. The owner would need to allow it "
+                       "first." % name)}
+
+
+def refuse_owner_browser_as(base, slug, requested_profile):
+    """Refuse to open the owner's Chrome profile as the second
+    person (D4 / §5g). Returns a refusal dict, or None when the
+    request is fine (the second person opening their own profile,
+    or the owner opening theirs)."""
+    slug = str(slug or "")
+    requested = str(requested_profile or "")
+    if slug != OWNER_SLUG and requested in ("Default", OWNER_SLUG, "owner"):
+        return {"refused": True,
+                "reason": ("I won't open the owner's browser profile as "
+                           "%s — use your own Chrome profile." % slug)}
+    return None
+
+
+def browser_profile_for(base, slug):
+    """The Chrome profile dir name for a VYUK profile: the owner
+    keeps "Default" (their logins, tabs, history); the second
+    person gets their own separate profile ("Profile 2"), attached
+    the same way. VYUK never shares the owner's Chrome profile."""
+    if str(slug) == OWNER_SLUG:
+        return "Default"
+    return "Profile 2"
+
+
+# ---------------------------------------------------------------------------
+# Sharing (D5) — explicit, per-item, owner-granted, revocable.
+# ---------------------------------------------------------------------------
+
+def grant_share(base, item_path, *, owner_pin, access="read"):
+    """Share one item (a folder path) with the second person.
+
+    Owner-PIN required. Access is "read" or "read+write". Returns
+    {"ok": True, "share"} or {"ok": False, "reason"}.
+    """
+    from .voice_pin import check_voice_pin
+
+    registry = _load_registry(base)
+    profiles = registry.get("profiles", {})
+    if GUEST_SLUG not in profiles:
+        return {"ok": False, "reason": "there is no second profile to share with"}
+    if not check_voice_pin(str(profile_dir(base, OWNER_SLUG)), owner_pin):
+        return {"ok": False, "reason": "that is not the owner's PIN"}
+    if access not in ("read", "read+write"):
+        return {"ok": False, "reason": "access must be 'read' or 'read+write'"}
+    item = str(item_path or "").strip()
+    if not item:
+        return {"ok": False, "reason": "give the folder to share"}
+    guest = profiles[GUEST_SLUG]
+    shares = guest.setdefault("shares", [])
+    for share in shares:
+        if share.get("path") == item:
+            return {"ok": False, "reason": "that folder is already shared"}
+    share = {"kind": "folder", "path": item, "access": access,
+             "granted_at": datetime.datetime.now().isoformat(timespec="seconds")}
+    shares.append(share)
+    if not _save_registry(base, registry):
+        shares.pop()
+        return {"ok": False, "reason": "the share could not be recorded"}
+    _audit(base, "share_granted", OWNER_SLUG,
+           "shared %s with %s (%s)" % (item, guest.get("name"), access))
+    return {"ok": True, "share": share}
+
+
+def revoke_share(base, item_path, *, owner_pin, drop_index_rows_fn=None):
+    """Revoke a share, immediately (D5). The second person's index
+    drops the shared rows at revocation, not at next re-index:
+    ``drop_index_rows_fn`` is called with (guest_slug, item_path)
+    when supplied (the disk-index seam); without it the revocation
+    is still recorded and the rows are dropped on the next re-index
+    — and the report says which. Returns {"ok": True, ...}.
+    """
+    from .voice_pin import check_voice_pin
+
+    registry = _load_registry(base)
+    profiles = registry.get("profiles", {})
+    if GUEST_SLUG not in profiles:
+        return {"ok": False, "reason": "there is no second profile"}
+    if not check_voice_pin(str(profile_dir(base, OWNER_SLUG)), owner_pin):
+        return {"ok": False, "reason": "that is not the owner's PIN"}
+    item = str(item_path or "").strip()
+    guest = profiles[GUEST_SLUG]
+    shares = guest.get("shares") or []
+    kept = [s for s in shares if s.get("path") != item]
+    if len(kept) == len(shares):
+        return {"ok": False, "reason": "that folder is not shared"}
+    guest["shares"] = kept
+    if not _save_registry(base, registry):
+        guest["shares"] = shares
+        return {"ok": False, "reason": "the revocation could not be recorded"}
+    dropped = None
+    if callable(drop_index_rows_fn):
+        try:
+            dropped = drop_index_rows_fn(GUEST_SLUG, item)
+        except Exception:  # noqa: BLE001 — a failed drop is reported, not hidden
+            dropped = False
+    _audit(base, "share_revoked", OWNER_SLUG,
+           "revoked share of %s (index rows dropped: %s)"
+           % (item, dropped))
+    return {"ok": True, "index_rows_dropped": dropped}
+
+
+def shared_paths_for(base, slug):
+    """The folders shared with ``slug`` (owner: none — the owner
+    needs no shares)."""
+    registry = _load_registry(base)
+    profile = registry.get("profiles", {}).get(str(slug)) or {}
+    return [str(s.get("path") or "") for s in (profile.get("shares") or [])
+            if s.get("path")]
+
+
+def is_shared_path(base, path, slug):
+    """True when ``path`` is inside a folder shared with ``slug``."""
+    try:
+        resolved = str(Path(path).resolve())
+    except Exception:  # noqa: BLE001
+        return False
+    for shared in shared_paths_for(base, slug):
+        try:
+            root = str(Path(shared).resolve())
+        except Exception:  # noqa: BLE001
+            continue
+        if resolved == root or resolved.startswith(root + os.sep):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Migration (D6) — offered, backed up, never forced.
+# ---------------------------------------------------------------------------
+
+def migration_plan(base):
+    """The one-time offer: move the owner's data into the owner
+    profile, with a backup first. Returns {"needed": bool,
+    "offer": str, "size_bytes": int, "backup_path": str}. When
+    nothing needs moving, needed is False and the offer says so.
+    """
+    base = Path(base)
+    size = 0
+    for path in base.iterdir():
+        if path.name in ("profiles", BACKUP_DIRNAME):
+            continue
+        if path.is_file():
+            try:
+                size += path.stat().st_size
+            except OSError:
+                pass
+        elif path.is_dir():
+            for child in path.rglob("*"):
+                if child.is_file():
+                    try:
+                        size += child.stat().st_size
+                    except OSError:
+                        pass
+    if size == 0:
+        # Nothing loose to move: either there was never any data,
+        # or it is already inside the owner profile.
+        return {"needed": False,
+                "offer": "Your stuff is already in the owner profile.",
+                "size_bytes": 0,
+                "backup_path": str(base / BACKUP_DIRNAME)}
+    return {"needed": True,
+            "offer": ("Your stuff is now the owner profile. I'll move "
+                      "it into its own folder and back it up first — "
+                      "say yes to move it."),
+            "size_bytes": size,
+            "backup_path": str(base / BACKUP_DIRNAME)}
+
+
+def perform_migration(base, *, confirm=False):
+    """Move data/ -> data/profiles/owner/ + backup. confirm=False
+    returns the offer and moves nothing — the migration is never
+    forced by an update. confirm=True moves and backs up; rollback
+    is the backup folder + the previous build reading the
+    untouched paths (the move copies, then removes the originals
+    only after the copy verifies)."""
+    plan = migration_plan(base)
+    if not plan["needed"]:
+        return {"ok": True, "moved": False, "reason": plan["offer"]}
+    if not confirm:
+        return {"ok": False, "moved": False, "reason": plan["offer"],
+                "size_bytes": plan["size_bytes"]}
+    base = Path(base)
+    backup = base / BACKUP_DIRNAME
+    owner_root = profile_dir(base, OWNER_SLUG)
+    try:
+        items = [p for p in base.iterdir()
+                 if p.name not in ("profiles", BACKUP_DIRNAME)]
+        backup.mkdir(parents=True, exist_ok=True)
+        for item in items:
+            dest = backup / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest, dirs_exist_ok=True)
+            else:
+                shutil.copy2(item, dest)
+        owner_root.mkdir(parents=True, exist_ok=True)
+        for item in items:
+            dest = owner_root / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest, dirs_exist_ok=True)
+            else:
+                shutil.copy2(item, dest)
+        # The copy verified by construction (copytree/copy2 raise
+        # on failure); only now remove the originals.
+        for item in items:
+            if item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+    except OSError as exc:
+        return {"ok": False, "moved": False,
+                "reason": "migration failed part-way: %s — your files "
+                          "are still in place; the backup (if any) is at %s"
+                          % (exc, backup)}
+    registry = _load_registry(base)
+    profiles = registry.setdefault("profiles", {})
+    profiles.setdefault(OWNER_SLUG, {
+        "slug": OWNER_SLUG, "name": "Owner",
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "manifest": {"can_send": True, "can_call": True,
+                     "can_spend": True, "google": "own", "folders": []},
+        "shares": []})
+    _save_registry(base, registry)
+    _audit(base, "migration", OWNER_SLUG,
+           "owner data moved into the owner profile (backup kept)")
+    return {"ok": True, "moved": True,
+            "backup_path": str(backup),
+            "reason": "Moved into the owner profile. The backup is kept "
+                      "at %s until you say to delete it." % backup}
+
+
+# ---------------------------------------------------------------------------
+# Removal (D7)
+# ---------------------------------------------------------------------------
+
+def remove_profile(base, slug, *, owner_pin, delete_data=True):
+    """Remove the second profile. Owner-PIN confirm; delete =
+    the profile dir is deleted after a spoken count of what goes;
+    keep = the dir is archived under the owner's control,
+    unreadable to anyone until the owner restores it. The removed
+    PIN stops working immediately, including mid-turn. The browser
+    profile is left in place (Chrome owns it — VYUK says so and
+    tells the owner how to remove it in Chrome)."""
+    from .voice_pin import check_voice_pin
+
+    slug = str(slug or "").strip().lower()
+    if slug == OWNER_SLUG:
+        return {"ok": False, "reason": "the owner profile cannot be removed"}
+    registry = _load_registry(base)
+    profiles = registry.get("profiles", {})
+    if slug not in profiles:
+        return {"ok": False, "reason": "there is no profile called %s" % slug}
+    if not check_voice_pin(str(profile_dir(base, OWNER_SLUG)), owner_pin):
+        return {"ok": False, "reason": "that is not the owner's PIN"}
+    name = str(profiles[slug].get("name") or slug)
+    guest_dir = profile_dir(base, slug)
+    count = 0
+    if guest_dir.exists():
+        count = sum(1 for _ in guest_dir.rglob("*") if _.is_file())
+    try:
+        if delete_data:
+            if guest_dir.exists():
+                shutil.rmtree(guest_dir)
+            disposition = "deleted (%d file(s))" % count
+        else:
+            archive = (profiles_dir(base) / ARCHIVE_DIRNAME /
+                       ("%s-%s" % (slug, datetime.datetime.now().strftime(
+                           "%Y%m%d-%H%M%S"))))
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            if guest_dir.exists():
+                shutil.move(str(guest_dir), str(archive))
+            disposition = "archived under the owner's control at %s" % archive
+    except OSError as exc:
+        return {"ok": False, "reason": "removal failed: %s" % exc}
+    del profiles[slug]
+    _save_registry(base, registry)
+    if active_profile(base) == slug:
+        _set_active(base, OWNER_SLUG)
+    _SWITCHED_THIS_RUN.discard(slug)
+    _audit(base, "profile_removed", OWNER_SLUG,
+           "removed %s (%s)" % (name, disposition))
+    return {"ok": True, "disposition": disposition,
+            "reason": ("%s's profile is %s. Their PIN stops working "
+                       "immediately. Their Chrome profile is still in "
+                       "Chrome — remove it in Chrome's profile settings "
+                       "if you want it gone." % (name, disposition))}

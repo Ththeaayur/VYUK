@@ -175,8 +175,11 @@ def habit_track(action: str, name: str = "", note: str = "") -> str:
                          if existing["created"] else "")
                 return (f"'{existing['name']}' is already "
                         f"being tracked{since}.")
-            _store().save_fact(_HABIT_DEFS_CATEGORY, clean,
-                               _today().isoformat())
+            saved = bool(_store().save_fact(
+                _HABIT_DEFS_CATEGORY, clean, _today().isoformat()))
+            if not saved:
+                return ("Couldn't save the habit — the write "
+                        "didn't land, so it isn't being tracked.")
             return (f"Now tracking '{clean}'. Log a completion "
                     "with habit_track, action 'done'.")
         # action == "done"
@@ -203,8 +206,11 @@ def habit_track(action: str, name: str = "", note: str = "") -> str:
         key = _unique_key(
             _HABIT_LOGS_CATEGORY,
             f"{existing['name']}|{today.isoformat()}|{counter}")
-        _store().save_fact(_HABIT_LOGS_CATEGORY, key,
-                           clean_note or "done")
+        saved = bool(_store().save_fact(_HABIT_LOGS_CATEGORY, key,
+                                        clean_note or "done"))
+        if not saved:
+            return ("Couldn't log the completion — the write "
+                    "didn't land, so nothing was logged.")
         current, _best = _streaks(
             {e["date"] for e in entries
              if e["name_key"] == clean.lower()} | {today}, today)

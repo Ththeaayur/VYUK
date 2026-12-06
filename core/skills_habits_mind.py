@@ -150,10 +150,13 @@ def mood_log(action: str, mood: str = "", score=0,
         key = _unique_key(
             _MOODS_CATEGORY,
             now.isoformat(timespec="seconds"))
-        _store().save_fact(_MOODS_CATEGORY, key,
-                           json.dumps(payload))
+        saved = bool(_store().save_fact(_MOODS_CATEGORY, key,
+                                        json.dumps(payload)))
     except Exception as e:  # noqa: BLE001
         return f"Couldn't save the check-in: {e}"
+    if not saved:
+        return ("Couldn't save the check-in — the write didn't "
+                "land, so nothing was logged.")
     word = f" ('{clean_mood}')" if clean_mood else ""
     return (f"Logged a mood check-in of {value}/10{word} for "
             f"today ({payload['date']}).")
@@ -279,10 +282,13 @@ def gratitude_log(action: str = "list", text: str = "") -> str:
             key = _unique_key(
                 _GRATITUDE_CATEGORY,
                 now.isoformat(timespec="seconds"))
-            _store().save_fact(_GRATITUDE_CATEGORY, key,
-                               json.dumps(payload))
+            saved = bool(_store().save_fact(
+                _GRATITUDE_CATEGORY, key, json.dumps(payload)))
         except Exception as e:  # noqa: BLE001
             return f"Couldn't save the entry: {e}"
+        if not saved:
+            return ("Couldn't save the entry — the write didn't "
+                    "land, so nothing was saved.")
         return (f"Saved to your gratitude log: '{clean}' "
                 f"({len(entries) + 1} entr"
                 f"{'ies' if len(entries) + 1 != 1 else 'y'} "

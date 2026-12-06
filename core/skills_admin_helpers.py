@@ -115,9 +115,44 @@ def _facts(category: str) -> list:
 
 def _save(category: str, key: str, payload: dict) -> bool:
     """Store one payload; True when a fact already lived under
-    that key (an update), False for a new record."""
+    that key (an update), False for a new record.
+
+    Tier 7 (E-H5): the landed-verification bool from
+    ``MemoryStore.save_fact`` is no longer discarded — a write
+    that neither raises nor lands raises RuntimeError here, so
+    every handler's existing "Couldn't save …" branch reports
+    honestly instead of claiming "Saved/Updated". Tier 7
+    (M16): admin categories are not in USER_FACT_CATEGORIES
+    (they are app state, not user facts, so they stay out of
+    the 100-fact cap), but the credential guard is applied
+    here instead — a credential-shaped admin value is refused
+    before anything is written, exactly as save_fact refuses
+    it for user-fact categories. The guard is run per
+    (field, value), NOT over the JSON blob: the blob's
+    punctuation inflates tokens (a camera URL serialises as
+    '"rtsp://127.0.0.1:44659/stream",' and the quotes+comma
+    trip the high-entropy token test) so a whole camera config
+    was refused for containing a URL — a false positive that
+    bricked camera setup (10b follow-up). Bare values keep
+    every real refusal (password/api_key/token fields, a note
+    naming a password); a URL is user-supplied config, not an
+    accidentally stored secret, so it passes.
+    """
+    from .memory.memory import looks_like_credential
+    if looks_like_credential(key, "") or any(
+            looks_like_credential(field, str(value))
+            for field, value in payload.items()):
+        raise ValueError(
+            "I can't store that — it looks like a password, "
+            "token or other secret, and secrets are never "
+            "stored as facts. Keep it in your password manager.")
+    text = json.dumps(payload)
     existed = _store().get_fact(category, key) is not None
-    _store().save_fact(category, key, json.dumps(payload))
+    landed = _store().save_fact(category, key, text)
+    if not landed:
+        raise RuntimeError(
+            "the write did not land in the memory store — "
+            "nothing was stored")
     return existed
 
 

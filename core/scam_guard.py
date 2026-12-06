@@ -25,6 +25,10 @@ contains NO send path:
   money moves, and this module itself never moves money — there is
   no pay / transfer / move function here. ``gate_before_move`` is
   the gate the coordinator must check before any payment path.
+  10b ruling #14 (2026-12-05): accepted as UNWIRED library API —
+  no production caller wires a resolver yet and no payment
+  coordinator is built in 10b; a coordinator with a name resolver
+  is a payment-flow job (Phase 13), not a triage item.
 * The one-merchant-key-serving-many-users shape (MN-6.7/6.8) is
   STILL-OWED and NOT built: ``request_merchant_key_multi_user``
   raises ``MerchantKeyShapeNotBuilt``.

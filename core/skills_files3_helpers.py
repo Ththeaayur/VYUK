@@ -4,6 +4,7 @@
 
 import hashlib
 from pathlib import Path
+from .skills_files2_helpers import _non_clobbering
 
 
 # ---------------------------------------------------------------------------
@@ -46,17 +47,6 @@ def _existing_folder(path: str, what: str = "folder") -> Path | None | str:
     return target
 
 
-def _non_clobbering(dest: Path) -> Path:
-    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the first variant that doesn't exist yet. Never the taken name."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
 
 
 def _suffix_note(dest: Path, final: Path) -> str:

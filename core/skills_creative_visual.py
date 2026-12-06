@@ -1,6 +1,7 @@
 """Creative skills impl - visual tools (ASCII art, palettes, generative pictures) + the shared file-writing helpers. Split from core/skills_creative.py; code moved verbatim."""
 
 from pathlib import Path
+from .skills_files2_helpers import _non_clobbering
 import colorsys
 import math
 import random
@@ -185,17 +186,6 @@ def generate_palette(style: str = "random", base: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 
-def _non_clobbering(dest: Path) -> Path:
-    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the house rule: a created file never silently overwrites."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
 
 
 def _suffix_note(dest: Path, final: Path) -> str:
@@ -432,7 +422,7 @@ _ART_PAINTERS = {
 
 
 def create_art(style: str = "circles", seed: int = 0, size: int = 512,
-               output: str = ""):
+               output: str = "", output_claimed: bool = False):
     """Draw a seeded generative PNG (circles/lines/mosaic/gradient/
     phyllotaxis/starfield).
 
@@ -440,6 +430,13 @@ def create_art(style: str = "circles", seed: int = 0, size: int = 512,
     file (core.tool_outcome.file_written) — the result is an Outcome,
     verified only when the PNG is on disk. A save whose re-read
     fails is never claimed as a success.
+
+    ``output_claimed`` (not a tool parameter — a private seam for
+    make_wallpaper): the caller already reserved ``output`` through
+    the shared _non_clobbering claim, so the name is written as-is
+    and NOT claimed a second time. Without it the claim registry
+    (10b #24) hands the second claim a suffixed name and the
+    caller checks a path that was never written.
     """
     style = (style or "circles").strip().lower()
     if style not in _ART_STYLES:
@@ -472,7 +469,11 @@ def create_art(style: str = "circles", seed: int = 0, size: int = 512,
                 / f"nova_art_{style}_{chosen_seed}.png")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        final = _non_clobbering(dest)
+        # output_claimed: the caller reserved this exact name
+        # already (make_wallpaper) — a second claim would hand
+        # back a suffixed name and the caller would check a path
+        # that was never written (10b #24 claim registry).
+        final = dest if output_claimed else _non_clobbering(dest)
         img.save(final, "PNG")
     except OSError as e:
         return f"Couldn't save the picture to {dest}: {e}"

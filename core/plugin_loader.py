@@ -138,6 +138,20 @@ explicit trust stores:
     does not list. (If the manifest file itself is missing or
     unreadable there is no list to govern by, so — the pre-v5.47
     behaviour — EVERY plugin refuses.)
+
+TRUST MODEL — DOCUMENTED ACCEPTANCE (10b ruling #21, 2026-12-05).
+    Plugins run IN-PROCESS with full privileges: there is no
+    out-of-process sandbox. That is a deliberate, documented
+    acceptance, not an oversight — a sandbox is a separate
+    architecture (IPC, serialization, a performance cost on every
+    plugin call) and does not belong in a honesty triage. Trust
+    rests on the three checks above: (c) the hash manifest,
+    (d1) the Ed25519-signed shipped manifest, (d2) the user
+    trust prompt + pins. Install plugins only from sources you
+    trust; a plugin that passes all three checks is code you
+    chose to run. Module names are namespaced (vyuk_plugin.<stem>)
+    so a plugin file can never clobber a stdlib/app module in
+    sys.modules — a plugin named json.py must not replace json.
 """
 
 import ast
@@ -151,16 +165,22 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from .config import DATA_DIR  # Phase 10 item 10b (#19): the shared seam
+
 PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"
 # The user store lives in data/ (user territory: the updater
 # never touches it, and the shipped manifest is never written by
-# the loader). Derived from this file exactly like PLUGINS_DIR —
-# core/config.py's DATA_DIR points at the same folder, but this
-# module deliberately does not import config (another owner's
-# file, and its import has process-wide side effects a plugin
-# scan should not need). Suites monkeypatch this constant to
-# fixture data dirs, same as they patch PLUGINS_DIR.
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# the loader). Phase 10 item 10b (#19): DATA_DIR is the shared
+# core.config.DATA_DIR seam now, not a derivation from this file.
+# That supersedes the old deliberate no-config-import note: the
+# frozen-path fix (Tier 3/6: LOCALAPPDATA) must flow to the plugin
+# trust store, or the store strands in the install tree on frozen
+# builds. The accepted cost is the one the old note named —
+# importing config loads .env (via config_env) — but the app
+# imports config before any scan in practice, and a standalone
+# scan loading .env is harmless next to a stranded trust store.
+# Suites monkeypatch this constant to fixture data dirs, same as
+# they patch PLUGINS_DIR.
 HASH_MANIFEST_NAME = "plugins_hashes.json"
 # v5.47 (programme item 15): the shipped manifest's detached
 # signature sidecar — "<manifest>.sig", base64 of the 64-byte
@@ -757,7 +777,16 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             if not _user_plugin_trusted(path, actual, capabilities):
                 continue
         try:
-            spec = importlib.util.spec_from_file_location(path.stem, path)
+            # 10b ruling #21: namespaced module name. A plugin file
+            # named e.g. json.py used to register as bare "json" in
+            # sys.modules and clobber the stdlib module process-wide
+            # (same for any app top-level name). "vyuk_plugin.<stem>"
+            # can never collide with a stdlib/app name, and the
+            # single plugins/ dir makes same-stem collisions
+            # impossible (one file per stem), so no suffix is needed.
+            module_name = f"vyuk_plugin.{path.stem}"
+            spec = importlib.util.spec_from_file_location(
+                module_name, path)
             mod = importlib.util.module_from_spec(spec)
             # Register before exec_module (the importlib recipe):
             # a module-level @dataclass with string annotations
@@ -766,7 +795,7 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
             # this the import dies with "'NoneType' object has no
             # attribute '__dict__'". Same one-line fix as
             # core/personal_skills.py (field-check fix #24).
-            sys.modules[path.stem] = mod
+            sys.modules[module_name] = mod
             spec.loader.exec_module(mod)
 
             plugin_meta = getattr(mod, "PLUGIN", None)

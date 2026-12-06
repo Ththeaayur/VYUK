@@ -81,6 +81,13 @@ _WIRING = None
 _WIRING_BASE = None
 _UNDO_STORE = None
 _UNDO_PATH = None
+# Phase 14f-2: when the undo store was configured in this
+# session (epoch seconds, or None when never configured).
+# The audit chain is append-only across sessions, so "the last
+# action in THIS session" is scoped to entries at/after this
+# stamp — without it, a stale entry from a previous run would
+# pose as the last action.
+_UNDO_CONFIGURED_AT = None
 _REGISTRY_TRIPPED = False
 _REGISTRY_REASON = ""
 _RESTORERS = {}
@@ -192,13 +199,15 @@ def shared_wiring():
 
 def configure_undo(store_path):
     """Create (or return, idempotently) the shared undo store."""
-    global _UNDO_STORE, _UNDO_PATH
+    global _UNDO_STORE, _UNDO_PATH, _UNDO_CONFIGURED_AT
     store_path = str(store_path)
     if _UNDO_STORE is not None and _UNDO_PATH == store_path:
         return _UNDO_STORE
     store_class = _load_undo_store_class()
     _UNDO_STORE = store_class(store_path)
     _UNDO_PATH = store_path
+    import time as _time
+    _UNDO_CONFIGURED_AT = _time.time()
     return _UNDO_STORE
 
 
@@ -207,14 +216,25 @@ def shared_undo_store():
     return _UNDO_STORE
 
 
+def undo_configured_at():
+    """When the undo store was configured in this session
+    (epoch seconds), or None when never configured. The
+    session boundary for the last-action resolution: audit
+    entries older than this stamp belong to a previous
+    session, not this one."""
+    return _UNDO_CONFIGURED_AT
+
+
 def reset_for_tests():
     """Clear all shared state. Tests only — never production."""
     global _WIRING, _WIRING_BASE, _UNDO_STORE, _UNDO_PATH
     global _REGISTRY_TRIPPED, _REGISTRY_REASON, _RESTORERS
+    global _UNDO_CONFIGURED_AT
     _WIRING = None
     _WIRING_BASE = None
     _UNDO_STORE = None
     _UNDO_PATH = None
+    _UNDO_CONFIGURED_AT = None
     _REGISTRY_TRIPPED = False
     _REGISTRY_REASON = ""
     _RESTORERS = {}

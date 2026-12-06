@@ -156,6 +156,15 @@ def _read_photo_date(image, path: Path) -> tuple[datetime | None, str]:
                 taken = _parse_exif_datetime(sub.get(36868))
         if taken is None:
             taken = _parse_exif_datetime(exif.get(306))
+        if taken is None:
+            # Phase 15 (15.4): some writers (including Pillow's own
+            # Image.Exif()) place DateTimeOriginal at the top level
+            # of the EXIF rather than inside the Exif sub-IFD.
+            # The sub-IFD still wins when present; the top level is
+            # only a fallback, before the file-modification date.
+            taken = _parse_exif_datetime(exif.get(36867))
+            if taken is None:
+                taken = _parse_exif_datetime(exif.get(36868))
         if taken is not None:
             return taken, "exif"
     try:

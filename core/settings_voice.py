@@ -320,6 +320,26 @@ def _validate_value(key: str, value: str):
                           + ", ".join(e.label for e in LANGUAGES)
                           + ".")
         return entry.label, None
+    if key == "cloud_provider":
+        # Wave 2 Track A (Phase 11, 11-6): the canonical value
+        # is the provider DISPLAY name (like theme / live_voice),
+        # so the proposal reads "Gemini → Claude" and the
+        # confirm read-back compares display to display. The
+        # key check is the same one set_setting applies — the
+        # proposal never forms for a keyless provider, and no
+        # key is ever asked for by voice.
+        low = value.lower()
+        if "cheapest" in low or "cheaper" in low:
+            return None, _as._cheapest_provider_refusal()
+        matched = _as._match_cloud_provider(value)
+        if matched is None:
+            return None, (f"'{value}' isn't a brain I know. "
+                          f"Choices: {_as._choices_for(key)}.")
+        pid, display = matched
+        refusal = _as._cloud_provider_key_refusal(pid)
+        if refusal is not None:
+            return None, refusal
+        return display, None
     return None, f"I don't have a chat-settable setting called '{key}'."
 
 
@@ -370,6 +390,11 @@ def propose_setting_change(setting: str, value: str):
     message = (f"Change {proposal['label']} from {old} to {wanted}? "
                "Say yes to apply it, or no to leave it as it is. "
                f"(Proposal #{proposal['id']} — quote it to confirm.)")
+    if key == "cloud_provider":
+        # Phase 11 §6b: a switch proposed mid-task applies at
+        # the next Connect, never mid-turn — the proposal says so.
+        message += (" It applies on your next connect — the "
+                    "current brain finishes this turn.")
     # The proposal carries its own spoken message, so the Home
     # strip can show exactly what the voice said (pending_
     # proposal returns the dict, not the return tuple).
@@ -416,6 +441,14 @@ def confirm_proposal(proposal_id: str) -> str:
             "succeeded",
             f"{proposal['label']}: {proposal['old']} → "
             f"{proposal['new']} (voice, confirmed)")
+    if proposal["key"] == "cloud_provider":
+        # Phase 11 §6b script: the switch applies at the next
+        # Connect, and the on-PC brain is the fallback — say
+        # both, not just the new name.
+        return (f"Done — {proposal['new']} is the cloud brain "
+                "from the next time you connect. The on-PC brain "
+                f"is still there if {proposal['new']} fails. Say "
+                "'undo that' or tap Undo — you've got a minute.")
     return (f"{proposal['label']} is now {proposal['new']}. Say "
             "'undo that' or tap Undo — you've got a minute.")
 
@@ -545,7 +578,23 @@ def route_voice_settings_request(setting: str, value: str) -> dict:
                 "message": ("That one is Settings only, with a typed "
                             "confirmation — voice can't touch it. "
                             "Open Settings to do it.")}
-    if any(w in low for w in _SECRET_WORDS):
+    # Wave 2 Track A (Phase 11, 11-6): a provider SWITCH names
+    # a brain ("switch my cloud brain to Claude") — it is a
+    # Class B setting change, not a key/connection request,
+    # even though the bare word "cloud" is a secret word
+    # below. The exemption is narrow: the setting must
+    # canonicalise to cloud_provider AND the value must be
+    # empty (a "what is it / change it" ask, answered by the
+    # proposal path) or name a real provider. "Add a cloud
+    # key" or "connect to the cloud" names no provider, so it
+    # still opens Connect.
+    from . import app_settings as _as_route
+
+    _provider_switch = (
+        _as_route._canonical_key(raw) == "cloud_provider"
+        and (not val
+             or _as_route._match_cloud_provider(val) is not None))
+    if not _provider_switch and any(w in low for w in _SECRET_WORDS):
         request_gui_action("open_connect")
         return {"kind": "class_c",
                 "action": "open_connect",

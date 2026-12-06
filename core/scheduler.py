@@ -212,7 +212,8 @@ def _append_capped(history: list[dict], record: dict) -> None:
 
 class ScheduledReminder:
     def __init__(self, label: str, fire_at: datetime.datetime, message: str, repeat: bool = False,
-                 repeat_kind: str | None = None, kind: str = "reminder"):
+                 repeat_kind: str | None = None, kind: str = "reminder",
+                 trigger: dict | None = None):
         # fire_at is ALWAYS aware UTC (normalized by the scheduler).
         self.label = label
         self.fire_at = fire_at
@@ -220,6 +221,14 @@ class ScheduledReminder:
         self.repeat = repeat
         self.repeat_kind = repeat_kind if repeat else None
         self.kind = kind
+        # Phase 21 §5 (people reminders): an optional event
+        # trigger, {"kind": "call", "from": "<contact>"}. Stored
+        # beside the time-based fields and IGNORED by the tick
+        # until Phase 14's call watcher lands — the watcher fires
+        # the reminder when a call from that contact is logged.
+        # A trigger-only reminder (no time given) is stored with a
+        # far-future fire time; the trigger fires first.
+        self.trigger = trigger if isinstance(trigger, dict) else None
         # Kept for compatibility with surfaces that read it; active
         # records are never "fired" (fired one-shots are purged,
         # repeats are rescheduled, so the flag never lingers).
@@ -236,6 +245,7 @@ class ScheduledReminder:
             "repeat": self.repeat,
             "repeat_kind": self.repeat_kind,
             "kind": self.kind,
+            "trigger": self.trigger,
         }
 
     @classmethod
@@ -275,6 +285,15 @@ class ScheduledReminder:
                 return None
             if kind != "reminder":
                 kind = "reminder"
+            # Phase 21 §5: the event trigger survives a round-trip
+            # only in its validated shape; anything else is dropped
+            # (a corrupt trigger must never fire a reminder).
+            trigger = rec.get("trigger")
+            if not (isinstance(trigger, dict)
+                    and trigger.get("kind") == "call"
+                    and isinstance(trigger.get("from"), str)
+                    and trigger["from"].strip()):
+                trigger = None
             return cls(
                 label=label,
                 fire_at=fire_at,
@@ -282,6 +301,7 @@ class ScheduledReminder:
                 repeat=repeat,
                 repeat_kind=repeat_kind,
                 kind=kind,
+                trigger=trigger,
             )
         except Exception:  # noqa: BLE001 — corrupt record: skip it
             return None
@@ -522,7 +542,8 @@ class ProactiveScheduler:
 
     # -- public API ---------------------------------------------------
     def add_reminder(self, label: str, fire_at: datetime.datetime, message: str,
-                     repeat: bool = False, repeat_kind: str = "daily") -> str:
+                     repeat: bool = False, repeat_kind: str = "daily",
+                     trigger: dict | None = None) -> str:
         """Queue a reminder (persisted — survives restarts).
         Returns the label the reminder was stored under.
 
@@ -533,10 +554,23 @@ class ProactiveScheduler:
         caller reports a past time as if it were scheduled.
         Naive fire_at is read as scheduler-local time; aware
         fire_at is converted to UTC (never a TypeError).
+
+        ``trigger`` (Phase 21 §5) is an optional event trigger,
+        {"kind": "call", "from": "<contact>"} — stored beside the
+        time, ignored by the tick until Phase 14's call watcher
+        fires it.
         """
         if repeat and repeat_kind not in _REPEAT_KINDS:
             raise ValueError(f"unknown repeat_kind {repeat_kind!r} "
                              f"(expected one of {_REPEAT_KINDS})")
+        if trigger is not None and not (
+                isinstance(trigger, dict)
+                and trigger.get("kind") == "call"
+                and isinstance(trigger.get("from"), str)
+                and trigger["from"].strip()):
+            raise ValueError(
+                "trigger must be {\"kind\": \"call\", \"from\": "
+                "\"<contact>\"}")
         fire_utc = _to_utc(fire_at, self._tz)
         now_utc = self._now_utc()
         if fire_utc <= now_utc:
@@ -549,7 +583,8 @@ class ProactiveScheduler:
             label = self._unique_label(label)
             self._reminders.append(ScheduledReminder(
                 label, fire_utc, message, repeat=repeat,
-                repeat_kind=repeat_kind if repeat else None))
+                repeat_kind=repeat_kind if repeat else None,
+                trigger=trigger))
         self._save()
         print(f"[Scheduler] Reminder set: '{label}' at {_fmt_local(fire_utc, self._tz)} "
               "(persisted — survives restarts)")
@@ -566,6 +601,9 @@ class ProactiveScheduler:
                     "repeat_kind": r.repeat_kind,
                     "kind": r.kind,
                     "fired": r.fired,
+                    # Phase 21 §5: the event trigger rides the row
+                    # so list_timers can show it.
+                    "trigger": r.trigger,
                     # Persisted to disk on every mutation; a failed
                     # write leaves the record live in memory until
                     # the next mutation retries the save.
@@ -594,6 +632,8 @@ class ProactiveScheduler:
                     "repeat_kind": r.repeat_kind,
                     "kind": r.kind,
                     "fired": r.fired,
+                    # Phase 21 §5: the event trigger rides the row.
+                    "trigger": r.trigger,
                     "persistent": True,
                 }
                 for r in self._reminders

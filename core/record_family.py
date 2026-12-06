@@ -267,6 +267,346 @@ def read_ledger(limit: int = 50) -> list:
     return read_events("egress", limit=limit)
 
 
+# ---------------------------------------------------------------------------
+# Phase 18 (§1) — the typed privacy ledger.
+#
+# log_egress() above takes free text; the ledger's rule is that
+# callers pass FIXED enums and the sentence is rendered from one
+# table (core/privacy_copy.py), so the wording cannot drift and
+# an unlabelled egress is loud. record_egress() is the one typed
+# entry point: every egress in the §1a inventory goes through it.
+# The store stays the same chain (kind "egress") — no second log,
+# no second retention policy (the chain's 90-day default bound
+# applies; R-18-3 proposes keeping it).
+# ---------------------------------------------------------------------------
+
+# One private-turn line per private session (D-LED-4): the flag is
+# set when the line is written and cleared the moment a call
+# observes private mode off, so the next private session gets its
+# own line. Process-local by design — a restart starts a new
+# session, and the line is written again if a private egress
+# happens there.
+_private_line_written = False
+
+
+def _ledger_now_iso() -> str:
+    import datetime
+
+    return datetime.datetime.now().astimezone().isoformat(
+        timespec="seconds")
+
+
+def _ledger_taint_snapshot() -> dict:
+    """The session taint state for the entry (best-effort, never
+    raising): "sent while tainted" must be visible in the ledger."""
+    try:
+        from . import audit as _audit
+
+        return _audit._taint_snapshot()
+    except Exception:  # noqa: BLE001 — unknown is the honest answer
+        return {"state": "unknown", "source": None, "sources": []}
+
+
+def record_egress(destination: str, what: str, purpose: str = "",
+                  bytes_band: str = "<1KB", request_id=None,
+                  when: str | None = None) -> str:
+    """Record one egress in the ledger (Phase 18, D-LED-1/2/4).
+
+    ``destination`` / ``what`` are fixed enums (see
+    privacy_copy.EGRESS_DESTINATIONS / EGRESS_WHAT, plus
+    "byok:<provider>"); the sentence is rendered from the table.
+    An unknown enum is NOT dropped — it is recorded as
+    "unlabelled" and renders loud (the renderer says so), so an
+    unlabelled egress is visible, never silent. No URL, path or
+    query is ever accepted as a destination (a query string is a
+    leak channel); a caller that passes one gets "unlabelled".
+    ``bytes_band`` is a size band, never an exact count.
+    Returns the chain entry id ("" when the write failed).
+
+    Private mode (D-LED-4): the egress itself is not recorded
+    with any payload detail — instead one line per private
+    session, "Private turn — not recorded, by your choice", is
+    written the first time a private egress happens. The line
+    is written through append_event directly: log_egress()
+    suppresses private turns entirely, and the point of the
+    line is that the suppression itself stays visible.
+    Never raises: ledger failure must never break the call."""
+    global _private_line_written
+    try:
+        from . import privacy_copy as _pc
+    except Exception:  # noqa: BLE001 — no table: record unlabelled
+        _pc = None
+    try:
+        from .private_mode import private_mode_on
+        _private = bool(private_mode_on())
+    except Exception:  # noqa: BLE001 — unreadable: fail-closed,
+        _private = True  # private (private_mode's own rule)
+    stamp = when or _ledger_now_iso()
+    if _private:
+        if _private_line_written:
+            return ""
+        _private_line_written = True
+        sentence = _pc.PRIVATE_TURN_LINE if _pc is not None else (
+            "Private turn — not recorded, by your choice.")
+        return append_event("egress", {
+            "destination": "private", "what": "private-turn",
+            "when": stamp, "where": "a private turn",
+            "why": sentence, "bytes_band": "unknown",
+            "private": True})
+    _private_line_written = False
+    dest = str(destination or "").strip()
+    kind = str(what or "").strip()
+    band = str(bytes_band or "").strip()
+    purpose = str(purpose or "").strip()
+    # A ledger entry must never contain more than the audit
+    # record for the same call (D-LED-1): a secret-shaped word
+    # in the purpose is masked, never stored — the sentence
+    # carries the mask, so the leak cannot hide in the wording
+    # either. The detector fires on the bare token, not on a
+    # token embedded in a sentence, so each word is checked.
+    try:
+        from . import audit as _audit_mod
+
+        words = purpose.split()
+        if any(_audit_mod._looks_like_secret(w) for w in words):
+            purpose = " ".join(
+                "•••" if _audit_mod._looks_like_secret(w) else w
+                for w in words)
+    except Exception:  # noqa: BLE001 — detector unreadable:
+        pass  # the purpose is still stored verbatim; the suite
+    # pins the masking path with the detector present.
+    if _pc is not None:
+        if not _pc.is_known_egress_destination(dest):
+            dest = "unlabelled"
+        if not _pc.is_known_egress_what(kind):
+            kind = "unlabelled"
+        if band not in _pc.EGRESS_BYTES_BANDS:
+            band = "unknown"
+        sentence = _pc.ledger_sentence(
+            dest, kind, when=stamp, purpose=purpose)
+        where = (_pc.EGRESS_DESTINATION_LABELS.get(dest)
+                 or ("your %s key's provider" % dest[5:]
+                     if dest.startswith("byok:") else dest))
+    else:
+        sentence = "Sent %s to %s at %s" % (kind, dest, stamp)
+        where = dest
+    data = {"destination": dest, "what": kind,
+            "purpose": purpose,
+            "bytes_band": band, "when": stamp,
+            "where": where, "why": sentence,
+            "taint": _ledger_taint_snapshot()}
+    if request_id is not None:
+        data["request_id"] = str(request_id)
+    return append_event("egress", data)
+
+
+def record_spend_cap(provider: str, cap_usd: float,
+                     spent_usd: float, *,
+                     model: str | None = None) -> str:
+    """Record a cap-hit refusal in the audit chain (Phase 18
+    §4a, D-CAP-3): kind ``"spend-cap"``, so the ledger (§1)
+    shows the refusal next to the egress it prevented. The
+    payload carries the provider, the cap, the spend at the
+    refusal, and the model when known — no prompt text, no
+    key, no rate. Never raises: a chain failure must never
+    turn a refused call into a broken turn. Returns the chain
+    entry id ("" when the write failed)."""
+    try:
+        data: dict = {
+            "provider": str(provider or "").strip().lower(),
+            "cap_usd": float(cap_usd),
+            "spent_usd": float(spent_usd),
+        }
+        if model:
+            data["model"] = str(model)
+        return append_event("spend-cap", data)
+    except Exception:  # noqa: BLE001 — never break the refusal
+        return ""
+
+
+def record_provider_choice(provider: str, screen_version: int, *,
+                           display: str | None = None) -> str:
+    """Record a provider pick in the audit chain (Phase 18 §4f,
+    D-PRIV-3): kind ``"provider-choice"``, so "I chose X
+    knowing Y" is provable later — the choice plus the privacy
+    screen's version, so a later reader knows which rows the
+    user saw. Never raises. Returns the chain entry id
+    ("" when the write failed)."""
+    try:
+        return append_event("provider-choice", {
+            "provider": str(provider or "").strip().lower(),
+            "display": (display or "").strip()
+                       or str(provider or "").strip(),
+            "screen_version": int(screen_version),
+        })
+    except Exception:  # noqa: BLE001 — never break the pick
+        return ""
+
+
+def record_first_run_feedback(answer: str, *, task: str,
+                              since: str | None = None) -> str:
+    """Record the I4 first-run answer in the audit chain (Phase 18
+    §6a, installer plan I4): kind ``"first-run-feedback"``.
+    ``answer`` is "yes" or "not_quite" (any other value records
+    as "not_quite" — an unrecognised answer is not a yes).
+    ``task`` names the guided task in plain words. On "not_quite"
+    the entry carries ``ledger_excerpt`` — the ledger sentences
+    recorded since ``since`` (an ISO timestamp, normally when the
+    task was sent), so the failure is diagnosable instead of
+    merely counted. The excerpt is ledger sentences only (what
+    left the machine, in plain words); no prompt, reply, memory
+    or screen content is ever attached. A "yes" carries no
+    excerpt. Never raises. Returns the chain entry id
+    ("" when the write failed)."""
+    try:
+        clean = "yes" if str(answer or "").strip() == "yes" \
+            else "not_quite"
+        excerpt: list = []
+        if clean == "not_quite" and since:
+            try:
+                for entry in ledger_entries(limit=50):
+                    data = entry.get("data") or {}
+                    stamp = str(data.get("when")
+                                or entry.get("ts") or "")
+                    if stamp and stamp >= str(since):
+                        sentence = ledger_entry_sentence(entry)
+                        if sentence:
+                            excerpt.append(sentence)
+            except Exception:  # noqa: BLE001 — no excerpt is
+                excerpt = []  # still a countable answer
+        return append_event("first-run-feedback", {
+            "answer": clean,
+            "task": str(task or "").strip(),
+            "ledger_excerpt": excerpt,
+        })
+    except Exception:  # noqa: BLE001 — never break the answer
+        return ""
+
+
+def record_diagnostics_report(filename: str) -> str:
+    """Record a diagnostics report in the audit chain (Phase 18
+    §6b, installer plan D-DIST-3): kind ``"diagnostics"``, naming
+    the file the report was saved as. This is a CHAIN entry, not
+    an egress entry — writing a local file sends nothing, so it
+    does not appear in the egress ledger view (read_ledger is
+    egress-only by design). The sentence carries the file name
+    only: no Doctor detail, no ledger excerpt, no content.
+    Never raises. Returns the chain entry id (\"\" when the
+    write failed)."""
+    try:
+        name = str(filename or "").strip()
+        if not name:
+            return ""
+        return append_event("diagnostics", {
+            "file": name,
+            "why": "Saved a diagnostics report as %s — version, "
+                   "Doctor summary and ledger excerpt only; "
+                   "nothing was sent." % name,
+        })
+    except Exception:  # noqa: BLE001 — never break the save
+        return ""
+
+
+def ledger_entry_sentence(entry: dict) -> str:
+    """One stored egress entry -> its plain-language sentence.
+    Unknown enums render loud (UNLABELLED_EGRESS); a private
+    line renders its own sentence. Never raises."""
+    try:
+        from . import privacy_copy as _pc
+    except Exception:  # noqa: BLE001 — no table: fall back to why
+        _pc = None
+    if not isinstance(entry, dict):
+        return ""
+    data = entry.get("data")
+    if not isinstance(data, dict):
+        data = {}
+    if _pc is not None:
+        return _pc.ledger_sentence(
+            data.get("destination", ""), data.get("what", ""),
+            when=str(data.get("when") or entry.get("ts") or ""),
+            purpose=str(data.get("purpose") or ""))
+    return str(data.get("why") or "")
+
+
+def ledger_entries(limit: int = 50, day: str | None = None) -> list:
+    """Egress entries, newest-first, optionally for one local day
+    ("YYYY-MM-DD"). A private-turn line is an entry like any
+    other — it is the ledger's way of saying a private turn
+    happened without saying what it sent."""
+    entries = read_ledger(limit=None if day else limit)
+    if day:
+        wanted = str(day)[:10]
+        kept = []
+        for entry in entries:
+            data = entry.get("data") or {}
+            stamp = str(data.get("when") or entry.get("ts") or "")
+            if stamp[:10] == wanted:
+                kept.append(entry)
+        entries = kept
+        if limit and limit > 0:
+            entries = entries[:limit]
+    return entries
+
+
+def ledger_summary(day: str | None = None) -> dict:
+    """The ledger's counts + newest sentences + chain verdict:
+    {"total", "by_destination": {label: count}, "newest":
+    [sentences, max 3], "private_turns", "verdict": {"ok",
+    "checked", "first_break"}}. The view (§1 D-LED-5) and the
+    voice summary (§1 D-LED-5) both read this, never the file."""
+    entries = ledger_entries(limit=None, day=day)
+    by_destination: dict[str, int] = {}
+    private_turns = 0
+    for entry in entries:
+        data = entry.get("data") or {}
+        if data.get("destination") == "private":
+            private_turns += 1
+            continue
+        label = str(data.get("where") or data.get("destination")
+                    or "unlabelled")
+        by_destination[label] = by_destination.get(label, 0) + 1
+    newest = [ledger_entry_sentence(e) for e in entries[:3]]
+    try:
+        verdict = verify_chain_detail()
+    except Exception:  # noqa: BLE001 — unreadable chain: say so
+        verdict = {"ok": False, "checked": 0, "first_break":
+                   {"reason": "chain unreadable"}, "warnings": []}
+    return {"total": len(entries), "by_destination": by_destination,
+            "newest": newest, "private_turns": private_turns,
+            "verdict": verdict}
+
+
+def ledger_voice_summary(day: str | None = None) -> str:
+    """The spoken ledger summary (§1 D-LED-5): counts by
+    destination, the newest three, nothing else. Empty days say
+    so; a broken chain says so; a private turn is named without
+    any payload detail."""
+    summary = ledger_summary(day=day)
+    day_label = ("today" if not day else "on %s" % str(day)[:10])
+    if not summary["verdict"].get("ok"):
+        return ("I can't read the ledger reliably %s — the record "
+                "chain is broken, so the counts may be incomplete."
+                % day_label)
+    total = summary["total"]
+    if total == 0:
+        return "Nothing left this machine %s." % day_label
+    parts = []
+    for label, count in sorted(summary["by_destination"].items()):
+        parts.append("%d to %s" % (count, label))
+    when = ("" if not day else " on %s" % str(day)[:10])
+    text = "Today, %d %s left this machine%s: %s." % (
+        total, "thing" if total == 1 else "things", when,
+        ", ".join(parts))
+    if summary["private_turns"]:
+        text += (" Plus %d private turn%s — not recorded, by your "
+                 "choice." % (summary["private_turns"],
+                             "" if summary["private_turns"] == 1
+                             else "s"))
+    if summary["newest"]:
+        text += " The latest: %s" % "; ".join(summary["newest"])
+    return text
+
+
 def log_activity_human(text: str, reversible=None,
                        undo_action_id=None) -> str:
     """Append one human-form activity line (PF-2). Returns the

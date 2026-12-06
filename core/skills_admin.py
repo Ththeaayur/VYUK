@@ -102,20 +102,6 @@ from .skills_admin_lend_assets import (
     home_inventory,
     warehouse_stock,
 )
-from .bookings import bookings
-from .security_scan import security_scan
-from .ip_camera import ip_camera
-from .game_server import game_server
-from .ebook_library import ebook_library
-from .lodging import lodging
-from .stage_lighting import stage_lighting
-from .solar_yield import solar_yield
-from .wardrobe import wardrobe
-from .billing import billing
-from .mcp_registry import mcp_registry
-from .agent_call import agent_call
-from .prompt_tune import prompt_tune
-from .voice_agent import voice_agent
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +112,12 @@ from .voice_agent import voice_agent
 def register_all(registry) -> None:
     """Register every Admin pack tool on a ToolRegistry-like
     object."""
+    # 10g (F3): the 14 handlers below are registered lazily —
+    # their modules import on first dispatch, not at
+    # startup. _pkg is this module's own package, so the
+    # lazy address follows whichever identity (core.* or
+    # voice_assistant.core.*) loaded this registrar.
+    _pkg = __name__.rsplit(".", 1)[0]
     registry.register(
         name="document_vault",
         description="Keep an index of important documents — passport, driving licence, insurance papers, certificates — by name, issuer and expiry date, so renewals never sneak up. Actions: 'save' stores a document (name, issuer, expiry as YYYY-MM-DD, optional note), 'list' shows everything stored, soonest expiry first. PRIVACY: the vault stores names and dates ONLY — it refuses any field that looks like a full ID number (12 or more digits in a row). Records persist as memory facts. Use when the user mentions a document, a renewal or an expiry date, or asks what documents they have on file.",
@@ -312,7 +304,7 @@ def register_all(registry) -> None:
         },
         handler=warehouse_stock,
     )
-    registry.register(
+    registry.register_lazy(
         name="bookings",
         description="Take bookings for your own bookable resources — a lesson, a studio, a court, a rental: define the resource with its capacity, timezone, weekly schedule, buffers and booking window, then ask what's free, hold a slot, or book it, with the rules frozen at booking time. Actions: 'resource' defines a resource (capacity, timezone like 'Asia/Kolkata', schedule like 'Mon-Fri 09:00-17:00; Sat 10:00-14:00', buffer_minutes, booking_window_days, cancel_hours); 'availability' shows what's free and names what took each instant; 'hold' takes capacity temporarily and releases it when it expires; 'book' confirms a booking (two bookings can never take the same capacity — the store refuses a double booking; price is a recorded quote only, no payment is taken); 'cancel', 'reschedule' and 'no-show' apply the rules frozen when the booking was made; 'list' shows bookings; 'events' shows the hash-chained event ledger. Times are 'YYYY-MM-DD HH:MM' in the resource's timezone. No public booking page, no payment capture, no hosted dashboard. Use when the user asks what's free, to hold or book a slot, or to cancel, move or list bookings.",
         parameters={
@@ -337,9 +329,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=bookings,
+        module=f"{_pkg}.bookings",
+        attr="bookings",
     )
-    registry.register(
+    registry.register_lazy(
         name="security_scan",
         description="Scan installed software for known vulnerabilities, secrets and licences, and generate a package inventory. Actions: 'vuln' checks installed Python packages against the OSV vulnerability feed (a keyless public feed; package + version checks one package, or path=<a requirements.txt> checks its pins; a fetch failure is reported honestly, never as a clean result); 'secrets' scans a file or folder for leaked secrets (masked findings only, nothing leaves the machine); 'licenses' checks installed packages' licences against the allow-list; 'sbom' returns a CycloneDX inventory of installed packages. Misconfiguration, container-image and Kubernetes scanning are not built: VYUK runs no containers, no Kubernetes and no IaC. Use when the user asks whether their installed software has known vulnerabilities, whether a folder leaks secrets, whether their packages' licences are allowed, or for a list of everything installed.",
         parameters={
@@ -353,9 +346,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=security_scan,
+        module=f"{_pkg}.security_scan",
+        attr="security_scan",
     )
-    registry.register(
+    registry.register_lazy(
         name="ip_camera",
         description="Use the owner's own IP cameras (RTSP/ONVIF/MJPEG) on the local network — no cloud, no vendor app. Actions: 'discover' finds ONVIF cameras on the LAN; 'add' saves one (name + rtsp:// URL, optional snapshot URL); 'snapshot' saves one JPEG frame from the camera's HTTP snapshot URL; 'mjpeg' reads a bounded MJPEG stream and saves the last frame; 'rtsp' probes the RTSP stream and reports the codec, resolution and frame rate (packet-level only — frames are never decoded, so there is no live view); 'record' saves a bounded raw .h264 recording (never an .mp4, which needs an encoder VYUK does not ship); 'list' shows saved cameras; 'remove' forgets one. Camera actions need the camera permission for the session; a refused camera is an honest refusal. WebRTC restream and HLS playback are NOT built. Use when the user asks about an IP camera, a CCTV or security camera, RTSP or ONVIF.",
         parameters={
@@ -375,9 +369,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=ip_camera,
+        module=f"{_pkg}.ip_camera",
+        attr="ip_camera",
     )
-    registry.register(
+    registry.register_lazy(
         name="game_server",
         description="Run, watch and talk to the owner's own game servers (Minecraft / Steam / generic) on this machine — no cloud, no hosting panel. Actions: 'add' saves a server the owner already has (name + kind + the command that starts it + where it lives + query/RCON ports); 'remove' forgets one; 'list' shows saved servers; 'start' launches one; 'stop'/'restart' stop one; 'status' reports whether its process is running under VYUK plus a best-effort query; 'query' asks the server itself (Minecraft Server List Ping, or Steam A2S); 'console' reads the tail of its captured output; 'send' writes one line to its console stdin; 'rcon' runs one command over RCON (password per call, never stored or echoed). Starting/stopping/sending/RCON need the human's confirmation. The server binary is operator-supplied — VYUK never downloads, installs or ships one. One-click deployment, Docker, multi-user and hosting-panel shapes are NOT built. Use when the user asks about a Minecraft server, a Steam game server, RCON, or starting/stopping a game server.",
         parameters={
@@ -398,9 +393,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=game_server,
+        module=f"{_pkg}.game_server",
+        attr="game_server",
     )
-    registry.register(
+    registry.register_lazy(
         name="ebook_library",
         description="Keep the owner's own ebooks and comics (EPUB/CBZ) in a library, track reading progress, and serve them to their readers over the local network — no cloud, no hosted server. Actions: 'scan' reads a folder into the library (EPUB + CBZ only; CBR and PDF are counted as skipped, not claimed); 'list' shows the books with their progress; 'search' finds by title or author; 'progress' shows or sets one book's progress (percentage 0-100, page, or a KOReader progress string); 'serve' starts the LAN server — an OPDS 1.2 catalogue plus KOReader Sync — and prints its address and password; 'stop' stops it; 'status' reports the server and the library; 'remove' forgets one book (the file is never deleted). The server binds the LAN address only, needs a fresh password per start, and serves only registered books. Kobo Sync and OPDS v2 are NOT built. Use when the user asks about ebooks, comics, an ebook library, OPDS, KOReader sync, or reading on their e-reader.",
         parameters={
@@ -420,9 +416,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=ebook_library,
+        module=f"{_pkg}.ebook_library",
+        attr="ebook_library",
     )
-    registry.register(
+    registry.register_lazy(
         name="lodging",
         description="Run the owner's own small lodging — a cabin, a campsite, a lodge, a yurt — as the supplier: properties, units, seasonal rates, nightly availability with a quote, stays, guests, housekeeping and the day view. Actions: 'property' adds or shows a property (timezone, currency, tax, turnover nights, deposit and cancellation policy); 'unit' adds or shows a room/site (type, sleeps, nightly rate, minimum stay); 'rate' sets or lists a seasonal rate for a unit; 'availability' shows whether a unit (or every unit of a property) is free for a date range and quotes it; 'book' books a stay (the double-booking guarantee is a SQLite trigger: an overlapping stay in a blocking status aborts the write, turnover nights included); 'cancel' cancels a reserved stay and states the refund under the frozen cancellation policy; 'checkin' checks a reserved stay in (the unit must be housekeeping-ready); 'checkout' checks a stay out and marks the unit dirty; 'no-show' marks a reserved stay a no-show; 'guest' shows a guest's stays; 'housekeeping' shows or moves a unit's housekeeping state (ready/dirty/cleaning/inspection/do_not_disturb/out_of_service, along allowed transitions only); 'day' shows one property's arrivals, departures, in-house, occupancy and expected take; 'list' lists stays; 'events' shows the hash-chained event ledger. Money is integer cents; tax is one rounding on the aggregate nightly base; a stay is [check_in, check_out); no money moves — the deposit and balance are amounts due, there is no payment capture, no public booking page, no hosted anything and no multi-user accounts. The booking-engine half is 'bookings' — it is NOT rebuilt here. Use when the user asks about their lodging, cabins, campsites, rooms, rates, stays, guests, check-in/out or housekeeping.",
         parameters={
@@ -453,9 +450,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=lodging,
+        module=f"{_pkg}.lodging",
+        attr="lodging",
     )
-    registry.register(
+    registry.register_lazy(
         name="stage_lighting",
         description="Run the owner's own stage / venue lighting as the supplier: Art-Net and sACN (E1.31) DMX output to the buyer's own lighting nodes on the LAN, fixture patching, scenes and chases. Actions: 'node' adds, lists or removes a lighting node (protocol, host, universe — a host left out means Art-Net broadcast / sACN multicast for that universe); 'fixture' defines a fixture's channel map ('dimmer:1;red:2;green:3;blue:4'); 'patch' patches a fixture to a universe + start address (a SQLite trigger refuses overlapping patches on the same universe); 'scene' saves, lists, runs or deletes a scene (a saved set of channel levels for one universe); 'chase' saves, lists, steps or deletes a chase (an ordered list of scenes with hold times, stepped by the operator); 'output' sends channel levels to a universe through its node; 'blackout' zeroes all 512 channels of a universe; 'discover' finds Art-Net nodes on the LAN (OpPoll — sACN has no discovery, add sACN nodes by address); 'status' shows nodes, patches, scenes, chases and the last send; 'events' shows the hash-chained event ledger. Sending (output, blackout, scene run, chase step) is human-gated; registry writes and reads stay free. DMX over USB, the virtual console / web UI / hosted shape, QLC+ fixture-library import and timed auto-advance of a chase are NOT built. Use when the user asks about their stage lighting, DMX, Art-Net, sACN, fixtures, patches, scenes or chases.",
         parameters={
@@ -479,9 +477,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=stage_lighting,
+        module=f"{_pkg}.stage_lighting",
+        attr="stage_lighting",
     )
-    registry.register(
+    registry.register_lazy(
         name="solar_yield",
         description="Model the buyer's own solar PV array from scratch (stdlib math — sun position, clear-sky irradiance, module/inverter yield) for sizing and quoting real arrays. Actions: 'sun' gives the sun's position at a date and time (apparent zenith/azimuth, declination, hour angle, equation of time, airmass, extraterrestrial irradiance, solar noon — no sunrise/sunset times, the NOAA sunrise_sunset tool owns those); 'irradiance' gives clear-sky GHI/DNI/DHI plus plane-of-array irradiance (beam, sky, ground) for a tilted surface; 'yield' gives the clear-sky energy of an array over a date or a date range (hourly integration over representative mid-month days, PVWatts DC + inverter, Ross cell temperature). Pure computation over caller-supplied figures — read-only, nothing stored, nothing fetched. All times UTC; latitude/longitude in decimal degrees; tilt from horizontal and azimuth clockwise from north (180 = south-facing in the northern hemisphere). Clear-sky estimates only: no clouds, shading, soiling, snow, mismatch or wiring losses. Use when the user asks about solar position, sun angle, irradiance, PV yield, panel output or sizing a solar array.",
         parameters={
@@ -509,9 +508,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=solar_yield,
+        module=f"{_pkg}.solar_yield",
+        attr="solar_yield",
     )
-    registry.register(
+    registry.register_lazy(
         name="wardrobe",
         description="Keep the owner's own wardrobe — garments, outfits, daily suggestions, schedule and wear history. Actions: 'garment' adds/lists/removes a garment (name, category top/bottom/dress/outerwear/shoes/accessory, colour, seasons, warmth 1-5, formality 1-5, photo path to an existing file — recorded, never copied or opened); 'outfit' builds/lists/removes an outfit from owned garments (a second garment in the same single slot — top, bottom, dress, shoes — is refused, as is a dress with a top or bottom; an incomplete outfit builds with a warning about the missing slot); 'suggest' picks an outfit for a date from the day's temperature and condition plus wear history (least-recently-worn first, saved outfits not worn in the last 7 days preferred, warmth matched to the temperature); 'schedule' plans an outfit for a date (one outfit per date); 'wear' marks an outfit worn on a date (updates each garment's last-worn); 'status' counts the wardrobe; 'events' shows the hash-chained event ledger. No AI outfit visualisation, no garment extraction from photos, no camera-roll scan, no weather fetch, no sharing, no hosted anything. Use when the user asks about their wardrobe, clothes, garments, outfits, what to wear or planning what to wear.",
         parameters={
@@ -539,9 +539,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=wardrobe,
+        module=f"{_pkg}.wardrobe",
+        attr="wardrobe",
     )
-    registry.register(
+    registry.register_lazy(
         name="billing",
         description="Test-mode-only payment plumbing over the Stripe API (own stdlib client, no SDK). Actions: 'customer' creates/lists/gets a TEST customer (name, email); 'subscription' creates a TEST subscription from an existing Price ID, cancels one, or reports its status; 'payment_link' creates a TEST payment link from an existing Price ID or gets one; 'checkout' creates a TEST Checkout session (checkout_mode 'payment' or 'subscription', success_url + cancel_url supplied by the caller); 'invoice' lists/gets TEST invoices; 'refund' creates a TEST refund for a payment intent or charge (amount in whole minor units, reason duplicate/fraudulent/requested_by_customer, approval_ticket — the out-of-band approval reference, required by MN-5.14 rule 7); 'webhook' verifies a Stripe-Signature header against a pasted payload and endpoint secret (pure local HMAC-SHA256, no server); 'status' counts the local test-mode ledger; 'events' shows the hash-chained ledger. TEST MODE ONLY: only keys starting 'sk_test_' are accepted, live keys are refused outright, every answer is checked for livemode false, no prices/tiers/trials are ever set (Price IDs are operator-supplied), no live money moves, no card is ever handled. The test key and webhook secret are operator-supplied per call only, never stored, never echoed. Creating a test customer/subscription/payment link/Checkout session/refund and cancelling a test subscription ask first; reads do not. Use when the user asks about testing their Stripe billing, test customers, test subscriptions, test payment links, test checkout, test invoices, test refunds, or verifying a Stripe webhook signature.",
         parameters={
@@ -574,9 +575,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=billing,
+        module=f"{_pkg}.billing",
+        attr="billing",
     )
-    registry.register(
+    registry.register_lazy(
         name="mcp_registry",
         description="Local single-user MCP server registry over VYUK's own MCP client (the registry half of IBM's ContextForge, rebuilt from scratch — no code adopted). Actions: 'server' manages the server directory — mode 'add' registers a server ('command' + 'args' + 'env' for stdio, or 'url' + 'headers' + 'auth' for remote; auth secrets arrive as environment-variable NAMES, never literals), 'list' shows every server with transport, enabled state and live status, 'remove' unregisters one (a built-in default cannot be removed — disable it instead), 'enable'/'disable' switch one on or off (takes effect immediately, no restart); 'discover' is central discovery — every server and every tool it exposes, with each tool's operator-review class and whether its description changed since it was last seen ('connect' true first asks the bus to connect every enabled server, bounded); 'review' records an operator review for one tool ('klass' 'read', 'egress' or 'confirm', 'reviewer'; the tool must have been seen, so the review is bound to its current declaration digest); 'policy' lists the review store with each record's current validity; 'status' counts servers, tools, reviews and ledger events; 'events' shows the hash-chained ledger of the trust decisions. No hosted gateway, no MCP server endpoint, no A2A/REST/gRPC federation, and it never executes an MCP tool — calls still flow through 'use_toolbox' into the funnel's MCP branch. Adding, removing, enabling, disabling a server and recording a review ask first; reads do not. Use when the user asks about managing their MCP servers, discovering MCP tools, or reviewing MCP tools.",
         parameters={
@@ -601,9 +603,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=mcp_registry,
+        module=f"{_pkg}.mcp_registry",
+        attr="mcp_registry",
     )
-    registry.register(
+    registry.register_lazy(
         name="agent_call",
         description="A2A client — VYUK calls another agent, never serves as one (the client half of a2aproject/A2A, rebuilt from scratch — no code adopted). Actions: 'discover' fetches an agent's public card (GET /.well-known/agent-card.json on an operator-supplied URL) and records it in the local single-user registry — the card must declare a JSON-RPC interface and no security requirements (authenticated agents are refused: VYUK stores no credentials); 'list' shows every known agent; 'call' sends a message to a known agent (JSON-RPC 2.0 SendMessage over HTTPS; plain HTTP only on loopback) and reports the task state plus the artifacts / agent message it returns; 'task' with mode 'get'/'list' reads a task or lists tasks, mode 'cancel' cancels one; 'remove' forgets a known agent; 'card' returns VYUK's own agent card as a static document (supportedInterfaces empty — VYUK serves no endpoint and accepts no inbound calls); 'status' counts known agents and ledger events; 'events' shows the hash-chained ledger of what VYUK sent to whom. No streaming (SSE), no push-notification configs, no extended agent card, no gRPC binding, no multi-user or shared directory. Calling, cancelling or forgetting asks first; reads do not. Use when the user asks about calling an external agent, discovering an agent, or checking what an agent answered.",
         parameters={
@@ -625,9 +628,10 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=agent_call,
+        module=f"{_pkg}.agent_call",
+        attr="agent_call",
     )
-    registry.register(
+    registry.register_lazy(
         name="prompt_tune",
         description="Local prompt optimisation + evaluation — the optimisation half of DSPy, rebuilt from scratch (no code adopted). Actions: 'prompt' keeps prompts (add/list/get/remove/set_current); 'dataset' keeps evaluation sets the owner supplies (input/expected pairs, JSON, local only); 'evaluate' runs one prompt against one dataset through the owner's own configured Gemini endpoint and reports per-example scores plus the mean (metric 'exact', 'contains' or 'f1'); 'tune' ranks candidates — operator-supplied prompts, the built-in variant bank applied to a base prompt, and/or LM-proposed rewrites — on the same dataset and promotes the winner to current; 'variants' lists the built-in variant bank; 'propose' asks the LM for rewrites of a base prompt; 'status' counts prompts, datasets and runs and reports whether the LM is reachable; 'events' shows the hash-chained ledger. No DSPy framework port, no weight training, no cloud optimisation, no LLM-as-judge scoring (scores are deterministic). The API key is the product's own configured key — never passed as an argument, never echoed, never stored by the tool. Evaluating, tuning or proposing asks first; reads and local prompt/dataset edits do not. Use when the user asks about improving a prompt, testing a prompt against examples, or comparing prompt wordings.",
         parameters={
@@ -650,13 +654,14 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=prompt_tune,
+        module=f"{_pkg}.prompt_tune",
+        attr="prompt_tune",
     )
     # R18-6 (fonoster/fonoster inspiration) — the local voice-agent /
     # call-flow engine + the operator-supplied SIP trunk client joins
     # the Your world group: it answers phone calls with a script the
     # owner writes, through the owner's own SIP trunk.
-    registry.register(
+    registry.register_lazy(
         name="voice_agent",
         description=(
             "Answer phone calls with a voice agent the owner builds: "
@@ -685,5 +690,6 @@ def register_all(registry) -> None:
             },
             "required": ["action"],
         },
-        handler=voice_agent,
+        module=f"{_pkg}.voice_agent",
+        attr="voice_agent",
     )

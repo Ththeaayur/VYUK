@@ -57,11 +57,14 @@ def _fact_json(key: str, default: dict) -> dict:
     return dict(default)
 
 
-def _save_fact_json(key: str, data: dict) -> None:
+def _save_fact_json(key: str, data: dict) -> bool:
+    """Persist a 'fun' JSON fact; True only when the write
+    landed. False (never a raise) when the store is unavailable
+    or the write didn't land."""
     try:
-        _store().save_fact("fun", key, json.dumps(data))
+        return bool(_store().save_fact("fun", key, json.dumps(data)))
     except Exception:  # noqa: BLE001 — the game must not crash on it
-        pass
+        return False
 
 
 def _fact_int(key: str, default: int = 0) -> int:
@@ -74,11 +77,13 @@ def _fact_int(key: str, default: int = 0) -> int:
     return default
 
 
-def _save_fact_int(key: str, value: int) -> None:
+def _save_fact_int(key: str, value: int) -> bool:
+    """Persist a 'fun' int fact; True only when the write
+    landed. False (never a raise) otherwise."""
     try:
-        _store().save_fact("fun", key, str(int(value)))
+        return bool(_store().save_fact("fun", key, str(int(value))))
     except Exception:  # noqa: BLE001
-        pass
+        return False
 
 
 def _score_line(right: int, wrong: int) -> str:
@@ -165,14 +170,20 @@ def riddle_time(action: str = "ask", answer: str = "") -> str:
     if action == "ask":
         idx = _fact_int("riddle_index", 0) % len(_RIDDLES)
         question, _display, _key = _RIDDLES[idx]
-        _save_fact_json("riddle_current", {"index": idx})
-        _save_fact_int("riddle_index", (idx + 1) % len(_RIDDLES))
+        saved_current = _save_fact_json("riddle_current",
+                                        {"index": idx})
+        saved_index = _save_fact_int(
+            "riddle_index", (idx + 1) % len(_RIDDLES))
         lead = ("Skipping the one you hadn't answered — "
                 if has_current else "")
+        save_note = ("" if saved_current and saved_index else
+                     " (Note: I couldn't save this riddle, so I "
+                     "may not remember it when you answer — ask "
+                     "again if I forget it.)")
         return (f"{lead}Here's your riddle: {question} Guess "
                 f"with riddle_time(action='answer', answer="
                 f"'...'), or give up with action='reveal'."
-                f"{_score_line(right, wrong)}")
+                f"{_score_line(right, wrong)}{save_note}")
     # answer / reveal both need an active riddle
     if not has_current:
         return ("No riddle is waiting — ask for one first with "
@@ -180,28 +191,39 @@ def riddle_time(action: str = "ask", answer: str = "") -> str:
     idx = int(current.get("index", 0)) % len(_RIDDLES)
     _question, display, key = _RIDDLES[idx]
     if action == "reveal":
-        _save_fact_json("riddle_current", {})
+        cleared = _save_fact_json("riddle_current", {})
+        note = ("" if cleared else
+                " (Note: I couldn't clear the saved riddle, so it "
+                "may still be waiting — ask for a fresh one and "
+                "it will be replaced.)")
         return (f"The answer was {display}. No points either way "
                 "for a reveal — ask for a fresh riddle whenever "
-                "you're ready.")
+                f"you're ready.{note}")
     guess = (answer or "").strip()
     if not guess:
         return ("Give me your guess as the answer — like "
                 "riddle_time(action='answer', answer='an echo').")
     if _riddle_matches(guess, key):
         right += 1
-        _save_fact_json("riddle_score",
-                        {"right": right, "wrong": wrong})
-        _save_fact_json("riddle_current", {})
+        saved_score = _save_fact_json(
+            "riddle_score", {"right": right, "wrong": wrong})
+        saved_current = _save_fact_json("riddle_current", {})
+        note = ("" if saved_score and saved_current else
+                " (Note: I couldn't save the updated score, so it "
+                "may read lower next time.)")
         return (f"That's it — {display}! Score so far: {right} "
                 f"right, {wrong} wrong. Ask for another whenever "
-                "you like.")
+                f"you like.{note}")
     wrong += 1
-    _save_fact_json("riddle_score", {"right": right, "wrong": wrong})
+    saved_score = _save_fact_json(
+        "riddle_score", {"right": right, "wrong": wrong})
+    note = ("" if saved_score else
+            " (Note: I couldn't save the updated score, so it may "
+            "read lower next time.)")
     return (f"Not '{guess}' — that's a miss (score: {right} "
             f"right, {wrong} wrong). The riddle is still open: "
             "guess again, ask for a fresh one, or reveal the "
-            "answer.")
+            f"answer.{note}")
 
 
 # ---------------------------------------------------------------------------
@@ -245,11 +267,15 @@ def rock_paper_scissors(choice: str = "") -> str:
         outcome = (f"{hers.capitalize()} "
                    f"{_THROW_VERBS[(hers, pick)]} {pick} — "
                    "I win this one.")
-    _save_fact_json("rps_score",
-                    {"wins": wins, "losses": losses, "draws": draws})
+    saved_score = _save_fact_json(
+        "rps_score",
+        {"wins": wins, "losses": losses, "draws": draws})
+    note = ("" if saved_score else
+            " (Note: I couldn't save the updated score, so it may "
+            "read lower next time.)")
     return (f"You threw {pick}; I threw {hers}. {outcome} Score "
             f"so far: {wins} win(s) for you, {losses} for me, "
-            f"{draws} draw(s).")
+            f"{draws} draw(s).{note}")
 
 
 # ---------------------------------------------------------------------------

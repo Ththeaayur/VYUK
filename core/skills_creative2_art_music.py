@@ -10,6 +10,7 @@ import sys
 import time
 from array import array
 from pathlib import Path
+from .skills_files2_helpers import _non_clobbering
 
 _SAMPLE_RATE = 22050
 
@@ -18,17 +19,6 @@ _SAMPLE_RATE = 22050
 # ---------------------------------------------------------------------------
 
 
-def _non_clobbering(dest: Path) -> Path:
-    """Return `dest`, or 'stem (2).suffix', 'stem (3).suffix', … —
-    the house rule: a created file never silently overwrites."""
-    if not dest.exists():
-        return dest
-    counter = 2
-    while True:
-        candidate = dest.with_name(f"{dest.stem} ({counter}){dest.suffix}")
-        if not candidate.exists():
-            return candidate
-        counter += 1
 
 
 def _suffix_note(dest: Path, final: Path) -> str:
