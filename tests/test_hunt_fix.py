@@ -563,7 +563,7 @@ class TestHuntFixMemoryCardQt(P2WindowBase):
         self.assertEqual(window._learned_fact_count(), 5)
         # Each fact's display sentence is on the card.
         joined = " ".join(texts)
-        for fragment in ("Mumbai", "dark", "quokka_alpha",
+        for fragment in ("Mumbai", "dark", "quokka_alpha",  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
                          "quokka_beta", "morning briefings"):
             self.assertIn(fragment, joined)
 

@@ -42,7 +42,11 @@ class _FakeVoice:
 
 
 class TestModeSwitch(unittest.TestCase):
-    def test_enter_only_via_gui_switch(self):
+    def test_enter_only_via_gui_switch_or_confirmed_voice(self):
+        # Wave 4e (W-04, D-04): a bare "voice" source still
+        # refuses whole — the only voice arm is "voice-confirmed",
+        # passed by the confirm-gated enter_hands_free tool after
+        # the gate approved the arm.
         state = hf.new_state()
         hf.enter_mode(state, source="voice")
         self.assertFalse(state.active)
@@ -52,6 +56,10 @@ class TestModeSwitch(unittest.TestCase):
         hf.enter_mode(state, source="gui-switch")
         self.assertTrue(state.active)
         self.assertEqual(state.entered_via, "gui-switch")
+        state2 = hf.new_state()
+        hf.enter_mode(state2, source="voice-confirmed")
+        self.assertTrue(state2.active)
+        self.assertEqual(state2.entered_via, "voice-confirmed")
 
     def test_exit_by_voice_restores_normal_home(self):
         state = hf.new_state()
@@ -87,14 +95,22 @@ class TestModeSwitch(unittest.TestCase):
         self.assertEqual(kind, "fall_through")
         self.assertIsNone(payload)
 
-    def test_enter_by_voice_is_refused_in_plain_words(self):
+    def test_enter_phrase_while_on_is_already_on(self):
+        # Wave 4e (W-04, D-04): the old enter_refused branch is
+        # gone — arming runs through the confirm-gated
+        # enter_hands_free tool, so an arming phrase while the
+        # mode is already on just says so; the mode is unchanged.
         state = hf.new_state()
         hf.enter_mode(state, source="gui-switch")
         kind, line = hf.handle_spoken_turn(state, "turn on hands-free mode")
-        self.assertEqual(kind, "enter_refused")
+        self.assertEqual(kind, "already_on")
         self.assertTrue(state.active)  # mode unchanged: still on
-        self.assertIn("screen", line)
-        # And when the mode is off, arming by voice still refuses.
+        self.assertIn("already on", line)
+        kind, line = hf.handle_spoken_turn(state, "go hands-free")
+        self.assertEqual(kind, "already_on")
+        # And when the mode is off, arming phrases fall through:
+        # the live loop routes them to the tool, the engine
+        # owns nothing here while off.
         state2 = hf.new_state()
         kind, _line = hf.handle_spoken_turn(state2, "turn on hands-free")
         self.assertEqual(kind, "fall_through")  # mode off: nothing owned
