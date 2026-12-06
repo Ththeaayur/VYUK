@@ -1147,8 +1147,222 @@ def _normalise_text(text):
     return re.sub(r"[^0-9a-z]+", " ", text.lower()).strip()
 
 
+def _press_ok(result):
+    """Whether a hotkey press succeeded, across the shapes a
+    press function returns: True, or the control_input success
+    message ("Pressed hotkey ..."), count as sent; anything else
+    (False, None, a refusal message) counts as failed. Returns
+    (ok, detail). Never raises."""
+    try:
+        if result is True:
+            return True, "pressed"
+        if isinstance(result, str):
+            if result.startswith("Pressed"):
+                return True, result
+            return False, result
+        if result:
+            return True, str(result)
+        return False, "press returned no confirmation"
+    except Exception:  # noqa: BLE001
+        return False, "press result unreadable"
+
+
+def _marks_signature(marks):
+    """A comparable signature for a marks table: the sorted
+    (name, rect) pairs. A changed layout is a changed signature;
+    an unchanged layout is the same tuple. Never raises."""
+    try:
+        items = sorted(
+            (str(m.get("name") or ""), str(m.get("rect") or ""))
+            for m in (marks or []) if isinstance(m, dict))
+        return tuple(items)
+    except Exception:  # noqa: BLE001
+        return ()
+
+
+def _default_shortcut_marks():
+    """A fresh marks walk for the shortcut verify — the FRESH
+    walk (enumerate_marks), never the P2 layout cache: a cached
+    table would report \"no change\" by construction. Never
+    raises: an unreadable screen reads as no marks."""
+    try:
+        from .desktop.uia_marks import enumerate_marks as _enum
+
+        marks, _note = _enum("")
+        return marks
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _shortcut_slug(action: str) -> str:
+    """A stable quirk slug for a failed shortcut, e.g.
+    \"shortcut-menu-file-save-failed\"."""
+    slug = re.sub(r"[^0-9a-z]+", "-", str(action or "").lower())
+    slug = slug.strip("-") or "unknown"
+    return ("shortcut-%s-failed" % slug)[:80]
+
+
+def try_adapter_shortcut(snapshot_or_foreground, target, *,
+                         foreground=None, press_fn=None,
+                         marks_fn=None, title_fn=None,
+                         record_quirk_fn=None):
+    """Shortcut-first (Phase 17.5 P3): try the foreground app's
+    adapter shortcut for ``target`` before the click ladder.
+
+    ``snapshot_or_foreground`` is a desktop snapshot (its
+    foreground_identity is used) or a foreground-identity dict;
+    ``foreground`` overrides it, and a missing identity falls
+    back to the live foreground read. Returns None when no
+    shortcut applies — no adapter, no vocabulary match, no
+    shortcut for the action, or a confirm-gated action (a
+    shortcut must never bypass the adapter's confirm list) —
+    and the caller runs the ladder unchanged. Otherwise returns
+    {status, app_id, action, combos, ...}:
+
+    - "shortcut-ok": every combo pressed; "verified" True when
+      the marks signature or the foreground title changed after
+      the press, False when the press went out but no effect was
+      observed (the press still happened — the result says so
+      honestly, it never claims the action worked).
+    - "shortcut-failed": a press raised or refused; a quirk is
+      recorded on the adapter and the caller falls back to the
+      ladder once.
+
+    The press function defaults to control_input.press_hotkey
+    (one SendInput per combo element; a chord is several
+    elements). Never raises."""
+    try:
+        fg = foreground
+        if fg is None and isinstance(snapshot_or_foreground, dict):
+            # A snapshot carries its foreground_identity; a bare
+            # identity dict IS the foreground.
+            fg = (snapshot_or_foreground.get("foreground_identity")
+                  or snapshot_or_foreground)
+        if not isinstance(fg, dict) or not fg:
+            try:
+                from .desktop import control as _control
+
+                fg = _control._foreground_identity()
+            except Exception:  # noqa: BLE001 — no identity: no
+                return None  # shortcut, ladder as today
+        try:
+            from .desktop import app_adapters as _adapters
+        except Exception:  # noqa: BLE001 — no adapters: no shortcut
+            return None
+        identified = _adapters.identify(fg)
+        app_id = identified.get("matched")
+        if not app_id:
+            return None
+        record = _adapters._REGISTRY.get(app_id)
+        if record is None:
+            return None
+        vocabulary = record.get("vocabulary") or {}
+        if not vocabulary:
+            return None
+        needle = _adapters._clean_phrase(target)
+        if not needle:
+            return None
+        entry = vocabulary.get(needle)
+        if entry is None:
+            matches = [phrase for phrase in vocabulary
+                       if needle in phrase or phrase in needle]
+            if not matches:
+                return None
+            entry = vocabulary[max(matches, key=len)]
+        quirk = (entry or {}).get("quirk")
+        if quirk is not None:
+            quirk_record = (record.get("quirks") or {}).get(quirk) or {}
+            if quirk_record.get("working", True) is False:
+                return None  # the adapter says this action is
+                # broken — the ladder proceeds as today
+        action = _adapters._entry_action(entry)
+        if action in (record.get("confirm_actions") or []):
+            return None  # a shortcut must never bypass confirmation
+        combos = _adapters.shortcut_for(app_id, action)
+        if not combos:
+            return None
+        press = press_fn
+        if press is None:
+            try:
+                from .desktop.control_input import (
+                    press_hotkey as _press)
+            except Exception:  # noqa: BLE001 — no press path
+                return None
+            press = _press
+        read_marks = marks_fn or _default_shortcut_marks
+        read_title = title_fn or _foreground_title
+        try:
+            before_marks = _marks_signature(read_marks())
+        except Exception:  # noqa: BLE001 — unreadable baseline
+            before_marks = ()  # reads as "could not tell"
+        try:
+            before_title = read_title()
+        except Exception:  # noqa: BLE001
+            before_title = None
+        pressed: list = []
+        for combo in combos:
+            try:
+                result = press(combo)
+            except Exception as exc:  # noqa: BLE001 — a failed
+                result = None  # press falls back, never raises
+                pressed.append({"combo": combo, "ok": False,
+                                "detail": str(exc)})
+                break
+            ok, detail = _press_ok(result)
+            pressed.append({"combo": combo, "ok": bool(ok),
+                            "detail": detail})
+            if not ok:
+                break
+        failed = [p for p in pressed if not p.get("ok")]
+        if failed:
+            reason = str(failed[0].get("detail") or
+                         "the shortcut did not press")
+            slug = _shortcut_slug(action)
+            try:
+                recorder = record_quirk_fn or _adapters.note_adapter_quirk
+                recorded = recorder(app_id, slug,
+                                    "shortcut %s for '%s' failed: %s"
+                                    % (" + ".join(combos), action, reason))
+                quirk_name = (recorded.get("quirk")
+                              if isinstance(recorded, dict) else None)
+            except Exception:  # noqa: BLE001 — the quirk note
+                quirk_name = None  # never blocks the fallback
+            return {"status": "shortcut-failed", "app_id": app_id,
+                    "action": action, "combos": list(combos),
+                    "pressed": pressed, "reason": reason,
+                    "quirk": quirk_name}
+        try:
+            after_marks = _marks_signature(read_marks())
+        except Exception:  # noqa: BLE001
+            after_marks = before_marks
+        try:
+            after_title = read_title()
+        except Exception:  # noqa: BLE001
+            after_title = before_title
+        title_changed = _titles_differ(before_title, after_title)
+        changed = bool(after_marks != before_marks
+                       or title_changed is True)
+        if title_changed is None and after_marks == before_marks:
+            verification = ("pressed, but the effect could not be "
+                            "observed (screen unreadable)")
+        elif changed:
+            verification = "pressed — the screen changed afterwards"
+        else:
+            verification = ("pressed, but the screen looks unchanged "
+                            "(the action may still have worked — "
+                            "saving, for example, changes nothing "
+                            "visible)")
+        return {"status": "shortcut-ok", "app_id": app_id,
+                "action": action, "combos": list(combos),
+                "pressed": pressed, "verified": changed,
+                "verification": verification}
+    except Exception:  # noqa: BLE001 — the shortcut attempt never
+        return None  # breaks the ladder
+
+
 def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
-                 vision_fn=None):
+                 vision_fn=None, shortcut_fn=None, press_fn=None,
+                 marks_fn=None, title_fn=None):
     """The desktop picker (§1.5/§2.2): picks from the desktop
     observation — UIA control / mark / OCR text candidates, with
     the click ladder's rung named per candidate and the action
@@ -1179,6 +1393,35 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
         return {"status": "refuse",
                 "reason": "no target named — the picker cannot pick "
                           "without one"}
+    # Phase 17.5 (P3): shortcut-first — the adapter shortcut for
+    # this target runs before the ladder. A pressed shortcut
+    # (verified or not) IS the pick: the act already happened, so
+    # the caller must not click again. A failed press falls back
+    # to the ladder once below (the quirk is already recorded on
+    # the adapter); no shortcut at all runs the ladder unchanged.
+    _shortcut_attempt = shortcut_fn or try_adapter_shortcut
+    try:
+        _shortcut = _shortcut_attempt(
+            snapshot, target_text, press_fn=press_fn,
+            marks_fn=marks_fn, title_fn=title_fn)
+    except Exception:  # noqa: BLE001 — the attempt never breaks
+        _shortcut = None  # the pick
+    if isinstance(_shortcut, dict) and \
+            _shortcut.get("status") == "shortcut-ok":
+        return {"status": "pick", "rung": "shortcut",
+                "candidate": {"label": target_text,
+                             "name": target_text,
+                             "action": _shortcut.get("action")},
+                "action_class": classify_desktop_action(
+                    "", target_text,
+                    adapter_vocabulary=adapter_vocabulary),
+                "role": "", "name": target_text,
+                "shortcut": _shortcut.get("combos"),
+                "verified": bool(_shortcut.get("verified")),
+                "verification": _shortcut.get("verification") or "",
+                "note": ("pressed %s — no click needed"
+                         % " then ".join(
+                             _shortcut.get("combos") or []))}
     needle = _normalise_text(target_text)
     wall = (snapshot.get("electron_wall") or snapshot.get("wall")
             or {})
@@ -2931,8 +3174,40 @@ def _cdp_click_with_verify(element, click_by, *, action, target, by,
     return retry
 
 
-def _visible_click_with_verify(x, y, *, route, target,
-                               state_change=False):
+_VERIFY_REGION_HALF_W = 80
+_VERIFY_REGION_HALF_H = 60
+
+
+def _verify_region_hash(x, y):
+    """sha256 of a small region around (x, y), or None when the
+    region cannot be grabbed. Phase 10a (D6): the
+    predicted-changed rect for a visible click — a cheap pixel
+    read of what the click should have changed, not the whole
+    screen. The frame is downsampled 8x before hashing, so the
+    hash answers "did this area change" without retaining
+    pixels. None is never evidence either way — the caller
+    falls back to the title check exactly as before."""
+    try:
+        from .desktop import screen_capture as _sc
+        import hashlib
+
+        frame = _sc.grab_virtual(bbox=(
+            x - _VERIFY_REGION_HALF_W, y - _VERIFY_REGION_HALF_H,
+            x + _VERIFY_REGION_HALF_W, y + _VERIFY_REGION_HALF_H))
+    except Exception:  # noqa: BLE001 — an ungrabbable region
+        return None  # is "unknown", never a failure
+    if not isinstance(frame, dict) or not frame.get("ok", True):
+        return None
+    try:
+        arr = frame.get("frame")
+        if arr is None:
+            return None
+        return hashlib.sha256(arr[::8, ::8].tobytes()).hexdigest()
+    except Exception:  # noqa: BLE001 — an unhashable frame
+        return None
+
+
+def _visible_click_with_verify(x, y, *, route, target):
     """The sight/desktop visible click with the reliability
     loop, in order: DPI-resolve the point, bring its window
     forward, click, check the foreground window changed, retry
@@ -2944,9 +3219,17 @@ def _visible_click_with_verify(x, y, *, route, target,
     detects window/focus changes, not in-window changes: a
     click that acts inside the same window reads as no change
     even when it worked, and the report says "looks unchanged",
-    never "did not work". Tier 5 C-M1: a toggle/state-change
-    click is never retried — the second click would undo the
-    first."""
+    never "did not work".
+
+    Phase 10a (D6): the title check stays as the cheap
+    pre-check, but a title that did not change (or could not
+    be read) no longer ends the story — the predicted-changed
+    rect around the click point is hashed before the click
+    and re-hashed after it. A changed rect is evidence the
+    click had an in-window effect (reported as exactly that —
+    "the area around the click changed", never "the click
+    worked"), and it skips the retry click a successful
+    in-window click must not receive twice."""
     resolved = resolve_click_point(x, y, space="physical")
     if not resolved["ok"]:
         return _fail(resolved["reason"],
@@ -2959,6 +3242,7 @@ def _visible_click_with_verify(x, y, *, route, target,
                                 "forward"),
                      rule="bring-to-front-failed")
     before = _foreground_title()
+    before_hash = _verify_region_hash(px, py)
     ok, click_detail = visible_click(px, py)
     if not ok:
         return _fail(click_detail.get("reason",
@@ -2968,19 +3252,41 @@ def _visible_click_with_verify(x, y, *, route, target,
               "route" % (px, py, route))
     after = _foreground_title()
     effect = _titles_differ(before, after)
-    if effect is not False:
+    if effect is True:
         return _ok({"action": "click", "target": target,
                     "route": route, "status": "clicked",
                     "point": (px, py), "effect_seen": effect,
                     "report": report})
-    if state_change:
+    if effect is None and before_hash is not None:
+        # Title unreadable: the pixel rect is the only evidence.
+        after_hash = _verify_region_hash(px, py)
+        if after_hash is not None and after_hash != before_hash:
+            return _ok({"action": "click", "target": target,
+                        "route": route, "status": "clicked",
+                        "point": (px, py), "effect_seen": True,
+                        "report": (report + " — the area around "
+                                   "the click changed")})
         return _ok({"action": "click", "target": target,
                     "route": route, "status": "clicked",
-                    "point": (px, py), "effect_seen": False,
-                    "report": (report + " — but nothing visibly "
-                               "changed, which is expected for a "
-                               "toggle/state-change control, so it "
-                               "was not clicked again")})
+                    "point": (px, py), "effect_seen": effect,
+                    "report": report})
+    if effect is None:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": effect,
+                    "report": report})
+    # Title unchanged: check the predicted rect before
+    # retrying — a changed rect means the click already had
+    # its in-window effect, and a second click would be a
+    # double action, not a verification.
+    if before_hash is not None:
+        after_hash = _verify_region_hash(px, py)
+        if after_hash is not None and after_hash != before_hash:
+            return _ok({"action": "click", "target": target,
+                        "route": route, "status": "clicked",
+                        "point": (px, py), "effect_seen": True,
+                        "report": (report + " — the area around "
+                                   "the click changed")})
     attempted, brought, detail = bring_window_at_point_to_front(px, py)
     if attempted and not brought:
         return _ok({"action": "click", "target": target,
@@ -3001,6 +3307,17 @@ def _visible_click_with_verify(x, y, *, route, target,
     after2 = _foreground_title()
     effect2 = _titles_differ(before, after2)
     if effect2 is False:
+        pixel_changed = False
+        if before_hash is not None:
+            after2_hash = _verify_region_hash(px, py)
+            pixel_changed = (after2_hash is not None
+                             and after2_hash != before_hash)
+        if pixel_changed:
+            return _ok({"action": "click", "target": target,
+                        "route": route, "status": "clicked",
+                        "point": (px, py), "effect_seen": True,
+                        "report": (report + " — the area around "
+                                   "the click changed")})
         report += (" — but nothing visibly changed after two "
                    "tries, so say the word if that wasn't it")
     return _ok({"action": "click", "target": target,
@@ -3116,8 +3433,11 @@ def capture_grounding_shot(*, max_dim=_VISION_MAX_DIM, capture_fn=None):
         from PIL import Image as _Image
 
         if max(image.width, image.height) > max_dim:
+            # 10g (F2): BILINEAR — ~3x faster than LANCZOS at
+            # 1024-wide; legibility checked headless, real
+            # Gemini-pick confirmation field-check-owed.
             image.thumbnail((max_dim, max_dim),
-                            _Image.Resampling.LANCZOS)
+                            _Image.Resampling.BILINEAR)
         buf = io.BytesIO()
         image.save(buf, format="JPEG", quality=80)
         return (buf.getvalue(), int(image.width), int(image.height),
@@ -3126,18 +3446,18 @@ def capture_grounding_shot(*, max_dim=_VISION_MAX_DIM, capture_fn=None):
         return None, "the screenshot could not be encoded (%s)" % exc
 
 
-def gemini_ground_call(image_bytes, target_text, *, opener=None):
-    """One Gemini generateContent call grounding ``target_text``
-    in a screenshot. Returns ({"x": 0..1000, "y": 0..1000} or
-    None, error-or-None). The prompt asks for the element's
-    centre as strict JSON, or {"x": -1, "y": -1} when it is not
-    visible — that answer is (None, None): "not visible", not an
-    error. Auth is the existing free-tier OAuth: the access
-    token from gemini_oauth (refreshing first), sent only as an
-    Authorization: Bearer header — the token never appears in a
-    URL, a body, or any answer, and it is never logged. The
-    opener is injectable so tests never touch the network (the
-    prompt_tune._lm_call shape)."""
+def _gemini_vision_text(image_bytes, prompt, *, opener=None,
+                        purpose="last vision rung"):
+    """One Gemini generateContent call with an image + text
+    prompt. Returns (text, error-or-None): the model's raw reply
+    text (fences stripped), or (None, error). The shared HTTP
+    shape behind gemini_ground_call and gemini_understand_call —
+    same auth (free-tier OAuth, Bearer header only), same model,
+    same 30 s timeout, same 1 MB answer cap, same privacy-ledger
+    egress record at the call site that sent the JPEG. A
+    transport failure records no egress (the send may never have
+    happened). The opener is injectable so tests never touch the
+    network (the prompt_tune._lm_call shape)."""
     import base64
     import json
     import urllib.error
@@ -3155,13 +3475,6 @@ def gemini_ground_call(image_bytes, target_text, *, opener=None):
     url = ("https://generativelanguage.googleapis.com/v1beta/models/"
            "%s:generateContent"
            % urllib.parse.quote(_VISION_MODEL, safe=""))
-    prompt = (
-        "Locate the on-screen user-interface element described as "
-        "'%s'. Reply with ONLY a JSON object {\"x\": <0-1000>, "
-        "\"y\": <0-1000>} for the centre of that element in this "
-        "screenshot (x grows left to right, y grows top to "
-        "bottom). If the element is not visible, reply "
-        "{\"x\": -1, \"y\": -1}." % str(target_text or "").strip())
     body = json.dumps({
         "contents": [{"parts": [
             {"text": prompt},
@@ -3179,17 +3492,33 @@ def gemini_ground_call(image_bytes, target_text, *, opener=None):
         with opener(req, timeout=_VISION_TIMEOUT_S) as resp:
             raw = resp.read(_VISION_MAX_BODY_BYTES + 1)
     except urllib.error.HTTPError as exc:
-        return None, ("Gemini refused the grounding call "
+        return None, ("Gemini refused the vision call "
                       "(HTTP %s)" % exc.code)
     except Exception as exc:  # noqa: BLE001 — network faults
-        return None, ("Gemini grounding failed (%s)"
+        return None, ("Gemini vision call failed (%s)"
                       % type(exc).__name__)
+    # Phase 18 §1 (D-LED-1): the JPEG left the machine with the
+    # request — one ledger entry at the call site that sent it.
+    # (Recorded on any response, even an over-large one: the
+    # send happened. A transport failure above records nothing
+    # — the send may never have happened, and the ledger must
+    # not claim an egress it cannot prove.)
+    try:
+        from . import privacy_copy as _pc
+        from . import record_family as _rf
+
+        _rf.record_egress(
+            "gemini-vision", "screenshot",
+            purpose=purpose,
+            bytes_band=_pc.egress_bytes_band(len(image_bytes)))
+    except Exception:  # noqa: BLE001 — ledger never breaks vision
+        pass
     if len(raw) > _VISION_MAX_BODY_BYTES:
         return None, "refused: the Gemini answer exceeded the 1 MB cap"
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        return None, "Gemini returned an unreadable grounding answer"
+        return None, "Gemini returned an unreadable vision answer"
     text = ""
     try:
         text = (parsed["candidates"][0]["content"]["parts"][0]["text"]
@@ -3202,7 +3531,36 @@ def gemini_ground_call(image_bytes, target_text, *, opener=None):
         if text.lower().startswith("json"):
             text = text[4:].strip()
     if not text:
-        return None, "Gemini returned no grounding answer"
+        return None, "Gemini returned no vision answer"
+    return text, None
+
+
+def gemini_ground_call(image_bytes, target_text, *, opener=None):
+    """One Gemini generateContent call grounding ``target_text``
+    in a screenshot. Returns ({"x": 0..1000, "y": 0..1000} or
+    None, error-or-None). The prompt asks for the element's
+    centre as strict JSON, or {"x": -1, "y": -1} when it is not
+    visible — that answer is (None, None): "not visible", not an
+    error. Auth is the existing free-tier OAuth: the access
+    token from gemini_oauth (refreshing first), sent only as an
+    Authorization: Bearer header — the token never appears in a
+    URL, a body, or any answer, and it is never logged. The
+    opener is injectable so tests never touch the network (the
+    prompt_tune._lm_call shape)."""
+    import json
+
+    prompt = (
+        "Locate the on-screen user-interface element described as "
+        "'%s'. Reply with ONLY a JSON object {\"x\": <0-1000>, "
+        "\"y\": <0-1000>} for the centre of that element in this "
+        "screenshot (x grows left to right, y grows top to "
+        "bottom). If the element is not visible, reply "
+        "{\"x\": -1, \"y\": -1}." % str(target_text or "").strip())
+    text, error = _gemini_vision_text(
+        image_bytes, prompt, opener=opener,
+        purpose="last vision rung — to find what you asked for")
+    if error is not None:
+        return None, error
     try:
         point = json.loads(text)
     except ValueError:
@@ -3222,6 +3580,29 @@ def gemini_ground_call(image_bytes, target_text, *, opener=None):
         return None, ("Gemini returned grounding outside 0–1000 "
                       "(%d, %d)" % (x, y))
     return {"x": x, "y": y}, None
+
+
+def gemini_understand_call(image_bytes, prompt, *, opener=None):
+    """Phase 17.1 — the cloud MEANING rung: one Gemini
+    generateContent call asking what an image MEANS (not where
+    something is). Returns (text, error-or-None): the model's
+    plain-text answer, or (None, error). Same call shape as
+    gemini_ground_call (same auth, model, timeout, 1 MB cap,
+    ledger record) with an understanding prompt instead of a
+    grounding prompt — no new network path, no new model. The
+    caller (the describe_image seam) grounds the answer against
+    the OCR text before it is spoken. The opener is injectable
+    so tests never touch the network."""
+    text, error = _gemini_vision_text(
+        image_bytes,
+        str(prompt or "").strip() or
+        "Describe what this image shows, factually and plainly. "
+        "Quote any visible text exactly; do not invent details.",
+        opener=opener,
+        purpose="last vision rung — to say what this means")
+    if error is not None:
+        return None, error
+    return text, None
 
 
 def vision_ground_pick(target_text, *, capture_fn=None, call_fn=None,
@@ -3493,6 +3874,39 @@ def click_anywhere(action, target="", by="dom", action_class="",
         return _extension_act(action, target, by, role, name, text,
                               confirm)
     if live_route in ("sight", "desktop"):
+        if action == "click" and by != "point":
+            # Phase 17.5 (P3): shortcut-first — a named click on
+            # a shortcut-backed control presses the hotkey instead
+            # of observe -> pick -> click-by-point. The guards
+            # above already ran; a pressed shortcut IS the act,
+            # so the result is ok, not needs-observation. A failed
+            # press, or no shortcut at all, falls through to the
+            # pick-first path below — the ladder runs there.
+            _shortcut_target = str(name or text or target or "").strip()
+            if _shortcut_target:
+                try:
+                    _shortcut = try_adapter_shortcut(
+                        None, _shortcut_target)
+                except Exception:  # noqa: BLE001 — the attempt
+                    _shortcut = None  # never breaks the click
+                if isinstance(_shortcut, dict) and \
+                        _shortcut.get("status") == "shortcut-ok":
+                    return _ok({"action": "click", "target": target,
+                                "route": live_route, "status": "ok",
+                                "rung": "shortcut",
+                                "shortcut": _shortcut.get("combos"),
+                                "verified": bool(
+                                    _shortcut.get("verified")),
+                                "verification": _shortcut.get(
+                                    "verification") or "",
+                                "report": (
+                                    "pressed %s for %r — no click "
+                                    "needed (%s)"
+                                    % (" then ".join(
+                                        _shortcut.get("combos") or []),
+                                       _shortcut_target,
+                                       _shortcut.get("verification")
+                                       or ""))})
         if by == "point":
             try:
                 x_text, y_text = str(target or "").split(",", 1)
@@ -3523,9 +3937,7 @@ def click_anywhere(action, target="", by="dom", action_class="",
                 # click, foreground check, one retry on no change.
                 return _visible_click_with_verify(
                     int(x_text), int(y_text),
-                    route=live_route, target=target,
-                    state_change=_click_is_state_change(
-                        name, text, role))
+                    route=live_route, target=target)
             return _ok({"action": action, "target": target,
                         "route": live_route, "status": "ask",
                         "announce": RAW_COORDINATE_ANNOUNCE,

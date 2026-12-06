@@ -247,6 +247,36 @@ class ConfigSpec:
     groq_api_key: str = field(default="", metadata={"env": "GROQ_API_KEY", "secret": True}, repr=False)
     groq_model: str = field(default="llama-3.3-70b-versatile", metadata={"env": "GROQ_MODEL"})
     groq_temperature: float = field(default=0.6, metadata={"env": "GROQ_TEMPERATURE"})
+    # Wave 2 Track A (Phase 11, BYOK): one key + model + fast
+    # model + monthly cap per BYOK provider, following the Groq
+    # pattern exactly. The cap is None when unset (no cap = the
+    # cap-required rule refuses the first call, R-18-4 — a missing
+    # cap is never silently a zero or infinite cap). The model
+    # defaults are the provider table's (core/provider_identity);
+    # the fast model is the per-provider value pick the user can
+    # choose in Advanced (v1 does NOT auto-route between them).
+    groq_fast_model: str = field(default="llama-3.1-8b-instant", metadata={"env": "GROQ_FAST_MODEL"})
+    groq_monthly_cap_usd: float | None = field(default=None, metadata={"env": "GROQ_MONTHLY_CAP_USD"})
+    openai_api_key: str = field(default="", metadata={"env": "OPENAI_API_KEY", "secret": True}, repr=False)
+    openai_model: str = field(default="gpt-6.1-terra", metadata={"env": "OPENAI_MODEL"})
+    openai_fast_model: str = field(default="gpt-6-luna", metadata={"env": "OPENAI_FAST_MODEL"})
+    openai_monthly_cap_usd: float | None = field(default=None, metadata={"env": "OPENAI_MONTHLY_CAP_USD"})
+    claude_api_key: str = field(default="", metadata={"env": "CLAUDE_API_KEY", "secret": True}, repr=False)
+    claude_model: str = field(default="claude-sonnet-5-5", metadata={"env": "CLAUDE_MODEL"})
+    claude_fast_model: str = field(default="claude-haiku-5-5", metadata={"env": "CLAUDE_FAST_MODEL"})
+    claude_monthly_cap_usd: float | None = field(default=None, metadata={"env": "CLAUDE_MONTHLY_CAP_USD"})
+    xai_api_key: str = field(default="", metadata={"env": "XAI_API_KEY", "secret": True}, repr=False)
+    xai_model: str = field(default="grok-4.7", metadata={"env": "XAI_MODEL"})
+    xai_fast_model: str = field(default="grok-4.3", metadata={"env": "XAI_FAST_MODEL"})
+    xai_monthly_cap_usd: float | None = field(default=None, metadata={"env": "XAI_MONTHLY_CAP_USD"})
+    mistral_api_key: str = field(default="", metadata={"env": "MISTRAL_API_KEY", "secret": True}, repr=False)
+    mistral_model: str = field(default="mistral-large-latest", metadata={"env": "MISTRAL_MODEL"})
+    mistral_fast_model: str = field(default="mistral-small-latest", metadata={"env": "MISTRAL_FAST_MODEL"})
+    mistral_monthly_cap_usd: float | None = field(default=None, metadata={"env": "MISTRAL_MONTHLY_CAP_USD"})
+    deepseek_api_key: str = field(default="", metadata={"env": "DEEPSEEK_API_KEY", "secret": True}, repr=False)
+    deepseek_model: str = field(default="deepseek-flash", metadata={"env": "DEEPSEEK_MODEL"})
+    deepseek_fast_model: str = field(default="deepseek-flash", metadata={"env": "DEEPSEEK_FAST_MODEL"})
+    deepseek_monthly_cap_usd: float | None = field(default=None, metadata={"env": "DEEPSEEK_MONTHLY_CAP_USD"})
     ollama_model: str = field(default="qwen2.5:7b", metadata={"env": "OLLAMA_MODEL"})
     ollama_host: str = field(default="http://127.0.0.1:11434", metadata={"env": "OLLAMA_HOST"})
     whisper_model: str = field(default="small", metadata={"env": "WHISPER_MODEL"})
@@ -640,6 +670,25 @@ def explicit(key: str, environ: Mapping[str, str] | None = None) -> str | None:
     return None if value is None else str(value)
 
 
+def env_unregistered(key: str,
+                     environ: Mapping[str, str] | None = None) -> str | None:
+    """The raw env value for a key that is NOT in the spec, or
+    None when unset — the read for registry-driven env names
+    (a BYOK provider's key env, whose names arrive from the
+    provider table, not from the spec). Unlike env() /
+    explicit() this never raises for an unknown key: the caller
+    already validated the name against its registry, so a typo
+    there is the registry's problem, not a spec error. The
+    value is returned exactly as set (unstripped); the caller
+    strips. Phase 18 §4e (key self-test): the C-V5 closure
+    (tests/test_gaps21.py) forbids a direct os.environ read in
+    the cloud-text module, so the read lives here, with the
+    other env reads, not scattered in product code."""
+    source = os.environ if environ is None else environ
+    value = source.get(key)
+    return None if value is None else str(value)
+
+
 def build_spec(environ: Mapping[str, str] | None = None) -> ConfigSpec:
     """Build a frozen spec from a mapping (default os.environ):
     every env-backed field takes the mapping's value (coerced by
@@ -782,6 +831,11 @@ QSETTINGS_FIELDS: tuple[tuple[str, str, type, Any], ...] = (
     ("motion_reduced", "motion/reduced", bool, False),
     # Onboarding / first run.
     ("onboarded", "onboarded", bool, False),
+    # P9 (2026-12-06): the boot overlay's "Don't show again"
+    # choice (gui/boot_screen.py) — True (show) is the default;
+    # False hides the boot overlay on every launch. Registered
+    # here so the spec helpers carry it (P5 follow-up).
+    ("show_boot", "boot/show_boot", bool, True),
     ("setup_brain_choice", "setup/brain_choice", str, None),
     ("setup_local_pack_wanted", "setup/local_pack_wanted", bool, False),
     ("setup_choice_prompt_seen_v525", "setup/choice_prompt_seen_v525", bool, False),
@@ -800,6 +854,9 @@ QSETTINGS_FIELDS: tuple[tuple[str, str, type, Any], ...] = (
     # snooze has expired (core/setup_pieces.py).
     ("firstrun_pieces_declined", "firstrun/pieces_declined", str, ""),
     ("firstrun_setup_card_snoozed_until", "firstrun/setup_card_snoozed_until", str, ""),
+    # Phase 18 §6a (C2): the guided first-task card is done once
+    # the user answers the I4 question or dismisses the offer.
+    ("first_run_guided_task_done", "first_run/guided_task_done", bool, False),
     ("coach_marks_g_shown", "coach_marks/g_shown", bool, False),
     # Audio / voice.
     ("audio_input_mode", "audio/input_mode", str, "auto"),

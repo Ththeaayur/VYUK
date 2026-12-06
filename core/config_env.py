@@ -103,6 +103,19 @@ SECRET_ENV_KEYS = frozenset({
     if field in ENV_KEY_FOR_FIELD
 })
 
+# Wave 2 Track A (Phase 11, §5): the marker the keyring migration
+# writes into .env in place of a moved key — it says where the key
+# went, it is NOT a key, and it must never be treated as one.
+# A deleted line looks like data loss; the marker names the new
+# home. Single-line, no whitespace, never envelope-shaped.
+KEYRING_MIGRATED_MARKER = "MOVED-TO-OS-VAULT"
+
+
+def is_keyring_migrated_marker(value) -> bool:
+    """True when a stored .env value is the moved-to-vault marker
+    (not a key — the resolver and the migration both skip it)."""
+    return isinstance(value, str) and value.strip() == KEYRING_MIGRATED_MARKER
+
 # Secret keys still found in PLAINTEXT in .env at load time,
 # queued by load_env_file() for migration (rewritten protected).
 # The rewrite itself goes through _write_env(), which is defined
@@ -166,6 +179,11 @@ def _protect_env_value(key: str, value: str) -> str:
     exactly as given. An already-enveloped value passes through
     untouched (re-saving a loaded value must not double-wrap)."""
     if key not in SECRET_ENV_KEYS or not value:
+        return value
+    if is_keyring_migrated_marker(value):
+        # The moved-to-vault marker is not a secret: it is stored
+        # verbatim, never envelope-protected (an enveloped marker
+        # would hide the fact that the key moved).
         return value
     store = _secrets_module()
     if store is None or store.looks_protected(value):
@@ -256,15 +274,22 @@ def load_env_file():
                 # migration (the file is rewritten protected by
                 # _flush_secret_migration) while its value loads
                 # exactly as before.
+                # Wave 2 Track A (Phase 11, §5): the moved-to-vault
+                # marker is NOT a key — it is never queued for
+                # migration and it exports as empty (the key lives
+                # in the vault now; the resolver reads it there).
                 if key in SECRET_ENV_KEYS and val:
-                    store = _secrets_module()
-                    if store is not None and store.looks_protected(val):
-                        unprotected = _unprotect_env_value(key, val)
-                        if unprotected is None:
-                            continue  # undecryptable: treat as unset
-                        val = unprotected
-                    elif store is not None:
-                        _PENDING_SECRET_MIGRATION[key] = val
+                    if is_keyring_migrated_marker(val):
+                        val = ""
+                    else:
+                        store = _secrets_module()
+                        if store is not None and store.looks_protected(val):
+                            unprotected = _unprotect_env_value(key, val)
+                            if unprotected is None:
+                                continue  # undecryptable: treat as unset
+                            val = unprotected
+                        elif store is not None:
+                            _PENDING_SECRET_MIGRATION[key] = val
                 if key not in os.environ:
                     os.environ[key] = val
     # When this module is fully loaded (any post-import call),
@@ -391,6 +416,52 @@ def _write_env(updates: dict[str, str]):
         raise
     os.replace(tmp_path, env_path)
     _chmod_0600(env_path)
+
+
+def _remove_env_keys(keys) -> list[str]:
+    """Removes `keys` from .env ATOMICALLY (Phase 18 §4d, D-DEL-1).
+
+    The same tmp + fsync + os.replace discipline as _write_env:
+    lines whose key is in `keys` are dropped, every other line
+    keeps its exact text, and a crash mid-write leaves the whole
+    old file or the whole new one — never half of either. Returns
+    the keys actually removed (a key with no line is simply not
+    in the list). This is the second half of a verified delete:
+    the caller first overwrites the line with a tombstone via
+    _write_env, so the secret bytes are gone even if this removal
+    fails — a failed removal then leaves a tombstone line, never
+    the secret.
+    """
+    wanted = {str(k) for k in keys}
+    env_path = _project_root() / ".env"
+    lines: list[str] = []
+    if env_path.exists():
+        with open(env_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+    removed: list[str] = []
+    new_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        matched = None
+        for key in wanted:
+            if stripped.startswith(f"{key}="):
+                matched = key
+                break
+        if matched is None:
+            new_lines.append(line)
+        elif matched not in removed:
+            removed.append(matched)
+        # else: a duplicate of a removed key — it collapses away.
+    tmp_path = env_path.with_name(env_path.name + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.writelines(new_lines)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass  # fsync is a durability nicety, never a failure mode
+    os.replace(tmp_path, env_path)
+    return removed
 
 
 def _flush_secret_migration() -> None:

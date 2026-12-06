@@ -49,6 +49,8 @@ __all__ = [
     "TaughtSequence",
     "ReplayResult",
     "live_chain",
+    "profile_builder",
+    "stl_bounds",
     "record",
     "verify_result",
     "substitute",
@@ -622,3 +624,344 @@ def live_chain(builder, executor, state, *, reads=None,
                     f"the chain stopped at step {steps} ({name}): "
                     f"{why} — no later step ran"),
                 step_results=results)
+
+
+# ---------------------------------------------------------------------------
+# Profile-parameterised chain builder (Phase 10, item 10f).
+#
+# The five 10f proofs (Fusion part, video edit, DAW track,
+# build-a-game, PC migration) are all the same shape — the §4f
+# script-and-verify loop from the Phase 9 plan — with different
+# steps. The profile is DATA, not code: an ordered list of
+# phases, each naming one existing tool (or read) plus where
+# the chain goes next. No per-task module, no new file: the
+# builder is glue between existing tools, promoted here from
+# the Proof 2/3 test-harness builder shape.
+#
+# A profile is a dict:
+#   {"id": <name>, "phases": [phase, ...]}
+# A phase is a dict:
+#   {"name": <str>, "step": <step dict> | None, "next": ...}
+#   - "step" is a live_chain step dict (tool/read, args, verify,
+#     store_as, detail). String args may carry {placeholders},
+#     substituted from the chain state at build time — plain
+#     names or dotted paths (``{decide.key}`` reads
+#     state["decide"]["key"]); a placeholder that resolves to
+#     nothing is left untouched, so file contents containing
+#     braces pass through unchanged.
+#   - "step": None ends the chain cleanly (status "completed").
+#   - a phase with "halt": <plain-words reason> instead of a
+#     step halts the chain with that reason (the stop rule's
+#     landing place: after N failed fixes, the chain asks the
+#     user instead of looping forever). A phase may also carry
+#     "halt_when": {"field": ..., "equals": ..., "reason": ...}
+#     — checked when the phase is reached, so a bad state
+#     (the player fell, the render is silent) halts with a
+#     named reason instead of running the next step.
+#   - "next" decides the phase after this one:
+#       None            — the chain ends after this step.
+#       "<phase name>"  — go there unconditionally.
+#       {"field": "<store_key>.<field>", "equals": <value>,
+#        "then": "<phase>", "else": "<phase>",
+#        "max_attempts": <int>, "attempt_key": "<state key>",
+#        "give_up": "<phase>"}
+#           — after the step's result lands under "store_as",
+#           the dotted field is read out of the state and
+#           compared; "then" on equality, "else" otherwise.
+#           When "max_attempts" is given, every "else" outcome
+#           increments state["attempt_key"]; past the max the
+#           chain goes to "give_up" instead of "else" — that is
+#           the N=3 stop rule, as data.
+#   A phase the profile never names, or a "next" naming no
+#   phase, halts the chain with the reason named — a broken
+#   profile fails loudly, never silently continues.
+#
+# The builder also keeps a per-phase timing log in
+# state["_profile_log"] (one entry per completed step: phase,
+# stage, ms) so every proof can report its per-step timings
+# against its latency budget, split VYUK-overhead vs app-time
+# by the stage each phase names.
+# ---------------------------------------------------------------------------
+
+def _profile_field(state, dotted):
+    """Read a dotted ``store_key.field[.subfield]`` path out of
+    the chain state. Returns ``(found, value)``; a missing key
+    is a failed lookup, never a guessed default."""
+    parts = str(dotted).split(".")
+    current = state
+    for part in parts:
+        if not isinstance(current, dict) or part not in current:
+            return False, None
+        current = current[part]
+    return True, current
+
+
+def _profile_substitute(value, state):
+    """Substitute ``{name}`` / ``{dotted.path}`` placeholders
+    from the chain state. A placeholder that resolves is
+    replaced; one that does not is left untouched, so a file
+    that legitimately contains braces (a GDScript dict, a
+    JSON literal) passes through unchanged."""
+    if isinstance(value, str):
+        def _replace(match):
+            name = match.group(1)
+            found, resolved = _profile_field(state, name)
+            if found:
+                return str(resolved)
+            if name in state:
+                return str(state[name])
+            return match.group(0)
+        return re.sub(r"\{([A-Za-z_][A-Za-z0-9_.]*)\}", _replace, value)
+    if isinstance(value, dict):
+        return {_profile_substitute(k, state): _profile_substitute(v, state)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_profile_substitute(v, state) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_profile_substitute(v, state) for v in value)
+    return value
+
+
+def profile_builder(profile):
+    """Return a ``live_chain`` step builder driven by ``profile``
+    (data). The returned builder is a plain function of the
+    chain state; it builds exactly one next step per call, or
+    None to end the chain, or ``{"halt": reason}`` to refuse
+    the next step. It never calls a tool itself — every effect
+    goes through the injected executor, every read through the
+    driver's reads table, exactly like every other
+    ``live_chain`` builder."""
+    if not isinstance(profile, dict):
+        raise ValueError("a chain profile must be a dict")
+    phases = profile.get("phases")
+    if not isinstance(phases, list) or not phases:
+        raise ValueError("a chain profile needs a non-empty phases list")
+    by_name = {}
+    for phase in phases:
+        if not isinstance(phase, dict) or not phase.get("name"):
+            raise ValueError("every profile phase needs a name")
+        if phase["name"] in by_name:
+            raise ValueError(
+                "profile phase %r is named twice" % phase["name"])
+        by_name[phase["name"]] = phase
+    first = phases[0]["name"]
+
+    def builder(state):
+        now = time.monotonic()
+        prev = state.pop("_prev", None)
+        if prev is not None:
+            step_name, stage, started = prev
+            state.setdefault("_profile_log", []).append({
+                "step": step_name, "stage": stage,
+                "ms": round((now - started) * 1000.0, 1)})
+        # Resolve the pending transition left by the previous
+        # phase, now that its step's result has landed in state.
+        resolved = _resolve_next(state)
+        if resolved is None:
+            return None
+        if isinstance(resolved, dict):
+            return resolved  # a halt record
+        # A phase with no step and a "next" is a pass-through
+        # (a conditional halt, a join): it advances without
+        # running a step. The loop below walks through
+        # pass-throughs in this same call, bounded so a profile
+        # that loops through pass-throughs forever halts
+        # instead of spinning.
+        for _ in range(100):
+            name = state.get("_profile_phase", first)
+            phase = by_name.get(name)
+            if phase is None:
+                return {"halt": (
+                    "the chain stopped: the profile names no phase "
+                    "%r — the profile is broken, so I stopped rather "
+                    "than guess." % (name,))}
+            if "halt" in phase:
+                return {"halt": str(phase.get("halt")
+                                    or "the chain halted")}
+            halt_when = phase.get("halt_when")
+            if isinstance(halt_when, dict):
+                found, value = _profile_field(
+                    state, halt_when.get("field") or "")
+                if found and value == halt_when.get("equals"):
+                    return {"halt": str(halt_when.get("reason")
+                                        or "the chain halted")}
+            step = phase.get("step")
+            if step is None:
+                nxt = phase.get("next")
+                if nxt is None:
+                    return None
+                state["_pending_next"] = (nxt, name)
+                state["_profile_phase"] = _resolve_next(state)
+                if state["_profile_phase"] is None:
+                    return None
+                if isinstance(state["_profile_phase"], dict):
+                    return state["_profile_phase"]  # a halt record
+                continue
+            if not isinstance(step, dict):
+                return {"halt": (
+                    "the chain stopped at phase %r: the step is not a "
+                    "step record — no later step ran." % (name,))}
+            built = dict(step)
+            args = built.get("args") or {}
+            if not isinstance(args, dict):
+                return {"halt": (
+                    "the chain stopped at phase %r: the step's "
+                    "arguments are not a dict — no later step ran."
+                    % (name,))}
+            try:
+                built["args"] = _profile_substitute(args, state)
+            except Exception as exc:  # noqa: BLE001 — a bad
+                # placeholder is a broken profile, not a guess.
+                return {"halt": (
+                    "the chain stopped at phase %r: the step's "
+                    "arguments could not be built (%s) — no later "
+                    "step ran." % (name, exc))}
+            state["_pending_next"] = (phase.get("next"), name)
+            stage = (phase.get("stage") or built.get("stage")
+                     or "vyuk_ms")
+            detail = built.get("detail") or name
+            state["_prev"] = (detail, stage, now)
+            return built
+        return {"halt": (
+            "the chain stopped: the profile loops through "
+            "step-less phases without ever building a step — "
+            "the profile is broken, so I stopped rather than "
+            "spin forever.")}
+
+    def _resolve_next(state):
+        """Resolve a pending ``(rule, from_phase)`` into a phase
+        name, None (chain ends), or a ``{"halt": ...}`` record.
+        Kept separate so pass-through phases can resolve a
+        transition inside the same builder call."""
+        pending = state.pop("_pending_next", None)
+        if pending is None:
+            return state.get("_profile_phase", first)
+        rule, from_phase = pending
+        if rule is None:
+            return None
+        if isinstance(rule, str):
+            name = rule
+        else:
+            found, value = _profile_field(
+                state, rule.get("field") or "")
+            if not found:
+                return {"halt": (
+                    "the chain stopped after %s: the next step "
+                    "depends on %r, which the last step did not "
+                    "report — I stopped rather than guess."
+                    % (from_phase, rule.get("field")))}
+            branch = ("then" if value == rule.get("equals")
+                      else "else")
+            if branch == "else" and rule.get("max_attempts") is not None:
+                key = rule.get("attempt_key") or "fix_attempts"
+                attempts = int(state.get(key) or 0) + 1
+                state[key] = attempts
+                if attempts > int(rule["max_attempts"]):
+                    name = rule.get("give_up")
+                    if not name:
+                        return {"halt": (
+                            "the chain stopped after %s: %d failed "
+                            "attempts, so I stopped and am asking "
+                            "you instead of looping forever."
+                            % (from_phase,
+                               int(rule["max_attempts"])))}
+                else:
+                    name = rule.get("else")
+            else:
+                name = rule.get(branch)
+        if not name or name not in by_name:
+            return {"halt": (
+                "the chain stopped after %s: the profile names "
+                "no next phase %r — the profile is broken, so I "
+                "stopped rather than guess."
+                % (from_phase, name))}
+        state["_profile_phase"] = name
+        return name
+
+    return builder
+
+
+# ---------------------------------------------------------------------------
+# STL bounds check (Phase 10, item 10f, Fusion proof).
+#
+# A ~15-line pure read, as the plan allows: parse a binary or
+# ASCII STL and return its triangle count and bounding box, so
+# the Fusion chain can verify a part against the SPOKEN spec
+# (150 mm tall) instead of against "a file exists". A part
+# that is 15 mm tall because a unit was wrong (mm vs cm) is a
+# fail, caught here, not at the printer. No state, no storage,
+# no new module — the function lives next to the builder it
+# serves, and the chain calls it as a read step.
+# ---------------------------------------------------------------------------
+
+def stl_bounds(data):
+    """Parse STL bytes; return triangle count + bounding box.
+
+    Returns ``{"ok": True, "triangles": n, "bounds": {"x": [lo,
+    hi], "y": [...], "z": [...]}, "size_mm": {"x": dx, ...}}``
+    or ``{"ok": False, "reason": ...}``. Binary STL is detected
+    by length (84 + 50 * count); ASCII by a leading "solid"
+    with "vertex" lines. A truncated binary file, a count that
+    disagrees with the length, or a file with no vertices all
+    fail — an unverifiable part is never reported as measured.
+    """
+    import struct
+
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        return {"ok": False, "reason": "no STL data to measure"}
+    data = bytes(data)
+    vertices = []
+    count = 0
+    # Binary first: a binary STL's 84-byte header carries a
+    # triangle count the file length must match exactly. (An
+    # ASCII STL can also start with "solid", so the length
+    # check — not the first word — decides.)
+    is_binary = False
+    if len(data) >= 84:
+        try:
+            count = struct.unpack("<I", data[80:84])[0]
+        except struct.error:
+            count = 0
+        is_binary = count > 0 and len(data) == 84 + 50 * count
+        if (not is_binary and count > 0
+                and len(data) < 84 + 50 * count
+                and not data[:5] == b"solid"):
+            return {"ok": False,
+                    "reason": "the STL is truncated: it declares %d "
+                              "triangles but the file is too short"
+                              % count}
+    if is_binary:
+        for i in range(count):
+            base = 84 + 50 * i
+            for v in range(3):
+                off = base + 12 + v * 12
+                vertices.append(struct.unpack("<fff", data[off:off + 12]))
+    else:
+        count = 0  # the header count above was a binary guess
+        try:
+            text = data.decode("ascii")
+        except UnicodeDecodeError:
+            return {"ok": False,
+                    "reason": "the STL is neither binary nor ASCII"}
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[0] == "vertex":
+                try:
+                    vertices.append(tuple(float(p) for p in parts[1:]))
+                except ValueError:
+                    return {"ok": False,
+                            "reason": "the STL has a vertex that is "
+                                      "not a number: %r" % line.strip()}
+                count += 1
+        if count == 0 or not vertices:
+            return {"ok": False,
+                    "reason": "the STL has no triangles to measure"}
+        count //= 3
+    xs = [v[0] for v in vertices]
+    ys = [v[1] for v in vertices]
+    zs = [v[2] for v in vertices]
+    bounds = {"x": [min(xs), max(xs)], "y": [min(ys), max(ys)],
+              "z": [min(zs), max(zs)]}
+    return {"ok": True, "triangles": count, "bounds": bounds,
+            "size_mm": {axis: round(bounds[axis][1] - bounds[axis][0], 3)
+                        for axis in ("x", "y", "z")}}

@@ -341,3 +341,338 @@ class DirectednessGate:
             }
 
 
+# ---------------------------------------------------------------------------
+# Phase 14 (14e) — per-session wiring helpers
+# ---------------------------------------------------------------------------
+#
+# D-A53 (where the machine lives): ONE TurnStateMachine per live
+# voice session, owned by the SESSION (the engine), not the
+# window — the events (barge-in RMS, speech edges, tick) all live
+# in the mic loop and the speech methods; the window has no audio
+# events to feed it. The window's TurnSurfacesMixin only READS
+# the stats (see gui/window_turns.py turn_voice_stats).
+#
+# D-A56 (the gate's seed): a voice session starts on wake /
+# Connect / PTT — entry IS the directed event — so the gate is
+# seeded at session start (``_session_started_at``, monotonic),
+# and the first turn is directed. After every served turn the
+# caller notes the turn ended, so the 20 s window rolls. A turn
+# arriving more than 20 s after the last directed turn ended
+# needs an explicit address ("hey VYUK …") or it stands down.
+
+def machine_for(session) -> "TurnStateMachine":
+    """The session's ONE TurnStateMachine, created on first use
+    and stashed on the session (``_turn_state_machine``). Never
+    raises — a session that cannot hold one gets a throwaway
+    machine, so the loop's feeding never breaks a turn."""
+    try:
+        machine = getattr(session, "_turn_state_machine", None)
+        if machine is None:
+            machine = TurnStateMachine()
+            session._turn_state_machine = machine
+        return machine
+    except Exception:  # noqa: BLE001 — feeding never breaks a turn
+        return TurnStateMachine()
+
+
+def gate_for(session) -> DirectednessGate:
+    """The session's ONE DirectednessGate, created on first use
+    and stashed on the session (``_turn_directedness`` — the
+    same attribute name the window's TurnSurfacesMixin uses, so
+    the two layers read one gate). Seeded at the session's
+    start time when the session records one, else at first use.
+    Never raises."""
+    try:
+        gate = getattr(session, "_turn_directedness", None)
+        if gate is None:
+            gate = DirectednessGate()
+            try:
+                started = getattr(session, "_session_started_at", None)
+                gate.note_directed_turn_ended(
+                    now=float(started) if started is not None else None)
+            except Exception:  # noqa: BLE001 — an unseeded gate
+                pass  # still decides; first turn is directed
+            session._turn_directedness = gate
+        return gate
+    except Exception:  # noqa: BLE001 — gating never breaks a turn
+        return DirectednessGate()
+
+
+def turn_addresses_her(text: str) -> bool:
+    """True when a transcript explicitly addresses her — the
+    assistant's name (or "hey <name>") on word boundaries,
+    via the wake-phrase matcher (reuse, not a second parser).
+    Never raises; a broken check reads as "not addressed"
+    (the follow-up window may still direct the turn)."""
+    try:
+        from ..voice.wake_word import _match_wake_phrase
+        from ..config import config
+        name = str(getattr(config, "assistant_name", "VYUK") or "VYUK")
+        lowered = str(text or "").lower()
+        phrases = [name.lower(), "hey " + name.lower()]
+        return _match_wake_phrase(lowered, phrases) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Phase 17.5 — turn ids, re-read violations, turn timings (P4 + P6)
+# ---------------------------------------------------------------------------
+#
+# P6 (TurnTimings) is the BRAIN-turn recorder: planner / dispatch /
+# TTS stages of one builtin brain turn, with a module-level
+# last-turn record the ``turn_timings`` tool reads without a live
+# session. It is deliberately NOT the live-loop recorder:
+# ``core/voice/live_latency.py`` already owns the live audio
+# pipeline (TurnLatency / TurnStageTimer + the session's
+# ``_turn_timer``), and the builtin turn marks BOTH — one
+# ``_note_stage`` call stamps the session timer and this record,
+# so the two agree by construction. A second, ~30-line recorder
+# here is the price of a session-independent tool read; the
+# alternative (a second lookup path into a live session the tool
+# cannot reach) would be the hack.
+#
+# P4 (re-read violations) is the enforcement half of "skip
+# re-reads": one turn collects one frame. The same frame hash
+# collected twice inside one turn is a violation, recorded with
+# the turn id so the field check's Proof 5E log can tell a
+# planner re-read from a verify re-read (the caller passes a
+# purpose; both still count — the plan's rule has no exception).
+
+_TURN_LOCK = threading.Lock()
+_TURN_ID_COUNTER = 0
+_CURRENT_TURN_ID: int | None = None
+_LAST_TURN_ID: int | None = None
+_TURN_SCREEN_HASHES: set[str] = set()
+_RE_READ_VIOLATIONS: list[dict] = []
+_CURRENT_TIMINGS: "TurnTimings | None" = None
+_LAST_TIMINGS: "TurnTimings | None" = None
+
+
+class TurnTimings:
+    """One turn's per-stage timings.
+
+    Stages are recorded in order with a monotonic clock
+    (injectable for tests). ``summary()`` reports each stage's
+    offset from the turn start and its duration (the gap to the
+    next stage; the last stage runs to ``finish()`` or to now).
+    Never raises: a broken clock reads as 0.0 offsets.
+    """
+
+    def __init__(self, *, now_fn=None):
+        self._now = now_fn or time.monotonic
+        try:
+            self.started_at = float(self._now())
+        except Exception:  # noqa: BLE001 — a broken clock still times
+            self.started_at = 0.0
+        self._stages: list[tuple[str, float]] = []
+        self._lock = threading.Lock()
+        self._ended_at: float | None = None
+
+    def record_stage(self, name, *, at=None) -> float:
+        """Stamp stage ``name`` now; returns its offset in ms."""
+        try:
+            at = self._now() if at is None else float(at)
+        except Exception:  # noqa: BLE001
+            at = self.started_at
+        with self._lock:
+            self._stages.append((str(name or ""), at))
+        return round((at - self.started_at) * 1000.0, 1)
+
+    def finish(self, *, at=None) -> None:
+        """Close the turn: later summaries measure to this stamp,
+        not to now. Idempotent — the first finish wins."""
+        try:
+            at = self._now() if at is None else float(at)
+        except Exception:  # noqa: BLE001
+            at = self.started_at
+        with self._lock:
+            if self._ended_at is None:
+                self._ended_at = at
+
+    def summary(self) -> dict:
+        """{turn_ms, stages: [{stage, offset_ms, duration_ms}]}."""
+        with self._lock:
+            stages = list(self._stages)
+            ended = self._ended_at
+        try:
+            now = float(self._now())
+        except Exception:  # noqa: BLE001
+            now = self.started_at
+        end = ended if ended is not None else now
+        total_ms = round(max(0.0, end - self.started_at) * 1000.0, 1)
+        out = []
+        for i, (name, at) in enumerate(stages):
+            nxt = (stages[i + 1][1] if i + 1 < len(stages) else end)
+            out.append({
+                "stage": name,
+                "offset_ms": round(
+                    max(0.0, at - self.started_at) * 1000.0, 1),
+                "duration_ms": round(
+                    max(0.0, nxt - at) * 1000.0, 1),
+            })
+        return {"turn_ms": total_ms, "stages": out}
+
+
+def new_turn_timings(*, now_fn=None) -> TurnTimings:
+    """Create a TurnTimings and make it the current one."""
+    global _CURRENT_TIMINGS
+    timings = TurnTimings(now_fn=now_fn)
+    with _TURN_LOCK:
+        _CURRENT_TIMINGS = timings
+    return timings
+
+
+def current_turn_timings() -> "TurnTimings | None":
+    """The turn in progress, or None outside a turn."""
+    with _TURN_LOCK:
+        return _CURRENT_TIMINGS
+
+
+def last_turn_timings() -> "TurnTimings | None":
+    """The last completed turn's timings, or None when no turn
+    has completed yet."""
+    with _TURN_LOCK:
+        return _LAST_TIMINGS
+
+
+def record_turn_stage(name, *, at=None) -> float | None:
+    """Stamp stage ``name`` on the current turn's timings.
+    Returns the offset in ms, or None outside a turn. Never
+    raises — timing must never break a turn."""
+    try:
+        timings = current_turn_timings()
+        if timings is None:
+            return None
+        return timings.record_stage(name, at=at)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def summarize_turn_timings() -> dict:
+    """The last completed turn's summary, else the turn in
+    progress, else {} when no turn has ever been timed."""
+    try:
+        timings = last_turn_timings() or current_turn_timings()
+        if timings is None:
+            return {}
+        summary = timings.summary()
+        with _TURN_LOCK:
+            summary["turn_id"] = (_LAST_TURN_ID if timings is _LAST_TIMINGS
+                                  else _CURRENT_TURN_ID)
+        return summary
+    except Exception:  # noqa: BLE001 — a broken summary is empty
+        return {}
+
+
+def begin_turn(*, now_fn=None) -> int:
+    """Open a new turn: a fresh id, a fresh timings record, and
+    a cleared per-turn screen-read set. Returns the turn id.
+    Never raises."""
+    global _TURN_ID_COUNTER, _CURRENT_TURN_ID, _CURRENT_TIMINGS
+    try:
+        with _TURN_LOCK:
+            _TURN_ID_COUNTER += 1
+            _CURRENT_TURN_ID = _TURN_ID_COUNTER
+            _TURN_SCREEN_HASHES.clear()
+            _CURRENT_TIMINGS = TurnTimings(now_fn=now_fn)
+            turn_id = _CURRENT_TURN_ID
+        return turn_id
+    except Exception:  # noqa: BLE001
+        return _CURRENT_TURN_ID or 0
+
+
+def end_turn() -> int | None:
+    """Close the current turn: freeze its timings as the last
+    turn and clear the id. Returns the closed turn id, or None
+    outside a turn. Never raises."""
+    global _CURRENT_TURN_ID, _CURRENT_TIMINGS, _LAST_TIMINGS
+    global _LAST_TURN_ID
+    try:
+        with _TURN_LOCK:
+            turn_id = _CURRENT_TURN_ID
+            timings = _CURRENT_TIMINGS
+            _CURRENT_TURN_ID = None
+            _CURRENT_TIMINGS = None
+            _TURN_SCREEN_HASHES.clear()
+        if timings is not None:
+            try:
+                timings.finish()
+            except Exception:  # noqa: BLE001
+                pass
+            with _TURN_LOCK:
+                _LAST_TIMINGS = timings
+                _LAST_TURN_ID = turn_id
+        return turn_id
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def current_turn_id() -> int | None:
+    """The open turn's id, or None outside a turn."""
+    with _TURN_LOCK:
+        return _CURRENT_TURN_ID
+
+
+def note_screen_read(frame_hash: str, *, purpose: str = "") -> bool:
+    """Record one screen-frame collection in the current turn.
+
+    Returns True when this IS a re-read violation — the same
+    frame hash already collected in this turn — and records it
+    (turn id, hash, purpose, monotonic stamp) plus one grep-able
+    log line. Outside a turn there is nothing to violate, so
+    the call records nothing and returns False. Never raises.
+    """
+    try:
+        key = str(frame_hash or "")
+        if not key:
+            return False
+        with _TURN_LOCK:
+            turn_id = _CURRENT_TURN_ID
+            if turn_id is None:
+                return False
+            if key in _TURN_SCREEN_HASHES:
+                _RE_READ_VIOLATIONS.append({
+                    "turn_id": turn_id,
+                    "frame_hash": key,
+                    "purpose": str(purpose or ""),
+                    "at": time.monotonic(),
+                })
+                print("[Turn] re-read violation: same frame "
+                      "collected twice in turn %d (purpose %s)"
+                      % (turn_id, purpose or "observe"))
+                return True
+            _TURN_SCREEN_HASHES.add(key)
+            return False
+    except Exception:  # noqa: BLE001 — the recorder never breaks a read
+        return False
+
+
+def re_read_violations() -> list[dict]:
+    """A copy of every recorded re-read violation."""
+    with _TURN_LOCK:
+        return [dict(v) for v in _RE_READ_VIOLATIONS]
+
+
+def re_read_violation_count() -> int:
+    """How many re-read violations have been recorded."""
+    with _TURN_LOCK:
+        return len(_RE_READ_VIOLATIONS)
+
+
+def reset_turn_tracking() -> None:
+    """Clear all turn tracking (tests only): ids, hashes,
+    violations, current and last timings."""
+    global _TURN_ID_COUNTER, _CURRENT_TURN_ID, _CURRENT_TIMINGS
+    global _LAST_TIMINGS, _LAST_TURN_ID
+    with _TURN_LOCK:
+        _TURN_ID_COUNTER = 0
+        _CURRENT_TURN_ID = None
+        _LAST_TURN_ID = None
+        _TURN_SCREEN_HASHES.clear()
+        _RE_READ_VIOLATIONS.clear()
+        _CURRENT_TIMINGS = None
+        _LAST_TIMINGS = None
+
+
+

@@ -213,30 +213,51 @@ def capture_policy() -> str:
 
 
 def _denylist_processes() -> frozenset:
-    # Tier 4: a configured denylist MERGES into the defaults — a
-    # partial config used to REPLACE them wholesale, silently
-    # dropping the password-manager/banking entries.
+    # Phase 19 item 10 (D5, R-19-10a): user config may ADD to the
+    # denylist, never replace it. The old replacement semantics let
+    # a config silently drop a default entry and weaken the guard;
+    # a replacement-shaped config is now read as additions, and
+    # denylist_config_status() reports that the defaults are intact.
     configured = _config_value("capture_denylist_processes", None)
     if configured is None:
         return DEFAULT_DENYLIST_PROCESSES
     try:
-        extra = frozenset(
+        additions = frozenset(
             str(p).strip().lower() for p in configured if str(p).strip())
     except TypeError:
-        extra = frozenset({str(configured).strip().lower()})
-    return DEFAULT_DENYLIST_PROCESSES | extra
+        additions = frozenset({str(configured).strip().lower()})
+    return DEFAULT_DENYLIST_PROCESSES | additions
 
 
 def _denylist_title_keywords() -> frozenset:
+    # Phase 19 item 10 (D5): additive-only, as above.
     configured = _config_value("capture_denylist_title_keywords", None)
     if configured is None:
         return DEFAULT_DENYLIST_TITLE_KEYWORDS
     try:
-        extra = frozenset(
+        additions = frozenset(
             str(k).strip().lower() for k in configured if str(k).strip())
     except TypeError:
-        extra = frozenset({str(configured).strip().lower()})
-    return DEFAULT_DENYLIST_TITLE_KEYWORDS | extra
+        additions = frozenset({str(configured).strip().lower()})
+    return DEFAULT_DENYLIST_TITLE_KEYWORDS | additions
+
+
+def denylist_config_status() -> dict:
+    """Whether the configured denylist is additive-only (it always
+    is now): the defaults are intact and the configured entries are
+    additions on top. A config that tried to replace the list is
+    reported, not silently migrated — the defaults were kept."""
+    proc = _config_value("capture_denylist_processes", None)
+    titles = _config_value("capture_denylist_title_keywords", None)
+    return {
+        "additive_only": True,
+        "defaults_intact": True,
+        "configured_processes": list(proc) if proc is not None else [],
+        "configured_title_keywords": list(titles)
+        if titles is not None else [],
+        "effective_processes": sorted(_denylist_processes()),
+        "effective_title_keywords": sorted(_denylist_title_keywords()),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -888,6 +909,206 @@ def content_capture_block(text) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Phase 19 item 10 — the privacy flip (denylist -> allowlist)
+#
+# The flip is NOT "delete the denylist and write an allowlist". It is
+# a two-ring shape on the guard that exists:
+#   D1 outer ring (allowlist of purposes): a capture/read is allowed
+#      only when it serves the CURRENT TASK's stated need. The scope
+#      is the rect/window/file the task named, never "the whole
+#      screen, just in case".
+#   D2 inner ring (the denylist survives): even a task-needing read
+#      is refused if the foreground is denylisted or the span matches
+#      a sensitive-content pattern. The denylist is the floor.
+#   D3 sensitive-by-default classes: banking, medical, intimate are
+#      covered by default — a read whose target is one of these
+#      classes requires the task to NAME the class. Classification is
+#      by source + content signals the guard already has.
+#
+# Deliberate split, recorded here: the new classes are NOT folded
+# into contains_sensitive_content()/check_text() (the refusal set).
+# A named read ("read my bank statement") must be ALLOWED, and a
+# refusal set cannot tell a named read from an unnamed one. The
+# class check is purpose-aware by design: classify_sensitive_content
+# names the class, purpose_allows decides, and
+# evidence_span_decision returns allow/deny/ask. The Aadhaar/OTP
+# refusal set stays purpose-blind — it refuses always.
+# ---------------------------------------------------------------------------
+
+# Narrow, high-precision content signals (plan §10c D3): a pattern
+# that fires on innocent text is worse than one that misses, because
+# a false refusal is visible and a false pass is silent. Card
+# numbers are checksum-gated (Luhn), like Aadhaar is Verhoeff-gated:
+# a bare digit run that fails the checksum does NOT match.
+_BANKING_KEYWORDS = (
+    "bank statement", "account balance", "sort code", "routing number",
+    "iban", "credit card number", "debit card number",
+    "account number",
+)
+_MEDICAL_KEYWORDS = (
+    "prescription", "lab result", "diagnosis", "blood test",
+    "medical record", "prescribed",
+)
+_CARD_RE = _re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+
+
+def luhn_valid(number) -> bool:
+    """True when `number` (digits, separators ignored) passes the
+    Luhn checksum — the property real card numbers carry."""
+    try:
+        digits = [int(c) for c in str(number) if c.isdigit()]
+    except Exception:  # noqa: BLE001 — unprintable input is not valid
+        return False
+    if not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
+def classify_sensitive_content(text) -> str | None:
+    """The sensitive-by-default class of `text`, or None.
+
+    "banking" (Luhn-valid card run, or a banking keyword),
+    "medical" (a medical keyword). "intimate" has no content signal
+    a text classifier can catch honestly (a photo, a journal entry
+    in plain prose) — it is covered by the D1 task-need bound, not
+    by this classifier, and the plan says so (§10g). No classifier
+    catches everything: D1 is the real protection, D3 is a second
+    net, not a guarantee."""
+    try:
+        content = "" if text is None else str(text)
+    except Exception:  # noqa: BLE001 — unprintable input is not content
+        return None
+    for match in _CARD_RE.finditer(content):
+        if luhn_valid(match.group(0)):
+            return "banking"
+    lowered = content.lower()
+    if any(k in lowered for k in _BANKING_KEYWORDS):
+        return "banking"
+    if any(k in lowered for k in _MEDICAL_KEYWORDS):
+        return "medical"
+    return None
+
+
+def purpose_allows(need: str | None, target_class: str | None) -> str:
+    """D1: does the task's stated need allow reading a target of
+    this class? Returns "allow", "ask", or "deny".
+
+    * no sensitive class -> allow (D1 still bounds the read to the
+      task's named scope — this function judges the CLASS, not the
+      scope; the scope bound lives in the caller);
+    * need names the class ("read my bank statement" names banking)
+      -> allow;
+    * need is unnamed/general and the class is sensitive -> "ask"
+      ("This looks like a bank statement — do you want me to read
+      it?"), never a silent read and never a silent skip;
+    * need names a DIFFERENT class than the target -> "deny" (the
+      task asked for X, not this)."""
+    if target_class is None:
+        return "allow"
+    need = (need or "").strip().lower()
+    if need == target_class:
+        return "allow"
+    if need in ("", "general"):
+        return "ask"
+    return "deny"
+
+
+# One-task exceptions (D2): the owner can grant a single read of a
+# denylisted window by voice ("Yes, read it this once"). Per-task,
+# logged by the caller, and NEVER remembered — the grant is consumed
+# on first use, and the next identical request asks again.
+_ONE_TASK_EXCEPTIONS: set[str] = set()
+
+
+def grant_one_task_exception(scope: str) -> bool:
+    """Grant one read of `scope` (a denylisted process/title, or a
+    sensitive class). Returns False on an empty scope."""
+    scope = (scope or "").strip().lower()
+    if not scope:
+        return False
+    _ONE_TASK_EXCEPTIONS.add(scope)
+    return True
+
+
+def consume_one_task_exception(scope: str) -> bool:
+    """Consume the one-task exception for `scope`, if one was
+    granted. True exactly once per grant."""
+    scope = (scope or "").strip().lower()
+    if scope in _ONE_TASK_EXCEPTIONS:
+        _ONE_TASK_EXCEPTIONS.discard(scope)
+        return True
+    return False
+
+
+def evidence_span_decision(source: str, text=None,
+                           need: str | None = None) -> tuple[str, str]:
+    """Three-way decision for one capture-derived span:
+    ("allow"|"deny"|"ask", reason).
+
+    Order: (1) a one-task exception for the denylisted scope is
+    consumed and allows exactly once; (2) the denylist floor — a
+    denylisted foreground or an Aadhaar/OTP span denies, always;
+    (3) the purpose ring — a sensitive-by-default class the task did
+    not name asks; a class the task named allows; (4) the existing
+    approval rules for opt-in capture kinds. "ask" is not a silent
+    read and not a silent skip: the caller asks the user by voice.
+    Never raises; a broken gate denies."""
+    try:
+        source_key = str(source or "").strip().lower()
+        if source_key not in _SPAN_SOURCE_TO_KIND:
+            return "deny", (f"capture-derived span refused — unknown "
+                            f"evidence source {source_key!r}.")
+        blocked = foreground_capture_block()
+        if blocked is not None:
+            # D2: a one-task exception grants exactly one read. The
+            # granted scope is matched loosely (substring either way)
+            # because the foreground probe reports "1Password.exe"
+            # while the owner granted "1password".
+            fg = foreground_info() or (None, None)
+            fg_strings = [str(s or "").lower() for s in fg if s]
+            for granted in list(_ONE_TASK_EXCEPTIONS):
+                if any(granted in s or s in granted
+                       for s in fg_strings if s):
+                    _ONE_TASK_EXCEPTIONS.discard(granted)
+                    return "allow", ("one-task exception granted by "
+                                     "the owner for this read only")
+            return "deny", blocked
+        content_block = content_capture_block(text)
+        if content_block is not None:
+            return "deny", content_block
+        target_class = classify_sensitive_content(text)
+        verdict = purpose_allows(need, target_class)
+        if verdict == "deny":
+            return "deny", (f"capture-derived span refused — the task "
+                            f"asked for {need!r}, not {target_class} "
+                            f"content. Read only what the task named.")
+        if verdict == "ask":
+            return "ask", (f"This looks like {target_class} content — "
+                           f"do you want me to read it? The task did "
+                           f"not name it, so I have not read it.")
+        kind = _SPAN_SOURCE_TO_KIND[source_key]
+        if kind is None:
+            return "allow", ""
+        if capture_policy() == "pre-allowed":
+            return "allow", ""
+        if is_capture_approved(kind):
+            return "allow", ""
+        label = _CAPTURE_KIND_LABELS.get(kind, kind)
+        return "deny", (f"capture-derived span refused — no session "
+                        f"approval for {label} capture, so nothing "
+                        f"from this capture was emitted.")
+    except Exception:  # noqa: BLE001 — a broken gate denies
+        return "deny", "capture-derived span refused — guard error."
+
+
+# ---------------------------------------------------------------------------
 # (e) Evidence-span gate — v5.56 (Wave 2, Stream G)
 # ---------------------------------------------------------------------------
 # Source -> capture kind needing a session approval, or None for
@@ -918,63 +1139,49 @@ _CAPTURE_KIND_TOOLS["activity_stream"] = (
     "activity stream capture (activity stream)")
 
 
-def evidence_span_allowed(source: str, text=None) -> tuple[bool, str]:
+def evidence_span_allowed(source: str, text=None,
+                          need: str | None = None) -> tuple[bool, str]:
     """(allowed, reason) for emitting one capture-derived span.
 
+    Phase 19 item 10: this now delegates to evidence_span_decision
+    (allow/deny/ask). "ask" is returned as (False, reason) — the
+    caller drops the span and asks the user by voice, using the
+    reason as the question. The old contract (a bool) is unchanged
+    for existing callers: an ask is not a silent read.
     Order is fixed and prompt-free (this function NEVER asks the
     human — a span emitter must not block the pipeline on a prompt):
-      1. foreground denylist (a) — a denylisted foreground refuses
+      1. one-task exception (consumed, allows once);
+      2. foreground denylist (a) — a denylisted foreground refuses
          regardless of approvals;
-      2. sensitive-content denylist (d) on the span text;
-      3. for opt-in capture kinds, the session must ALREADY hold an
+      3. sensitive-content denylist (d) on the span text;
+      4. the purpose ring — a sensitive-by-default class the task
+         did not name asks instead of reading;
+      5. for opt-in capture kinds, the session must ALREADY hold an
          approval for that kind (recorded by ensure_capture_allowed
          when the capture itself was allowed); "pre-allowed" policy
-         passes step 3 without approvals. A missing approval denies
+         passes step 5 without approvals. A missing approval denies
          — the span is dropped, and the surface must re-allow the
          capture itself, not the span.
     Unknown sources deny fail-closed. Never raises.
     """
-    try:
-        source = str(source or "").strip().lower()
-        if source not in _SPAN_SOURCE_TO_KIND:
-            return False, (
-                f"capture-derived span refused — unknown evidence "
-                f"source {source!r}; only known capture sources may "
-                f"emit spans.")
-        blocked = foreground_capture_block()
-        if blocked is not None:
-            return False, blocked
-        content_block = content_capture_block(text)
-        if content_block is not None:
-            return False, content_block
-        kind = _SPAN_SOURCE_TO_KIND[source]
-        if kind is None:
-            return True, ""
-        if capture_policy() == "pre-allowed":
-            return True, ""
-        if is_capture_approved(kind):
-            return True, ""
-        label = _CAPTURE_KIND_LABELS.get(kind, kind)
-        return False, (
-            f"capture-derived span refused — no session approval "
-            f"for {label} capture, so nothing from this capture "
-            f"was emitted.")
-    except Exception:  # noqa: BLE001 — a broken gate denies
-        return False, "capture-derived span refused — guard error."
+    decision, reason = evidence_span_decision(source, text, need=need)
+    return (decision == "allow"), reason
 
 
-def gate_evidence_span(span: dict) -> tuple[dict | None, str | None]:
+def gate_evidence_span(span: dict, need: str | None = None) -> tuple[dict | None, str | None]:
     """Gate one capture-derived span dict before emission.
 
     `span` carries "source" plus its text under any key — every
     string value in the span dict is screened (Tier 4: only
     "text"/"content"/"summary" used to be screened, so sensitive
     content under another key, e.g. "detail"/"body"/"value",
-    passed with the content check never running). Returns (span,
-    None) when allowed, (None, reason) when denied — the caller
-    drops the span and may record only a "blocked-sensitive"
-    counter, never the span text. A non-dict span is denied
-    fail-closed. Never raises.
+    passed with the content check never running). `need` is the
+    task's stated need (Phase 19 item 10) — a span whose sensitive
+    class the task did not name is refused with an ask-the-user
+    reason, not read. Returns (span, None) when allowed, (None,
+    reason) when denied — the caller drops the span and may record
+    only a "blocked-sensitive" counter, never the span text. A
+    non-dict span is denied fail-closed. Never raises.
     """
     try:
         if not isinstance(span, dict):
@@ -986,7 +1193,7 @@ def gate_evidence_span(span: dict) -> tuple[dict | None, str | None]:
                  and v.strip()]
         if parts:
             text = "\n".join(parts)
-        allowed, reason = evidence_span_allowed(source, text)
+        allowed, reason = evidence_span_allowed(source, text, need=need)
         if allowed:
             return span, None
         return None, reason

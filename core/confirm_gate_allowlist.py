@@ -369,6 +369,17 @@ def _in_allowlistable_base(tool_name: str) -> bool:
         critical = set(getattr(_gate, "_CONFIRM_GATE_TOOLS", ()))
         if tool_name in critical or tool_name in _NEVER_ALLOWLIST_KINDS:
             return False
+        # Phase 18 section 3 (risk ladder): structural defence —
+        # a T2/T3/T4 tool is never allowlistable, whatever set
+        # it sits in. The allowlistable kinds today (tier-1
+        # nav, type family, browser_type) are all T1, so this
+        # changes no behaviour; it bars a future T2 tool from
+        # slipping into an allowlistable kind by set membership
+        # alone. Tool-level tier: the kind, not the call.
+        from .funnel import tool_classification as _tc
+
+        if _tc.tool_tier_static(tool_name)[0] in ("T2", "T3", "T4"):
+            return False
         if tool_name in tier1 or tool_name in _EXTRA_ALLOWLISTABLE_KINDS:
             return True
         return False

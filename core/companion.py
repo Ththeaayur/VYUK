@@ -81,14 +81,15 @@ laptop), fail-closed throughout:
   return a JPEG to the phone; the capture guard still applies,
   and the first frame served in a session is logged) and files
   (no tool serves a local file to a phone; the owner's explicit
-  per-start files_root grant, rooted, download-only, 50 MB cap,
+  per-start files_root grant, rooted, 50 MB cap each way,
   every list/download logged). /api/status is server-state
   introspection, polled every 2 s — it changes nothing and is
   not a funnel call.
-- Files are read-only and rooted: no files_root configured means
-  no file access at all; a configured root allows listing and
-  downloading under that root only (no traversal, no upload, no
-  delete, 50 MB download cap).
+- Files are rooted: no files_root configured means
+  no file access at all; a configured root allows listing,
+  downloading AND uploading under that root only (no traversal, no
+  delete, 50 MB cap each way). Uploaded files become the laptop's
+  current-file context (Phase 19 item 11).
 - No cloud, no account, no telemetry: the server serves one HTML
   page with no external assets and makes no outbound request.
 
@@ -105,7 +106,9 @@ Honest limits of this batch (not hidden):
   values masked) rather than the raw text — the same description
   VYUK gives in chat. That is what routing the read through the
   funnel costs; it is also what buys the masking.
-- Files are download-only. Upload/delete are owed.
+- Files are uploadable as well as downloadable (Phase 19 item 11):
+  POST /api/files/upload, same root/cap/audit as download. Delete
+  is still owed.
 - Volume is an absolute slider (percent): the tree has no volume
   getter, so there is no honest up/down step.
 - No GUI pairing dialog in this batch: the QR PNG is written to
@@ -144,8 +147,16 @@ _TYPE_MAX_CHARS = 2000
 _CLIPBOARD_READ_MAX = 4000
 _CLIPBOARD_WRITE_MAX = 100_000
 _FILE_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
+# Phase 19 item 11 (R-19-11b): the upload cap matches the download
+# cap — 50 MB, same root, same audit, POST instead of GET.
+_FILE_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
 _QR_FILENAME = "companion_qr.png"
 _COOKIE_NAME = "vyuk-companion"
+# Phase 16 (16e) Route B: the PC -> phone notify banner — a short
+# line of text, shown on the phone page's next poll, expiring
+# after 5 minutes so a stale banner never lingers.
+_NOTIFY_MAX_CHARS = 280
+_NOTIFY_TTL_S = 5 * 60
 
 # Mac Phase 6 (Group C) — the macOS firewall prompt (plan loophole
 # L-M3). Binding a LAN port makes macOS ask once whether VYUK may
@@ -233,6 +244,7 @@ section{margin:14px 0}.row{display:flex;flex-wrap:wrap}
 </style></head><body>
 <h1>VYUK Companion</h1>
 <div id="msg"></div>
+<div id="notify" style="display:none;background:#12314a;border:1px solid #ffb347;border-radius:8px;padding:10px;margin:8px 0"></div>
 <div id="pair" style="display:none"><section>
 <p>Enter the 6-digit PIN shown on the laptop to pair this phone.</p>
 <input id="pin" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="PIN">
@@ -254,7 +266,9 @@ section{margin:14px 0}.row{display:flex;flex-wrap:wrap}
 <section><textarea id="clip" rows="3" placeholder="Clipboard"></textarea>
 <div class="row"><button onclick="getClip()">Get clipboard</button>
 <button onclick="setClip()">Set clipboard</button></div></section>
-<section id="filesec" style="display:none"><b>Files</b><div id="files"></div></section>
+<section id="filesec" style="display:none"><b>Files</b><div id="files"></div>
+<div class="small">Upload a file to the laptop (50 MB max):</div>
+<input type="file" id="upfile"><button onclick="uploadFile()">Upload</button></section>
 <section><div class="row"><button onclick="power('lock')">Lock</button>
 <button onclick="power('sleep')">Sleep</button>
 <button onclick="power('shutdown')">Shutdown</button>
@@ -263,6 +277,7 @@ section{margin:14px 0}.row{display:flex;flex-wrap:wrap}
 </div>
 <script>
 let paired=false;
+let seenNotify=null;
 async function api(path,body){
   const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},
     body:body?JSON.stringify(body):undefined});
@@ -277,6 +292,15 @@ async function refresh(){
   paired=true;document.getElementById('pair').style.display='none';
   document.getElementById('ctl').style.display='block';
   const st=s.data;
+  // Phase 16 (16e) Route B: a banner from the laptop, shown on
+  // the next poll. Tap it to dismiss; it stays dismissed until
+  // a new banner arrives.
+  const nb=document.getElementById('notify');
+  const n=st.notify;
+  if(n&&n.id!==seenNotify){nb.style.display='block';
+    nb.textContent='From your laptop: '+(n.text||'');
+    nb.onclick=function(){seenNotify=n.id;nb.style.display='none';};}
+  else if(!n){nb.style.display='none';}
   document.getElementById('screen-note').textContent=st.screen_on?
     'Live screen (about 1 frame per second)':'Screen sharing is off — '+ (st.screen_reason||'');
   document.getElementById('filesec').style.display=st.files_on?'block':'none';
@@ -308,6 +332,16 @@ async function listFiles(path){
     else h+='<div><a style="color:#35d6ff" href="/api/files/download?path='+encodeURIComponent(e.path)+'">'+e.name+'</a> ('+e.size+' B)</div>';
   }
   document.getElementById('files').innerHTML=h||'(empty)';
+}
+async function uploadFile(){
+  const el=document.getElementById('upfile');
+  if(!el.files.length){say('Choose a file first.');return;}
+  const fd=new FormData(); fd.append('file',el.files[0]);
+  const r=await fetch('/api/files/upload',{method:'POST',body:fd});
+  let j=null; try{j=await r.json()}catch(e){}
+  say(r.ok?('Uploaded '+j.name+' ('+j.size+' B) — the laptop has it now.'):
+    ('Upload failed: '+((j&&j.error)||r.status)));
+  el.value=''; if(r.ok)listFiles('');
 }
 async function power(a){
   if((a==='shutdown'||a==='restart')&&!confirm('Really '+a+' the laptop?'))return;
@@ -361,6 +395,12 @@ class _CompanionSession:
         self.last_frame_at = 0.0
         self.frame_size: tuple[int, int] | None = None
         self.screen_logged = False  # first served frame logged once per start
+        # Phase 16 (16e): the PC -> phone notify banner — one
+        # latest banner, set by notify_my_phone, shown by the
+        # phone page on its next /api/status poll. Text + time
+        # only; it expires after _NOTIFY_TTL_S so a stale banner
+        # never lingers on the phone.
+        self._notify: dict | None = None
 
     # -- network ------------------------------------------------------
     @staticmethod
@@ -415,7 +455,13 @@ class _CompanionSession:
                 oldest = min(self.tokens, key=lambda t: self.tokens[t]["created"])
                 del self.tokens[oldest]
             token = secrets.token_urlsafe(32)
-            self.tokens[token] = {"created": time.time(), "ip": ip}
+            self.tokens[token] = {"created": time.time(), "ip": ip,
+                                  # Phase 16 (16e): last-seen — the
+                                  # phone's last authenticated
+                                  # request. "Where's my phone?"
+                                  # answers from this, never a
+                                  # location VYUK does not have.
+                                  "last_seen": time.time()}
             return token
 
     def valid_token(self, token: str | None) -> bool:
@@ -428,7 +474,56 @@ class _CompanionSession:
             if time.time() - entry["created"] > _SESSION_TTL_S:
                 del self.tokens[token]
                 return False
+            # Every authenticated request (the phone page polls
+            # /api/status every 2 s) refreshes the sighting.
+            entry["last_seen"] = time.time()
             return True
+
+    def last_seen(self) -> float | None:
+        """The most recent sighting of any paired phone (epoch
+        seconds), or None when no phone has been seen this start.
+        A LAN sighting only — never a location."""
+        with self._lock:
+            seen = [e.get("last_seen") for e in self.tokens.values()
+                    if e.get("last_seen")]
+            return max(seen) if seen else None
+
+    def notify(self, text: str) -> tuple[bool, str]:
+        """Phase 16 (16e) Route B: set the banner the phone page
+        shows on its next poll. PC -> phone on the same LAN +
+        PIN + token auth — no new transport, no cloud push.
+        (False, reason) when the companion is not running or the
+        text is empty/too long; the banner expires after
+        _NOTIFY_TTL_S. Never raises."""
+        text = (text or "").strip()
+        if not text:
+            return False, "Tell me what to show on the phone first."
+        if len(text) > _NOTIFY_MAX_CHARS:
+            return False, ("That message is too long for a phone "
+                           "banner (%d characters; the limit is %d)."
+                           % (len(text), _NOTIFY_MAX_CHARS))
+        with self._lock:
+            if not self.is_running():
+                return False, ("The companion is not running — start "
+                               "it first, pair the phone, and the "
+                               "banner will show on its page.")
+            self._notify = {"id": "%d" % int(time.time() * 1000),
+                            "text": text, "at": time.time()}
+            return True, text
+
+    def pending_notify(self) -> dict | None:
+        """The banner the phone page should show now, or None
+        when there is none / it expired. A copy — the stored
+        banner stays until it expires (the page hides a dismissed
+        one locally by id)."""
+        with self._lock:
+            note = self._notify
+            if note is None:
+                return None
+            if time.time() - float(note.get("at") or 0) > _NOTIFY_TTL_S:
+                self._notify = None
+                return None
+            return dict(note)
 
     def revoke_token(self, token: str | None) -> None:
         if not token:
@@ -779,6 +874,34 @@ def _funnel_call(name: str, args: dict) -> tuple[dict, int]:
     return {"error": message}, 400
 
 
+def _parse_multipart_file(body: bytes, boundary: str):
+    """Pull (filename, bytes) out of a multipart/form-data body.
+
+    Pure and testable: splits on the boundary, takes the first part
+    whose Content-Disposition names a file part (name="file" with a
+    filename). Returns (None, None) when no file part is present.
+    The caller enforces the size cap and the rooted path."""
+    marker = ("--" + boundary).encode()
+    for part in body.split(marker):
+        if not part or part in (b"--", b"--\r\n", b"\r\n"):
+            continue
+        head, sep, data = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        headers = head.decode("utf-8", "replace")
+        if 'name="file"' not in headers:
+            continue
+        import re as _re
+        match = _re.search(r'filename="([^"]*)"', headers)
+        filename = match.group(1) if match else None
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        if data.endswith(b"--"):
+            data = data[:-2]
+        return filename, data
+    return None, None
+
+
 def _audit(name: str, status: str) -> None:
     """One activity-log line through the funnel's own sink, for the
     two server-side actions that have no funnel tool (screen, files).
@@ -893,8 +1016,12 @@ class _CompanionHandler(BaseHTTPRequestHandler):
                 self._post_key()
             elif self.path.startswith("/api/media"):
                 self._post_media()
+            elif self.path.startswith("/api/files/upload"):
+                self._upload_file()
             elif self.path.startswith("/api/clipboard"):
                 self._post_clipboard()
+            elif self.path.startswith("/api/notify"):
+                self._post_notify()
             elif self.path.startswith("/api/power"):
                 self._post_power()
             else:
@@ -943,7 +1070,15 @@ class _CompanionHandler(BaseHTTPRequestHandler):
     def _get_status(self) -> None:
         if self._require_session() is None:
             return
-        self._send_json(self.session.status())
+        payload = self.session.status()
+        # Phase 16 (16e) Route B: the notify banner rides the
+        # status payload the phone page already polls every 2 s —
+        # no new transport, no cloud push. Only while fresh; the
+        # page dismisses a shown banner locally by id.
+        note = self.session.pending_notify()
+        if note is not None:
+            payload["notify"] = note
+        self._send_json(payload)
 
     def _get_screen(self) -> None:
         if self._require_session() is None:
@@ -1235,6 +1370,98 @@ class _CompanionHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _upload_file(self) -> None:
+        """Phase 19 item 11 (D3): POST /api/files/upload — the mirror
+        of download. Paired session only, same files_root grant, same
+        50 MB cap, same audit line. multipart/form-data with one file
+        part (name="file"). The uploaded file lands under files_root
+        and becomes the laptop's current-file context, announced by
+        voice. Uploads outside the root, above the cap, from an
+        unpaired phone, or with a hostile filename are refused."""
+        if self._require_session() is None:
+            return
+        content_type = self.headers.get("Content-Type") or ""
+        if "multipart/form-data" not in content_type:
+            self._send_json(
+                {"error": "Upload needs multipart/form-data with a "
+                          "file part."}, 400)
+            return
+        boundary = None
+        for piece in content_type.split(";"):
+            piece = piece.strip()
+            if piece.startswith("boundary="):
+                boundary = piece[len("boundary="):].strip().strip('"')
+        if not boundary:
+            self._send_json({"error": "No multipart boundary."}, 400)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        # Refuse an over-cap body before storing it: read at most
+        # cap+1 bytes, then stop — the extra byte proves the excess.
+        if length <= 0 or length > _FILE_UPLOAD_MAX_BYTES + 1024 * 1024:
+            self._send_json(
+                {"error": f"That upload is too large — the cap is "
+                          f"{_FILE_UPLOAD_MAX_BYTES} bytes."}, 403)
+            return
+        body = self.rfile.read(
+            min(length, _FILE_UPLOAD_MAX_BYTES + 1))
+        if len(body) > _FILE_UPLOAD_MAX_BYTES:
+            self._send_json(
+                {"error": f"That file is over the "
+                          f"{_FILE_UPLOAD_MAX_BYTES}-byte upload cap."},
+                403)
+            return
+        filename, data = _parse_multipart_file(body, boundary)
+        if filename is None or data is None:
+            self._send_json({"error": "No file part found in the "
+                                      "upload."}, 400)
+            return
+        # Basename only: no traversal, ever — a filename carrying a
+        # path is reduced to its last component, then resolved under
+        # the root by _resolve_file like every other file path.
+        filename = Path(filename).name.strip()
+        if not filename or filename in (".", ".."):
+            self._send_json({"error": "That filename is not usable."},
+                            400)
+            return
+        path, error = self._resolve_file(filename)
+        if error or path is None:
+            self._send_json({"error": error or "No shared folder."},
+                            403)
+            return
+        try:
+            path.write_bytes(data)
+        except OSError as exc:
+            self._send_json(
+                {"error": f"Could not save the file: {exc}"}, 500)
+            return
+        _audit("companion_files",
+               f"uploaded {filename} ({len(data)} bytes)")
+        try:
+            from .file_qa import set_current_files
+            set_current_files([str(path)])
+        except Exception:  # noqa: BLE001 — context never breaks upload
+            pass
+        self._send_json({"ok": True, "name": filename,
+                         "path": filename, "size": len(data)})
+
+    def _post_notify(self) -> None:
+        """Phase 16 (16e) Route B, automation seam: POST
+        /api/notify {text} sets the banner the phone page shows
+        on its next /api/status poll. Same session-token auth as
+        every other POST here; the funnel tool notify_my_phone
+        is the voice path to the same banner."""
+        if self._require_session() is None:
+            return
+        body = self._read_json() or {}
+        ok, text = self.session.notify(str(body.get("text") or ""))
+        if not ok:
+            self._send_json({"error": text}, 400)
+            return
+        self._send_json({"notified": True, "text": text})
+
     def _post_power(self) -> None:
         if self._require_session() is None:
             return
@@ -1327,6 +1554,23 @@ def _tool_companion_pairing() -> str:
     return "\n".join(lines)
 
 
+@_funnel_only_fn
+def _tool_notify_my_phone(text: str = "") -> str:
+    """Phase 16 (16e) Route B: "Tell my phone the download
+    finished." Sets the banner the phone page shows on its next
+    poll — PC -> phone on the same LAN + PIN + token auth, no
+    cloud push. Works only while the companion page is open on
+    the phone; the banner expires after 5 minutes. Free by
+    design (class "companion", like start/stop): the consent
+    lives in the module (the companion only runs when the owner
+    started it, and the phone only shows it when paired)."""
+    ok, result = get_session().notify(text)
+    if not ok:
+        return result
+    return ("Sent to your phone — it will show \"%s\" on the "
+            "companion page the next time it checks in." % result)
+
+
 def register_all(registry) -> None:
     """Register the four companion tools (R7-5, kovrel pattern)."""
     registry.register(
@@ -1371,4 +1615,20 @@ def register_all(registry) -> None:
             "required": [],
         },
         handler=_tool_companion_pairing,
+    )
+    registry.register(
+        name="notify_my_phone",
+        description="Send a short banner to the phone: 'Tell my phone the download finished.' The banner shows on the companion page on the phone the next time it checks in (it polls every couple of seconds while open). Works only while the companion is running and the phone page is open; the banner expires after 5 minutes. Use when the user asks to tell their phone something.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "text": {
+                    "type": "string",
+                    "description": (
+                        "The short message to show on the phone "
+                        "(280 characters max)")},
+            },
+            "required": ["text"],
+        },
+        handler=_tool_notify_my_phone,
     )

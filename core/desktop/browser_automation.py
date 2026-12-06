@@ -1,38 +1,6 @@
 """B-D7 (2026-11-09) browser automation via Playwright — the ONE
 dict-returning wrapper a driver calls for browser actions.
 
-DEAD CODE (Tier 5 C-L43, 2026-12-04): this module has NO
-production callers — only tests/test_browser_automation.py and
-its own `_default` singleton use it. The live browser path is
-the worker session (core/desktop/browser_session.py) + the
-tool handlers (browser_nav / browser_click / browser_interact /
-browser_read). Do NOT wire this module in without fixing the
-items below first — it launches installed Chrome on VYUK's own
-separate profile (contradicting v5.70 "real Chrome only"), and
-the following are still wrong in it:
-
-* `_current_identity` picks the last-registered tab, not the
-  active tab — the backend exposes no focus signal, so there
-  is no honest "current tab" here (a focus/visibility probe
-  would have to be added to the backend first).
-* `_verify_page` compares URLs after fragment/trailing-slash
-  normalisation (fixed 2026-12-04) but still false-refuses
-  after a redirect that changes the path — the tab is the same
-  tab, the URL is not.
-* `navigate` refuses when the current page is still loading —
-  INTENTIONAL, pinned by
-  tests/test_browser_automation.py::
-  test_action_during_load_refuses_never_silently_acts
-  (this module never acts on a half-loaded page, including
-  navigating off it). A 2026-12-04 attempt to drop the
-  pre-navigation settle refusal broke that test and was
-  reverted. The post-navigation settle still applies.
-
-Fixed 2026-12-04 (cheap items): `_data_dir` moved to the
-per-user data dir (L42), `element_identity` no longer reads
-live `el.value` (same password-leak class as H3), `_verify_page`
-normalises fragments/trailing slashes.
-
 GAPS-1 (2026-11-12): the engine is stock Playwright in every live
 path. The patched engine (B-D7/B-D7r, 2026-11-09) was removed per
 the 2026-11-11 ruling: the v5.59 seam + A/B harness are deleted,
@@ -242,7 +210,6 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from . import browser_engine as _engine  # GAPS-18: the one engine interface
 
@@ -296,12 +263,7 @@ class ElementAmbiguous(Exception):
 
 
 def _data_dir() -> Path:
-    # Tier 5 C-L42: the automation profile lives in the per-user
-    # data dir (%LOCALAPPDATA%/VYUK/data on Windows), not the
-    # install-tree data/ dir — a reinstall used to wipe it.
-    from .control_files import _vyuk_data_dir
-
-    return _vyuk_data_dir()
+    return Path(__file__).resolve().parent.parent.parent / "data"
 
 
 def default_profile_dir() -> str:
@@ -428,14 +390,10 @@ class _PlaywrightBackend:
         return out
 
     def element_identity(self, el) -> dict:
-        # Tier 5 C-L43: the identity text used to read el.value —
-        # a live field value (same password-leak class as H3).
-        # aria-label / innerText only; a filled field reports as
-        # filled, never with its content.
         try:
             info = el.evaluate(
                 "(el) => ({tag: el.tagName || '', "
-                "text: ((el.innerText || "
+                "text: ((el.innerText || el.value || "
                 "el.getAttribute('aria-label') || '')"
                 ".trim().slice(0, 80)), "
                 "role: el.getAttribute('role') || ''})")
@@ -528,26 +486,6 @@ class _PlaywrightBackend:
             except Exception:  # noqa: BLE001 — teardown never raises
                 pass
         self._stop_pw()
-
-
-def _same_page_url(live_url: str, named_url: str) -> bool:
-    """Same page after fragment + trailing-slash normalisation
-    (Tier 5 C-L43): a hash change or a trailing slash is not a
-    different page. Scheme/host compare case-insensitively; the
-    query still compares — a different query is a different
-    page. A redirect that changes the path still reads as
-    different (see _verify_page)."""
-    try:
-        live = urlsplit(live_url or "")
-        named = urlsplit(named_url or "")
-    except ValueError:
-        return (live_url or "") == (named_url or "")
-    return (
-        live.scheme.lower() == named.scheme.lower()
-        and live.netloc.lower() == named.netloc.lower()
-        and live.path.rstrip("/") == named.path.rstrip("/")
-        and live.query == named.query
-    )
 
 
 def _fail(reason: str, detail: str, page: dict | None = None) -> dict:
@@ -679,13 +617,7 @@ class BrowserAutomation:
     def _current_identity(self) -> dict | None:
         if not self._tabs:
             return None
-        # Tier 5 C-L43: the active tab is the most recently
-        # registered one — THIS IS A HEURISTIC, NOT THE ACTIVE
-        # TAB. The backend exposes no focus signal, so the tab
-        # the user is looking at cannot be identified here; do
-        # not trust this as "current" if this module is ever
-        # wired in (a focus/visibility probe belongs in the
-        # backend first — see M4 in the session path).
+        # The active tab is the most recently registered one.
         tab_id = sorted(self._tabs, key=lambda t: int(t.split("-")[1]))[-1]
         return self._identity(tab_id)
 
@@ -716,14 +648,7 @@ class BrowserAutomation:
             return None, _fail("wrong_page",
                                f"tab {tab_id} is closed", page)
         named_url = page.get("url")
-        # Tier 5 C-L43: compare URLs after fragment + trailing
-        # slash normalisation — a hash change (or a trailing
-        # slash) used to false-refuse as "wrong page". A
-        # redirect that changes the path still refuses: the tab
-        # is the same tab, but the page genuinely moved.
-        if named_url and _same_page_url(live_url, named_url):
-            return handle, None
-        if named_url:
+        if named_url and live_url != named_url:
             return None, _fail(
                 "wrong_page",
                 f"tab {tab_id} is no longer on the named page: "
@@ -786,13 +711,19 @@ class BrowserAutomation:
             return _fail("bad_input",
                          f"navigate refuses {clean!r} — only http(s) "
                          "URLs are navigated to", page)
-        # The pre-navigation settle refusal is BY DESIGN (pinned
-        # by tests/test_browser_automation.py:
-        # test_action_during_load_refuses_never_silently_acts):
-        # navigating away from a half-loaded page abandons its
-        # in-flight load, and this module never acts on a
-        # half-loaded page — including navigating off it. The
-        # post-navigation settle below still applies.
+        # Settle BEFORE navigating away: the current page may still
+        # be loading, and navigating off a half-loaded page would
+        # silently abandon its in-flight load. 10b ruling #28g:
+        # this pre-settle refusal STAYS as the module's contract
+        # (pinned by
+        # test_action_during_load_refuses_never_silently_acts,
+        # which pins all four actions refusing with still_loading
+        # during load). Dropping it for navigate alone would make
+        # navigate the one action that silently abandons state.
+        # The wait is bounded (LOAD_WAIT_S) and the refusal names
+        # the remedy ('ask again once it settles'), so a hung load
+        # never traps the user — it refuses promptly and the user
+        # retries or opens a new tab.
         failure = self._settle_or_fail(handle, page)
         if failure is not None:
             return failure

@@ -6,7 +6,6 @@ import queue
 import sys
 import threading
 import time
-from pathlib import Path
 from .browser_cdp import (_real_chrome_attach_allowed, _cdp_port, _cdp_url_for, _REAL_ATTACH_REFUSAL, _chrome_running, _cdp_port_answers, _default_chrome_profile_dir, _read_devtools_active_port, _CHROME_136_WALL, _CHROME_136_SHORT)  # GAPS-18: trimmed to the 10 used names
 from .browser_engine import browsers_dir, start_playwright  # GAPS-18: the one engine interface
 

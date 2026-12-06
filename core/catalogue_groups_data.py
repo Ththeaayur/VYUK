@@ -49,7 +49,8 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
     # core/desktop/uia.py register_all — 4 (v4.3) + clear_clipboard (v5.4)
     # + eyes II (v5.11)                                              = 38
     "Desktop control": (
-        "type_text", "press_hotkey", "mouse_control", "run_command",
+        "type_text", "press_hotkey", "hold_key", "release_key",
+        "input_attempt", "mouse_control", "run_command",
         "window_control", "file_control", "close_application",
         "media_control", "set_brightness", "power_control",
         "write_clipboard", "open_path", "take_screenshot",
@@ -57,11 +58,21 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # Build Phase 3: the voice path for the Phase 1 screen
         # engine — same group as screen_look / ocr_screen.
         "ask_screen",
+        # 17.1 (Wave 3): screen-understanding status + the
+        # consented vision-model download — same screen family.
+        "vision_status", "vision_download",
+        # 21 (Wave 3): continuous eyes mode — same screen family
+        # as ask_screen (change-driven loop, not polling).
+        "eyes_on", "eyes_off", "eyes_status", "eyes_set_verbosity",
+        "eyes_pause", "eyes_kinds",
+        # 17.2 (Wave 3): explore a brand-new app — same screen /
+        # app-driving family as ask_screen.
+        "explore_app",
         "get_active_window", "ocr_screen", "get_activity_log",
         "click_text", "get_window_controls", "click_element",
         "set_volume_level", "network_control", "display_control",
         "desktop_control", "process_control", "battery_info",
-        "zip_control", "webcam_snapshot", "ip_camera", "game_server", "stage_lighting", "drag_mouse",
+        "zip_control", "webcam_snapshot", "ip_camera", "game_server", "stage_lighting", "drag_mouse", "modifier_drag",
         "empty_recycle_bin", "download_file",
         "cursor_control",
         "uia_find_control", "uia_click_control", "uia_type_text",
@@ -118,6 +129,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # Round-3 fix #4 (T12): the plan runner — same Mind
         # group as run_routine / run_anticipation_routine.
         "run_plan",
+        # 10c (Wave 3 load-bearing fix-up): resume-by-voice —
+        # same Mind group as run_plan.
+        "list_interrupted", "resume_task", "resume_goal",
         "delete_routine",
         # v5.64.1 conversion — Wave 6 retrieval/people tools + Wave 4 replay
         "knowledge_search", "research",
@@ -136,6 +150,10 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "deep_research",
         "remember_person", "remember_promise", "overdue_promises",
         "replay_programme",
+        # Phase 16 (16c): the timeline — by-date memory of what
+        # you worked on, same local store family as the document
+        # memory tools.
+        "ask_timeline", "forget_timeline_day", "timeline_recording",
         # v5.67 Skills track — personal skills trigger tool
         "personal_skills",
         # v5.69 Health track — health trigger tool
@@ -195,6 +213,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "finance_playbook_add", "finance_playbook_list", "finance_playbook_vote",
         "finance_playbook_delete", "finance_playbook_curate",
         "dev_codebase_qa",
+        # 21 (Wave 3): terminal / developer workflows — same
+        # codebase-Q&A family as dev_codebase_qa.
+        "dev_workflow",
         # v5.89 Wave 6 — workflow / mission tools (Mind: planning + learning)
         "workflow_distil", "workflow_build_plan", "workflow_to_playbook_steps",
         "miss_compound", "miss_capability_map", "miss_to_playbook_steps",
@@ -208,6 +229,12 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # save_routine / replay_programme).
         "teach_record_sequence", "teach_list_sequences",
         "teach_replay_sequence",
+        # Phase 17.4 — the offline-brain race battery (beside the
+        # planning / playbook tools: it measures the brain).
+        "offline_brain_race",
+        # Phase 17.5 — the turn-timing report (beside the race: it
+        # measures the turn).
+        "turn_timings",
     ),
     # core/browser.py register_all                                   = 6
     "Browser & web": (
@@ -223,6 +250,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # v5.30 section 4 (core/skills_web_watch.py)
         "price_watch", "page_change_summary", "read_page_aloud",
         "link_health_check", "download_eta",
+        # Phase 16 (16b): the watch — a record, a check, and one
+        # alert per episode; same web-watch family as price_watch.
+        "watch",
         "site_permissions_review", "tab_census",
         # v5.31 wave 2 (core/skills_web_lookup.py)
         "page_word_search", "domain_lookup",
@@ -243,8 +273,11 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "get_todays_schedule", "get_morning_briefing",  # Round-3 fix Q6: the deterministic briefing tool reads the same calendar
         "get_upcoming_events", "find_free_slots",  # Stage 0 features batch 2: the free-slot finder reads the same calendar
         "get_unread_email", "search_email",
+        "get_email_triage", "save_email_draft",  # Phase 14 (14a): triage + drafts live with the mail tools
         "send_email", "snooze_email", "create_calendar_event",
         "cancel_calendar_event", "reschedule_calendar_event",  # Stage 0 features batch 2: the calendar actions
+        "phone_link_call",  # Wave 3 load-bearing fix-up (2026-12-05): call a real person via Phone Link
+        "youtube_upload_status", "upload_youtube_video",  # Phase 20 (core/phase20_tools.py): YouTube upload, confirm-gated
         "download_email_attachment",  # v5.5
         "sync_updates",  # GAPS-7 (BLOCKS #6): what's new since the last sync
         "room_brightness",  # v5.20 NOSE — the room, sensed on demand
@@ -265,6 +298,15 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "emergency_card", "gift_log", "borrow_log",
         "asset_inventory",
         "home_inventory",
+        # Phase 16 (16a): smart home — the dormant hub client
+        # woken through the HM-1 gate.
+        "home_list", "home_state", "home_control",
+        # Phase 16 (16e): PC and phone as one — last sighting +
+        # Bluetooth, the ring, the Notifications tab read.
+        "find_my_phone", "ring_my_phone", "phone_notifications",
+        # 21 (Wave 3): 2FA codes via the Phone Link Notifications
+        # seam — same phone family.
+        "read_signin_code",
         "warehouse_stock",
         "bookings",
         "lodging",
@@ -317,6 +359,8 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
     # + layouts/snippets (v5.11) + desktop4 (v5.12)                  = 25
     "Everyday skills": (
         "list_installed_apps", "uninstall_app", "print_file",
+        # 21 (Wave 3): printing/scanning — same group as print_file.
+        "print_this", "printer_status", "scan_page",
         "read_pdf_text", "speak_text", "eject_drive",
         "set_focus_assist", "find_files", "monitor_control",
         # v5.4 desktop life (core/skills_desktop_prefs.py)
@@ -329,6 +373,11 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "delete_snippet",
         # v5.12 (core/skills_desktop_tiling.py)
         "tile_windows", "focus_session", "clipboard_files",
+        # 21 (Wave 3): timers/alarms/reminders + focus mode —
+        # same group as focus_session / focus_timer_report.
+        "set_timer", "list_timers", "snooze_alarm", "dismiss_alarm",
+        "cancel_timer", "start_focus", "end_focus",
+        "set_distractions", "focus_status",
         # v5.20 NOSE (core/skills_nose.py)
         "sniff_text",
         # v5.21 Productivity II (core/skills_productivity_tools.py)
@@ -417,6 +466,14 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "word_game",
         # Phase 9b (2026-12-04): the on-screen game session tool.
         "play_game",
+        # Phase 12 (2026-12-05, Wave 3 load-bearing fix-up): the
+        # real-time reflex entry (core/skills_games.py).
+        "reflex_game",
+        # Phase 22 (2026-12-06, Wave 3): real-time mastery —
+        # practice / review / ledger / report / table over the
+        # reflex loop (core/phase22_tools.py).
+        "mastery_practice", "mastery_review", "mastery_ledger",
+        "mastery_report", "mastery_table",
         "ascii_art", "generate_palette", "create_art",
         "generate_melody", "writing_prompt",
         # v5.14 (core/skills_creative_generate.py + core/skills_studio.py)
@@ -482,6 +539,13 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "list_startup_programs", "set_startup_program", "list_services",
         "service_control", "power_plans", "battery_health", "env_var",
         "registry_read", "disk_health", "clean_temp_files",
+        # Phase 15 (15.2): fix the PC itself — the ladder over the
+        # disk/Wi-Fi/update tools in this group.
+        "fix_pc",
+        # Phase 16 (16f): backups and protection — status, loss
+        # check, and Recycle Bin restore beside the fix-PC ladder.
+        "backup_run_status", "backup_loss_check",
+        "restore_deleted_file",
         "largest_files", "find_duplicates",
         # v5.4 system depth (core/skills_system_monitor.py)
         "top_processes", "system_event_log", "create_restore_point",
@@ -650,6 +714,8 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # remote for the laptop — LAN-only server, QR+PIN pairing.
         "start_companion", "stop_companion", "companion_status",
         "companion_pairing",
+        # Phase 16 (16e) Route B: the PC -> phone notify banner.
+        "notify_my_phone",
         # R7-6 micro-wake-word (core/voice/wake_training.py):
         # train-your-own wake word from synthetic speech, tiny
         # streaming model, model slot armed in the detector.
@@ -683,10 +749,25 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # on-device transcription -> notes; same group as record_audio.
         "start_meeting", "stop_meeting", "meeting_status",
         "transcribe_audio",
+        # Phase 16 (16d): live translation of the meeting, beside
+        # the meeting tools whose transcript it translates.
+        "translate_meeting",
+        # 21 (Wave 3): live collaboration — same group as the
+        # meeting tools whose sessions it shares/presents in.
+        "share_screen", "stop_sharing", "present_file", "next_slide",
+        "open_shared_doc", "meeting_question",
         # R8-3 sumy port (core/summary.py): extractive TextRank
         # summary of caller-supplied text; same group as the
         # meeting notes it now feeds.
         "summarise_text",
+        # Phase 15 (15.3): the meeting-recording summary —
+        # transcript first, summary second — lives with the
+        # meeting notes it speaks from.
+        "summarise_meeting_recording",
+        # Phase 15 (15.3): the YouTube summary — captions first,
+        # summary second — lives with the meeting summary, not
+        # the browser tools: its job is summarising media.
+        "summarise_youtube_video",
         "set_microphone_mute", "app_volume",
         # v5.4 (core/skills_system_monitor.py + core/skills_smart.py)
         "search_file_contents", "compare_files",
@@ -694,6 +775,10 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # FTS5 content index over user-chosen folders; same group as
         # the live scan it complements (search_file_contents).
         "index_files", "search_indexed_files", "disk_index_status",
+        # Phase 15 (15.4) fix-up: the photo index — EXIF date/GPS +
+        # filename over user-chosen folders — lives with the text
+        # index it complements (index_files).
+        "index_photos",
         # v5.5 (core/skills_files_ops.py)
         "merge_pdfs", "image_info", "shred_file", "sync_folder", "sync_folders_two_way", "two_way_sync_status",
         # R9-8 elodie port (core/photo_organise.py): EXIF photo
@@ -707,6 +792,13 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         # rustic binary; password via RUSTIC_PASSWORD, never stored.
         "init_backup_repo", "backup_files", "list_backup_snapshots",
         "restore_backup", "backup_status",
+        # Phase 18 §5e (core/backup.py): my_data — "Export my
+        # data" / "Import my data" by voice, the no-account
+        # promise; same group as the backups it complements.
+        "my_data",
+        # 21 (Wave 3): digital legacy — same group as the backups
+        # and my_data it complements.
+        "legacy_record", "legacy_status",
         # R17-5 komga port (core/ebook_library.py): the owner's own
         # EPUB/CBZ library with reading progress and a LAN-only OPDS
         # 1.2 catalogue + KOReader Sync server; same group as the
@@ -723,6 +815,11 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "crop_image", "rotate_image", "adjust_image",
         "filter_image", "watermark_image", "add_border",
         "make_collage",
+        # Phase 20 (core/phase20_tools.py): video cut/captions +
+        # photo enhance/retouch, same group as the photo lab
+        "video_probe", "video_silence_cut", "video_cut_timeline",
+        "video_captions", "enhance_photo", "red_eye_fix",
+        "remove_object", "crop_to_subject", "straighten_photo",
         # v5.14 photo effects (core/skills_photo_effects.py)
         "kaleidoscope_image", "duotone_image", "pixelate_image",
         "glitch_image",
@@ -755,6 +852,9 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "network_adapters", "check_port",
         # v5.11 (core/skills_network_wake_shares.py)
         "wake_on_lan", "list_network_shares",
+        # 21 (Wave 3): PC-to-PC remote control — same group as
+        # wake_on_lan (LAN-first, PIN-paired).
+        "connect_other_pc", "remote_control", "disconnect_other_pc",
         # v5.12 (core/skills_network_web_diag.py + core/skills_display_settings.py)
         "website_status", "ssl_cert_info", "list_local_devices",
         "find_process_on_port",
@@ -777,6 +877,12 @@ GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
         "launch_application", "open_url", "get_current_time_date",
         "adjust_volume", "lock_screen", "remember_user_fact",
         "recall_memories",
+        # 10e (Wave 3 load-bearing fix-up): lesson tools —
+        # same Built-in group as the memory tools.
+        "list_lessons", "forget_lesson",
+        # 17.3 (Wave 3 Phase 17): taste tools — same Built-in
+        # group as the memory / lesson tools.
+        "ask_preference", "preference_status",
         "web_search", "get_weather", "read_clipboard", "write_file",
         "read_file", "get_system_info",
         "app_settings",  # v5.52 (item 8) — her own settings, from chat

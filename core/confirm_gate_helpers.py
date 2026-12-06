@@ -58,4 +58,19 @@ def _is_batch_exempt_tool(tool_name: str, args: dict | None) -> bool:
                     return True
     except Exception:  # noqa: BLE001 — undecidable: exempt
         return True
+    # Phase 18 section 3 (risk ladder): a T2/T3/T4 call never
+    # batches, even when the tool itself is not in
+    # _CONFIRM_GATE_TOOLS — the per-call tier is the bar now,
+    # not just set membership (a window_control close, a shell
+    # launch, a shell-typed paste are T2 per-call and must
+    # always prompt afresh). A tier that cannot be computed
+    # exempts (fail-closed, as above).
+    try:
+        from .funnel import tool_classification as _tc
+
+        _tier, _reason = _tc.tool_tier(tool_name, args)
+        if _tier in ("T2", "T3", "T4"):
+            return True
+    except Exception:  # noqa: BLE001 — undecidable: exempt
+        return True
     return False
