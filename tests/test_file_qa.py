@@ -229,6 +229,16 @@ class TestAnswerUnindexed(unittest.TestCase):
         self.assertIn("remember this folder", answer)
         self.assertNotIn("invoice total is", answer)
 
+    def test_quoted_unindexed_folder_still_named(self):
+        # Wave 4e (W-27): the quoted-file fix must not turn a
+        # quoted FOLDER into a file — no extension, still a
+        # folder, still named.
+        answer = _answer(
+            'search my documents for "invoice" in "/home/user/other"',
+            roots=_fake_roots(roots=[]))
+        self.assertIn("isn't indexed", answer)
+        self.assertIn("/home/user/other", answer)
+
     def test_indexed_folder_searches_normally(self):
         answer = _answer(
             'search my documents for invoice in "/home/user/docs"')
@@ -255,6 +265,19 @@ class TestAnswerDirectFile(unittest.TestCase):
         self.assertIn("Summary of", answer)
         self.assertIn("launch budget is $9,000", answer)
         self.assertIn("/home/user/docs/notes.txt", answer)
+
+    def test_quoted_file_with_nothing_indexed_answers_from_the_file(self):
+        # Wave 4e (W-27): a quoted FILE path is a file ref, not
+        # an unindexed folder — and a named file needs no index.
+        # This is the handed-file voice path ("summarise this").
+        answer = _answer(
+            'summarise this "/home/user/docs/notes.txt"',
+            roots=_fake_roots(roots=[]))
+        self.assertIn("Summary of", answer)
+        self.assertIn("launch budget is $9,000", answer)
+        self.assertIn("/home/user/docs/notes.txt", answer)
+        self.assertNotIn("isn't indexed", answer)
+        self.assertNotIn("Nothing is indexed yet", answer)
 
     def test_topic_summarised_from_passages(self):
         answer = _answer("summarise the budget")

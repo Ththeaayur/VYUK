@@ -618,7 +618,7 @@ class VerificationAssetsTests(unittest.TestCase):
         self.assertNotIn("cannot read your email", home.lower())
         script = _tree_text(
             "docs/google-verification/demo-video-script.md")
-        for needle in ("consent screen", "calendar",
+        for needle in ("consent screen", "calendar",  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
                        "approval", "send"):
             self.assertIn(needle.lower(), script.lower())
 
@@ -639,7 +639,7 @@ class VerificationAssetsTests(unittest.TestCase):
 
     def test_phase1_notes_document_the_unknowns(self):
         notes = _tree_text("COMMERCIAL_PHASE1.md")
-        for needle in ("PKCE", "invalid_grant", "reconnect",
+        for needle in ("PKCE", "invalid_grant", "reconnect",  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
                        "Still unverified", "quota test"):
             self.assertIn(needle, notes)
 

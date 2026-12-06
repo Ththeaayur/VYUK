@@ -617,7 +617,10 @@ class TestOcrWordsNativeTimings(unittest.TestCase):
         black = Image.new("RGB", (200, 100), (0, 0, 0))
         fake = _FakePytesseract([crop_words, full_words])
 
-        def capture(full_screen=False):
+        def capture(full_screen=False, allow_one_task_ask=False):
+            # NG-2 (audit 5): the real _capture_native_image seam gained
+            # allow_one_task_ask; the fake mirrors it (the OCR first
+            # attempt passes True). The flag is unused here — no display.
             if full_screen:
                 return black, {"cropped": False, "crop_left": 0,
                                "crop_top": 0}
