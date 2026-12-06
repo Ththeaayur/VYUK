@@ -69,6 +69,33 @@ OPTIONAL_THIRD_PARTY = {
 # subtracts this set so the exclusion is explicit, not silent drift.
 SPEC_EXCLUDED_OPTIONAL = {"whenever", "aiohappyeyeballs"}
 
+# Modules the derivation finds that a Windows frozen build can
+# never load (Mac catch-up M6, F-10): the pyobjc framework
+# modules plus the darwin-only permissions module. Every load
+# site is darwin-gated — Quartz/AppKit/ApplicationServices/
+# CoreFoundation/AVFoundation are import_module'd only inside
+# core/platform/_macos_native.py, _macos_hotkeys.py and
+# core/macos_permissions.py (constructed only by the Mac
+# backend), CoreAudio's loader raises unless sys.platform is
+# "darwin", and doctor.py's macos_permissions import runs only
+# after its darwin check returns early off darwin. The Windows
+# spec correctly omits them, and the Mac spec pins them via its
+# own rule (tests/test_mac_phase7_spec.py: derived - drops +
+# {objc, Foundation}). The derivation itself is platform-blind
+# (it scans every file), so the Windows equality test subtracts
+# this set — the failure it produced on main was a derivation
+# defect, not a real Windows packaging gap: no Windows frozen
+# build ever executes these imports.
+DARWIN_ONLY_HIDDENIMPORTS = {
+    "AVFoundation",
+    "AppKit",
+    "ApplicationServices",
+    "CoreAudio",
+    "CoreFoundation",
+    "Quartz",
+    "voice_assistant.core.macos_permissions",
+}
+
 
 def _package_for(path: Path, tree_root: Path) -> str:
     """Source file -> frozen package prefix (voice_assistant.*)."""
@@ -231,7 +258,8 @@ def snapshot_groups(tree_root) -> dict:
 
 class PackagingDriftTests(unittest.TestCase):
     def test_hiddenimports_match_derived_exactly(self):
-        derived = derive_dynamic_imports(TREE_ROOT) - SPEC_EXCLUDED_OPTIONAL
+        derived = (derive_dynamic_imports(TREE_ROOT)
+                   - SPEC_EXCLUDED_OPTIONAL - DARWIN_ONLY_HIDDENIMPORTS)
         have = spec_hiddenimports(SPEC)
         self.assertEqual(derived, have,
                          f"missing from spec: "

@@ -107,18 +107,52 @@ def _normalise_process_name(name) -> str:
     except Exception:  # noqa: BLE001
         return ""
 
-def _foreground_process_name() -> str:
-    """The foreground window's process name (Windows only), or ""
-    when it cannot be determined — off Windows, no foreground
-    window, any API failure. Names only, never titles (N13's
-    privacy posture): the gate learns "Zoom", never what the
-    meeting is called."""
+def _darwin_foreground_process_name() -> str:
+    """macOS leg of _foreground_process_name: ask the serving
+    platform backend (MacNative foreground_process_name, via the
+    AX frontmost window). Dual-import convention, same as
+    gui/pf_permissions.py::_load_macos_permissions: the frozen
+    app imports as voice_assistant.core, the source tree as
+    core. "" when no darwin backend serves, the backend cannot
+    answer, or anything raises — never a crash, never a guess."""
     try:
-        import ctypes
+        from voice_assistant.core.platform import (
+            get_backend as _get_backend)
+    except Exception:  # noqa: BLE001 — tree import below
+        try:
+            from core.platform import get_backend as _get_backend
+        except Exception:  # noqa: BLE001 — no backend, no signal
+            return ""
+    try:
+        _backend = _get_backend()
+    except Exception:  # noqa: BLE001 — no backend, no signal
+        return ""
+    if _backend is None or getattr(_backend, "name", "") != "darwin":
+        return ""
+    try:
+        name = _backend.foreground_process_name()
+    except Exception:  # noqa: BLE001 — unknown foreground
+        return ""
+    return _normalise_process_name(name) if name else ""
+
+
+def _foreground_process_name() -> str:
+    """The foreground window's process name, or "" when it cannot
+    be determined — off Windows, no foreground window, any API
+    failure. On macOS the serving platform backend answers (Mac
+    catch-up M7: the MacNative seam's foreground_process_name,
+    the same source core/input_guard.py routes through — this is
+    what gives the ambient watcher its call-app signal on Mac).
+    Names only, never titles (N13's privacy posture): the gate
+    learns "Zoom", never what the meeting is called."""
+    try:
         import sys as _sys
 
+        if _sys.platform == "darwin":
+            return _darwin_foreground_process_name()
         if _sys.platform != "win32":
             return ""
+        import ctypes
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
         user32.GetForegroundWindow.restype = ctypes.c_void_p

@@ -70,6 +70,7 @@ __all__ = [
     "ObservedEvent",
     "TeachSession",
     "WindowsInputObserver",
+    "MacInputObserver",
     "map_event_to_step",
     "validate_taught_steps",
     "matches_teach_command",
@@ -88,10 +89,10 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 OBSERVER_UNAVAILABLE_TEXT = (
-    "Live teaching needs Windows — the input observer only runs "
-    "on Windows, and this system is not Windows, so no teach "
+    "Live teaching needs Windows or a Mac — the input observer "
+    "only runs there, and this system is neither, so no teach "
     "session started. Spell out the steps instead with "
-    "teach_record_sequence, or teach on a Windows PC."
+    "teach_record_sequence, or teach on a Windows PC or a Mac."
 )
 
 PASSWORD_TEACH_REFUSAL = (
@@ -468,25 +469,34 @@ class WindowsInputObserver:
         leaves nothing hooked, even if start partially failed."""
         self._stop_event.set()
         self._running = False
-        try:
-            import ctypes
-            user32 = ctypes.windll.user32
-            for hook in self._hooks:
-                try:
-                    user32.UnhookWindowsHookEx(hook)
-                except Exception:  # noqa: BLE001 — teardown never raises
-                    pass
-        except Exception:  # noqa: BLE001 — same rule
-            pass
+        # M1 (Mac catch-up): hooks only ever exist on Windows
+        # (start() refuses off Windows), so the windll teardown
+        # below is Windows-only by construction — guard it
+        # explicitly rather than relying on the AttributeError.
+        if sys.platform.startswith("win"):
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                for hook in self._hooks:
+                    try:
+                        user32.UnhookWindowsHookEx(hook)
+                    except Exception:  # noqa: BLE001 — teardown never raises
+                        pass
+            except Exception:  # noqa: BLE001 — same rule
+                pass
         self._hooks = []
         thread = self._thread
         if thread is not None:
-            try:
-                import ctypes
-                ctypes.windll.user32.PostThreadMessageW(
-                    thread.ident, 0x0012, 0, 0)  # WM_QUIT
-            except Exception:  # noqa: BLE001 — join still bounds it
-                pass
+            # M1: the WM_QUIT poke is Windows-only; the join is
+            # not — a thread must always be reaped, whatever
+            # platform it was started on.
+            if sys.platform.startswith("win"):
+                try:
+                    import ctypes
+                    ctypes.windll.user32.PostThreadMessageW(
+                        thread.ident, 0x0012, 0, 0)  # WM_QUIT
+                except Exception:  # noqa: BLE001 — join still bounds it
+                    pass
             thread.join(timeout=5)
         self._thread = None
         self._stop_event.clear()
@@ -699,6 +709,212 @@ class WindowsInputObserver:
 
 
 # ---------------------------------------------------------------------------
+# The Mac observer (M3, Mac catch-up): poll, never tap.
+# ---------------------------------------------------------------------------
+
+_MAC_TEACH_LIMITS = (
+    " On a Mac, teaching watches clicks and window changes "
+    "only — keystrokes are not observed (macOS gives no "
+    "keystroke stream without a system-wide event tap, which "
+    "needs Input Monitoring and is out of scope), so spell out "
+    "any typing or shortcuts with teach_record_sequence."
+)
+
+
+def _default_mac_control_resolver(x, y, window_title):
+    """(name, type, is_password) for the AX element at (x, y),
+    or None. Parses the backend's describe_point sentence
+    ('"Save" (Button) in Notepad'); a sentence with no named
+    control reads as None, which makes the click ambiguous
+    (the session halts instead of guessing). A secure or
+    password field reads as is_password=True. Never raises."""
+    if x is None or y is None:
+        return None
+    try:
+        from .desktop.uia_discover import describe_point
+
+        desc = describe_point(int(x), int(y))
+    except Exception:  # noqa: BLE001 — unresolved: ambiguous
+        return None
+    if not desc:
+        return None
+    match = re.match(r'^"([^"]+)"(?: \(([^)]+)\))?', str(desc))
+    if not match:
+        return None
+    name = match.group(1)
+    ctype = match.group(2)
+    is_password = bool(ctype) and (
+        "secure" in ctype.lower() or "password" in ctype.lower())
+    return (name, ctype, is_password)
+
+
+class MacInputObserver:
+    """Poll-based macOS input + window-event observer.
+
+    No CGEventTap: macOS gives no keystroke stream without a
+    system-wide tap (Input Monitoring grant), so this observer
+    polls the serving backend instead — foreground title and
+    process (focus / launch events), cursor position, and the
+    left button's HID state (click events on the rising edge).
+    Keystrokes are NOT observed — the honest gap, surfaced in
+    the teach session's start message (``_MAC_TEACH_LIMITS``)
+    — so a Mac-taught routine can record clicks and window
+    focus, never typing or shortcuts. The control resolver
+    defaults to the AX tree at the click point (via
+    describe_point); an unresolvable click is ambiguous and
+    the session halts, exactly like the Windows observer.
+    Nothing is observed before :meth:`start` or after
+    :meth:`stop`."""
+
+    def __init__(self, on_event, control_resolver=None,
+                 backend=None, poll_s=0.5):
+        self._on_event = on_event
+        # control_resolver(x, y, window_title) -> (name, type, is_password)
+        # or None. Default resolves via the AX tree lazily.
+        self._control_resolver = control_resolver
+        self._backend = backend
+        self._poll_s = max(0.05, float(poll_s or 0.5))
+        self._thread = None
+        self._stop_event = threading.Event()
+        self._running = False
+        self._last_window = None
+        self._last_proc = None
+        self._last_down = False
+
+    @property
+    def running(self):
+        return self._running
+
+    def _serving_backend(self):
+        if self._backend is not None:
+            return self._backend
+        try:
+            from .platform import get_backend as _get_backend
+
+            backend = _get_backend()
+        except Exception:  # noqa: BLE001 — no backend here
+            return None
+        if backend is None or getattr(backend, "name", "") != "darwin":
+            return None
+        return backend
+
+    def start(self):
+        """Start polling. Returns "" on success, else the
+        honest reason nothing is being watched."""
+        if self._running:
+            return ""
+        if not sys.platform.startswith("darwin"):
+            return OBSERVER_UNAVAILABLE_TEXT
+        backend = self._serving_backend()
+        if backend is None:
+            return (
+                "Live teaching couldn't start on this Mac: no "
+                "macOS backend is serving, so there is no window "
+                "or input source to watch. Nothing is being "
+                "watched — spell the steps out instead."
+            )
+        self._backend = backend
+        self._stop_event.clear()
+        self._last_window = None
+        self._last_proc = None
+        self._last_down = False
+        self._thread = threading.Thread(
+            target=self._poll, daemon=True, name="teach-observer-mac")
+        self._thread.start()
+        self._running = True
+        return ""
+
+    def stop(self):
+        """Stop polling. Always leaves nothing watched, even if
+        start partially failed."""
+        self._stop_event.set()
+        self._running = False
+        thread = self._thread
+        self._thread = None
+        if thread is not None:
+            thread.join(timeout=5)
+        self._stop_event.clear()
+
+    def _emit(self, event):
+        try:
+            self._on_event(event)
+        except Exception:  # noqa: BLE001 — observer never breaks input
+            pass
+
+    def _poll(self):
+        backend = self._backend
+        while not self._stop_event.is_set():
+            try:
+                title = backend.foreground_title() or ""
+            except Exception:  # noqa: BLE001 — polling never dies
+                title = ""
+            try:
+                proc = backend.foreground_process_name() or ""
+            except Exception:  # noqa: BLE001 — polling never dies
+                proc = ""
+            if (self._last_window is not None
+                    and title != self._last_window):
+                if proc and proc != self._last_proc:
+                    stem = proc
+                    if stem.lower().endswith(".app"):
+                        stem = stem[:-4]
+                    self._emit(ObservedEvent(
+                        kind="launch", app_name=stem,
+                        window_title=title, source="window"))
+                else:
+                    self._emit(ObservedEvent(
+                        kind="focus", window_title=title,
+                        source="window"))
+            self._last_window = title
+            self._last_proc = proc
+            try:
+                down = backend.mouse_button_state("left")
+            except Exception:  # noqa: BLE001 — unreadable: no edge
+                down = None
+            if down is True and not self._last_down:
+                # Rising edge: the click lands where the cursor
+                # is right now.
+                pos = None
+                try:
+                    pos = backend.cursor_position()
+                except Exception:  # noqa: BLE001 — position unknown
+                    pos = None
+                x = y = None
+                if pos is not None:
+                    try:
+                        x, y = int(pos[0]), int(pos[1])
+                    except (TypeError, ValueError, IndexError):
+                        x = y = None
+                name = ctype = None
+                is_password = None
+                resolver = (self._control_resolver
+                            or _default_mac_control_resolver)
+                try:
+                    resolved = resolver(x, y, title) \
+                        if x is not None else None
+                    if resolved:
+                        name, ctype, is_password = resolved
+                except Exception:  # noqa: BLE001 — unresolved: ambiguous
+                    name = ctype = None
+                self._emit(ObservedEvent(
+                    kind="click", x=x, y=y, window_title=title,
+                    control_name=name, control_type=ctype,
+                    is_password_field=is_password, source="mouse"))
+            if down is not None:
+                self._last_down = bool(down)
+            self._stop_event.wait(self._poll_s)
+
+
+def _default_observer_factory():
+    """The observer class for this host: MacInputObserver on
+    darwin, WindowsInputObserver elsewhere (its start() refuses
+    honestly off Windows — Linux behaviour unchanged)."""
+    if sys.platform.startswith("darwin"):
+        return MacInputObserver
+    return WindowsInputObserver
+
+
+# ---------------------------------------------------------------------------
 # Teach session: observer + mapper + validation + routine store
 # ---------------------------------------------------------------------------
 
@@ -719,7 +935,12 @@ class TeachSession:
                  save_routine_fn=None):
         self.name = (name or "").strip() or "taught routine"
         self._observer = observer
-        self._observer_factory = observer_factory or WindowsInputObserver
+        # M3 (Mac catch-up): the observer for this host —
+        # MacInputObserver on darwin (poll-based, no tap),
+        # WindowsInputObserver elsewhere. An explicit factory
+        # still wins (tests inject fakes here).
+        self._observer_factory = (observer_factory
+                                  or _default_observer_factory())
         self._password_probe = password_probe or _default_password_probe
         self._save_routine_fn = save_routine_fn
         self.active = False
@@ -976,13 +1197,19 @@ def start_teach_session(name=None):
     if problem:
         _SESSION = None
         return problem
+    # M3: on a Mac the start message must not promise typing
+    # and shortcuts — the observer watches clicks and window
+    # changes only, and the limits note says so.
+    limits = ""
+    if isinstance(_SESSION._observer, MacInputObserver):
+        limits = _MAC_TEACH_LIMITS
     return (
         "Teaching is on — do the task once on screen and I'll "
         "record each click, typing, and shortcut as a step. Say "
         "'stop teaching' when you're done, and I'll save it as a "
         "routine you can replay by voice. I never record "
         "passwords: typing into a password field stops teaching "
-        "and saves nothing."
+        "and saves nothing." + limits
     )
 
 

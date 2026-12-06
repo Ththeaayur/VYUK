@@ -89,6 +89,7 @@ _CHECK_CATEGORIES = {
     "check_ocr_engine": "runtime",
     "check_capability_probes": "runtime",
     "check_real_chrome": "runtime",
+    "check_browser_host": "runtime",
     "check_microphone": "runtime",
     "check_mic_drops": "runtime",
     "check_platform_backend": "runtime",
@@ -1745,6 +1746,100 @@ def check_real_chrome(platform=None):
                "browser tools attach to your own Chrome; nothing is downloaded — install Chrome and start it with --remote-debugging-port=9222 to attach")
 
 
+def check_browser_host(platform=None, home=None):
+    """Native-messaging host registration (Mac Phase 5, M5).
+
+    The browser extension talks to VYUK through the native host:
+    one manifest per browser (Chrome/Edge carry
+    ``allowed_origins``, Firefox carries ``allowed_extensions``)
+    plus the launcher config that names the interpreter. On
+    macOS those live under ``~/Library/Application Support/``
+    (Chrome/Edge/Firefox NativeMessagingHosts dirs + the VYUK
+    launcher config); on Windows the manifest is the
+    ``com.vyuk.browser_host.json`` in the install tree's
+    ``browser_extension/`` dir, which the registry keys point
+    at. VYUK re-registers the host on every start, so a missing
+    registration is fixed by a restart — the fix line says so.
+
+    This check NEVER FAILs: an unregistered host degrades the
+    browser route (the extension cannot connect), it does not
+    break VYUK — so it is WARN, exactly like a missing Chrome.
+    A manifest with empty ``allowed_origins`` counts as
+    unregistered (Tier 5 C-H6: it accepts no extension). On any
+    other platform the host does not exist by design (the
+    registration is Windows/macOS-only), so the check reports
+    not-applicable. Read-only: it never writes a manifest or a
+    config."""
+    import json as _json
+
+    plat = _effective_platform(platform)
+    if plat not in ("darwin", "win32"):
+        report("PASS", "Browser host",
+               f"not applicable on {plat} — the native-messaging "
+               f"host registers on macOS and Windows only")
+        return
+    _host = "com.vyuk.browser_host"
+    _fix = ("restart VYUK — it re-registers the browser host on "
+            "every start; if it still fails, reinstall VYUK")
+    if plat == "darwin":
+        base = ((Path(home) if home is not None else Path.home())
+                / "Library" / "Application Support")
+        manifests = {
+            "Chrome": (base / "Google" / "Chrome"
+                       / "NativeMessagingHosts" / f"{_host}.json"),
+            "Edge": (base / "Microsoft Edge"
+                     / "NativeMessagingHosts" / f"{_host}.json"),
+        }
+        config = base / "VYUK" / "browser_host.json"
+        missing = []
+        origins = []
+        for browser, path in manifests.items():
+            try:
+                data = _json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 — absent/corrupt: missing
+                data = None
+            found = ((data or {}).get("allowed_origins") or []
+                     if isinstance(data, dict) else [])
+            if found:
+                origins.extend(str(o) for o in found if str(o).strip())
+            else:
+                missing.append(f"{browser} manifest ({path})")
+        try:
+            cfg = _json.loads(config.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 — absent/corrupt: missing
+            cfg = None
+        python_path = (cfg or {}).get("python_path") if isinstance(cfg, dict) else None
+        if not python_path:
+            missing.append(f"launcher config ({config})")
+        if not missing:
+            report("PASS", "Browser host",
+                   "host registered — Chrome/Edge manifests carry "
+                   f"{', '.join(sorted(set(origins)))}; launcher "
+                   f"config names {python_path}")
+            return
+        report("WARN", "Browser host",
+               "host not registered — missing: "
+               + "; ".join(missing),
+               _fix)
+        return
+    manifest = ROOT / "browser_extension" / f"{_host}.json"
+    try:
+        data = _json.loads(manifest.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — absent/corrupt: unregistered
+        data = None
+    origins = ((data or {}).get("allowed_origins") or []
+               if isinstance(data, dict) else [])
+    origins = [str(o) for o in origins if str(o).strip()]
+    if origins:
+        report("PASS", "Browser host",
+               "host registered — manifest carries "
+               f"{', '.join(sorted(set(origins)))}")
+        return
+    report("WARN", "Browser host",
+           f"host not registered — no usable manifest at {manifest}",
+           _fix)
+
+
 def check_mcp_servers():
     """MCP toolbox servers (v5.55, Wave 1 HE-1/HE-5): one line
     per configured server. Deliberately NOT a connect test:
@@ -2610,6 +2705,7 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_data, check_presence,
            check_watchers, check_tool_payload, check_tool_router,
            check_piper_voice, check_ocr_engine, check_real_chrome,
+           check_browser_host,  # Mac catch-up M5: host registration
            check_mcp_servers,  # v5.55 (HE-1/HE-5)
            check_home_assistant,  # R7-9 homeassistantpy (dormant client, D10 honest-empty)
            check_capability_probes,  # v5.54 (EY-H1, report-only)

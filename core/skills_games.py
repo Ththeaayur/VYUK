@@ -921,6 +921,14 @@ def _pid_for_hwnd(hwnd):
     Never raises."""
     if not hwnd:
         return None
+    # M1 (Mac catch-up): user32 exists only on Windows — refuse
+    # outright on darwin instead of relying on the AttributeError
+    # below. The psutil/tasklist fallback in _find_pid_by_name
+    # is the portable path.
+    import sys as _sys
+
+    if _sys.platform != "win32":
+        return None
     try:
         import ctypes
 
@@ -997,7 +1005,49 @@ def _default_find_window(profile):
     """Find the game window by title: {"ok", "rect", "pid",
     "title"} or {"ok": False, "reason"}. Several matches is a
     refusal listing the candidates — never a silent first
-    match (the window_control identify-first discipline)."""
+    match (the window_control identify-first discipline).
+    M3 (Mac catch-up): on darwin the list comes from the
+    serving backend's enum_window_rects() — (hwnd, title,
+    left, top, right, bottom) in true pixels, top-left
+    origin — instead of pywinctl, which is Windows-only. The
+    pid stays None there: the Mac window list carries no
+    owner pid, and guessing one from the title would be a
+    lie; the game driver only needs the rect + title."""
+    try:
+        from .platform import get_backend as _get_backend
+
+        _backend = _get_backend()
+    except Exception:  # noqa: BLE001 — no backend here
+        _backend = None
+    if _backend is not None and getattr(_backend, "name", "") == "darwin":
+        try:
+            rects = _backend.enum_window_rects()
+        except Exception:  # noqa: BLE001 — unknown list
+            rects = None
+        if rects is not None:
+            match = str(profile.get("window_title_match") or "").lower()
+            hits = [(h, t, l, tp, r, b)
+                    for (h, t, l, tp, r, b) in rects
+                    if match and match in str(t or "").lower()]
+            if not hits:
+                return {"ok": False,
+                        "reason": (
+                            "the game window is not open — open "
+                            f"{profile.get('display_name') or 'the game'} "
+                            "in Classic mode, Beginner difficulty first.")}
+            if len(hits) > 1:
+                titles = ", ".join(repr(t) for _h, t, *_r in hits[:5])
+                return {"ok": False,
+                        "reason": (
+                            "more than one window matches "
+                            f"{profile.get('window_title_match')!r} ({titles}) "
+                            "— close the extra ones so there is exactly "
+                            "one game window.")}
+            hwnd, title, left, top, right, bottom = hits[0]
+            return {"ok": True, "rect": (left, top, right, bottom),
+                    "pid": None, "title": str(title or "")}
+        # rects None (unknown): fall through to the pywinctl
+        # path below, which refuses honestly on Mac.
     from .desktop import pywinctl_wrapper as _pw
 
     listed = _pw.list_windows()
@@ -3766,7 +3816,7 @@ def start_reflex_run(game: str = "dino", max_seconds=300) -> str:
                     "can't see.")
     try:
         from .desktop.reflex_loop import (
-            HubActuator, ReflexSession, clicker_rule_set,
+            default_actuator, ReflexSession, clicker_rule_set,
             dino_rule_set)
     except Exception as exc:  # noqa: BLE001 — no reflex module
         return ("I can't start the reflex loop — the reflex "
@@ -3796,7 +3846,11 @@ def start_reflex_run(game: str = "dino", max_seconds=300) -> str:
     actuator = _REFLEX_INJECT.get("actuator")
     if actuator is None:
         try:
-            actuator = HubActuator()
+            # M3: default_actuator() is the BackendActuator on
+            # darwin (dispatches through the serving backend)
+            # and the HubActuator everywhere else — the reflex
+            # loop never goes through the tools/funnel (R-DISP).
+            actuator = default_actuator()
         except Exception:  # noqa: BLE001 — no hub, no input
             actuator = None
     session = ReflexSession(
@@ -3906,7 +3960,7 @@ def start_mastery_round(app: str, opponent: str,
                 "tells to read.")
     try:
         from .desktop.reflex_loop import (
-            HubActuator, ReflexSession, compile_rule_set,
+            default_actuator, ReflexSession, compile_rule_set,
             table_rule_set)
     except Exception as exc:  # noqa: BLE001 — no reflex module
         return ("I can't start the reflex loop — the reflex "
@@ -3927,7 +3981,9 @@ def start_mastery_round(app: str, opponent: str,
     actuator = _REFLEX_INJECT.get("actuator")
     if actuator is None:
         try:
-            actuator = HubActuator()
+            # M3: default_actuator() — see the reflex_game
+            # construction above.
+            actuator = default_actuator()
         except Exception:  # noqa: BLE001 — no hub, no input
             actuator = None
     game = "mastery-%s" % opponent.lower()

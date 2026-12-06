@@ -251,7 +251,6 @@ a = Analysis(
     # reachable statically are harmless duplicates. Spec-only:
     # no frozen build exists to verify against yet.
     hiddenimports=[
-        "aiohappyeyeballs",
         "keyring",  # Wave 2 Track A (Phase 11, 11-7; Q-01): core/desktop/keyring_store.py imports it lazily, so PyInstaller static analysis never sees it — a frozen build would silently lack keyring and every BYOK key save would fall back to the envelope
         "diskcache",
         "pymonctl",  # B-D1 (2026-11-09): PyWinCtl's monitor dependency — core/desktop/pywinctl_wrapper.py imports it dynamically; must be in the frozen build

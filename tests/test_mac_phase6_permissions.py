@@ -95,8 +95,9 @@ def _unshowable_requester():
 # -- Settings panes -------------------------------------------------
 
 class TestSettingsPanes:
-    def test_all_three_panes_have_url_and_path(self):
-        for key in ("accessibility", "screen_recording", "microphone"):
+    def test_all_four_panes_have_url_and_path(self):
+        for key in ("accessibility", "screen_recording",
+                    "microphone", "camera"):
             pane = mp.settings_pane(key)
             assert pane is not None
             label, path_text, url = pane
@@ -106,9 +107,18 @@ class TestSettingsPanes:
             assert url.startswith("x-apple.systempreferences:")
             assert mp.settings_pane_url(key) == url
 
+    def test_camera_pane_is_the_camera_deep_link(self):
+        # Mac catch-up M7 (M4-5): the camera pane deep-links to
+        # Privacy & Security → Camera, the same scheme as the
+        # other three panes — the Permissions camera jump no
+        # longer falls back to the root pane.
+        assert mp.settings_pane_url("camera") == (
+            "x-apple.systempreferences:com.apple.preference.security"
+            "?Privacy_Camera")
+
     def test_unknown_permission_has_no_pane(self):
-        assert mp.settings_pane("camera") is None
-        assert mp.settings_pane_url("camera") is None
+        assert mp.settings_pane("location") is None
+        assert mp.settings_pane_url("location") is None
 
     def test_open_pane_off_macos_refuses(self):
         ok, message = mp.open_settings_pane(
@@ -141,7 +151,7 @@ class TestSettingsPanes:
 
     def test_open_pane_unknown_key_refuses(self):
         ok, _message = mp.open_settings_pane(
-            "camera", platform="darwin", opener=lambda url: True)
+            "location", platform="darwin", opener=lambda url: True)
         assert ok is False
 
 

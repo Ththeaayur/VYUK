@@ -73,11 +73,16 @@ Mac deviations (D-MAC-2: universal2 — one download, both chips):
      here), core/browser/install_register.py
      (darwin_launcher_path frozen candidates).
    Resulting frozen paths for each datas entry (dest -> real):
-     assets             -> Resources/_internal/assets
-                           (bundled_assets_dir()'s darwin
+     assets/whisper    -> Resources/_internal/assets/whisper
+                           (bundled_whisper_path() via
+                           bundled_assets_dir()'s darwin
                            candidate exe_dir.parent/Resources/
                            _internal/assets covers it;
                            core/voice/local_assets_model.py)
+     assets/ocr        -> Resources/_internal/assets/ocr
+                           (tesseract_path() via
+                           _bundled_child("ocr"); tessdata
+                           beside it, in-repo)
      gui/assets         -> Resources/_internal/gui/assets
                            (frozen gui modules resolve
                            _MEIPASS/_internal/gui/assets)
@@ -173,18 +178,23 @@ data is created at first run under ~/Library/Application
 Support/VYUK/ (Mac Phase 1); shipping a data/ snapshot
 would bake one machine's history into every install.
 
-Model staging (slim shape, Mac plan §7e + installer plan §1):
-Whisper small is BUNDLED (assets/whisper/); the 1.1 GB GGUF
-and all voices (Kokoro/Piper/Vosk) are NOT staged — they
+Model staging (slim shape, Mac plan §7e + installer plan §1,
+reconciled with the current Windows spec in Mac catch-up M6,
+D-CATCH-3: Mac ships the slim shape per platform and does not
+wait for the Windows slim workflow, which is still not on
+main): Whisper small is BUNDLED (assets/whisper/); the 1.1 GB
+GGUF and all voices (Kokoro/Piper/Vosk) are NOT staged — they
 stream on first run / on demand. Tesseract is BUNDLED
 (assets/ocr/tesseract + in-repo tessdata) per D-MAC-8. The
 staging contract + gate live in installer/check_mac_pack.py;
-this spec bundles whatever sits under assets/, so the gate
-must run BEFORE the freeze. NOTE the divergence from the
-current Windows workflow, which stages the GGUF and leaves
-Whisper to first-run download: the Mac slim plan is the
-reverse, and the Mac plan (not the Windows workflow) governs
-this spec.
+this spec stages exactly what _slim_assets_datas() below
+returns — the same helper shape as installer/vyuk.spec, so
+the two specs' datas dests stay identical (pinned by
+tests/test_mac_phase7_spec.py::test_spec_datas_dests_mirror_windows).
+A blanket (assets, "assets") entry would freeze in whatever
+the build machine happened to hold (the 1.1 GB GGUF, voice
+packs) and is refused by the gate; the old whole-assets entry
+is gone as of M6 (F-9).
 """
 
 import json
@@ -241,12 +251,57 @@ elif os.environ.get("VYUK_REQUIRE_OAUTH_CODES", "").strip() == "1":
         "machine's secret store (never committed) and re-run; "
         "installer/check_oauth_codes.py --require checks this first.")
 
+# Mac catch-up M6 (F-9) — slim assets staging, mirroring
+# installer/vyuk.spec::_slim_assets_datas() entry for entry so
+# the two specs' datas dests stay identical: stage the Whisper
+# small snapshot at assets/whisper/ when present on the build
+# machine, plus the OCR tessdata at assets/ocr/ when present;
+# NEVER stage top-level models/ or voices/ — those download on
+# demand and must never ride in the .dmg. The gate
+# (installer/check_mac_pack.py --require --verify-sha) still
+# runs BEFORE the freeze in the .dmg workflow and fails when
+# Whisper is missing, so a release freeze without the staged
+# pack never reaches this helper's warning path; VYUK_REQUIRE_
+# WHISPER=1 (set in the workflow's freeze step, mirroring the
+# Windows workflow) makes a missing snapshot fail the freeze
+# loudly here too, instead of shipping a voice assistant that
+# cannot hear its first command.
+def _slim_assets_datas():
+    assets_dir = os.path.join(TREE_DIR, "assets")
+    entries = []
+    whisper_dir = os.path.join(assets_dir, "whisper")
+    if os.path.isdir(whisper_dir):
+        entries.append((whisper_dir, os.path.join("assets", "whisper")))
+    elif os.environ.get("VYUK_REQUIRE_WHISPER", "").strip() == "1":
+        raise SystemExit(
+            "VYUK_REQUIRE_WHISPER=1 but no Whisper snapshot is "
+            "staged at assets/whisper/ on this build machine — "
+            "refusing the freeze, or the release ships a voice "
+            "assistant that cannot hear its first command. Stage "
+            "the small snapshot from Systran/faster-whisper-small "
+            "(see the workflow's 'Stage Whisper (slim installer)' "
+            "step) and re-run; installer/check_mac_pack.py "
+            "--require --verify-sha checks the staged snapshot "
+            "first.")
+    else:
+        print("WARNING: no Whisper snapshot staged at "
+              "assets/whisper/ — the frozen app will fetch Whisper "
+              "on first run instead of hearing its first command "
+              "offline. Set VYUK_REQUIRE_WHISPER=1 on release "
+              "builds to make this a failure, not a warning.")
+    ocr_dir = os.path.join(assets_dir, "ocr")
+    if os.path.isdir(ocr_dir):
+        entries.append((ocr_dir, os.path.join("assets", "ocr")))
+    return entries
+
+
+_SLIM_ASSETS_DATAS = _slim_assets_datas()
+
 a = Analysis(
     [os.path.join(TREE_DIR, "main.py")],
     pathex=[BUILD_DIR],
     binaries=[],
-    datas=[
-        (os.path.join(TREE_DIR, "assets"), "assets"),
+    datas=_SLIM_ASSETS_DATAS + [
         (os.path.join(TREE_DIR, "gui", "assets"),
          os.path.join("gui", "assets")),
         (os.path.join(TREE_DIR, "plugins"),

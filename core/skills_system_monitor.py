@@ -128,7 +128,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="index_photos",
-        description="Build or refresh the local photo index over the photo folders you choose — EXIF date/GPS + filename, stored in VYUK's own data folder and searched by ask_about_file ('find the photo from dad's birthday'). The index is incremental (only new or changed photos are re-read); pass rebuild=true for a full re-index. Nothing is indexed until you name the folders, and nothing leaves the machine — photos are never uploaded. Say 'index my photos' to index a folder. Effectful (writes VYUK's own index).",
+        description="Build or refresh the local photo index over the photo folders you choose — EXIF date/GPS + filename, stored in VYUK's own data folder and searched by ask_about_file ('find the photo from dad's birthday'). The index is incremental (only new or changed photos are re-read); pass rebuild=true for a full re-index. Nothing is indexed until you name the folders, and nothing leaves the machine — photos are never uploaded. Say 'index my photos' to index a folder. Works the same on macOS — it walks plain folders with Pillow and stores the index in local SQLite, so point it at ~/Pictures or any folder. Effectful (writes VYUK's own index).",
         parameters={
             "type": "object",
             "properties": {

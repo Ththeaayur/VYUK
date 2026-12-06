@@ -208,10 +208,21 @@ class FlowMixin:
         brain-choice dialog keeps its own skip set below. The cut
         check comes first, so the Setting up page does not leak
         back in for local/both."""
-        if not getattr(self, "choice_only", False) and widget not in (
-                self._hello_page, self._signin_page, self._mic_page,
-                self._done_page):
-            return False
+        if not getattr(self, "choice_only", False):
+            # Mac catch-up M4 (F-7): on darwin the Mac first-run
+            # guide rejoins the cut — it is the permissions-stage
+            # page the P5 cut dropped, and a first-run Mac user
+            # must read it before the system prompts fire. It
+            # applies only here (first-run, darwin); the
+            # choice-only dialog still skips it in the set below.
+            # Off darwin _mac_first_run_page is None, so `widget
+            # is None` never matches a real page.
+            if widget is getattr(self, "_mac_first_run_page", None):
+                return True
+            if widget not in (
+                    self._hello_page, self._signin_page, self._mic_page,
+                    self._done_page):
+                return False
         if widget is self._signin_page:
             return self.brain_choice in ("cloud", "both")
         if self._setup_page is not None and widget is self._setup_page:

@@ -45,13 +45,19 @@ ICNS = ROOT / "installer" / "vyuk-mac.icns"
 LAUNCHER_SCRIPT = ROOT / "installer" / "build_host_launcher_mac.sh"
 MAC_CHECKLIST = ROOT / "installer" / "MAC_BUILD_CHECKLIST.md"
 
-# Merge-to-main head before the Phase 7 merge — the base this Mac
-# work must not move the Windows installer files away from. (Was
-# 234e651, the Phase 6 head: the merged tree legitimately moved
-# installer/vyuk.spec after that base via the Tier 0 debug-sweep
-# fix — the whenever/aiohappyeyeballs drop + version_info.txt —
-# so the base here is the tree Phase 7 actually merged onto.)
-BASE_COMMIT = "777178a"
+# Catch-up base (Mac catch-up M6, F-8): origin/main @ 8820386e
+# (merge #4, mini orb) — the base the whole catch-up branch was
+# cut from. (Was 777178a, the merge #2 head: merge #3 changed
+# installer/vyuk.iss + installer/vyuk.spec after it, so the pin
+# went stale and blamed the Mac work for main's own changes.)
+# The Mac work must not move the Windows installer files away
+# from this base — with ONE named exception, also M6 (F-10):
+# the removal of the dead "aiohappyeyeballs" hiddenimport line
+# from installer/vyuk.spec (Tier 0 had already decided it, the
+# spec's own comment already claimed it dropped, the entry was
+# still there). test_windows_installer_files_untouched below
+# allows exactly that one line and fails on any other touch.
+BASE_COMMIT = "8820386e"
 WINDOWS_FILES = [
     "installer/vyuk.iss",
     "installer/vyuk.spec",
@@ -62,6 +68,14 @@ WINDOWS_FILES = [
 # Datas sources are compared as repo-relative paths; dests are
 # NOT compared (Windows dests are relative to _internal, Mac
 # dests relative to Contents/Resources — different by design).
+# NOTE (Mac catch-up M6, F-9): both specs stage their slim
+# assets through a _slim_assets_datas() helper (Whisper +
+# assets/ocr only, never the whole assets/ tree). This AST
+# parser cannot see inside that helper — the _SLIM_ASSETS_DATAS
+# name lands in `unresolved` on both sides — so the slim shape
+# is pinned by the EXEC-based test instead
+# (tests/test_mac_phase7_spec.py::test_spec_datas_dests_mirror_windows,
+# which execs both specs and compares dests exactly).
 # Datas the Mac spec alone may carry: none known — the Mac
 # bundle carries the same payload (assets, gui/assets, plugins,
 # install manifest, browser_extension, OAuth codes). Additions
@@ -412,6 +426,25 @@ def test_windows_installer_files_untouched():
         cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     changed = [line for line in proc.stdout.splitlines() if line.strip()]
-    assert not changed, (
+    # The one named M6 exception (F-10): the dead
+    # "aiohappyeyeballs" hiddenimport line removed from
+    # installer/vyuk.spec. Any other file, or any other line in
+    # that file, is still a failure — the guard stays a guard.
+    allowed_files = {"installer/vyuk.spec"}
+    assert set(changed) <= allowed_files, (
         "Mac work touched Windows installer files (must stay "
-        f"byte-identical to {BASE_COMMIT}): {changed}")
+        f"byte-identical to {BASE_COMMIT} except the named M6 "
+        f"F-10 line): {changed}")
+    if not changed:
+        return
+    proc = subprocess.run(
+        ["git", "diff", "-U0", BASE_COMMIT, "--", *WINDOWS_FILES],
+        cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    content_lines = [line for line in proc.stdout.splitlines()
+                     if (line.startswith("+") and not line.startswith("+++"))
+                     or (line.startswith("-") and not line.startswith("---"))]
+    assert content_lines == ['-        "aiohappyeyeballs",'], (
+        "installer/vyuk.spec differs from "
+        f"{BASE_COMMIT} by more than the named M6 F-10 one-line "
+        f"removal: {content_lines}")

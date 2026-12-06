@@ -133,9 +133,15 @@ def _monitor_control_mac(act: str, title_substring: str,
         # A synthetic drag was never a move, so it stays refused
         # by construction: this leg never drags. UNVERIFIED on a
         # real Mac (U-MAC-1).
-        from .platform import get_backend
-
+        # M1 (F-4): the import sits INSIDE the try on purpose —
+        # importing core.platform under a darwin fixture on Linux
+        # can itself raise (ctypes.macholib is absent there), and
+        # an unreachable backend must be the honest unavailable
+        # sentence below, never a crash on a voice turn. On a
+        # real Mac the import succeeds and the move runs (W-61).
         try:
+            from .platform import get_backend
+
             backend = get_backend()
             handled, result = backend._os_windows(
                 "move_window", title_substring, monitor_index)

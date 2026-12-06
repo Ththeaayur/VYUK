@@ -421,8 +421,26 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
             # the installer plan's C1 order. This reorders the
             # navigation order only (the stack order is untouched);
             # _next/_back and _applicable_pages walk this list.
-            self._page_order = [self._hello_page, self._signin_page,
-                                self._mic_page, self._done_page]
+            # Mac catch-up M4 (F-7): on darwin the Mac first-run
+            # guide rejoins the cut between the voice step and
+            # the first task — it is the permissions-stage page
+            # the P5 cut dropped, and a first-run Mac user must
+            # read it before the system prompts fire. The browser
+            # page follows it in the order (so the guide still
+            # precedes the first ask page) but stays
+            # non-applicable — _page_applies only lets the Mac
+            # page through — so the walk is hello → sign-in →
+            # voice → Mac guide → first task and nothing else.
+            # Off darwin the order is exactly the four, as P5
+            # specified.
+            if self._mac_first_run_page is not None:
+                self._page_order = [self._hello_page, self._signin_page,
+                                    self._mic_page,
+                                    self._mac_first_run_page,
+                                    self._browser_page, self._done_page]
+            else:
+                self._page_order = [self._hello_page, self._signin_page,
+                                    self._mic_page, self._done_page]
         # Round-3 OAuth build: the sign-in page's buttons report
         # their verdicts here (see _on_signin_completed and
         # _on_signin_test_completed in onboarding_pages).
@@ -686,6 +704,13 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         for sid, _title, attr in _FIRST_RUN_STEPS:
             if getattr(self, attr, None) is page:
                 return sid
+        # Mac catch-up M4 (F-7): the darwin-only Mac guide is an
+        # interstitial inside the voice step — it follows the mic
+        # page and precedes the first task, so the step chrome
+        # reads "Step 3 of 4 — Voice" while it shows instead of
+        # freezing on the previous step. The 4-step count stands.
+        if getattr(self, "_mac_first_run_page", None) is page:
+            return "voice"
         return None
 
     def _first_page_of_step(self, step: str) -> QWidget | None:

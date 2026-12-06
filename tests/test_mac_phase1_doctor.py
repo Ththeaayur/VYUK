@@ -499,7 +499,14 @@ class TestDarwinRunZeroFalseFails(unittest.TestCase):
         for old in _PREVIOUS_CHECKS:
             self.assertIn(old, names, old)
         self.assertIn("check_macos_permissions", names)
-        self.assertEqual(len(names), len(_PREVIOUS_CHECKS) + 1)
+        # M1 (F-1): a second new check landed on main since the
+        # pin was written — check_price_table_freshness (BYOK
+        # Phase 11). The pin is +2, not +1.
+        self.assertIn("check_price_table_freshness", names)
+        # M5: check_browser_host (native-messaging host
+        # registration) joins the list. The pin is +3.
+        self.assertIn("check_browser_host", names)
+        self.assertEqual(len(names), len(_PREVIOUS_CHECKS) + 3)
 
 
 if __name__ == "__main__":

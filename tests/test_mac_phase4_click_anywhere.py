@@ -247,6 +247,20 @@ def test_select_backend_non_darwin_keeps_imagegrab(monkeypatch):
     assert backend.backend_name == "imagegrab"
 
 
+def test_select_backend_darwin_after_non_darwin_reselects(monkeypatch):
+    """M1 (F-3): the memoised auto-selection is keyed on the
+    serving backend's name — an ImageGrab selection made while
+    a non-darwin backend served must not hide a darwin backend
+    that serves later. (This was the three test-order-only
+    failures: the earlier non-darwin selection stuck.)"""
+    stub_linux = types.SimpleNamespace(name="linux")
+    monkeypatch.setattr("core.platform.get_backend", lambda: stub_linux)
+    assert _sc._select_backend(None).backend_name == "imagegrab"
+    monkeypatch.setattr(
+        "core.platform.get_backend", lambda: _StubDarwinBackend())
+    assert _sc._select_backend(None).backend_name == "platform"
+
+
 def test_platform_outputs_from_displays():
     stub = _StubDarwinBackend(
         image=_two_display_image(), displays=_two_displays(),
