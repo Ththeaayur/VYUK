@@ -43,30 +43,58 @@ from .style_tokens import (
     SPACING_MD,
     SPACING_LG,
     SPACING_XL,
+    SPACING_XXL,
+    SPACING_HERO,
+    SPACING_GRID,
+    RADIUS_XS,
+    RADIUS_SM,
+    RADIUS_MD,
+    RADIUS_LG,
+    CHAMFER_PX,
     RADIUS_WINDOW,
     RADIUS_DIALOG,
     RADIUS_CARD,
     RADIUS_BTN,
     RADIUS_INPUT,
-    RADIUS_SM,
-    RADIUS_PILL,
     RADIUS_PILL_MIC,
     RADIUS_PILL_ICON,
     RADIUS_CHIP,
     RADIUS_PILL_SM,
     RADIUS_DOCK,
+    pill_radius,
+    radius_for,
+    scaled_spacing,
+    dpi_scale,
+    scaled_px,
+    TYPE_DISPLAY,
     TYPE_TITLE,
+    TYPE_SECTION,
+    TYPE_ROW,
+    TYPE_CHAT_BODY,
     TYPE_CARD_TITLE,
     TYPE_BODY,
     TYPE_CAPTION,
     TYPE_MICRO,
+    TYPE_SCALE,
+    ICON_SIZES,
+    ICON_SIZE_INLINE,
+    ICON_SIZE_DEFAULT,
+    ICON_SIZE_HERO,
     ACCENT,
     ACCENT_2,
+    ORB_GREY_HI,
+    ORB_GREY_MID,
+    ORB_GREY_LO,
     TEXT,
     TEXT_MUTED,
     TEXT_FAINT,
     TEXT_DISABLED,
     BG,
+    SURFACE_L0,
+    SURFACE_L1,
+    SURFACE_L2,
+    LIGHT_SURFACE_L1,
+    LIGHT_SURFACE_L2,
     SURFACE_1,
     SURFACE_2,
     SURFACE_3,
@@ -78,11 +106,6 @@ from .style_tokens import (
     BORDER_STRONG,
     BORDER_TOP,
     CARD_TOP,
-    GLASS,
-    GLASS_HOVER,
-    GLASS_PRESSED,
-    CARD_GRADIENT,
-    CARD_GRADIENT_INDIGO,
     INPUT_BG,
     INPUT_BG_FOCUS,
     INPUT_BG_DISABLED,
@@ -91,7 +114,11 @@ from .style_tokens import (
     SCROLL_HOVER,
     SCROLL_PRESSED,
     AMBER,
+    VIOLET,
+    WARNING,
     OK,
+    EMERALD,
+    SUCCESS,
     DANGER,
     DANGER_TEXT,
     NEUTRAL,
@@ -141,7 +168,28 @@ from .style_theme import (
     _PX_RE,
     _scale_fonts,
     _apply_density,
+    _build_from_theme,
     build_stylesheet,
+)
+from .theme import Theme, resolve_theme, ACCENT_CHOICES, ACCENT_NAMES
+from .orb_palette import orb_triple, TEAL_TRIPLE
+
+# P1 LEGACY aliases — names deleted from the v2 token module
+# (gui/style_tokens.py) that unmigrated call sites outside P1
+# scope still import from gui.style. Values are the pre-v2
+# values, verbatim. New code must use the v2 names; these are
+# removed when the ledger hits zero (P9).
+RADIUS_PILL = 2  # LEGACY — pills are pill_radius(height), §3.3
+GLASS = "rgba(255, 255, 255, 10)"  # LEGACY — glass retired, §3.1
+GLASS_HOVER = "rgba(255, 255, 255, 17)"  # LEGACY
+GLASS_PRESSED = "rgba(255, 255, 255, 25)"  # LEGACY
+CARD_GRADIENT = (  # LEGACY — retired in Phase C, deleted in P1
+    "qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+    "stop:0 rgba(255, 255, 255, 22), stop:1 rgba(255, 255, 255, 10))"
+)
+CARD_GRADIENT_INDIGO = (  # LEGACY
+    "qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+    "stop:0 rgba(53, 214, 255, 40), stop:1 rgba(53, 214, 255, 18))"
 )
 
 _fonts_loaded = False

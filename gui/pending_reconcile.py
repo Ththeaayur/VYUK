@@ -19,11 +19,17 @@ Boundaries, stated plainly:
   ``resolve_reconcile``.
 * Silence is no decision: the dialog carries a 60 s timer
   (``core.confirm_gate.DEFAULT_TIMEOUT_S``, the gate's own
-  source) that closes it on expiry with outcome "timeout".
-  A timeout records nothing — the task stays paused with
-  the reconcile record still pending, and the next Review
-  pass offers it again. An undecided step is never guessed,
-  never defaulted, never auto-answered.
+  source) with a visible countdown and the consequence of
+  expiry shown from the first paint; on expiry it closes
+  with outcome "timeout" and the expiry is recorded in
+  the Missed list (gui/pending_approval.
+  record_missed_approval, kind "reconcile"), so the
+  undecided step stays findable. A timeout records
+  nothing — the task stays paused with the reconcile
+  record still pending, and the next Review pass offers it
+  again. An undecided step is never guessed, never
+  defaulted, never auto-answered. This contract is
+  preserved by P8, not merged into the approval behaviour.
 * Neither answer is a default and neither button has focus.
   A decision to re-run or skip an effect is a human decision
   about what happened — no button is pre-selected, and no
@@ -183,7 +189,8 @@ def build_reconcile_dialog(window, pending):
     return dlg
 
 
-def present_reconcile_dialog(window, pending, *, timeout_s=None):
+def present_reconcile_dialog(window, pending, *, timeout_s=None,
+                             task_id=None):
     """Show the reconcile dialog for one pending record.
 
     GUI thread only. Returns {"applied": True|False|None,
@@ -201,8 +208,10 @@ def present_reconcile_dialog(window, pending, *, timeout_s=None):
     decision (on a worker thread, via
     :func:`resolve_reconcile_answer`).
     """
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QDialog
+
+    from .pending_approval import (
+        attach_timed_dialog, record_missed_approval)
 
     if timeout_s is None:
         try:
@@ -219,17 +228,24 @@ def present_reconcile_dialog(window, pending, *, timeout_s=None):
         # The timer firing means the human did not decide at
         # all — recorded as "timeout", never as a dismissal
         # and never as a decision, so the caller can tell the
-        # two apart (the task stays paused either way).
+        # two apart (the task stays paused either way). The
+        # expiry is also recorded in the Missed list, so the
+        # undecided step stays findable.
         dlg._reconcile_timed_out = True
+        try:
+            record_missed_approval(
+                task_id, pending, kind="reconcile",
+                outcome="timeout", timeout_s=timeout_s)
+        except Exception:  # noqa: BLE001 — a failed record
+            pass  # never breaks the dialog itself.
         dlg.reject()
 
-    timer = QTimer(dlg)
-    timer.setSingleShot(True)
-    timer.timeout.connect(_on_timeout)
-    try:
-        timer.start(int(float(timeout_s) * 1000))
-    except Exception:  # noqa: BLE001 — a timer failure must
-        pass  # not break the dialog itself.
+    seconds = int(float(timeout_s))
+    timer = attach_timed_dialog(
+        dlg, timeout_s,
+        f"If you don't decide in {seconds}s, the task stays "
+        "paused — nothing is re-run or skipped.",
+        _on_timeout)
     try:
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup
@@ -334,7 +350,8 @@ def review_reconcile_queue(window, queue, *, live_coordinator=None,
         return
     task_id, pending = queue[0]
     try:
-        outcome = present_reconcile_dialog(window, pending)
+        outcome = present_reconcile_dialog(window, pending,
+                                           task_id=task_id)
     except Exception:  # noqa: BLE001 — a broken Review dialog
         outcome = {"applied": None, "outcome": "error"}  # decides nothing.
     done = threading.Event()

@@ -51,6 +51,7 @@ import threading
 from datetime import datetime
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -64,10 +65,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .design_system.cards import HeroCard
 from .style import TYPE_BODY, TYPE_CARD_TITLE
 # Command Deck Phase E: the page paints from the token palette —
 # the old mirrored indigo/teal constants are gone.
-from .style import TEXT, TEXT_MUTED, ACCENT, ACCENT_2
+from .style import TEXT, TEXT_MUTED, ACCENT, ACCENT_2, OK, AMBER, DANGER
+from .style_tokens import TYPE_SECTION
 
 _STATE_POLL_MS = 5000
 _TIMELINE_CAP = 100
@@ -194,12 +197,108 @@ def _section_card(title: str):
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(12, 14, 12, 12)
     layout.setSpacing(8)
-    # v5.57 (redo): section titles in caps, the mockup language.
+    # P4: section titles are 16px Sora 600 (TYPE_SECTION) —
+    # headings distinct from the 13px body, not the old 13px.
     title_label = QLabel(title.upper())
     title_label.setStyleSheet(
-        f"color: {TEXT}; font-size: {TYPE_CARD_TITLE}px; font-weight: 600;")
+        f"color: {TEXT}; font-size: {TYPE_SECTION}px; font-weight: 600;")
     layout.addWidget(title_label)
     return frame, layout, title_label
+
+
+class _WifiRadar(QWidget):
+    """Wi-Fi as a visualisation (§5.5, P4), not a text list.
+
+    Concentric rings = signal strength (outer = strongest);
+    one dot per network, angle seeded from the SSID, radius from
+    the signal percentage; secured networks paint OK green, open
+    ones AMBER. The list below stays as the detail — the radar
+    is the picture, the list is the reading. No networks yet
+    paints an honest empty line, never a flat ring.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._networks: list[dict] = []
+        self._empty_text = "Press Scan to look for networks."
+        self.setMinimumHeight(180)
+        self._text = QColor(TEXT)
+        self._muted = QColor(TEXT_MUTED)
+
+    def set_networks(self, networks) -> None:
+        """Replace the networks: [{ssid, signal (0-100), secured}]."""
+        self._networks = [
+            {"ssid": str(n.get("ssid") or "<hidden network>"),
+             "signal": n.get("signal"),
+             "secured": n.get("secured")}
+            for n in (networks or []) if isinstance(n, dict)]
+        self.update()
+
+    def set_empty_text(self, text: str) -> None:
+        """The line shown when no networks are plotted."""
+        self._empty_text = text or ""
+        self.update()
+
+    def networks(self) -> list[dict]:
+        """The networks currently plotted."""
+        return list(self._networks)
+
+    def set_text_colors(self, text: str, text_muted: str) -> None:
+        """Recolour the painted labels from a theme."""
+        self._text = QColor(text)
+        self._muted = QColor(text_muted)
+        self.update()
+
+    def paintEvent(self, event):  # noqa: N802 (Qt naming)
+        import hashlib as _hashlib
+        import math as _math
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        cx, cy = w / 2.0, h / 2.0
+        radius = min(w, h) / 2.0 - 12
+        painter.setPen(QPen(self._muted, 1))
+        for frac in (0.33, 0.66, 1.0):
+            painter.drawEllipse(int(cx - radius * frac),
+                                int(cy - radius * frac),
+                                int(2 * radius * frac),
+                                int(2 * radius * frac))
+        painter.setPen(self._muted)
+        font = QFont()
+        font.setPointSizeF(9)
+        painter.setFont(font)
+        painter.drawText(4, 12, "Strong")
+        painter.drawText(4, int(cy + radius) - 4, "Weak")
+        if not self._networks:
+            painter.setPen(self._muted)
+            painter.drawText(0, int(cy), w, 20,
+                             Qt.AlignmentFlag.AlignCenter,
+                             self._empty_text)
+            painter.end()
+            return
+        for net in self._networks:
+            signal = net.get("signal")
+            try:
+                strength = (max(0.0, min(100.0, float(signal))) / 100.0
+                            if signal is not None else 0.15)
+            except (TypeError, ValueError):
+                strength = 0.15
+            digest = _hashlib.md5(
+                net["ssid"].encode("utf-8")).hexdigest()
+            angle = (int(digest[:8], 16) % 360) * _math.pi / 180.0
+            r = radius * (1.0 - strength * 0.85)
+            x = cx + r * _math.cos(angle)
+            y = cy + r * _math.sin(angle)
+            color = (QColor(OK) if net.get("secured") is True
+                     else QColor(AMBER) if net.get("secured") is False
+                     else QColor(ACCENT))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(int(x) - 6, int(y) - 6, 12, 12)
+            painter.setPen(self._text)
+            painter.drawText(int(x) + 9, int(y) + 3, net["ssid"][:20])
+        painter.end()
 
 
 class SensesPage(QWidget):
@@ -247,6 +346,11 @@ class SensesPage(QWidget):
         column = QVBoxLayout(content)
         column.setContentsMargins(8, 8, 8, 8)
         column.setSpacing(14)
+
+        # P4 (§5.5): every dashboard opens with a hero number/status.
+        self._hero = HeroCard(value="—", label="Connection",
+                              sub="What VYUK can hear and see right now.")
+        column.addWidget(self._hero)
 
         # ------------------------------------------------ your senses
         # Build 6 (§6.8): one row per sense with its state word.
@@ -393,6 +497,10 @@ class SensesPage(QWidget):
         # header row in its place so title/status/button share a line.
         wifi_layout.removeWidget(self._wifi_title)
         wifi_layout.insertLayout(0, header)
+        # P4 (§5.5): the radar IS the visualisation — rings for
+        # signal, dots for networks; the list below is the detail.
+        self.wifi_radar = _WifiRadar()
+        wifi_layout.addWidget(self.wifi_radar)
         self.wifi_list = QListWidget()
         self.wifi_list.setMinimumHeight(110)
         # Fix round (O-1, 2026-11-26): the list stays hidden until
@@ -517,7 +625,7 @@ class SensesPage(QWidget):
         for label in (self._wifi_title, self._room_title,
                       self._timeline_title):
             label.setStyleSheet(
-                f"color: {highlight}; font-size: {TYPE_CARD_TITLE}px; font-weight: 600;")
+                f"color: {highlight}; font-size: {TYPE_SECTION}px; font-weight: 600;")
         for chart in (self.noise_chart, self.light_chart):
             chart.set_bar_color(accent)
         if text is not None or text_muted is not None:
@@ -526,7 +634,7 @@ class SensesPage(QWidget):
             senses_title = getattr(self, "_senses_title", None)
             if senses_title is not None:
                 senses_title.setStyleSheet(
-                    f"color: {t}; font-size: {TYPE_CARD_TITLE}px; "
+                    f"color: {t}; font-size: {TYPE_SECTION}px; "
                     "font-weight: 600;")
             for card in getattr(self, "_state_cards", {}).values():
                 card.set_text_colors(t, m)
@@ -536,8 +644,12 @@ class SensesPage(QWidget):
                     f"color: {t}; font-size: {TYPE_CARD_TITLE}px; "
                     "font-weight: 600;")
             for label in getattr(self, "_matrix_words", {}).values():
-                label.setStyleSheet(
-                    f"color: {t}; font-size: {TYPE_BODY}px;")
+                # P4: re-paint the indicator after the plain
+                # recolour — set_palette must not wipe the bar.
+                self._paint_matrix_word(label)
+            radar = getattr(self, "wifi_radar", None)
+            if radar is not None:
+                radar.set_text_colors(t, m)
             for label in list(
                     getattr(self, "_matrix_headers", {}).values()) + list(
                     getattr(self, "_matrix_kickers", {}).values()):
@@ -598,6 +710,17 @@ class SensesPage(QWidget):
         self._last_state = state or {}
         self._apply_state(state)
         self._refresh_sense_rows()
+
+        # P4: the hero mirrors the connection leg — the dashboard's
+        # one status number.
+        try:
+            self._hero.set_value(
+                self.state_labels["connection"].text())
+            self._hero.set_sub(
+                self._state_subs["connection"].text()
+                or "What VYUK can hear and see right now.")
+        except Exception:  # noqa: BLE001 — hero never breaks a poll
+            pass
 
     def _refresh_sense_rows(self):
         """Repaint the permission matrix (D-P4-11): three words per
@@ -679,6 +802,32 @@ class SensesPage(QWidget):
                             else state.get("mic_user"))
                     cap_label.setText(
                         f"In use now ({user})" if user else "Idle")
+        # P4 (§5.5): the matrix reads as indicators, not a
+        # spreadsheet of "—" — each word carries a role-colour
+        # left bar + word colour (green granted, red denied, amber
+        # partial/session, muted unknown). The WORDS are unchanged
+        # (the pinned test contract); only the paint changes.
+        for label in self._matrix_words.values():
+            if label is not None:
+                self._paint_matrix_word(label)
+
+    @staticmethod
+    def _paint_matrix_word(label: QLabel) -> None:
+        """Colour one matrix word as an indicator (P4)."""
+        word = label.text()
+        if word in ("Allowed", "On", "Idle") or word.startswith(
+                "In use now ("):
+            color = OK
+        elif word in ("Denied", "Off"):
+            color = DANGER
+        elif word in ("This session only",
+                      "In use now — VYUK checking brightness"):
+            color = AMBER
+        else:
+            color = TEXT_MUTED
+        label.setStyleSheet(
+            f"color: {color}; font-size: {TYPE_BODY}px;"
+            f" border-left: 3px solid {color}; padding-left: 6px;")
 
     @staticmethod
     def _has_session_grant(pid, permission_grants) -> bool:
@@ -1052,17 +1201,27 @@ class SensesPage(QWidget):
         stamp = datetime.now().strftime("%H:%M:%S")
         self.wifi_status_label.setText(f"Last scan {stamp}")
         if not isinstance(result, dict):
+            self.wifi_radar.set_networks([])
+            self.wifi_radar.set_empty_text(
+                "Couldn't scan just now — try again.")
             self._set_wifi_rows(["Couldn't scan just now — try again."])
             return
         if not result.get("available"):
             note = str(result.get("note")
                        or "Wi-Fi isn't available on this machine.")
+            self.wifi_radar.set_networks([])
+            self.wifi_radar.set_empty_text(note)
             self._set_wifi_rows([note])
             return
         networks = result.get("networks") or []
         if not networks:
+            self.wifi_radar.set_networks([])
+            self.wifi_radar.set_empty_text("No networks found.")
             self._set_wifi_rows(["No networks found"])
             return
+        # P4: the radar plots the structured networks; the list
+        # below stays as the detail rows.
+        self.wifi_radar.set_networks(networks)
         rows = []
         for net in networks:
             if not isinstance(net, dict):
@@ -1188,7 +1347,7 @@ class _TrendChart(QWidget):
     no reading that hour. Honest empty state — it says what
     would fill it instead of drawing a flat line at zero."""
 
-    _H = 64
+    _H = 120
 
     def __init__(self, title: str, parent=None):
         super().__init__(parent)
@@ -1226,7 +1385,9 @@ class _TrendChart(QWidget):
 
     def title_font_size(self) -> float:
         """The painted title's computed point size (probe hook)."""
-        return 9.0 * self._font_scale
+        # P4: 13px section type, not the old 9pt — a chart title
+        # is a heading, and 9pt titles were the audit's complaint.
+        return 13.0 * self._font_scale
 
     def set_series(self, series: list, hours: list | None = None):
         """Replace the 24 hourly buckets; `hours` (the bucket's
@@ -1252,17 +1413,33 @@ class _TrendChart(QWidget):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # P4 (§5.5): real trend charts — axes, grid, values. The
+        # title is 13px section type and names the peak; y
+        # gridlines sit at 0/50/100% with value labels; the bars
+        # keep their shape.
         title_font = QFont()
-        title_font.setPointSizeF(9.0 * self._font_scale)
+        title_font.setPointSizeF(13.0 * self._font_scale)
+        title_font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(title_font)
         painter.setPen(QColor(self._text))
-        painter.drawText(0, 12, self._title)
-        top = 20
+        _values = [v for v in self._series if v is not None]
+        _peak = (f" — peak {max(_values):.0f}%"
+                 if _values else "")
+        painter.drawText(0, 16, self._title + _peak)
+        top = 24
         height = self._H
         width = max(self.width(), 48)
         slot = width / 24.0
         bar_w = max(2.0, slot - 2.0)
+        # Y gridlines + value labels at 0 / 50 / 100%.
+        axis_font = QFont()
+        axis_font.setPointSizeF(9.0 * self._font_scale)
+        painter.setFont(axis_font)
         painter.setPen(QColor(self._text_muted))
+        for frac, label in ((1.0, "100%"), (0.5, "50%"), (0.0, "0%")):
+            y = top + (1.0 - frac) * height
+            painter.drawLine(0, int(y), width, int(y))
+            painter.drawText(width - 34, int(y) - 2, label)
         painter.drawLine(0, top + height, width, top + height)
         if all(v is None for v in self._series):
             painter.setPen(QColor(self._text_muted))

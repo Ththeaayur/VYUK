@@ -73,6 +73,7 @@ class _SelfTestPage(QWidget):
         self._check_fn = check_fn or _default_checks
         self._on_done_cb = on_done
         self._worker = None
+        self._stopping = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -124,10 +125,29 @@ class _SelfTestPage(QWidget):
         self.run_selftest()
         super().showEvent(event)
 
+    def stop(self):
+        """Stop a run in flight (D-29, 10b #6): the wizard's
+        closeEvent calls this so a self-test worker cannot
+        outlive the dialog and paint into deleted widgets. The
+        stopping flag goes first (a late `done` is ignored),
+        then the worker is waited on boundedly — a check that
+        cannot finish in 2 s is abandoned, never awaited, so
+        closing the wizard can never hang on a stuck check."""
+        self._stopping = True
+        worker = self._worker
+        if worker is None:
+            return
+        try:
+            if worker.isRunning():
+                worker.wait(2000)
+        except RuntimeError:  # noqa: BLE001 — stale worker
+            pass
+
     def run_selftest(self):
         """One runner for auto-run and Run again. A run already
         in flight ignores further triggers (open or button) —
         no second concurrent run, no queued run."""
+        self._stopping = False
         if self._worker is not None:
             try:
                 if self._worker.isRunning():
@@ -151,6 +171,11 @@ class _SelfTestPage(QWidget):
         worker.start()
 
     def _on_done(self, results):
+        if self._stopping:
+            # D-29: the page is closing — a late result must not
+            # paint into widgets that are being deleted.
+            self._worker = None
+            return
         # Clear the worker reference the moment the run is done
         # (finished→deleteLater will delete the C++ object, and
         # run_selftest must never touch the stale wrapper again).

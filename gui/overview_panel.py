@@ -43,11 +43,12 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 
 # Command Deck Phase E: the overview paints from the token palette.
-from .style import ACCENT_2, AMBER, BG, OK, TEXT_MUTED
+from .design_system.palette import luminance
+from .style import ACCENT_2, AMBER, BG, OK, SURFACE_L1, TEXT, TEXT_MUTED
 from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
@@ -159,17 +160,31 @@ class FallbackPlotWidget(QWidget):
         self._series_color = color
         self.update()
 
-    def set_background(self, bg: str, text_muted: str) -> None:
+    def set_background(self, bg: str, text_muted: str,
+                       text: str | None = None) -> None:
         """Recolour the plot backdrop + empty text (batch 5, Light).
 
         The fallback filled its rect with the house BG and drew
         the empty text in the house TEXT_MUTED, so on Light the
         plot was a black box with unreadable text. The backdrop
         follows the theme bg and the empty text the theme
-        text_muted; the series colours are untouched.
+        text_muted; the series colours are untouched. ``text``
+        (the theme's body ink, for the empty-state headline) is
+        optional: when the caller does not pass it — the
+        appearance pass calls set_palette without it — it is
+        derived from the backdrop's luminance, dark ink on a
+        light backdrop, house TEXT on a dark one.
         """
         self._bg = bg
         self._text_muted = text_muted
+        if text is not None:
+            self._text = text
+        else:
+            try:
+                light = luminance(bg) > 0.5
+            except Exception:  # noqa: BLE001 - dark ink then
+                light = False
+            self._text = SURFACE_L1 if light else TEXT
         self.update()
 
     def paintEvent(self, _event):  # noqa: N802 — Qt naming
@@ -177,9 +192,29 @@ class FallbackPlotWidget(QWidget):
         painter.fillRect(self.rect(), QColor(getattr(self, "_bg", BG)))
         muted = QColor(getattr(self, "_text_muted", TEXT_MUTED))
         if not self.series:
+            # P4 (§4.4): plain language, no library name — the old
+            # line named the plotting library and said the fallback
+            # was idle, which means nothing to the person reading
+            # the dashboard. Headline + one sentence, centred, in
+            # the theme ink.
+            cy = self.height() / 2.0
+            font = QFont()
+            font.setPixelSize(max(1, round(16 * self._font_scale)))
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            painter.setPen(QPen(QColor(getattr(self, "_text", TEXT))))
+            painter.drawText(
+                QRectF(0, cy - 26, self.width(), 22),
+                Qt.AlignmentFlag.AlignHCenter,
+                "No activity to chart yet")
+            font = QFont()
+            font.setPixelSize(max(1, round(13 * self._font_scale)))
+            painter.setFont(font)
             painter.setPen(QPen(muted))
-            painter.drawText(self.rect(), Qt.AlignCenter,
-                             "No data — pyqtgraph unavailable, fallback idle")
+            painter.drawText(
+                QRectF(0, cy + 2, self.width(), 20),
+                Qt.AlignmentFlag.AlignHCenter,
+                "Do something with VYUK and the chart fills in.")
             return
         all_x = [x for s in self.series for x in s.xs]
         all_y = [y for s in self.series for y in s.ys]
@@ -304,12 +339,15 @@ class DurationStrip(QWidget):
         self.segments = [s for s in segments if s.seconds > 0]
         self.update()
 
-    def set_background(self, bg: str, text_muted: str) -> None:
+    def set_background(self, bg: str, text_muted: str,
+                       text: str | None = None) -> None:
         """Recolour the strip backdrop + empty text (batch 5, Light).
 
         Same shape as FallbackPlotWidget.set_background: the strip
         filled its rect with the house BG, so on Light it was a
         black bar. The segment colours are semantic and untouched.
+        ``text`` is accepted for the shared call shape and unused
+        — the strip has no headline.
         """
         self._bg = bg
         self._text_muted = text_muted
@@ -371,7 +409,8 @@ class OverviewPanel(QWidget):
 
     def set_palette(self, accent: str, accent_2: str,
                     bg: str | None = None,
-                    text_muted: str | None = None):
+                    text_muted: str | None = None,
+                    text: str | None = None):
         """Recolour the plot line from a theme pair (E-F209): the
         first series takes accent_2. AMBER / OK keep their semantic
         colours. (``accent`` is accepted for the shared pair shape
@@ -384,6 +423,9 @@ class OverviewPanel(QWidget):
         values; house tokens when omitted) recolour those
         backdrops via the widgets' set_background. The pyqtgraph
         engine owns its own background and is untouched here.
+        ``text`` (P4) is the theme's body ink for the empty-state
+        headline; when omitted the widgets derive it from the
+        backdrop's luminance.
         """
         self._series_color = accent_2
         if self.engine == "pyqtgraph":
@@ -395,7 +437,7 @@ class OverviewPanel(QWidget):
                            getattr(self, "duration_strip", None)):
                 setter = getattr(widget, "set_background", None)
                 if setter is not None:
-                    setter(bg or BG, text_muted or TEXT_MUTED)
+                    setter(bg or BG, text_muted or TEXT_MUTED, text)
 
     def set_font_scale(self, scale: float) -> None:
         """Scale the painted fallback text (batch 5, item 12).

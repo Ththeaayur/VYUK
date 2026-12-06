@@ -7,6 +7,7 @@ verbatim from gui/window_chat.py; behaviour is unchanged.
 import datetime
 
 from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QPushButton
 
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import memory_store
@@ -15,20 +16,34 @@ from voice_assistant.core.gui_facade import qsettings_get
 
 class ChatHistoryMixin:
     # --------------------------------------- chat history (v2.5)
-    def _restore_chat_history(self):
+    def _restore_chat_history(self, limit=30):
         """Put the most recent conversation back on screen at launch.
 
         The sessions themselves already write every transcript to
         the store's conversation_logs (both clients pair each
         on_transcript with a log_message), so this only READS: the
-        last 30 entries, under one quiet date divider. Any failure
-        here must never block startup — worst case, a fresh chat."""
+        last ``limit`` entries, under one quiet date divider. Any
+        failure here must never block startup — worst case, a
+        fresh chat.
+
+        P3 (§5): the fetch asks for one row more than the limit —
+        that probe row says whether older history exists, and the
+        transcript offers a "Load older" button at its top when
+        it does. "Load older" grows the limit by 30 and restores
+        again (see _chat_load_older). Old messages are NEVER
+        dimmed — the 60% rule is deleted, and day dividers are
+        what separate old from new."""
         try:
-            entries = memory_store.get_recent_history(30)
+            fetched = memory_store.get_recent_history(limit + 1)
         except Exception:  # noqa: BLE001
             return
-        if not entries:
+        if not fetched:
             return
+        self._chat_history_limit = limit
+        self._chat_history_has_older = len(fetched) > limit
+        entries = fetched[-limit:] if len(fetched) > limit else fetched
+        self._chat_history_oldest_id = (
+            entries[0].get("id") if entries else None)
         try:
             # Phase 2 (chatbox #8/#9): restored bubbles carry their
             # real stored times, and a divider is inserted whenever
@@ -56,23 +71,52 @@ class ChatHistoryMixin:
                             label = day.strftime("%d %b")
                         self._add_system(label)
                     when = self._history_entry_time(entry)
-                    _dimmed = day is not None and day != today
                     _store_id = entry.get("id")
                     if role == "user":
                         self._add_bubble("You", content, is_user=True,
                                          animate=False, time_str=when,
-                                         dimmed=_dimmed,
                                          store_id=_store_id)
                     elif role == "assistant":
                         self._add_bubble(config.assistant_name, content,
                                          is_user=False, animate=False,
                                          time_str=when,
-                                         dimmed=_dimmed,
                                          store_id=_store_id)
                 if last_day is not None:
                     # The live divider must not repeat the newest
                     # restored day.
                     self._last_chat_day = last_day
+                    # P3 (§5): the permanent header title names
+                    # the newest day in view.
+                    title = getattr(self, "_chat_title_lbl", None)
+                    if title is not None:
+                        if last_day == today:
+                            title.setText("Today")
+                        elif last_day == today - datetime.timedelta(
+                                days=1):
+                            title.setText("Yesterday")
+                        else:
+                            title.setText(
+                                last_day.strftime("%d %b"))
+                # P3 (§5): pins survive a Load-older rebuild —
+                # _chat_load_older snapshots the pinned store ids
+                # before clearing; re-apply them to the fresh
+                # nodes (and their bubbles) here.
+                pinned = getattr(
+                    self, "_chat_pinned_store_ids", None) or set()
+                if pinned:
+                    try:
+                        thread = self._chat_thread()
+                    except Exception:  # noqa: BLE001
+                        thread = None
+                    if thread is not None:
+                        for node in thread.visible_thread():
+                            if node.store_id in pinned:
+                                self._toggle_pin(node.id, True)
+                    self._chat_pinned_store_ids = set()
+                # P3 (§5): the "Load older" button sits at the top
+                # of the transcript (index 1, after the leading
+                # stretch) while older history exists.
+                self._ensure_load_older_button()
                 # Chat UI (2026-11-16): the "New since" hairline —
                 # everything after the last message the user had
                 # read when the app last closed. The hairline sits
@@ -107,6 +151,71 @@ class ChatHistoryMixin:
                 pass
 
         QTimer.singleShot(160, _settle)
+
+    def _ensure_load_older_button(self):
+        """(Re)create the "Load older" button at the top of the
+        transcript (index 1, after the leading stretch) while
+        older history exists. A Load-older rebuild clears the
+        view, which deletes the previous button with it — but a
+        restore WITHOUT a preceding clear (Back to latest with
+        no saved tree) leaves the old button in the layout, so
+        reuse it instead of stacking a second one."""
+        has_older = bool(getattr(self, "_chat_history_has_older", False))
+        old = getattr(self, "_btn_load_older", None)
+        if old is not None:
+            still_there = False
+            try:
+                for i in range(self.chat_layout.count()):
+                    if self.chat_layout.itemAt(i).widget() is old:
+                        still_there = True
+                        break
+            except Exception:  # noqa: BLE001 — treat as gone
+                still_there = False
+            if still_there:
+                if has_older:
+                    old.setVisible(True)
+                    return
+                self.chat_layout.removeWidget(old)
+                old.deleteLater()
+                self._btn_load_older = None
+                return
+            self._btn_load_older = None
+        if not has_older:
+            return
+        btn = QPushButton("Load older")
+        btn.setObjectName("chipBtn")
+        btn.setAccessibleName("Load older messages")
+        btn.setToolTip("Load 30 more messages from history")
+        btn.clicked.connect(self._chat_load_older)
+        self._btn_load_older = btn
+        self.chat_layout.insertWidget(1, btn)
+
+    def _chat_load_older(self):
+        """P3 (§5): load 30 more messages of history — the limit
+        grows, the view clears, and the restore runs again with
+        the wider window. Pins survive the rebuild (snapshotted
+        by store id, re-applied by the restore); in-session
+        regenerated versions do not — they live in the tree only,
+        and the rebuild re-renders from the store. That is the
+        price of an order-correct restore: the thread has no
+        insert-at-front."""
+        limit = getattr(self, "_chat_history_limit", 30) + 30
+        pinned_ids = set()
+        try:
+            thread = self._chat_thread()
+        except Exception:  # noqa: BLE001
+            thread = None
+        if thread is not None:
+            try:
+                for node in thread.pinned_messages():
+                    if node.store_id is not None:
+                        pinned_ids.add(node.store_id)
+            except Exception:  # noqa: BLE001
+                pass
+        self._chat_pinned_store_ids = pinned_ids
+        self._clear_chat_view()
+        self._restore_chat_history(limit=limit)
+
     def _chat_insert_new_since(self, entries):
         """The "New since <date>" hairline (chat UI, 2026-11-16):
         after the last message the user had read when the app

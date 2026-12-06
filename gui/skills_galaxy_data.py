@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from voice_assistant.gui.skills_catalog import GROUP_ORDER, group_for_name
 
 from .design_system.palette import lighten
-from .style import ACCENT, ACCENT_2, AMBER, DANGER, OK, TEXT, TEXT_MUTED
+from .style import ACCENT, ACCENT_2, AMBER, OK, TEXT, TEXT_MUTED, VIOLET
 
 
 # Pure data layer (no Qt state — importable and testable headlessly)
@@ -27,19 +27,23 @@ _MAX_DESCRIPTION = 140
 # One colour per catalogue group, in GROUP_ORDER order — eleven
 # distinguishable hues on the app's dark ground, all derived from
 # the token palette (Command Deck Phase E; the old indigo/violet/
-# teal/pink/sky/orange/magenta set is gone). An unknown group
-# (never in GROUP_ORDER) hashes into the same table.
+# teal/pink/sky/orange/magenta set is gone). P4 (§7 A16i): red is
+# DANGER ONLY — no group is red. The old palette made "Built-in"
+# danger red and "Play & create" pale red for no reason; both are
+# violet now. An unknown group (never in GROUP_ORDER) hashes into
+# the same table, which holds no red, so a hash can never land a
+# neutral group on the danger colour.
 GROUP_PALETTE = (
-    ACCENT,  # Hands & eyes — brand cyan
-    ACCENT_2,  # Mind — blue secondary
-    OK,  # Web — ok green
+    ACCENT,  # Desktop control — brand cyan
+    ACCENT_2,  # Intelligence — blue secondary
+    OK,  # Browser & web — ok green
     AMBER,  # Your world — amber
     lighten(OK, 0.35),  # Everyday skills — pale green
-    lighten(DANGER, 0.45),  # Play & create — pale red
+    VIOLET,  # Play & create — violet (was pale red)
     lighten(ACCENT, 0.45),  # System & apps — pale cyan
     lighten(AMBER, 0.45),  # Files & media — pale amber
     lighten(ACCENT_2, 0.45),  # Network & display — pale blue
-    DANGER,  # Built-in — danger red
+    lighten(VIOLET, 0.45),  # Built-in — pale violet (was danger red)
     TEXT_MUTED,  # More skills — muted silver
 )
 
@@ -494,9 +498,13 @@ def _label_halo_rect(rect: QRectF, text: str, font: QFont) -> QRectF:
 
 
 def _draw_label_halo(painter: QPainter, rect: QRectF, text: str,
-                     font: QFont):
+                     font: QFont, halo: QColor | None = None):
+    """The opaque plate behind a label, hiding the dots beneath
+    it. ``halo`` overrides the dark house plate — the themed
+    canvases pass their theme bg (P4: a dark plate on a Light
+    map reads as a smudge)."""
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(_LABEL_HALO)
+    painter.setBrush(halo if halo is not None else _LABEL_HALO)
     painter.drawRoundedRect(_label_halo_rect(rect, text, font), 3.0, 3.0)
 
 

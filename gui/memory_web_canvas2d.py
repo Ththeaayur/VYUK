@@ -870,10 +870,10 @@ class MemoryWeb2DCanvas(QWidget):
                 priority, force, sticky = 2, True, False
             elif node.id == self._hover:
                 priority, force, sticky = 3, True, False
-            elif node.kind == "fact" and self._zoom >= 0.85:
+            elif node.kind == "fact" and self._zoom >= 0.6:
                 priority, force, sticky = 4, False, False
             else:
-                continue  # fact labels wait for zoom >= 0.85
+                continue  # fact labels wait for zoom >= 0.6
             centre = screen(node.id)
             r = self._display_radius(node)
             label = node.label
@@ -927,7 +927,8 @@ class MemoryWeb2DCanvas(QWidget):
             _draw_label(painter, rect, label, font, colour, halo)
 
         if not any(n.kind == "fact" for n in data.nodes):
-            painter.setPen(_TEXT_MUTED)
+            painter.setPen(self._theme_colour(
+                "text_muted", TEXT_MUTED))
             font = QFont()
             font.setPixelSize(max(1, round(12 * self._font_scale)))
             painter.setFont(font)

@@ -1,25 +1,27 @@
 """
 First-run onboarding for VYUK (Phase G, Command Deck).
 
-Four required stages, in guide order — interaction, brain,
-permissions, first real mission — under an INITIALIZING step
-rail. Everything is skippable and resumable: Continue never
-gates except on the brain-choice page (a choice must exist
-before the flow can use it), Skip setup exits the whole flow,
-and stage progress persists so a reopened flow resumes at the
-first unfinished stage. Advanced setup (voice, language, tool
-profile) is deferred behind an "Advanced setup" button — the
-shipped defaults stand until the user opens it.
+P5: four steps, in order — hello, sign in, voice, first task —
+under a "Step N of 4" label with a progress bar and an honest
+time ("About 3 minutes, including a one-time download"). The
+old 20-page flow still exists behind the choice_only detour
+(Settings), but first-run never visits it: no permission
+gauntlet, no self-test page, no reminder scheduler, no
+first-run settings table. Everything is skippable and
+resumable: Continue never gates except on the brain-choice
+page (a choice must exist before the flow can use it), Skip
+setup exits the whole flow, and step progress persists so a
+reopened flow resumes at the first unfinished step.
 
 v5.23 — the three-option brain choice (the owner's explicit
-design): before anything downloads, the user picks where her
+design): before anything downloads, the user picks where the
 brain lives — (1) On this PC, (2) Cloud key, (3) Both — on a
 page that lists every feature AND every cost of each. The key
 page only appears for cloud/both; the Setting up page only for
 local/both with the pack still incomplete; downloads start
-exactly once, as the user leaves the choice page with a
-local/both pick — never at launch, never on Skip. Finish
-persists the choice (QSettings setup/brain_choice +
+exactly once, as the user leaves the hello page in first-run
+(or the choice page in choice_only) — never at launch, never
+on Skip. Finish persists the choice (QSettings setup/brain_choice +
 setup/local_pack_wanted, and BRAIN_ENGINE in .env); skipping
 persists nothing except the D12 sound safe default (see the
 permissions page: a fresh install starts silent until the user
@@ -33,10 +35,10 @@ gui/style.py tokens, and every corner uses a radius token.
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -51,12 +53,25 @@ from voice_assistant.core.gui_facade import (
     qsettings_store,
 )
 
-from .firstrun_g import FIRST_RUN_STAGES, FirstRunProgress, STAGE_TITLES
+from .design_system.dialogs import HudDialog
+from .firstrun_g import FIRST_RUN_STAGES, FirstRunProgress
 from .style import (
-    PREMIUM_STYLE,
+    ACCENT,
+    BG,
+    DISPLAY_FONT_STACK,
+    FOCUS_BORDER,
+    INPUT_BG,
+    LINE_STRONG,
+    LINE_SUBTLE,
+    PRIMARY_WASH,
+    PRIMARY_WASH_PRESSED,
+    RADIUS_MD,
+    SURFACE_L1,
+    TEXT,
+    TEXT_FAINT,
     TEXT_MUTED,
     TYPE_CAPTION,
-    TYPE_MICRO,
+    TYPE_TITLE,
     load_bundled_fonts,
 )
 from .onboarding_flow import FlowMixin
@@ -75,7 +90,73 @@ from .onboarding_widgets import (
 from .selftest_checks import run_first_run_self_tests
 
 
-class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
+# P5: the page-level stylesheet appended to HudDialog's own sheet.
+# HudDialog styles QDialog, QLabel#muted, QPushButton,
+# #hudDefaultBtn, #chipBtn (padding), QLineEdit, QTextEdit and
+# #hudEyebrow — but not the page widgets this wizard uses
+# (#pageTitle, #primaryBtn, QComboBox, QRadioButton,
+# QProgressBar, QScrollArea). Token-only, like everything else.
+_ONBOARDING_PAGE_STYLE = (
+    "QDialog QLabel#pageTitle { font-family: %s; font-size: %dpx;"
+    " font-weight: 700; color: %s; }"
+    "QDialog QPushButton#primaryBtn { background-color: %s;"
+    " border: 1px solid %s; color: %s; }"
+    "QDialog QPushButton#primaryBtn:hover { background-color: %s; }"
+    "QDialog QPushButton#primaryBtn:pressed { background-color: %s; }"
+    "QDialog QPushButton#primaryBtn:disabled { background-color: %s;"
+    " color: %s; border-color: %s; }"
+    "QDialog QPushButton#chipBtn { background-color: transparent;"
+    " border: 1px solid %s; border-radius: %spx; color: %s; }"
+    "QDialog QPushButton#chipBtn:hover { background-color: %s; }"
+    "QDialog QLabel#cardHint { color: %s; }"
+    "QDialog QComboBox { background-color: %s; color: %s;"
+    " border: 1px solid %s; border-radius: %spx; padding: 6px 8px; }"
+    "QDialog QComboBox:focus { border-color: %s; }"
+    "QDialog QRadioButton { spacing: 8px; }"
+    "QDialog QRadioButton::indicator { width: 18px; height: 18px;"
+    " border-radius: 9px; background-color: %s;"
+    " border: 1px solid %s; }"
+    "QDialog QRadioButton::indicator:checked { background-color: %s;"
+    " border: 2px solid %s; }"
+    "QDialog QRadioButton::indicator:disabled { background-color: %s;"
+    " border: 1px solid %s; }"
+    "QDialog QProgressBar { background-color: %s;"
+    " border: 1px solid %s; border-radius: 3px; height: 6px; }"
+    "QDialog QProgressBar::chunk { background-color: %s;"
+    " border-radius: 2px; }"
+    "QDialog QScrollArea { background: transparent; border: none; }"
+    % (
+        DISPLAY_FONT_STACK, int(TYPE_TITLE), TEXT,
+        ACCENT, ACCENT, BG,
+        PRIMARY_WASH, PRIMARY_WASH_PRESSED,
+        SURFACE_L1, TEXT_FAINT, LINE_SUBTLE,
+        LINE_STRONG, RADIUS_MD, TEXT,
+        SURFACE_L1,
+        TEXT_MUTED,
+        SURFACE_L1, TEXT, LINE_STRONG, RADIUS_MD,
+        FOCUS_BORDER,
+        INPUT_BG, LINE_STRONG,
+        ACCENT, ACCENT,
+        SURFACE_L1, LINE_SUBTLE,
+        SURFACE_L1, LINE_SUBTLE,
+        ACCENT,
+    )
+)
+
+# P5 (D-ONBOARD): the first-run steps, in order — hello, sign in,
+# voice, first task. Each step maps to the one page visited in
+# first-run; the step id is also the FirstRunProgress stage, so a
+# reopened flow resumes at the first unfinished step.
+_FIRST_RUN_STEPS = (
+    ("hello", "Say hello", "_hello_page"),
+    ("signin", "Sign in", "_signin_page"),
+    ("voice", "Voice", "_mic_page"),
+    ("first_task", "First task", "_done_page"),
+)
+_FIRST_RUN_STEP_IDS = tuple(s[0] for s in _FIRST_RUN_STEPS)
+
+
+class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
     # B6: the permissions page's "Open Settings → Permissions"
     # button asks the main window to show the Permissions page
     # (stack 4 — the same page the first-use mic ask opens).
@@ -100,37 +181,26 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
 
     FEATURE_CARDS = _feature_cards()
 
-    # v5.23: the Done page names the brain the user actually chose.
-    _BRAIN_LINES = {
-        "local": "She'll think on this PC — private, offline, and "
-                 "always available.",
-        "cloud": "She'll think in the cloud with your Google sign-in — "
-                 "her sharpest mind.",
-        "both": "She'll think in the cloud first, with the on-PC "
-                "brain as her safety net.",
-    }
+    # P5: the step table, also as a class attribute so the flow
+    # mixin can read it without a circular import.
+    _FIRST_RUN_STEPS = _FIRST_RUN_STEPS
 
-    # Round-2 N4 FAIL 2, reworded for the OAuth build: the Done
-    # page must not claim a cloud brain the user does not have.
-    # When no Google sign-in (and no legacy key) is stored, these
-    # lines replace the _BRAIN_LINES ones for cloud/both.
-    _BRAIN_LINES_NO_SIGNIN = {
-        "cloud": "You picked the cloud brain, but you haven't signed "
-                 "in with Google yet — she'll think on this PC until "
-                 "you sign in, in Settings.",
-        "both": "She'll think on this PC for now — sign in with "
-                "Google in Settings and she'll think in the cloud "
-                "first, with the on-PC brain as her safety net.",
-    }
+    # P5: the Done page no longer names the brain — the one-line
+    # Done moment is "You're all set — just talk", and brain
+    # honesty lives on the sign-in status line and the Settings
+    # brain-truth line. The old _BRAIN_LINES maps are deleted.
 
     # Phase G stage map: every built page belongs to exactly one
     # required stage. Round-3 wizard expansion: the language page
     # opens the flow (the pick drives the rest of the wizard), the
     # voice and tool-profile pages left the Advanced detour for the
     # main flow, and the new name / theme / Google-services /
-    # home-devices / first-try pages join their stages. The
-    # Advanced detour is empty now — every deferred page is main
-    # flow — so the Advanced setup link hides (see __init__).
+    # home-devices / first-try pages join their stages. P5: the
+    # Advanced detour itself is deleted (button + handler +
+    # _ADVANCED_PAGES), and the first-run cut never walks this
+    # map — it walks the four steps (see _FIRST_RUN_STEPS). The
+    # map survives for the choice-only dialog's stage
+    # bookkeeping.
     _STAGE_PAGES = {
         "interaction": ("_language_page", "_welcome_page", "_mic_page",
                         "_name_page", "_voice_page"),
@@ -142,11 +212,14 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         "first_mission": ("_selftest_page", "_first_try_page",
                           "_done_page"),
     }
-    _ADVANCED_PAGES = ()
 
     def __init__(self, parent=None, choice_only: bool = False,
                  initial_choice: str | None = None):
-        super().__init__(parent)
+        # P5: HudDialog owns the chrome — title, modal, margins,
+        # base sheet — so the title goes to super() and there is
+        # no setWindowTitle / setStyleSheet(PREMIUM_STYLE) here.
+        super().__init__(
+            parent, title=f"Welcome to {config.assistant_name}")
         # v5.25: choice_only mode — the dialog IS the brain choice
         # (choice → key/setup as they apply → done), for installs
         # that onboarded before the choice existed and for the
@@ -154,7 +227,6 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         # welcome/mic/voice pages are built but never visited.
         self.choice_only = bool(choice_only)
         self._initial_choice = initial_choice
-        self.setWindowTitle(f"Welcome to {config.assistant_name}")
         # UX-safe batch: no more unconditional fixed size. The
         # dialog is resizable, its pages scroll when the dialog is
         # smaller than their content (see the scroll wrap below),
@@ -175,24 +247,32 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         else:
             self.resize(780, 560)
         load_bundled_fonts()  # v3.0: bundled Inter, as in the main window
-        self.setStyleSheet(PREMIUM_STYLE)
-        self.setModal(True)
+        # P5: HudDialog's sheet is already on the dialog (set by
+        # super().__init__); append only the page-widget rules it
+        # does not cover — never a second dialog style.
+        self.setStyleSheet(self.styleSheet() + _ONBOARDING_PAGE_STYLE)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(30, 24, 30, 20)
-        root.setSpacing(12)
+        root = self.content_layout()
 
         self._feature_index = 0
         # v5.23: the pending brain choice — None until a card is
         # clicked; persisted only at Finish (see _persist_brain_choice).
         self.brain_choice: str | None = None
+        if not choice_only:
+            # Phase 18 §6a (D-FIRST-2): the first-run cut has no
+            # choice page — the default brain is "both" (cloud
+            # when signed in, this PC when not), so the sign-in
+            # page applies and a skipped sign-in falls back to
+            # local, never to a dead end. The choice itself is
+            # still offered any time in Settings ("Compare all
+            # three brain options").
+            self.brain_choice = "both"
         self.choice_cards: dict[str, _ChoiceCard] = {}
         self._card_markers: dict[str, QLabel] = {}
         self._downloads_kicked = False
-        # Round-2 N4 FAIL 2, reworded for the OAuth build: whether
-        # the no-sign-in warning has been shown on this visit to
-        # the sign-in page (see FlowMixin._advance_from_signin_page).
-        self._signin_no_signin_warned = False
+        # P5: the sign-in page no longer double-presses Continue
+        # — a visible "Continue without signing in" button replaces
+        # the warn-then-advance dance, so the warn flag is deleted.
         # v5.49 (programme item 34 completion): the pending tool-
         # profile choice — starts at the configured profile (a
         # fresh install's new default, "desktop"), persisted only
@@ -220,11 +300,18 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         # the guided first try's result line for the Done page.
         self._pending_name = ""
         self._first_try_line = ""
-        # Phase G: resumable progress + the advanced detour.
+        # Phase G: resumable progress. (P5: the advanced detour
+        # is deleted with its button — no _detour/_return_page.)
+        # P5: first-run progress is keyed by the four steps
+        # (hello/signin/voice/first_task); choice_only keeps the
+        # legacy stage keys (interaction/brain/permissions/
+        # first_mission) because its flow still walks those pages.
+        # The legacy firstrun/stage/* keys a first-run left behind
+        # are orphaned — a resumed first run reads the step keys.
         self._progress = FirstRunProgress(
-            _QSettingsStore(qsettings_store()))
-        self._detour = False
-        self._return_page = None
+            _QSettingsStore(qsettings_store()),
+            stages=(_FIRST_RUN_STEP_IDS if not choice_only
+                    else FIRST_RUN_STAGES))
         # Rethink Build 6 (§6.9): grants made during THIS walk,
         # pid -> "durable" | "session". The permissions page reads
         # it for Take back; a grant from before this walk (a
@@ -259,6 +346,11 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         self.pages.addWidget(self._mic_page)
         self._name_page = self._page_name()
         self.pages.addWidget(self._name_page)
+        # P5 (D-ONBOARD): the hello page — step 1 — reuses the
+        # language picker and name field (built after them, so
+        # its controls win the shared attributes).
+        self._hello_page = self._page_hello()
+        self.pages.addWidget(self._hello_page)
         self._voice_page = self._page_voice()
         self.pages.addWidget(self._voice_page)
         self._choice_page = self._page_choice()
@@ -307,6 +399,14 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         self.pages.addWidget(self._done_page)
         self._page_order = [self.pages.widget(i)
                             for i in range(self.pages.count())]
+        if not choice_only:
+            # P5 (D-ONBOARD): the first-run 4-step cut — hello,
+            # sign-in, voice (mic + voice pick), first task, in
+            # the installer plan's C1 order. This reorders the
+            # navigation order only (the stack order is untouched);
+            # _next/_back and _applicable_pages walk this list.
+            self._page_order = [self._hello_page, self._signin_page,
+                                self._mic_page, self._done_page]
         # Round-3 OAuth build: the sign-in page's buttons report
         # their verdicts here (see _on_signin_completed and
         # _on_signin_test_completed in onboarding_pages).
@@ -316,26 +416,25 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         # Connect button reports the same way.
         self.google_services_completed.connect(
             self._on_google_services_completed)
-        # Phase G: the INITIALIZING step rail sits above the pages
-        # — the four required stages with their state, plus the
-        # current stage's title. It replaces the old dot row.
-        self._rail_head = QLabel("INITIALIZING")
-        self._rail_head.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-size: {TYPE_MICRO}px;"
-            " letter-spacing: 2px; background: transparent; border: none;")
-        root.addWidget(self._rail_head)
-        self._rail_row = QHBoxLayout()
-        self._rail_row.setSpacing(8)
-        self._rail_labels: dict[str, QLabel] = {}
-        for stage in FIRST_RUN_STAGES:
-            lbl = QLabel(STAGE_TITLES[stage])
-            lbl.setStyleSheet(
-                f"color: {TEXT_MUTED}; font-size: {TYPE_CAPTION}px;"
-                " background: transparent; border: none;")
-            self._rail_row.addWidget(lbl)
-            self._rail_labels[stage] = lbl
-        self._rail_row.addStretch()
-        root.addLayout(self._rail_row)
+        # P5: the INITIALIZING step rail is gone — first-run shows
+        # real progress instead: "Step N of 4 — <title>", a thin
+        # bar, and an honest time. The rail labels and stage
+        # colours are deleted; _sync_nav drives these three.
+        self._step_label = QLabel("")
+        self._step_label.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-size: {TYPE_CAPTION}px;"
+            " background: transparent; border: none;")
+        root.addWidget(self._step_label)
+        self._step_bar = QProgressBar()
+        self._step_bar.setRange(0, len(_FIRST_RUN_STEPS))
+        self._step_bar.setValue(0)
+        self._step_bar.setTextVisible(False)
+        root.addWidget(self._step_bar)
+        self._step_time = QLabel(
+            "About 3 minutes, including a one-time download.")
+        self._step_time.setObjectName("muted")
+        self._step_time.setWordWrap(True)
+        root.addWidget(self._step_time)
         # UX-safe batch: pages scroll inside the dialog (the rail
         # and nav row below stay fixed, so Back/Continue never
         # scroll away). The stacked pages themselves are untouched.
@@ -363,12 +462,13 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
                 "saving your brain choice. Only the brain choice "
                 "gates Continue.")
         else:
+            # P5: no brain-choice page in first-run, so the gate
+            # sentence is dropped — nothing here gates Continue.
             nav_hint = QLabel(
                 "Every step is optional — Continue moves ahead. "
                 "Skip setup exits and keeps the answers you already "
-                "gave; your brain, language, voice, profile, theme "
-                "and name picks are only saved when you Finish. "
-                "Only the brain choice gates Continue.")
+                "gave; your language, voice and name picks are only "
+                "saved when you Finish.")
         nav_hint.setObjectName("muted")
         nav_hint.setWordWrap(True)
         root.addWidget(nav_hint)
@@ -391,6 +491,20 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         self._switch_note.setVisible(False)
         root.addWidget(self._switch_note)
 
+        # P5: the brain-choice gate explains itself — this note
+        # shows only on the choice page with no choice yet (see
+        # _sync_nav); the Continue button is never silently dead.
+        self._gate_note = QLabel(
+            "Pick a brain to continue — you can switch any time "
+            "in Settings.")
+        self._gate_note.setObjectName("muted")
+        self._gate_note.setWordWrap(True)
+        self._gate_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._gate_note.setStyleSheet(
+            "background: transparent; border: none;")
+        self._gate_note.setVisible(False)
+        root.addWidget(self._gate_note)
+
         nav = QHBoxLayout()
         self.btn_skip = QPushButton("Skip setup")
         self.btn_skip.setObjectName("chipBtn")
@@ -399,7 +513,9 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         self.btn_back.setObjectName("chipBtn")
         self.btn_back.clicked.connect(self._back)
         self.btn_next = QPushButton("Continue")
-        self.btn_next.setObjectName("primaryBtn")
+        # P5 (§4.6): the primary action is HudDialog's filled
+        # accent button, not the old outlined #primaryBtn.
+        self.btn_next.setObjectName("hudDefaultBtn")
         self.btn_next.setMinimumHeight(34)  # v5.54 (DPI rule): floor, not a freeze — the label may grow with font metrics
         self.btn_next.clicked.connect(self._next)
         nav.addWidget(self.btn_skip)
@@ -408,24 +524,11 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         nav.addWidget(self.btn_next)
         root.addLayout(nav)
 
-        # Round-3 wizard expansion: the Advanced detour is empty
-        # — every deferred page moved into the main flow — so the
-        # link hides. The button object stays (and _toggle_advanced
-        # stays its handler) so no caller breaks; with
-        # _ADVANCED_PAGES empty the detour opens nothing.
-        self.btn_advanced = QPushButton("Advanced setup")
-        self.btn_advanced.setStyleSheet(
-            "background: transparent; border: none; "
-            "text-align: left; padding: 2px 0px; "
-            "text-decoration: underline; "
-            "color: %s;" % TEXT_MUTED)
-        self.btn_advanced.clicked.connect(self._toggle_advanced)
-        self.btn_advanced.setVisible(False)
-        adv_row = QHBoxLayout()
-        adv_row.setContentsMargins(0, 0, 0, 0)
-        adv_row.addWidget(self.btn_advanced)
-        adv_row.addStretch()
-        root.addLayout(adv_row)
+        # P5: the "Advanced setup" button is DELETED — it was
+        # hidden (setVisible(False)) with an unreachable handler
+        # and an empty detour behind it. A dead button is worse
+        # than no button; the deferred pages are reached from
+        # Settings, not from first-run.
         # Round-3 wizard expansion: the nav chrome follows the
         # session language (see _apply_wizard_language).
         self._apply_wizard_language()
@@ -439,18 +542,23 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
         self._feature_timer.timeout.connect(self._advance_feature_card)
         if self.choice_only:
             self.btn_skip.setText(self._wizard_chrome("not_now"))
-            self.btn_advanced.setVisible(False)
             self.pages.setCurrentWidget(self._choice_page)
             if self._initial_choice in ("local", "cloud", "both"):
                 # Reopening the choice shows the current one picked.
                 self._select_choice(self._initial_choice)
-        elif self._progress.resume_stage() not in (None, "interaction"):
-            # Resumable: a reopened flow jumps to the first
-            # unfinished stage instead of restarting.
-            target = self._first_page_of_stage(
-                self._progress.resume_stage())
-            if target is not None:
-                self.pages.setCurrentWidget(target)
+        elif not choice_only:
+            # P5: the cut starts on the hello page. A resumed run
+            # jumps to the first unfinished step's page — or to
+            # hello when that step has no page in the cut, so a
+            # resume never lands on a deferred page.
+            target = None
+            if self._progress.resume_stage() not in (None, "hello"):
+                target = self._first_page_of_step(
+                    self._progress.resume_stage())
+            self.pages.setCurrentWidget(target or self._hello_page)
+            # Phase 18 §6c (D-PC-1): measure this PC on a worker
+            # thread while the user reads the hello screen.
+            self._start_machine_profile_measurement()
         self._sync_nav()
     def _title_block(self, title: str, body: str) -> QWidget:
         box = QWidget()
@@ -544,24 +652,32 @@ class OnboardingDialog(PagesMixin, FlowMixin, QDialog):
 
     def _apply_wizard_language(self) -> None:
         """Re-label the dialog chrome in the session language:
-        the nav buttons and the stage-rail titles. Called at
-        build and on every language pick. _sync_nav owns the
-        Continue/Finish switch on the Next button; it reads the
-        same table (see onboarding_flow._sync_nav)."""
+        the nav buttons. Called at build and on every language
+        pick. _sync_nav owns the Continue/Finish switch on the
+        Next button; it reads the same table (see
+        onboarding_flow._sync_nav). The old stage-rail titles
+        are gone with the rail (P5)."""
         try:
             self.btn_skip.setText(self._wizard_chrome("skip"))
             self.btn_back.setText(self._wizard_chrome("back"))
             self.btn_next.setText(self._wizard_chrome("continue"))
-            self.btn_advanced.setText(self._wizard_chrome("advanced"))
         except Exception:  # noqa: BLE001 — labels are a nicety
             pass
-        for stage, label in getattr(self, "_rail_labels", {}).items():
-            try:
-                label.setText(
-                    f"{FIRST_RUN_STAGES.index(stage) + 1} · "
-                    f"{self._wizard_chrome(f'stage_{stage}')}")
-            except Exception:  # noqa: BLE001 — rail text is a nicety
-                pass
+
+    def _step_of_page(self, page: QWidget) -> str | None:
+        """P5: which first-run step a page belongs to (None for
+        pages outside the cut — the deferred builders)."""
+        for sid, _title, attr in _FIRST_RUN_STEPS:
+            if getattr(self, attr, None) is page:
+                return sid
+        return None
+
+    def _first_page_of_step(self, step: str) -> QWidget | None:
+        """P5: the first (only) page of a first-run step."""
+        for sid, _title, attr in _FIRST_RUN_STEPS:
+            if sid == step:
+                return getattr(self, attr, None)
+        return None
 
     def _select_profile(self, profile: str):
         self.profile_choice = profile

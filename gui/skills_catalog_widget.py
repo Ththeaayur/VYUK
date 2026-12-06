@@ -61,7 +61,7 @@ from .design_system.empty import EmptyState
 from .design_system.palette import parse_color
 from .skill_detail import state_chips
 from .skill_pins import pinned_tools
-from .style import ACCENT, TEXT, TEXT_FAINT, TEXT_MUTED
+from .style import ACCENT, AMBER, TEXT, TEXT_FAINT, TEXT_MUTED
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QLabel,
@@ -240,14 +240,36 @@ class _CatalogueDelegate(QStyledItemDelegate):
         else:
             friendly = index.data(ROLE_FRIENDLY) or ""
             summary = index.data(ROLE_SUMMARY) or ""
+            # P4 (§5): the row's group identity, from the Galaxy's
+            # semantic palette — a dot in the group colour at the
+            # row's left edge (the catalogue and the Galaxy share
+            # one colour per group, so the eye can cross-check).
+            group = index.data(ROLE_GROUP) or ""
+            dot_color = None
+            if group:
+                try:
+                    from .skills_galaxy_data import group_color
+                    dot_color = group_color(group)
+                except Exception:  # noqa: BLE001 - no dot, row still fine
+                    dot_color = None
             left = rect.left() + 12
             right = rect.right() - 12
             center_y = rect.center().y()
+            if dot_color is not None:
+                r_, g_, b_, _a = parse_color(dot_color)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(r_, g_, b_))
+                painter.drawEllipse(
+                    left + 1, center_y - 4, 8, 8)
+                left += 16
 
             # State chips (UI Phase 2): muted caps at the row's
             # right edge — the summary elides to make room, so a
             # chip never overlaps the text. A ready tool carries
-            # no chip.
+            # no chip. P4 (§5): chips are REAL pills — a tinted
+            # rounded background + border in the state colour
+            # (Pinned = accent, needs = amber warning), not bare
+            # text in the faint ink.
             chips = index.data(ROLE_CHIPS) or []
             chip_font = QFont(option.font)
             chip_font.setPointSizeF(10 * self._font_scale)
@@ -258,9 +280,9 @@ class _CatalogueDelegate(QStyledItemDelegate):
             chip_texts = [str(c).upper() for c in chips if str(c)]
             chips_w = 0
             if chip_texts:
-                chips_w = sum(chip_metrics.horizontalAdvance(t)
+                chips_w = sum(chip_metrics.horizontalAdvance(t) + 16
                               for t in chip_texts)
-                chips_w += 8 * len(chip_texts)
+                chips_w += 6 * (len(chip_texts) - 1)
             text_right = right - chips_w
 
             bold_font = QFont(option.font)
@@ -319,16 +341,30 @@ class _CatalogueDelegate(QStyledItemDelegate):
 
             if chip_texts:
                 painter.setFont(chip_font)
-                painter.setPen(QColor(self._text_faint))
+                chip_h = 18
+                chip_y = center_y - chip_h // 2
                 chip_x = right
                 for text in reversed(chip_texts):
-                    w = chip_metrics.horizontalAdvance(text)
+                    w = chip_metrics.horizontalAdvance(text) + 16
                     chip_x -= w
+                    if text == "PINNED":
+                        base = ACCENT
+                    elif text.startswith("NEEDS"):
+                        base = AMBER
+                    else:
+                        base = self._text_faint
+                    r_, g_, b_, _a = parse_color(base)
+                    painter.setPen(QPen(QColor(r_, g_, b_, 140), 1))
+                    painter.setBrush(QColor(r_, g_, b_, 36))
+                    painter.drawRoundedRect(
+                        chip_x, chip_y, w, chip_h,
+                        chip_h // 2, chip_h // 2)
+                    painter.setPen(QColor(r_, g_, b_))
                     painter.drawText(
-                        chip_x,
+                        chip_x + 8,
                         center_y + chip_metrics.ascent() // 2 - 1,
                         text)
-                    chip_x -= 8
+                    chip_x -= 6
 
         # Row hairline, matching the stylesheet's item border.
         painter.setPen(QPen(self._hairline, 1))
@@ -421,9 +457,9 @@ class SkillsCatalogWidget(QWidget):
         layout.addWidget(self.empty_state)
 
         # Hunt fix (c) item 3: the card-foot count label is gone
-        # ("772 capabilities" duplicated the page header's
-        # "772 capabilities — 11 groups"). The header covers the
-        # filter state too ("M of 772 shown"); counts_changed
+        # ("775 capabilities" duplicated the page header's
+        # "775 capabilities — 11 groups"). The header covers the
+        # filter state too ("M of 775 shown"); counts_changed
         # still fires below so the header stays in sync.
 
         self._rebuild("")

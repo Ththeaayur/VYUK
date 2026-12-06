@@ -4,12 +4,16 @@ Page transitions, show, theme/chips/hero. Bodies moved verbatim from
 gui/window_chat.py; behaviour is unchanged.
 """
 
-from PySide6.QtCore import QParallelAnimationGroup, QPropertyAnimation
+from PySide6.QtCore import QParallelAnimationGroup, QPropertyAnimation, QSize
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QPushButton
 
+from .icons import make_icon, make_icon_filled
 from .motion import DURATION_PAGE_MS, DURATION_WINDOW_FADE_MS, EASE_PANEL
+from .style_tokens import BG, TEXT_MUTED, WHITE
 from .visualizer import THEMES
 from .window_widgets import CommandPalette, ShortcutsSheet, _SlideOffset
+from .window_widgets_bubble import _repolish
+from .window_widgets_chatbits import _painted_icon
 
 
 class ChatNavMixin:
@@ -98,17 +102,39 @@ class ChatNavMixin:
         except Exception:  # noqa: BLE001
             self._snap_page_transition()
     def _show_page(self, index: int):
+        # UI P6: chat mode is a property of stack 0 only, owned
+        # by _show_chat_page / _show_home_page (below). A plain
+        # _show_page(0) — the palette's "Go to Home", internal
+        # callers — lands on Home with the stage, so it clears
+        # chat mode; navigating away leaves the mode alone.
+        # NOTE: the signature stays (index) — the HUD mixin's
+        # _show_page wrapper (window_home_hud.py, P2-owned)
+        # calls super()._show_page(index) and does NOT forward
+        # extra arguments, so a _chat parameter here would raise
+        # TypeError on every Chat navigation (proven by probe:
+        # HomeHudMixin._show_page() got an unexpected keyword
+        # argument '_chat', swallowed by _show_chat_page).
+        if index == 0:
+            self._chat_mode = False
         self.pages.setCurrentIndex(index)
-        # `index` is a STACK page index. Nav buttons map through
-        # _nav_page_indices when present; without it the mapping
-        # is identity, as before. Every stack page has a button
-        # since UI Phase 2 (Skills, stack 3, gained its
-        # CAPABILITIES button); the four views (stack 8–11)
-        # have buttons since Stage 0 features batch 1.
-        _pages = getattr(self, "_nav_page_indices", None)
-        for i, btn in enumerate(self.nav_buttons):
-            _page = _pages[i] if _pages and i < len(_pages) else i
-            btn.setChecked(_page == index)
+        # UI P6: the checked button follows the owning primary,
+        # not the stack index — a grouped page highlights its
+        # primary (Calendar -> Activity, Contacts -> Memory),
+        # and stack 0 highlights Chat in chat mode. The old
+        # _nav_page_indices mapping is retired for this (it
+        # survives only as the badge lookup in
+        # gui/sidebar_badges.py).
+        _nav_button_for_page = getattr(
+            self, "_nav_button_for_page", None)
+        if callable(_nav_button_for_page):
+            _primary = _nav_button_for_page(index)
+            for i, btn in enumerate(self.nav_buttons):
+                btn.setChecked(_primary is not None and i == _primary)
+        else:  # bare mixin in tests: identity mapping, as before
+            _pages = getattr(self, "_nav_page_indices", None)
+            for i, btn in enumerate(self.nav_buttons):
+                _page = _pages[i] if _pages and i < len(_pages) else i
+                btn.setChecked(_page == index)
         self._refresh_nav_icons(index)
         # UI Phase 5: fifteen buttons overflow the sidebar at
         # short heights — the checked button must be fully
@@ -306,6 +332,121 @@ class ChatNavMixin:
                 direction=1 if index >= prev else -1)
         except Exception:  # noqa: BLE001
             pass
+    def _show_chat_page(self):
+        """UI P6 (D-NAV): the Chat primary — the conversation on
+        Home (stack 0) with the composer focused. No new stack
+        page: the HUD chat pin fixes the docked chat width on
+        every resize, so a stage-hidden full-width Chat needs a
+        HUD-pin exemption (P2-owned window_home_hud.py, out of
+        P6 scope; P9 follow-up). The button, the checked state
+        and the Ctrl+K row are real now; the width is the
+        follow-up, not a silent gap.
+
+        Chat mode is set AFTER _show_page(0): the plain show
+        clears the mode (see _show_page), and the checked state
+        is re-applied here, since _show_page checked Home.
+        """
+        try:
+            self._show_page(0)
+        except Exception:  # noqa: BLE001 — navigation never breaks
+            return
+        try:
+            self._chat_mode = True
+            for i, btn in enumerate(getattr(self, "nav_buttons", [])):
+                btn.setChecked(i == 1)
+            self._refresh_nav_icons(0)
+        except Exception:  # noqa: BLE001 — checked state is a nicety
+            pass
+        try:
+            # P9 (HUD-pin exemption): entering Chat mode hides
+            # the stage — re-run the pin now so the chat takes
+            # the full split instead of waiting for a resize.
+            _fix = getattr(self, "_fix_chat_width", None)
+            if callable(_fix):
+                _fix()
+        except Exception:  # noqa: BLE001 — the pin is a nicety
+            pass
+        try:
+            composer = getattr(self, "input_cmd", None)
+            if composer is not None:
+                composer.setFocus()
+        except Exception:  # noqa: BLE001 — focus is a nicety
+            pass
+
+    def _show_home_page(self):
+        """UI P6: the Home primary — stack 0 with the stage,
+        clearing chat mode (see _show_page)."""
+        try:
+            self._show_page(0)
+        except Exception:  # noqa: BLE001 — navigation never breaks
+            pass
+        try:
+            # P9 (HUD-pin exemption): leaving Chat mode shows
+            # the stage again — re-run the pin now so Home
+            # restores its §5 widths instead of waiting for a
+            # resize.
+            _fix = getattr(self, "_fix_chat_width", None)
+            if callable(_fix):
+                _fix()
+        except Exception:  # noqa: BLE001 — the pin is a nicety
+            pass
+
+    def _chat_conversation_days(self, limit: int = 10):
+        """UI P6: conversation days for the Ctrl+K palette — the
+        same grouping _chat_open_conversations derives (last 500
+        rows, grouped on the local calendar date, titled by the
+        day's first user question), as plain dicts with keys
+        label/title/count/rows, newest first, capped at `limit`
+        days. No dialog, no store write — the palette opens a
+        day through _chat_open_history_day. Never raises: an
+        unreadable store is zero days, never a broken palette."""
+        try:
+            import datetime
+
+            from voice_assistant.core.gui_facade import memory_store
+
+            rows = memory_store.get_recent_history(500)
+        except Exception:  # noqa: BLE001
+            return []
+        if not rows:
+            return []
+        by_day = {}
+        for entry in rows or []:
+            try:
+                day = self._history_entry_date(entry)
+            except Exception:  # noqa: BLE001 — a bad row is skipped
+                day = None
+            if day is None:
+                continue
+            by_day.setdefault(day, []).append(entry)
+        days = []
+        for day in sorted(by_day, reverse=True):
+            entries = by_day[day]
+            title = ""
+            for entry in entries:
+                if str(entry.get("role") or "") == "user":
+                    title = str(entry.get("content") or "").strip()
+                    if title:
+                        break
+            if not title:
+                first = str(entries[0].get("content") or "").strip()
+                title = first.split("\n")[0] if first else ""
+            if len(title) > 40:
+                title = title[:37] + "…"
+            today = datetime.date.today()
+            if day == today:
+                label = "Today"
+            elif day == today - datetime.timedelta(days=1):
+                label = "Yesterday"
+            else:
+                label = day.strftime("%a %d %b")
+            days.append({"label": label, "title": title,
+                         "count": len(entries), "rows": entries,
+                         "key": day.isoformat()})
+            if len(days) >= max(0, int(limit)):
+                break
+        return days
+
     # ------------------------------------------------------------ Phase 3
     def showEvent(self, event):  # noqa: N802 (Qt naming)
         super().showEvent(event)
@@ -417,33 +558,39 @@ class ChatNavMixin:
         layout.addStretch()
         if getattr(self, "_chat_has_messages", False):
             items = [
-                ("What can you do?",
+                ("What can you do?", None,
                  lambda: self._on_suggestion_clicked(
                      "What can you do?")),
-                ("What's on my screen?",
+                ("What's on my screen?", None,
                  lambda: self._on_suggestion_clicked(
                      "What's on my screen?")),
-                ("Take a screenshot",
+                ("Take a screenshot", None,
                  lambda: self._on_quick_action("Take a screenshot")),
-                ("Remind me in 10 min",
+                ("Remind me in 10 min", None,
                  lambda: self._on_suggestion_clicked(
                      "Remind me in 10 min")),
             ]
         else:
+            # P3 (§4.2): the three starters carry bundled icons —
+            # spark for capabilities, clock for a reminder, search
+            # for a screen question. Follow-ups stay text-only.
             items = [
-                ("What can you do?",
+                ("What can you do?", "spark",
                  lambda: self._on_suggestion_clicked(
                      "What can you do?")),
-                ("Remind me in 10 min",
+                ("Remind me in 10 min", "clock",
                  lambda: self._on_suggestion_clicked(
                      "Remind me in 10 min")),
-                ("What's on my screen?",
+                ("What's on my screen?", "search",
                  lambda: self._on_suggestion_clicked(
                      "What's on my screen?")),
             ]
-        for label, fn in items:
+        for label, icon, fn in items:
             chip = QPushButton(label)
             chip.setObjectName("chipSuggest")
+            if icon is not None:
+                chip.setIcon(make_icon(icon, TEXT_MUTED, 16))
+                chip.setIconSize(QSize(16, 16))
             chip.clicked.connect(lambda _=False, f=fn: f())
             # Round-3 fix #8 (A-UI5): the strip slides on the
             # wheel — the filter must sit on each chip as well as
@@ -474,46 +621,63 @@ class ChatNavMixin:
         except Exception:  # noqa: BLE001 — cosmetics never break chat
             pass
     def _sync_send_button(self):
-        """Send becomes Stop while a turn is in flight (move 2):
-        one button, one place, always visible — a square glyph
-        for Stop, the send icon for Send. Stop is enabled even
-        with an empty composer (there is a reply to stop); Send
-        needs text, as before."""
+        """Send becomes Stop while a turn is in flight (move 2),
+        and the button is NEVER disabled (P3 §4.1): one button,
+        one place, always visible — a filled danger square for
+        Stop (a real painted glyph, not the bare text ■), a
+        filled accent send when the composer is non-empty, an
+        outline send when it is empty (an empty send shakes
+        instead of doing nothing — see _chat_shake_empty_send).
+        The three icons are cached on the button, so the flip
+        never re-renders them; the dynamic properties
+        (filled/stop) are re-polished so the QSS fills follow."""
         btn = getattr(self, "btn_send", None)
         if btn is None:
             return
+        if not hasattr(btn, "_chat_send_icon"):
+            btn._chat_send_icon = btn.icon()
+        if not hasattr(btn, "_chat_send_filled_icon"):
+            btn._chat_send_filled_icon = make_icon_filled("send", BG, 20)
+        if not hasattr(btn, "_chat_stop_icon"):
+            btn._chat_stop_icon = _painted_icon(
+                "square-filled", WHITE, 20)
         mode = "send"
         try:
             mode = self._chat_send_mode()
         except Exception:  # noqa: BLE001 — a missing mixin reads as Send
             pass
+        btn.setText("")
+        btn.setIconSize(QSize(20, 20))
         if mode == "stop":
-            try:
-                # The send icon is cached on first use, so the
-                # Stop flip never re-imports or re-renders it.
-                if not hasattr(btn, "_chat_send_icon"):
-                    btn._chat_send_icon = btn.icon()
-                from PySide6.QtGui import QIcon as _QIcon
-                btn.setIcon(_QIcon())
-                btn.setText("■")
-            except Exception:  # noqa: BLE001
-                btn.setText("■")
+            btn.setIcon(btn._chat_stop_icon)
+            btn.setProperty("stop", True)
+            btn.setProperty("filled", False)
             btn.setToolTip("Stop reply")
             btn.setAccessibleName("Stop reply")
             btn.setAccessibleDescription(
                 "Stop the reply in progress")
             btn.setEnabled(True)
+            _repolish(btn)
             return
-        try:
-            btn.setText("")
-            btn.setIcon(getattr(btn, "_chat_send_icon", btn.icon()))
-        except Exception:  # noqa: BLE001
-            btn.setText("")
-        btn.setToolTip("Send (Enter)")
-        btn.setAccessibleName("Send message")
-        btn.setAccessibleDescription(
-            "Send the typed message")
-        btn.setEnabled(bool(self.input_cmd.text().strip()))
+        has_text = bool(self.input_cmd.toPlainText().strip())
+        if has_text:
+            btn.setIcon(btn._chat_send_filled_icon)
+            btn.setProperty("filled", True)
+            btn.setProperty("stop", False)
+            btn.setToolTip("Send (Enter)")
+            btn.setAccessibleName("Send message")
+            btn.setAccessibleDescription(
+                "Send the typed message")
+        else:
+            btn.setIcon(btn._chat_send_icon)
+            btn.setProperty("filled", False)
+            btn.setProperty("stop", False)
+            btn.setToolTip("Type something first")
+            btn.setAccessibleName("Send message")
+            btn.setAccessibleDescription(
+                "Type a message first, then send")
+        btn.setEnabled(True)
+        _repolish(btn)
     def _set_hero_collapsed(self, collapsed: bool):
         """Split layout (v5.34, Aayur 2026-10-22): RETIRED as a
         visual behaviour. The Phase-2 fold existed to give the

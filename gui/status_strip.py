@@ -90,6 +90,7 @@ from .style import (
     LINE_SUBTLE,
     MONO_FONT_STACK,
     OK,
+    SURFACE_L2,
     TEXT,
     TEXT_MUTED,
     TYPE_BODY,
@@ -193,7 +194,15 @@ def _fmt_pct(value) -> str:
 
 
 class _StripPopover(QWidget):
-    """The 8 numbers behind a tap on the dot: one mono line each."""
+    """The 8 numbers behind a tap on the dot: one mono line each.
+
+    P2 (§5.1): the popover is a floating surface, so it paints
+    the L2 floating fill — never the near-white TEXT fill the old
+    sheet used, which read as a white box in a dark UI. ``set_theme``
+    re-resolves it from the window's resolved theme; the build-time
+    fill is the house L2 so the popover is never white even before
+    the first appearance pass.
+    """
 
     def __init__(self, parent=None):
         super().__init__(
@@ -201,10 +210,7 @@ class _StripPopover(QWidget):
             Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint,
         )
         self.setObjectName("statusStripPopover")
-        self.setStyleSheet(
-            f"QWidget#statusStripPopover {{ background: {TEXT};"
-            f" border: 1px solid {LINE_SUBTLE}; border-radius: 8px; }}"
-        )
+        self._apply_popover_theme({})
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(2)
@@ -217,6 +223,27 @@ class _StripPopover(QWidget):
             )
             layout.addWidget(label)
             self._line_labels.append(label)
+
+    def _apply_popover_theme(self, resolved: dict) -> None:
+        """Paint the popover from a resolved theme (or house tokens)."""
+        try:
+            surface = (resolved or {}).get("surface_l2", SURFACE_L2)
+            muted = (resolved or {}).get("text_muted", TEXT_MUTED)
+        except Exception:  # noqa: BLE001 — theme never breaks the popover
+            surface, muted = SURFACE_L2, TEXT_MUTED
+        self.setStyleSheet(
+            f"QWidget#statusStripPopover {{ background: {surface};"
+            f" border: 1px solid {LINE_SUBTLE}; border-radius: 8px; }}"
+        )
+        for label in getattr(self, "_line_labels", []):
+            label.setStyleSheet(
+                f"color: {muted}; font-size: {TYPE_BODY}px;"
+                f" font-family: {MONO_FONT_STACK}; background: transparent;"
+            )
+
+    def set_theme(self, resolved: dict) -> None:
+        """Recolour the popover from the window's resolved theme."""
+        self._apply_popover_theme(resolved or {})
 
     def set_lines(self, lines) -> None:
         """Fill the 8 lines (missing lines read "—", never stale)."""
@@ -270,14 +297,18 @@ class StatusStrip(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 0, 14, 0)
         layout.setSpacing(8)
-        self.dot_button = QPushButton("●")
+        # P2 (§3.5 — no text glyphs): the dot is a painted 12 px
+        # circle, not the "●" text glyph. Its colour is the state
+        # colour, re-applied in _render only when it changes (the
+        # pinned tests read the colour hex out of this sheet).
+        self.dot_button = QPushButton("")
         self.dot_button.setObjectName("statusStripDot")
         self.dot_button.setFlat(True)
+        self.dot_button.setFixedSize(12, 12)
         self.dot_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dot_button.setStyleSheet(
             f"QPushButton#statusStripDot {{ border: none;"
-            f" background: transparent; color: {OK};"
-            f" font-size: {TYPE_BODY}px; padding: 0 2px; }}"
+            f" background: {OK}; border-radius: 6px; padding: 0; }}"
         )
         self.dot_button.setAccessibleName("System status")
         self.dot_button.clicked.connect(self._toggle_popover)
@@ -339,6 +370,18 @@ class StatusStrip(QWidget):
                 f" padding: 0; }}")
         except Exception:  # noqa: BLE001 — theme never breaks the strip
             pass
+        # P2 (§5.1): the popover themes with the strip, and the
+        # resolved theme is kept so a popover created later (on
+        # first tap) themes itself in _toggle_popover.
+        try:
+            self._resolved_theme = dict(resolved or {})
+        except Exception:  # noqa: BLE001 — theme never breaks the strip
+            self._resolved_theme = {}
+        try:
+            if self._popover is not None:
+                self._popover.set_theme(self._resolved_theme)
+        except Exception:  # noqa: BLE001 — theme never breaks the strip
+            pass
 
     # ------------------------------------------------------------ sampling
     def _tick(self) -> None:
@@ -362,8 +405,8 @@ class StatusStrip(QWidget):
             self._dot_state = dot
             self.dot_button.setStyleSheet(
                 f"QPushButton#statusStripDot {{ border: none;"
-                f" background: transparent; color: {_DOT_COLOURS[dot]};"
-                f" font-size: {TYPE_BODY}px; padding: 0 2px; }}"
+                f" background: {_DOT_COLOURS[dot]};"
+                f" border-radius: 6px; padding: 0; }}"
             )
         self.word_button.setText(word)
         description = f"System status: {word}. Tap for the numbers."
@@ -429,6 +472,13 @@ class StatusStrip(QWidget):
             return
         if self._popover is None:
             self._popover = _StripPopover()
+            # P2 (§5.1): a popover created on first tap themes
+            # itself from the strip's stored resolved theme.
+            try:
+                self._popover.set_theme(
+                    getattr(self, "_resolved_theme", {}) or {})
+            except Exception:  # noqa: BLE001 — theme never breaks the strip
+                pass
         self._popover.set_lines(self.numbers_lines())
         self._popover.adjustSize()
         top_left = self.mapToGlobal(QPoint(8, 0))

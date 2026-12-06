@@ -23,57 +23,102 @@ never deletes anything.
 
 from __future__ import annotations
 
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
-    QVBoxLayout,
-    QWidget,
 )
 
+from .design_system.cards import Card
+from .style import TEXT, TEXT_MUTED
+from .style_tokens import TYPE_BODY, TYPE_SECTION
 
-class ProgressReportPanel(QWidget):
-    """Renders an assembled progress report dict, nothing else."""
+
+class ProgressReportPanel(Card):
+    """Renders an assembled progress report dict, nothing else.
+
+    P4 (§5): a real card surface (the one Card, level 1) with a
+    16px section title — the old panel was a bare stack where the
+    title and every line were the same weight, so the report read
+    as one undifferentiated block. The totals line is body ink;
+    the section lines are muted body.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._report = None
         self._clear_handler = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
+        # P4 (ledger): ONE stylesheet for the whole panel, with
+        # descendant selectors. Sizes ride QFont, not the sheet.
+        # Appended to the Card sheet, never replacing it.
+        self.setStyleSheet(self.styleSheet() +
+            "QLabel#reportTitle { color: %s; }"
+            "QLabel#reportOverall { color: %s; }"
+            "QLabel#reportSpeed { color: %s; }"
+            "QLabel#reportSkills { color: %s; }"
+            "QLabel#reportDue { color: %s; }"
+            "QLabel#reportWeakest { color: %s; }"
+            "QLabel#reportMisconceptions { color: %s; }"
+            % (TEXT, TEXT, TEXT_MUTED, TEXT_MUTED, TEXT_MUTED,
+               TEXT_MUTED, TEXT_MUTED))
+        layout = self.content_layout()
         layout.setSpacing(6)
 
         self.title_lbl = QLabel("Progress report")
         self.title_lbl.setObjectName("reportTitle")
+        font = self.title_lbl.font()
+        font.setPointSizeF(TYPE_SECTION)
+        font.setWeight(QFont.Weight.DemiBold)
+        self.title_lbl.setFont(font)
         layout.addWidget(self.title_lbl)
 
         self.overall_lbl = QLabel("")
         self.overall_lbl.setObjectName("reportOverall")
         self.overall_lbl.setWordWrap(True)
+        font = self.overall_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        font.setWeight(QFont.Weight.DemiBold)
+        self.overall_lbl.setFont(font)
         layout.addWidget(self.overall_lbl)
 
         self.speed_lbl = QLabel("")
         self.speed_lbl.setObjectName("reportSpeed")
         self.speed_lbl.setWordWrap(True)
+        font = self.speed_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.speed_lbl.setFont(font)
         layout.addWidget(self.speed_lbl)
 
         self.skills_lbl = QLabel("")
         self.skills_lbl.setObjectName("reportSkills")
         self.skills_lbl.setWordWrap(True)
+        font = self.skills_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.skills_lbl.setFont(font)
         layout.addWidget(self.skills_lbl)
 
         self.due_lbl = QLabel("")
         self.due_lbl.setObjectName("reportDue")
         self.due_lbl.setWordWrap(True)
+        font = self.due_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.due_lbl.setFont(font)
         layout.addWidget(self.due_lbl)
 
         self.weakest_lbl = QLabel("")
         self.weakest_lbl.setObjectName("reportWeakest")
         self.weakest_lbl.setWordWrap(True)
+        font = self.weakest_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.weakest_lbl.setFont(font)
         layout.addWidget(self.weakest_lbl)
 
         self.misconceptions_lbl = QLabel("")
         self.misconceptions_lbl.setObjectName("reportMisconceptions")
         self.misconceptions_lbl.setWordWrap(True)
+        font = self.misconceptions_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.misconceptions_lbl.setFont(font)
         layout.addWidget(self.misconceptions_lbl)
 
         self.clear_btn = QPushButton("Clear tutor record")

@@ -19,11 +19,18 @@ Boundaries, stated plainly:
   coordinator's ``resolve_question``.
 * Silence is no answer: the dialog carries a 60 s timer
   (``core.confirm_gate.DEFAULT_TIMEOUT_S``, the gate's own
-  source) that closes it on expiry with outcome "timeout".
-  A timeout records nothing — the task stays paused with
-  the question still pending, and the next Review pass
-  offers it again. An unanswered question is never guessed,
-  never defaulted, never auto-answered.
+  source) with a visible countdown and the consequence of
+  expiry shown from the first paint; on expiry it closes
+  with outcome "timeout" and the expiry is recorded in
+  the Missed list (gui/pending_approval.
+  record_missed_approval, kind "question"), so the
+  unanswered question stays findable. A timeout records
+  nothing — the task stays paused with the question still
+  pending, and the next Review pass offers it again. An
+  unanswered question is never guessed, never defaulted,
+  never auto-answered. This contract is preserved by P8,
+  not merged into the approval behaviour (approval
+  timeouts deny; question timeouts pause).
 * An answer is information, never approval: answering a
   question never approves a step — the step still gates
   normally on resume (every execute call gates
@@ -194,7 +201,8 @@ def build_question_dialog(window, pending):
     return dlg
 
 
-def present_question_dialog(window, pending, *, timeout_s=None):
+def present_question_dialog(window, pending, *, timeout_s=None,
+                            task_id=None):
     """Show the question dialog for one pending record.
 
     GUI thread only. Returns {"answer": str|None, "outcome":
@@ -212,8 +220,10 @@ def present_question_dialog(window, pending, *, timeout_s=None):
     answer (on a worker thread, via
     :func:`resolve_question_answer`).
     """
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QDialog
+
+    from .pending_approval import (
+        attach_timed_dialog, record_missed_approval)
 
     if timeout_s is None:
         try:
@@ -230,17 +240,25 @@ def present_question_dialog(window, pending, *, timeout_s=None):
         # The timer firing means the human did not answer at
         # all — recorded as "timeout", never as a dismissal
         # and never as an answer, so the caller can tell the
-        # two apart (the task stays paused either way).
+        # two apart (the task stays paused either way). The
+        # expiry is also recorded in the Missed list, so the
+        # unanswered question stays findable.
         dlg._question_timed_out = True
+        try:
+            record_missed_approval(
+                task_id, pending, kind="question",
+                outcome="timeout", timeout_s=timeout_s)
+        except Exception:  # noqa: BLE001 — a failed record
+            pass  # never breaks the dialog itself.
         dlg.reject()
 
-    timer = QTimer(dlg)
-    timer.setSingleShot(True)
-    timer.timeout.connect(_on_timeout)
-    try:
-        timer.start(int(float(timeout_s) * 1000))
-    except Exception:  # noqa: BLE001 — a timer failure must
-        pass  # not break the dialog itself.
+    seconds = int(float(timeout_s))
+    timer = attach_timed_dialog(
+        dlg, timeout_s,
+        f"If you don't answer in {seconds}s, the task stays "
+        "paused — nothing is guessed and nothing is answered "
+        "for you.",
+        _on_timeout)
     try:
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup
@@ -345,7 +363,8 @@ def review_question_queue(window, queue, *, live_coordinator=None,
         return
     task_id, pending = queue[0]
     try:
-        outcome = present_question_dialog(window, pending)
+        outcome = present_question_dialog(window, pending,
+                                          task_id=task_id)
     except Exception:  # noqa: BLE001 — a broken Review dialog
         outcome = {"answer": None, "outcome": "error"}  # decides nothing.
     done = threading.Event()

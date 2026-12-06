@@ -197,7 +197,7 @@ def approved_indices(dlg):
 
 
 def present_plan_approval_dialog(window, task_title, preview,
-                                 timeout_s=None):
+                                 timeout_s=None, task_id=None):
     """Show the plan-approval dialog, GUI thread only.
 
     Returns the list of approved step indices (possibly
@@ -214,12 +214,13 @@ def present_plan_approval_dialog(window, task_title, preview,
     refusal use present_plan_approval_dialog_ex instead.
     """
     indices, _outcome = present_plan_approval_dialog_ex(
-        window, task_title, preview, timeout_s=timeout_s)
+        window, task_title, preview, timeout_s=timeout_s,
+        task_id=task_id)
     return indices
 
 
 def present_plan_approval_dialog_ex(window, task_title, preview,
-                                    timeout_s=None):
+                                    timeout_s=None, task_id=None):
     """Show the plan-approval dialog, GUI thread only — and
     say WHY it ended.
 
@@ -240,9 +241,16 @@ def present_plan_approval_dialog_ex(window, task_title, preview,
 
     A timeout never approves — it reads as ([], "timeout"),
     exactly like a denial reads as ([], "ask_each_time").
+
+    P8: the dialog carries a visible countdown with the
+    consequence of expiry shown from the first paint; on
+    expiry the plan is recorded in the Missed list
+    (kind "plan") so the unanswered plan stays findable.
     """
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QDialog
+
+    from .pending_approval import (
+        attach_timed_dialog, record_missed_approval)
 
     if timeout_s is None:
         try:
@@ -259,17 +267,30 @@ def present_plan_approval_dialog_ex(window, task_title, preview,
     def _on_timeout():
         # The silence timer is the ONLY path that reads as a
         # timeout: a human press rejects through the buttons,
-        # never through here.
+        # never through here. The expiry is also recorded in
+        # the Missed list, so the unanswered plan stays
+        # findable.
         timed_out["fired"] = True
+        try:
+            record_missed_approval(
+                task_id,
+                {"tool": "plan_approval",
+                 "label": str(task_title or "task"),
+                 "sentence": "Approve the safe steps of this "
+                             "plan once."},
+                kind="plan", outcome="timeout",
+                timeout_s=timeout_s)
+        except Exception:  # noqa: BLE001 — a failed record
+            pass  # never breaks the dialog itself.
         dlg.reject()
 
-    timer = QTimer(dlg)
-    timer.setSingleShot(True)
-    timer.timeout.connect(_on_timeout)
-    try:
-        timer.start(int(float(timeout_s) * 1000))
-    except Exception:  # noqa: BLE001 — a timer failure must not
-        pass  # break the dialog itself.
+    seconds = int(float(timeout_s))
+    timer = attach_timed_dialog(
+        dlg, timeout_s,
+        f"If you don't answer in {seconds}s, nothing is "
+        "approved — VYUK asks about each step one by one "
+        "instead.",
+        _on_timeout)
     try:
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup asks per step

@@ -44,6 +44,7 @@ from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
 from .motion import (
     SPRING_ENERGY_ATTACK,
     SPRING_ENERGY_RELEASE,
+    orb_state_motion,
 )
 from .orb_sphere import SphereState, paint_particle_sphere
 from .visualizer_glass import (
@@ -52,10 +53,12 @@ from .visualizer_glass import (
     glass_contour_path,
     paint_glass_layers,
 )
+from .style import ORB_GREY_HI, ORB_GREY_LO, ORB_GREY_MID
 from voice_assistant.core.gui_facade import qsettings_get, qsettings_set_noted
 
-try:  # The palette only — shared theme source, no visualizer widget.
-    from .visualizer import THEMES
+try:  # The palette only — the ONE orb triple source (P1, §3.8).
+    from .orb_palette import THEME_TRIPLES as THEMES
+    from .orb_palette import orb_triple as _orb_triple
 except Exception:  # noqa: BLE001 — palette copy, kept in sync with visualizer
     THEMES = {
         "Cyan": ("#E6FBFF", "#35D6FF", "#3D8BFF"),
@@ -65,6 +68,7 @@ except Exception:  # noqa: BLE001 — palette copy, kept in sync with visualizer
         "Amber": ("#FFF1D6", "#FFB020", "#FF6A00"),
         "Crimson": ("#FFE3E6", "#FF5468", "#FD465A"),
     }
+    _orb_triple = None
 
 SIZE = 92
 _DRAG_THRESHOLD = 4  # px of movement before a press becomes a drag
@@ -95,6 +99,23 @@ class _AuraMiniCanvas(QWidget):
         self._energy = 0.0        # smoothed audio energy (fast attack)
         self._target_energy = 0.0
         self._breathe = 0.0       # breathing phase (radians)
+        # P7 (§7 A7): presentation flags, mirroring the main orb
+        # exactly (visualizer_state.OrbStateMixin): muted dims +
+        # stills + badges, private greys, reduced motion freezes
+        # the ambient phases. None of them rewrites self.state,
+        # so clearing restores exactly the prior behaviour. The
+        # window never forwarded these to the mini orb before —
+        # the two orbs could disagree about mute/private; now the
+        # canvas honours them and MiniOrb forwards them.
+        self._muted = False
+        self._private = False
+        self._reduced_motion = False
+        # P7 (§7 A8): the degrade level pushed by the window from
+        # the main orb's watchdog (one ladder, applied everywhere).
+        # The mini orb never freezes — at level 3 it keeps
+        # animating at the reduced rate, like the main orb.
+        self._degrade_level = 0
+        self._degrade_glow_scale = 1.0
         # B-R1-5: the LerSent liquid-glass state — eased in _tick
         # from the SAME state + smoothed energy this canvas already
         # has; the paint pass only reads it.
@@ -155,6 +176,68 @@ class _AuraMiniCanvas(QWidget):
         self.orb_style = "Aura"
         self.update()
 
+    # P7 (§7 A7): presentation flags — the main orb's contract at
+    # mini scale. Muted dims + stills + badges; private greys;
+    # reduced motion freezes the ambient phases only. All three
+    # are presentation flags: they never rewrite self.state.
+    def set_muted(self, muted: bool):
+        muted = bool(muted)
+        if muted == self._muted:
+            return
+        self._muted = muted
+        self.update()
+
+    def is_muted(self) -> bool:
+        return self._muted
+
+    def set_private_mode(self, on: bool):
+        on = bool(on)
+        if on == self._private:
+            return
+        self._private = on
+        self.update()
+
+    def is_private_mode(self) -> bool:
+        return self._private
+
+    def set_reduced_motion(self, reduced: bool):
+        reduced = bool(reduced)
+        if reduced == self._reduced_motion:
+            return
+        self._reduced_motion = reduced
+        self.update()  # one frame in the new mode
+
+    def is_reduced_motion(self) -> bool:
+        return self._reduced_motion
+
+    def _ambient_frozen(self) -> bool:
+        """True when ambient motion must hold still: muted (stilled)
+        or reduced motion (frozen phases) — the main orb's rule."""
+        return self._muted or self._reduced_motion
+
+    # P7 (§7 A8): the degrade level, pushed by the window from the
+    # main orb's watchdog (one ladder, applied everywhere). Halves
+    # the repaint rate per level (33 -> 66 -> 132 ms) and halves
+    # the glow radius at levels 2-3; the orb never freezes.
+    def set_degrade_level(self, level: int):
+        try:
+            level = int(level)
+        except (TypeError, ValueError):
+            return
+        level = max(0, min(3, level))
+        if level == self._degrade_level:
+            return
+        self._degrade_level = level
+        self._degrade_glow_scale = 1.0 if level < 2 else 0.5
+        want = (33, 66, 132, 132)[level]
+        if self._timer.interval() != want:
+            self._timer.setInterval(want)
+        self.update()
+
+    @property
+    def degrade_level(self) -> int:
+        return self._degrade_level
+
     def update_audio_data(self, energy: float, bands=None):
         try:
             self._target_energy = max(0.0, min(1.0, float(energy)))
@@ -170,14 +253,58 @@ class _AuraMiniCanvas(QWidget):
         return any(n in self.state for n in names)
 
     def _palette(self):
-        """(highlight, mid, edge) for the current state — the visualizer's
-        palette rules, at mini scale: error is red, disconnected is grey,
-        thinking warms the mid toward violet, everything else is theme."""
+        """(highlight, mid, edge) for the current state — the ONE
+        orb palette source (``gui/orb_palette.orb_triple``, P1
+        §3.8, D-ORB): the mini orb and the main orb resolve the
+        same triple for the same theme + state, so the two orbs
+        can never disagree again. A custom triple (set_custom_
+        theme) wins over the named theme, exactly like the main
+        visualizer; ERROR / DISCONNECTED / THINKING / MUTED
+        blends are applied in orb_triple, the one resolution
+        point."""
+        if getattr(self, "_custom_theme", None):
+            hi_s, mid_s, edge_s = self._custom_theme
+            hi, mid, edge = QColor(hi_s), QColor(mid_s), QColor(edge_s)
+            if self._is("THINKING"):
+                violet = QColor("#A78BFA")
+                mid = QColor((mid.red() + violet.red()) // 2,
+                             (mid.green() + violet.green()) // 2,
+                             (mid.blue() + violet.blue()) // 2)
+            return hi, mid, edge
+        if _orb_triple is not None:
+            # P7 (§7 A7): presentation flags resolve in orb_triple
+            # like the main orb's _target_palette — private first,
+            # then muted — so the two orbs can never disagree.
+            if getattr(self, "_private", False):
+                hi_s, mid_s, edge_s = _orb_triple(None, "PRIVATE")
+            elif getattr(self, "_muted", False):
+                hi_s, mid_s, edge_s = _orb_triple(None, "MUTED")
+            else:
+                hi_s, mid_s, edge_s = _orb_triple(
+                    self.theme_name, self.state)
+            return QColor(hi_s), QColor(mid_s), QColor(edge_s)
         if self._is("ERROR"):
             return QColor("#FFBEBE"), QColor("#F06E6E"), QColor("#AA3746")
         if self._is("DISCONNECTED"):
             return QColor("#BEC6D0"), QColor("#6E7682"), QColor("#464C56")
-        hi_s, mid_s, edge_s = self._custom_theme or THEMES.get(
+        # P7 (§7 A7): the fallback copy honours the same flags.
+        # Grey values are the ORB_GREY_* tokens (style_tokens) —
+        # the same triple orb_palette.PRIVATE_TRIPLE resolves.
+        if getattr(self, "_private", False):
+            return QColor(ORB_GREY_HI), QColor(ORB_GREY_MID), QColor(ORB_GREY_LO)
+        if getattr(self, "_muted", False):
+            hi_s, mid_s, edge_s = THEMES.get(
+                self.theme_name, THEMES["Cyan"])
+            mid = QColor(mid_s)
+            edge = QColor(edge_s)
+            mid = QColor(int(mid.red() * 0.55 + 90),
+                         int(mid.green() * 0.55 + 90),
+                         int(mid.blue() * 0.55 + 95))
+            edge = QColor(int(edge.red() * 0.5 + 80),
+                          int(edge.green() * 0.5 + 80),
+                          int(edge.blue() * 0.5 + 85))
+            return QColor(hi_s), mid, edge
+        hi_s, mid_s, edge_s = THEMES.get(
             self.theme_name, THEMES["Cyan"])
         hi, mid, edge = QColor(hi_s), QColor(mid_s), QColor(edge_s)
         if self._is("THINKING"):
@@ -197,40 +324,33 @@ class _AuraMiniCanvas(QWidget):
         k = (SPRING_ENERGY_ATTACK if self._target_energy > self._energy
              else SPRING_ENERGY_RELEASE)  # v5.51 F-3: motion vocabulary
         self._energy += (self._target_energy - self._energy) * k
-        if self._is("DISCONNECTED"):
-            self._breathe += 0.008
-            speed = 0.25
-        elif self._is("THINKING"):
-            self._breathe += 0.030
-            speed = 2.4
-        elif self._is("CONNECTING"):
-            self._breathe += 0.028
-            speed = 1.7
-        elif self._is("LISTENING"):
-            self._breathe += 0.055
-            speed = 1.0
-        elif self._is("SPEAKING"):
-            self._breathe += 0.045
-            speed = 1.4
-        elif self._is("ERROR"):
-            self._breathe += 0.016
-            speed = 0.4
-        else:
-            self._breathe += 0.022
-            speed = 0.6
-        self._orbit = (self._orbit + 0.9 * speed) % 360.0
-        # Aura currents orbit at their own rates, hurried by the
-        # same state speed that spins the mini orb's orbit ring.
-        for blob in self._aur_blobs:
-            blob[0] = (blob[0] + blob[2] * (0.35 + 0.65 * speed)) % 360.0
+        # P7 (§7 A7): one behaviour per state — the same table the
+        # main orb reads (gui.motion.orb_state_motion), advanced
+        # over this tick's 33 ms. The orbit *factor* (orbit rate /
+        # 33 deg/s) is what hurries the Aura currents, exactly as
+        # the main orb's speed factor does. Muted / reduced motion
+        # freeze the ambient phases (the main orb's rule); the
+        # energy smoothing and the glass/sphere easing keep
+        # running, so unmuting resumes with no state to repair.
+        orbit_rate, breathe_rate, _swirl_rate = orb_state_motion(
+            self.state)
+        speed = orbit_rate / 33.0
+        frozen = self._ambient_frozen()
+        if not frozen:
+            self._breathe += breathe_rate * 0.033
+            self._orbit = (self._orbit + orbit_rate * 0.033) % 360.0
+            # Aura currents orbit at their own rates, hurried by the
+            # same state speed that spins the mini orb's orbit ring.
+            for blob in self._aur_blobs:
+                blob[0] = (blob[0] + blob[2] * (0.35 + 0.65 * speed)) % 360.0
         # B-R1-5: the LerSent glass eases toward the same state's
         # targets from the same smoothed energy — s=2.0 (the 33 ms
         # tick is ~2 legacy 60 fps frames). The phase advances with
         # the tick; the paint pass only reads the snapshot.
-        self._glass.advance(self.state, self._energy, 2.0)
+        self._glass.advance(self.state, self._energy, 2.0, frozen=frozen)
         # R7-2: the sphere turns and eases its swell toward the
         # same smoothed energy (33 ms tick).
-        self._sphere.advance(0.033, self._energy)
+        self._sphere.advance(0.033, self._energy, frozen=frozen)
         self.update()
 
     def _paint_muted_badge(self, painter, cx, cy, disc_r, half):
@@ -277,7 +397,9 @@ class _AuraMiniCanvas(QWidget):
         _phase = self._glass.phase
         contour = glass_contour_path(cx, cy, body_r, _snap, _phase)
         # -- atmosphere -------------------------------------------------
-        atm_r = half * 0.99
+        # P7 (§7 A8): degrade levels 2-3 halve the glow radius —
+        # the layer stays present, smaller.
+        atm_r = half * 0.99 * self._degrade_glow_scale
         atm = QRadialGradient(cx, cy, atm_r)
         a = int((52.0 + energy * 30.0) * dimf)
         atm.setColorAt(0.0, QColor(edge.red(), edge.green(), edge.blue(), a))
@@ -367,7 +489,9 @@ class _AuraMiniCanvas(QWidget):
         # as the contour above — the mini orb mirrors the home orb.
         paint_glass_layers(painter, cx, cy, body_r, highlight, mid,
                            edge, _snap, _phase, dimf)
-        if self._is("MUTED"):
+        # P7 (§7 A7): the badge shows on the muted flag, like the
+        # main orb — not only when the state string says MUTED.
+        if self._muted or self._is("MUTED"):
             self._paint_muted_badge(painter, cx, cy, body_r, half)
 
     # ---------------------------------------------------------------- paint
@@ -380,7 +504,9 @@ class _AuraMiniCanvas(QWidget):
         highlight, mid, edge = self._palette()
         energy = self._energy
         dim = self._is("DISCONNECTED")
-        dimf = 0.55 if dim else 1.0
+        # P7 (§7 A7): muted dims the whole canvas like the main
+        # orb's 0.55 painter opacity, on top of the dimmed palette.
+        dimf = 0.55 if (dim or self._muted) else 1.0
         self._paint_aura(painter, cx, cy, half, highlight, mid,
                         edge, energy, dimf)
 
@@ -471,6 +597,34 @@ class MiniOrb(QWidget):
         # Aura-only: the canvas normalises any name to Aura.
         try:
             self.visualizer.set_orb_style(name)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # P7 (§7 A7/A8): forward the presentation flags and the
+    # degrade level to the canvas, mirroring the main orb's
+    # contract. The window wiring that calls these on the main
+    # orb must call them here too, or the two orbs disagree.
+    def set_muted(self, muted: bool):
+        try:
+            self.visualizer.set_muted(muted)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def set_private_mode(self, on: bool):
+        try:
+            self.visualizer.set_private_mode(on)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def set_reduced_motion(self, reduced: bool):
+        try:
+            self.visualizer.set_reduced_motion(reduced)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def set_degrade_level(self, level: int):
+        try:
+            self.visualizer.set_degrade_level(level)
         except Exception:  # noqa: BLE001
             pass
 

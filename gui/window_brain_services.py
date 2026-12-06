@@ -11,9 +11,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QPushButton,
+    QVBoxLayout,
+    QWidget,
 )
+from .design_system.dialogs import HudDialog
 from voice_assistant.core.gui_facade import config
 from voice_assistant.core.gui_facade import VERSION
 
@@ -328,9 +330,13 @@ class BrainServicesMixin:
                 Path.home() / "vyuk-audit-export.jsonl")
         except Exception:  # noqa: BLE001
             default_path = "vyuk-audit-export.jsonl"
-        path, _chosen = QFileDialog.getSaveFileName(
-            self, "Export audit log", default_path,
-            "Audit log (*.jsonl *.txt);;All files (*)")
+        path = HudDialog.pick_file(
+            self, "Export audit log",
+            "Choose where to save the audit log. It is written "
+            "outside VYUK's own data folder, so an export never "
+            "lands back inside the app's own state.",
+            "Audit log (*.jsonl *.txt);;All files (*)",
+            save=True, initial=default_path)
         if not path:
             return
         label = getattr(self, "audit_status_label", None)
@@ -570,6 +576,18 @@ class BrainServicesMixin:
         except Exception:  # noqa: BLE001
             return None
 
+    @staticmethod
+    def _google_signin():
+        """core.google_signin — the ONE Google consent (commercial
+        Phase 1): one browser consent against VYUK's own client,
+        saved to both token files. Same lazy/guarded pattern as
+        _google_services above."""
+        try:
+            from voice_assistant.core.gui_facade import google_signin
+            return google_signin
+        except Exception:  # noqa: BLE001
+            return None
+
     def _google_connected(self) -> bool:
         module = self._google_services()
         if module is None:
@@ -603,28 +621,80 @@ class BrainServicesMixin:
             self.world_status_label.setText(
                 "Google connection isn't available in this build.")
             return
+        # Commercial Phase 0 (2026-12-02): the Client ID / Client
+        # secret paste boxes and the Cloud Console guide are NOT
+        # normal UI any more — no normal user should ever see a
+        # "paste your codes from Google Cloud Console" chore. They
+        # live behind an Advanced toggle, collapsed by default.
+        # The toggle is the only way in: with your own Google
+        # Cloud project, mail reading works today (the one-tap
+        # sign-in covers calendar, mail reading and sending mail
+        # since Phase 14, 14a — in Testing). The Connect button below stays in the
+        # normal UI — it runs the one-tap VYUK sign-in
+        # (commercial Phase 1), no codes needed. The Advanced
+        # box has its own connect for the own-project path.
+        self.btn_google_advanced = QPushButton(
+            "Advanced: use your own Google Cloud project")
+        self.btn_google_advanced.setCheckable(True)
+        self.btn_google_advanced.setChecked(False)
+        self.btn_google_advanced.setAccessibleName(
+            "Advanced Google setup")
+        self.btn_google_advanced.clicked.connect(
+            self._toggle_google_advanced)
+        world.addWidget(self.btn_google_advanced)
+        self._world_advanced_box = QWidget()
+        self._world_advanced_box.setVisible(False)
+        _adv = QVBoxLayout(self._world_advanced_box)
+        _adv.setContentsMargins(0, 0, 0, 0)
+        _adv.setSpacing(6)
         id_lbl = QLabel("Client ID")
         id_lbl.setObjectName("muted")
-        world.addWidget(id_lbl)
+        _adv.addWidget(id_lbl)
         self.input_google_client_id = QLineEdit(
             str(getattr(config, "google_client_id", "") or ""))
         self.input_google_client_id.setPlaceholderText("Paste your Client ID…")
-        world.addWidget(self.input_google_client_id)
+        _adv.addWidget(self.input_google_client_id)
         secret_lbl = QLabel("Client secret")
         secret_lbl.setObjectName("muted")
-        world.addWidget(secret_lbl)
+        _adv.addWidget(secret_lbl)
         self.input_google_client_secret = QLineEdit(
             str(getattr(config, "google_client_secret", "") or ""))
         self.input_google_client_secret.setEchoMode(QLineEdit.EchoMode.Password)
         self.input_google_client_secret.setPlaceholderText("Paste your Client secret…")
-        world.addWidget(self.input_google_client_secret)
-        guide = QLabel("One-time setup (about 5 minutes): 1) Open Google Cloud Console and start a project. 2) Turn on Gmail and Calendar. 3) Create a 'Desktop app' sign-in for VYUK 4) Copy its two codes into the boxes below.")
+        _adv.addWidget(self.input_google_client_secret)
+        guide = QLabel(
+            "Advanced only — your own Google Cloud project "
+            "(about 5 minutes): 1) Open Google Cloud Console and "
+            "start a project. 2) Turn on Gmail and Calendar. "
+            "3) Create a 'Desktop app' sign-in for VYUK. 4) Copy "
+            "its two codes into the boxes above. Mail reading "
+            "works with the free one-tap sign-in while the app is "
+            "in Testing, and through your own project too.")
         guide.setObjectName("cardHint")
         guide.setWordWrap(True)
-        world.addWidget(guide)
+        _adv.addWidget(guide)
+        # Phase 18 §5d (D-KEY-2): the Advanced page says which
+        # secrets backend is active — the label is refreshed with
+        # the card status, so a migration (envelope file to
+        # keyring) shows up here without a restart.
+        self.world_backend_label = QLabel("")
+        self.world_backend_label.setObjectName("cardHint")
+        self.world_backend_label.setWordWrap(True)
+        _adv.addWidget(self.world_backend_label)
         self.btn_google_save = QPushButton("Save codes")
         self.btn_google_save.clicked.connect(self._save_google_codes)
-        world.addWidget(self.btn_google_save)
+        _adv.addWidget(self.btn_google_save)
+        # Commercial Phase 1: the own-project connect lives
+        # HERE, inside Advanced — it runs the old BYOK flow
+        # against the saved codes, with the old scope set
+        # (BYOK_SCOPES, mail reading included). It is never
+        # the normal Connect button's behaviour.
+        self.btn_google_connect_byok = QPushButton(
+            "Connect with my own project")
+        self.btn_google_connect_byok.clicked.connect(
+            self._connect_google_byok)
+        _adv.addWidget(self.btn_google_connect_byok)
+        world.addWidget(self._world_advanced_box)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         self.btn_google_connect = QPushButton("Connect Google")
@@ -632,6 +702,14 @@ class BrainServicesMixin:
         self.btn_google_connect.setMinimumHeight(34)  # v5.54 (DPI rule ⑤)
         self.btn_google_connect.clicked.connect(self._connect_google)
         btn_row.addWidget(self.btn_google_connect, stretch=1)
+        # Commercial Phase 1: Reconnect re-runs the consent
+        # only — no revoke, no delete first. It is the fix
+        # for a sign-in that lost a scope or expired beyond
+        # refresh; Disconnect (revoke + delete) is the
+        # separate, destructive action.
+        self.btn_google_reconnect = QPushButton("Reconnect")
+        self.btn_google_reconnect.clicked.connect(self._reconnect_google)
+        btn_row.addWidget(self.btn_google_reconnect)
         self.btn_google_disconnect = QPushButton("Disconnect")
         self.btn_google_disconnect.clicked.connect(self._disconnect_google)
         btn_row.addWidget(self.btn_google_disconnect)
@@ -646,12 +724,48 @@ class BrainServicesMixin:
         """World card status line, from core.google_services. Called
         when the card is built, after every action, and each time a
         page is shown (the _show_page refresh pattern)."""
+        self._refresh_world_backend()
         label = getattr(self, "world_status_label", None)
         if label is None or not getattr(self, "_world_available", False):
             return
         label.setText(
-            "Connected — VYUK can read your calendar and mail."
+            "Connected — VYUK can read your calendar and send mail."
             if self._google_connected() else "Not connected")
+
+    def _refresh_world_backend(self):
+        """Secrets-backend line for the Advanced box (Phase 18 §5d,
+        D-KEY-2): which backend protects the secrets on this
+        machine, and where the Google sign-in lives. Plain words —
+        "keyring unavailable" is the labelled fallback, never a
+        silent one. Never raises: a backend that cannot be read
+        leaves the line blank rather than breaking the card."""
+        label = getattr(self, "world_backend_label", None)
+        if label is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                google_services_token as _gst, secrets_store as _ss)
+
+            backend = _ss.active_backend_name()
+            parts = []
+            if backend == "none-plaintext":
+                parts.append("Secrets backend: none — your API keys "
+                             "and Google token are stored in PLAINTEXT "
+                             "on this machine.")
+            else:
+                parts.append(f"Secrets backend: {backend}.")
+            for slot, name in (("Google sign-in", "google_token.json"),
+                               ("Gemini sign-in", "gemini_token.json")):
+                where = _gst.token_store_location(name)
+                if where == "keyring":
+                    parts.append(f"{slot}: keyring.")
+                elif where == "envelope-file":
+                    parts.append(f"{slot}: envelope file (keyring "
+                                 "unavailable — the file is the "
+                                 "fallback).")
+            label.setText(" ".join(parts))
+        except Exception:  # noqa: BLE001 — a missing backend module
+            pass  # leaves the line as it was; the card still works
 
     def _save_google_codes(self):
         client_id = self.input_google_client_id.text().strip()
@@ -665,13 +779,88 @@ class BrainServicesMixin:
         self.world_feedback_label.setText(
             "Codes saved — press Connect Google when you're ready.")
 
+    def _toggle_google_advanced(self):
+        """Commercial Phase 0: the BYOK Client ID / secret boxes
+        live behind this toggle, collapsed by default. Showing
+        them is a deliberate choice, not the normal path."""
+        box = getattr(self, "_world_advanced_box", None)
+        btn = getattr(self, "btn_google_advanced", None)
+        if box is None or btn is None:
+            return
+        box.setVisible(bool(btn.isChecked()))
+
     def _set_world_busy(self, busy: bool):
-        for attr in ("btn_google_connect", "btn_google_disconnect"):
+        for attr in ("btn_google_connect", "btn_google_disconnect",
+                     "btn_google_reconnect",
+                     "btn_google_connect_byok"):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setEnabled(not busy)
 
     def _connect_google(self):
+        """The ONE Google consent (commercial Phase 1):
+        core/google_signin.connect_all() — one browser consent
+        against VYUK's own client, saved to both token files.
+        Before starting, if an account is already connected
+        the user is warned: a second sign-in REPLACES the
+        first (no multi-account support), and the warning
+        names the account it would replace."""
+        module = self._google_signin()
+        if module is None:
+            return
+        try:
+            current = module.current_account_email()
+        except Exception:  # noqa: BLE001 — no address = no warning
+            current = None
+        if current:
+            # P9: the replace-account warning is an in-theme
+            # confirm now, not a stock message box.
+            if not HudDialog.confirm(
+                    self, "Connect Google",
+                    f"VYUK is already connected to Google as {current}.\n\n"
+                    "Signing in again will replace that account — the "
+                    "calendar and mail sending will move to the new "
+                    "account. Continue?"):
+                return
+        self._set_world_busy(True)
+        self.world_feedback_label.setText(
+            "Opening your browser — finish the sign-in there, then come back here.")
+
+        def run():
+            try:
+                result = module.connect_all()
+            except Exception as exc:  # noqa: BLE001
+                result = f"Couldn't connect: {exc}"
+            self.signals.world_status.emit(str(result))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _reconnect_google(self):
+        """Re-runs the consent only — no revoke, no delete
+        first (commercial Phase 1). The fix for a sign-in
+        that lost a scope or expired beyond refresh."""
+        module = self._google_signin()
+        if module is None:
+            return
+        self._set_world_busy(True)
+        self.world_feedback_label.setText(
+            "Opening your browser — approve the sign-in again, "
+            "then come back here.")
+
+        def run():
+            try:
+                result = module.reconnect()
+            except Exception as exc:  # noqa: BLE001
+                result = f"Couldn't reconnect: {exc}"
+            self.signals.world_status.emit(str(result))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _connect_google_byok(self):
+        """Advanced only: connect with the user's OWN Google
+        Cloud project codes (saved above), with the old scope
+        set (BYOK_SCOPES — mail reading included). The normal
+        Connect button never takes this path."""
         module = self._google_services()
         if module is None:
             return
@@ -681,7 +870,7 @@ class BrainServicesMixin:
 
         def run():
             try:
-                result = module.connect()
+                result = module.connect(scopes=module.BYOK_SCOPES)
             except Exception as exc:  # noqa: BLE001
                 result = f"Couldn't connect: {exc}"
             self.signals.world_status.emit(str(result))
@@ -689,15 +878,31 @@ class BrainServicesMixin:
         threading.Thread(target=run, daemon=True).start()
 
     def _disconnect_google(self):
-        module = self._google_services()
-        if module is None:
+        # Phase 18 §5d (D-TOK-4): "Disconnect Google" wipes BOTH
+        # tokens (Calendar/Mail + Gemini) through the verified
+        # delete — a half-disconnect that leaves the Gemini token
+        # live is not a disconnect. The per-token disconnects
+        # stay where the user picks one (the onboarding sign-in
+        # page signs out Gemini only). No fallback to the
+        # single-token disconnect: a degraded half-disconnect
+        # would be exactly the state this rule forbids.
+        signin = self._google_signin()
+        if signin is None:
             return
         self._set_world_busy(True)
         self.world_feedback_label.setText("Disconnecting…")
 
         def run():
             try:
-                result = module.disconnect()
+                result = signin.disconnect_all()
+                # Phase 18 §5e (D-EXP-1): the disconnect is where
+                # an account product would show "sign in to sync"
+                # — say the no-account promise here instead, with
+                # its limit: the folder is the recovery, and it
+                # does not carry the sign-in.
+                from voice_assistant.core.gui_facade import privacy_copy
+                result = "%s %s" % (result,
+                                    privacy_copy.DATA_IS_A_FOLDER)
             except Exception as exc:  # noqa: BLE001
                 result = f"Couldn't disconnect: {exc}"
             self.signals.world_status.emit(str(result))

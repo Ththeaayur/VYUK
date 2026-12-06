@@ -720,6 +720,24 @@ class ChatThreadMixin:
             if btn is not None:
                 btn.setChecked(on)
                 btn.setText("Dictating…" if on else "Dictate")
+            # P9 (P3 follow-up): toggling dictation changes the
+            # dictate button's width ("Dictating…" is ~70 px
+            # wider than the icon), so the dock must re-shed
+            # NOW — waiting for the next resize left the dock
+            # overflowing by ~32 px at the 300 px panel floor.
+            # The narrow rule is the authority: below 420 it
+            # takes the label back to icon-only (the checked
+            # state + the "Dictating" voice line carry the
+            # state) and sheds the waveform when it no longer
+            # fits; at wide widths it re-measures with the
+            # longer label and sheds the waveform if needed.
+            try:
+                _narrow = getattr(self, "_apply_dock_narrow_rule",
+                                  None)
+                if callable(_narrow):
+                    _narrow()
+            except Exception:  # noqa: BLE001 — layout is a nicety
+                pass
             self._chat_voice_state_update(
                 getattr(self, "_status_raw", ""))
             if on:

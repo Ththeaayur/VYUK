@@ -11,7 +11,7 @@ from voice_assistant.core.gui_facade import qsettings_set_noted
 from voice_assistant.core.gui_facade import set_preferred_language
 
 from .firstrun_g import FIRST_RUN_STAGES
-from .style import ACCENT, AMBER, OK, TEXT_MUTED, TYPE_CAPTION
+from .style import AMBER
 
 
 class FlowMixin:
@@ -21,58 +21,45 @@ class FlowMixin:
         """True when the cloud brain has an auth method: a stored
         Google sign-in (the round-3 OAuth build's primary path)
         or a legacy Gemini key (kept working — the Settings key
-        field and the Connect dialog still save one). The Done
-        page and the sign-in page's advance gate both read this,
-        so the two surfaces can never disagree about whether the
-        cloud brain is ready."""
+        field and the Connect dialog still save one). The sign-in
+        page's advance gate reads this."""
         if gemini_oauth.is_signed_in():
             return True
         return bool(str(getattr(config, "api_key", "") or "").strip())
 
-    def _done_brain_line(self) -> str:
-        """The done page names the brain the user actually has:
-        the cloud lines claim the cloud brain only when an auth
-        method is stored. Without one they say so plainly and
-        name Settings as the way back (round-2 N4 FAIL 2)."""
-        choice = self.brain_choice or ""
-        if choice in ("cloud", "both") and not self._cloud_auth_ready():
-            return self._BRAIN_LINES_NO_SIGNIN[choice]
-        return self._BRAIN_LINES.get(choice, "")
-
     def _advance_from_signin_page(self) -> bool:
-        """Continue from the sign-in page (round-2 N4 FAIL 2, kept
-        shape, new auth). A stored sign-in — or a legacy key from
-        an earlier run — advances at once. With neither, the first
-        press warns once and stays; the second, deliberate press
-        advances (the user may finish setup and sign in later,
-        in Settings)."""
+        """Continue from the sign-in page. Signed in — or a legacy
+        key from an earlier run — advances at once. Unsigned,
+        Continue stays and says so on the status line; the way on
+        is the visible "Continue without signing in" button,
+        which arms the skip and calls _next() again. The armed
+        skip records the Google decline (loophole batch 7 #18)
+        and advances — no double-press, no silent gate."""
         if self._cloud_auth_ready():
             return True
-        status = getattr(self, "ob_signin_status", None)
-        if not getattr(self, "_signin_no_signin_warned", False):
-            self._signin_no_signin_warned = True
-            if status is not None:
-                status.setText(
-                    "You haven't signed in yet — you picked the cloud "
-                    "brain, so she'll think on this PC until you sign "
-                    "in with Google in Settings. Press Continue again "
-                    "to go on without signing in, or press Continue "
-                    "with Google above.")
-                status.setStyleSheet(f"color: {AMBER};")
-            return False
-        self._signin_no_signin_warned = False
-        # Loophole batch 7 (#18): going on without signing in is
-        # an explicit decline of the Google piece — recorded
-        # durably, so the Home card stops naming it (the card
-        # only ever returns for the pieces still open).
-        try:
-            from voice_assistant.core.gui_facade import (
-                setup_pieces as _sp)
+        if getattr(self, "_signin_skip_armed", False):
+            self._signin_skip_armed = False
+            # Loophole batch 7 (#18): going on without signing in
+            # is an explicit decline of the Google piece — recorded
+            # durably, so the Home card stops naming it (the card
+            # only ever returns for the pieces still open).
+            try:
+                from voice_assistant.core.gui_facade import (
+                    setup_pieces as _sp)
 
-            _sp.record_declines({"google"})
-        except Exception:  # noqa: BLE001 — the advance stands
-            pass
-        return True
+                _sp.record_declines({"google"})
+            except Exception:  # noqa: BLE001 — the advance stands
+                pass
+            return True
+        status = getattr(self, "ob_signin_status", None)
+        if status is not None:
+            status.setText(
+                "You haven't signed in yet — VYUK will think on "
+                "this PC until you sign in, in Settings. Use "
+                "'Continue without signing in' below to go on, or "
+                "sign in with Google above.")
+            status.setStyleSheet(f"color: {AMBER};")
+        return False
 
     def _persist_profile_choice(self):
         """v5.49 (programme item 34 completion): Finish makes the
@@ -173,6 +160,37 @@ class FlowMixin:
             if page is not None and self._page_applies(page):
                 return page
         return None
+
+    def _start_machine_profile_measurement(self):
+        """Phase 18 §6c (D-PC-1): measure this PC once, off the
+        onboarding path — the measurement runs on a daemon worker
+        thread while the user reads the welcome screen, so first
+        run never waits on it. It writes data/machine_profile.json
+        (RAM, cores, GPU, disk, tiers) and never touches Qt from
+        the worker. Skipped when the stored profile is fresh
+        (machine_profile_needs_refresh). Never raises: a failed
+        measurement leaves the profile absent, and Settings says
+        so plainly instead of blocking onboarding."""
+        try:
+            import threading
+
+            from voice_assistant.core.gui_facade import (
+                machine_profile_needs_refresh,
+                measure_machine_profile)
+
+            if not machine_profile_needs_refresh():
+                return
+
+            def _work():
+                try:
+                    measure_machine_profile()
+                except Exception:  # noqa: BLE001 — best-effort only
+                    pass
+
+            threading.Thread(target=_work, daemon=True,
+                             name="vyuk-machine-profile").start()
+        except Exception:  # noqa: BLE001 — measurement never breaks
+            pass  # onboarding
     def _page_applies(self, widget) -> bool:
         """Whether `widget` is part of the flow for the pending
         choice: the sign-in page only for cloud/both, the Setting
@@ -180,13 +198,27 @@ class FlowMixin:
         is incomplete). Round-3 wizard expansion: the voice,
         language and profile pages are main flow now — the
         Advanced detour is empty — so no page is detour-gated
-        any more. Everything else always applies."""
+        any more. Everything else always applies.
+
+        Phase 18 §6a (D-FIRST-2): the first-run 4-step cut —
+        hello, sign-in, voice (mic + voice pick), first task.
+        Everything else is deferred to Settings or a just-in-time
+        ask, so a first run never walks the 20-page flow. The cut
+        applies only to a real first run (choice_only=False); the
+        brain-choice dialog keeps its own skip set below. The cut
+        check comes first, so the Setting up page does not leak
+        back in for local/both."""
+        if not getattr(self, "choice_only", False) and widget not in (
+                self._hello_page, self._signin_page, self._mic_page,
+                self._done_page):
+            return False
         if widget is self._signin_page:
             return self.brain_choice in ("cloud", "both")
         if self._setup_page is not None and widget is self._setup_page:
             return self.brain_choice in ("local", "both")
         if getattr(self, "choice_only", False) and widget in (
-                self._welcome_page, self._mic_page, self._name_page,
+                self._welcome_page, self._hello_page, self._mic_page,
+                self._name_page,
                 self._voice_page, self._language_page,
                 self._profile_page, self._google_page,
                 self._theme_page,
@@ -209,34 +241,21 @@ class FlowMixin:
         return True
     def _applicable_pages(self) -> list:
         return [w for w in self._page_order if self._page_applies(w)]
-    def _toggle_advanced(self) -> None:
-        """Round-3 wizard expansion: the Advanced detour is empty
-        — every deferred page (voice, language, profile) moved
-        into the main flow — and its link is hidden, so this
-        handler is unreachable from the UI. It stays (with the
-        button object) so no caller breaks; with _ADVANCED_PAGES
-        empty, opening it sets the flag and finds no page."""
-        if self._detour:
-            self._detour = False
-            self.btn_advanced.setText("Advanced setup")
-            if self._return_page is not None:
-                self.pages.setCurrentWidget(self._return_page)
-            self._return_page = None
-        else:
-            self._detour = True
-            self._return_page = self.pages.currentWidget()
-            self.btn_advanced.setText("Back to setup")
-            for attr in self._ADVANCED_PAGES:
-                page = getattr(self, attr, None)
-                if page is not None and self._page_applies(page):
-                    self.pages.setCurrentWidget(page)
-                    break
-        self._sync_nav()
+
+    # P5: _toggle_advanced is DELETED with its button — the
+    # "Advanced setup" detour was empty and hidden, and a dead
+    # button is worse than no button. The deferred pages are
+    # reached from Settings, not from first-run.
     def _maybe_start_downloads(self):
         """v5.23: the ONLY place onboarding starts the pack
         download — as the user leaves the choice page having picked
         a brain that lives on this PC (local/both) with the pack
-        still incomplete. Nothing downloads before the choice
+        still incomplete. P5: the first-run cut has no choice page,
+        so the same trigger fires when the user leaves the hello
+        page — the default brain is "both", which is the choice
+        the download waits on. Nothing downloads before the choice
+        exists: not at construction, not on Skip, never for the
+        cloud choice.
         exists: not at construction, not on Skip, never for the
         cloud choice. Thread-safety: the manager's callbacks fire
         on its download thread, so both are deliberately no-ops —
@@ -302,98 +321,91 @@ class FlowMixin:
             _note.setVisible(current is self._choice_page
                              or current is self._profile_page)
         order = self._page_order
-        idx = order.index(current)
-        has_prev = any(self._page_applies(w) for w in order[:idx])
+        if current in order:
+            idx = order.index(current)
+            has_prev = any(self._page_applies(w) for w in order[:idx])
+        else:
+            # Phase 18 §6a (D-FIRST-2): the current page is
+            # outside the navigation order — a deferred page
+            # shown directly (a deep link, a test). It has no
+            # previous page in this flow; the nav must not crash.
+            has_prev = False
         self.btn_back.setVisible(has_prev)
         on_done = current is self._done_page
         if current is self._signin_page:
-            # Re-entering the sign-in page re-arms the no-sign-in
-            # warning: the warning belongs to this visit, never to
-            # a past one (round-2 N4 FAIL 2). This cannot clobber
-            # a just-shown warning — the warning path returns from
-            # _next before _sync_nav runs. The page itself is
-            # refreshed too, so a sign-in made on this visit (or
-            # taken back) shows the moment the user comes back.
-            self._signin_no_signin_warned = False
+            # The page itself is refreshed on show, so a sign-in
+            # made on this visit (or taken back) shows the moment
+            # the user comes back.
             self._refresh_signin_page()
         if current is self._google_page:
             # The Google-services page re-reads its connection
             # state on show, like the sign-in page above.
             self._refresh_google_page()
-        # Round-3 wizard expansion: the Next label follows the
-        # session language (Finish on the Done page, Continue
-        # everywhere else).
-        self.btn_next.setText(self._wizard_chrome(
-            "finish" if on_done else "continue"))
+        # P5: the Next label follows the session language — but
+        # the Done page's button is "Start talking" in first-run
+        # (the Done moment is one line + one button), "Finish"
+        # in the choice-only dialog.
+        if on_done and not getattr(self, "choice_only", False):
+            self.btn_next.setText("Start talking")
+        else:
+            self.btn_next.setText(self._wizard_chrome(
+                "finish" if on_done else "continue"))
         # The one hard gate in the flow: the choice page needs a
         # choice before Continue does anything (Skip stays live).
+        # The gate note (below) explains it; the button is not
+        # silently dead.
         self.btn_next.setEnabled(
             current is not self._choice_page
             or self.brain_choice is not None)
-        # Phase G rail: current stage in accent, done stages in
-        # the ok token, the rest muted. Choice-only mode shows
-        # the brain stage alone.
-        stage = self._stage_of_page(current)
+        # P5: the brain-choice gate explains itself instead of
+        # silently disabling Continue — the note shows only on
+        # the choice page with no choice yet.
+        _gate = getattr(self, "_gate_note", None)
+        if _gate is not None:
+            _gate.setVisible(current is self._choice_page
+                             and self.brain_choice is None)
+        # P5: real progress. First-run shows "Step N of 4 —
+        # <title>" with the bar at the current step, and marks
+        # each step done as it is left. Choice-only hides the
+        # step chrome (its flow is the brain choice alone) and
+        # keeps the legacy stage bookkeeping. The Done page's
+        # old lines (brain line, greeting, mission, W9 proof)
+        # are gone with the redesign — the Done moment is one
+        # line + one button, and the guided first task lives on
+        # Home (first_task_card).
+        _step_widgets = (getattr(self, "_step_label", None),
+                         getattr(self, "_step_bar", None),
+                         getattr(self, "_step_time", None))
         if getattr(self, "choice_only", False):
-            stages = ["brain"]
+            for _w in _step_widgets:
+                if _w is not None:
+                    _w.setVisible(False)
+            stage = self._stage_of_page(current)
+            if stage is not None:
+                for name in FIRST_RUN_STAGES:
+                    if name == stage:
+                        break
+                    if self._progress.state(name) == "open":
+                        self._progress.mark_done(name)
         else:
-            stages = list(FIRST_RUN_STAGES)
-        for name in stages:
-            lbl = self._rail_labels.get(name)
-            if lbl is None:
-                continue
-            if name == stage:
-                lbl.setStyleSheet(
-                    f"color: {ACCENT}; font-size: {TYPE_CAPTION}px;"
-                    " font-weight: 600; background: transparent;"
-                    " border: none;")
-            elif self._progress.state(name) in ("done", "skipped"):
-                lbl.setStyleSheet(
-                    f"color: {OK}; font-size: {TYPE_CAPTION}px;"
-                    " background: transparent; border: none;")
-            else:
-                lbl.setStyleSheet(
-                    f"color: {TEXT_MUTED}; font-size: {TYPE_CAPTION}px;"
-                    " background: transparent; border: none;")
-        if stage is not None and not self.choice_only:
-            # Leaving a stage behind marks it done; the stage
-            # being entered stays open until it is left.
-            for name in FIRST_RUN_STAGES:
-                if name == stage:
-                    break
-                if self._progress.state(name) == "open":
-                    self._progress.mark_done(name)
-        if on_done:
-            self.done_brain_line.setText(self._done_brain_line())
-            # Round-3 wizard expansion: the Done page greets the
-            # user by name in the language they picked, and names
-            # the first try they actually did (or the default
-            # mission when they skipped it).
-            try:
-                _hello = self._wizard_chrome("hello")
-                _name = str(getattr(self, "_pending_name", "") or "").strip()
-                _greet = (f"{_hello}, {_name}" if _name else _hello)
-                self.done_greeting_line.setText(_greet)
-            except Exception:  # noqa: BLE001 — the greeting is a nicety
-                pass
-            try:
-                _try = str(getattr(self, "_first_try_line", "") or "").strip()
-                if _try:
-                    self.done_mission_line.setText(
-                        f"First mission done: {_try}")
-            except Exception:  # noqa: BLE001 — the default line stands
-                pass
-            # Conversion Wave 9: refresh the proof run from live
-            # evidence (mic peak so far) when the done page shows.
-            _proof = getattr(self, "_w9_proof_widget", None)
-            if _proof is not None:
-                try:
-                    from .w9_wiring_proof import refresh_first_run_proof
-                    refresh_first_run_proof(
-                        _proof, {"mic_peak": getattr(
-                            self, "_w9_mic_peak", 0)})
-                except Exception:  # noqa: BLE001
-                    pass
+            for _w in _step_widgets:
+                if _w is not None:
+                    _w.setVisible(True)
+            step = self._step_of_page(current)
+            if step is not None:
+                _ids = [s[0] for s in self._FIRST_RUN_STEPS]
+                _titles = {s[0]: s[1] for s in self._FIRST_RUN_STEPS}
+                _n = _ids.index(step) + 1
+                if _step_widgets[0] is not None:
+                    _step_widgets[0].setText(
+                        f"Step {_n} of {len(_ids)} — {_titles[step]}")
+                if _step_widgets[1] is not None:
+                    _step_widgets[1].setValue(_n)
+                for name in _ids:
+                    if name == step:
+                        break
+                    if self._progress.state(name) == "open":
+                        self._progress.mark_done(name)
         if current is self._mic_page:
             # Build 6: showing the mic page re-reads it, so a mic
             # grant taken back on the permissions page is visible
@@ -407,7 +419,7 @@ class FlowMixin:
             if getattr(self, "_audition_btn", None) is not None:
                 if self._audition_btn.isChecked():
                     self._audition_btn.setChecked(False)
-                    self._audition_btn.setText("AUDITION")
+                    self._audition_btn.setText("Test microphone")
         if current is self._selftest_page:
             # Self-test auto-run (decision #12): the page runs on
             # its own showEvent too; the page's in-flight guard
@@ -468,7 +480,7 @@ class FlowMixin:
                 self._persist_name_choice()
                 self._persist_home_city_choice()
                 self._persist_sound_choice()
-                for name in FIRST_RUN_STAGES:
+                for name in self._progress.stages:
                     self._progress.mark_done(name)
             self._mic_timer.stop()
             self._setup_timer.stop()
@@ -483,7 +495,13 @@ class FlowMixin:
         idx = self._page_order.index(current)
         for nxt in self._page_order[idx + 1:]:
             if self._page_applies(nxt):
-                if current is self._choice_page:
+                if current is self._choice_page or (
+                        current is self._hello_page
+                        and not getattr(self, "choice_only", False)):
+                    # P5: in the cut the hello page is where the
+                    # choice page was — the default brain ("both")
+                    # is already the choice, so downloads start
+                    # here.
                     self._maybe_start_downloads()
                 self.pages.setCurrentWidget(nxt)
                 break
@@ -500,4 +518,9 @@ class FlowMixin:
         self._mic_timer.stop()
         self._setup_timer.stop()
         self._feature_timer.stop()
+        # D-29 (10b #6): stop the self-test worker — a run in
+        # flight must not outlive the wizard and paint into
+        # deleted widgets. _selftest_page is built at dialog
+        # construction, so it is always present here.
+        self._selftest_page.stop()
         super().closeEvent(event)

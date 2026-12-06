@@ -4,12 +4,12 @@ from .style import (
     ACCENT_2,
     AMBER,
     BG,
-    DANGER,
     OK,
     SURFACE_3,
     TEXT,
     TEXT_MUTED,
     RADIUS_BTN,
+    VIOLET,
 )
 from .design_system.palette import lighten, with_alpha
 import re
@@ -87,7 +87,7 @@ KNOWN_COLORS = {
 }
 
 PALETTE = (
-    ACCENT, ACCENT_2, OK, AMBER, DANGER,
+    ACCENT, ACCENT_2, OK, AMBER, VIOLET,
     lighten(ACCENT, 0.45), lighten(AMBER, 0.45), lighten(OK, 0.35),
 )
 

@@ -313,6 +313,60 @@ def interrupted_recoverable(task_summaries, goal_summaries) -> list:
     return offers
 
 
+# -- away-job completion reports (Phase 15, 15.1) ----------------------
+#
+# A completed away job is offered on return the same way an
+# interrupted task is: one line, read-only, never auto-run. The
+# offer line is the spoken report's first line, generated FROM
+# the saved report record (scheduled_agents.away_report_speech),
+# so the offer, the spoken report, and the saved file agree by
+# construction. Which briefing surface the spoken report rides on
+# is ruling R15-1 (open) — this is the offer, not the channel.
+
+def away_report_offers(reports) -> list:
+    """Offer dicts for completed away jobs (kind "away_report").
+
+    ``reports`` is a list of saved away-report dicts (see
+    scheduled_agents.list_away_reports). Read-only: nothing here
+    resumes, cancels, or writes anything. A dismissed report is
+    offered again next startup until the owner reads it — the
+    file is the record, and this function never deletes it.
+    """
+    offers = []
+    for report in (reports or []):
+        if not isinstance(report, dict):
+            continue
+        job_id = str(report.get("job_id") or "").strip()
+        if not job_id:
+            continue
+        try:
+            from core.scheduled_agents import away_report_speech
+            line = away_report_speech(report)
+        except Exception:  # noqa: BLE001 — a broken report is skipped
+            continue
+        offers.append({
+            "kind": "away_report",
+            "id": job_id,
+            "title": "While you were away: %s" % job_id,
+            "line": line,
+            "summary": dict(report),
+        })
+    offers.sort(key=lambda o: str(
+        (o.get("summary") or {}).get("finished_at", "")), reverse=True)
+    return offers
+
+
+def startup_away_report_offers(data_dir=None) -> list:
+    """Completed away-job offers for startup. Read-only; a broken
+    reports store returns [] — the offer is a courtesy, and a
+    broken store never breaks startup."""
+    try:
+        from core.scheduled_agents import list_away_reports
+        return away_report_offers(list_away_reports(data_dir=data_dir))
+    except Exception:  # noqa: BLE001 — a broken store offers nothing
+        return []
+
+
 def startup_recovery_check(ledger) -> list:
     """The startup recovery read: fresh offers, never auto-run.
 
@@ -443,7 +497,8 @@ def _finish(dlg, outcome: str) -> None:
         pass
 
 
-def present_recovery_dialog(window, offer, *, timeout_s=None):
+def present_recovery_dialog(window, offer, *, timeout_s=None,
+                            task_id=None):
     """Show the recovery dialog for one offer.
 
     GUI thread only. Returns "resume" | "not_now" |
@@ -461,9 +516,17 @@ def present_recovery_dialog(window, offer, *, timeout_s=None):
     outcome (on a worker thread, via
     :func:`resume_recovery_offer` /
     :func:`abandon_recovery_offer`).
+
+    P8: the dialog carries a visible countdown with the
+    consequence of expiry shown from the first paint; on
+    expiry the offer is recorded in the Missed list
+    (kind "recovery") and the record stays interrupted
+    for the next startup — a timeout decides nothing.
     """
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QDialog
+
+    from .pending_approval import (
+        attach_timed_dialog, record_missed_approval)
 
     if timeout_s is None:
         try:
@@ -475,23 +538,35 @@ def present_recovery_dialog(window, offer, *, timeout_s=None):
         dlg = build_recovery_dialog(window, offer)
     except Exception:  # noqa: BLE001 — a broken popup
         return "error"  # decides nothing.
-    timer = QTimer(dlg)
-    timer.setSingleShot(True)
+    if task_id is None:
+        task_id = str((offer or {}).get("id") or "")
 
     def _on_timeout():
         # The timer firing means the human did not answer
         # at all — recorded as "timeout", never as a
         # decision, so the caller can tell it apart from an
         # explicit Not now (the record stays interrupted
-        # either way).
+        # either way). The expiry is also recorded in the
+        # Missed list, so the offer stays findable.
         dlg._recovery_timed_out = True
+        try:
+            record_missed_approval(
+                task_id,
+                {"tool": "recovery",
+                 "label": str((offer or {}).get("title") or ""),
+                 "sentence": str((offer or {}).get("line") or "")},
+                kind="recovery", outcome="timeout",
+                timeout_s=timeout_s)
+        except Exception:  # noqa: BLE001 — a failed record
+            pass  # never breaks the dialog itself.
         dlg.reject()
 
-    timer.timeout.connect(_on_timeout)
-    try:
-        timer.start(int(float(timeout_s) * 1000))
-    except Exception:  # noqa: BLE001 — a timer failure must
-        pass  # not break the dialog itself.
+    seconds = int(float(timeout_s))
+    timer = attach_timed_dialog(
+        dlg, timeout_s,
+        f"If you don't answer in {seconds}s, the task stays "
+        "interrupted — nothing runs.",
+        _on_timeout)
     try:
         accepted = (dlg.exec() == QDialog.DialogCode.Accepted)
     except Exception:  # noqa: BLE001 — a broken popup

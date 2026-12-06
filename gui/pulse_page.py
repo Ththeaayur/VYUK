@@ -41,16 +41,23 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QPainter,
+    QPen,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from .design_system.cards import Card, HeroCard
+from .design_system.empty import EmptyState
 from .design_system.flowlayout import FlowLayout
 from .style import TYPE_CARD_TITLE
 # Command Deck Phase E: the page paints from the token palette —
@@ -58,7 +65,7 @@ from .style import TYPE_CARD_TITLE
 from .design_system.palette import parse_color
 from .style import (TEXT, TEXT_MUTED, ACCENT, ACCENT_2, OK, AMBER,
                     DANGER, LINE_SUBTLE)
-from .style_tokens import MONO_FONT_STACK, first_font_family
+from .style_tokens import MONO_FONT_STACK, TYPE_BODY, first_font_family
 
 try:
     import psutil
@@ -357,8 +364,11 @@ class BarMeter(QWidget):
     def paintEvent(self, event):  # noqa: N802 (Qt naming)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        # P4 (§5.5): a gauge needs a scale — the bar is 10px at the
+        # top, tick marks at 0/25/50/75/100% with 0 and 100 labels
+        # below it, so a reading is readable without guessing.
         bar_h = 10
-        y = (self.height() - bar_h) // 2
+        y = 0
         w = self.width()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(TRACK)
@@ -369,7 +379,22 @@ class BarMeter(QWidget):
             fill_w = max(bar_h, int(w * self._fraction))
             painter.drawRoundedRect(0, y, fill_w, bar_h,
                                     bar_h / 2, bar_h / 2)
+        painter.setPen(QPen(QColor(getattr(self, "_tick_color",
+                                           TEXT_MUTED)), 1))
+        for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+            x = int(round(w * frac))
+            painter.drawLine(x, y + bar_h + 2, x, y + bar_h + 6)
+        font = painter.font()
+        font.setPointSizeF(8)
+        painter.setFont(font)
+        painter.drawText(0, y + bar_h + 16, "0")
+        painter.drawText(max(0, w - 16), y + bar_h + 16, "100")
         painter.end()
+
+    def set_tick_color(self, color: str) -> None:
+        """Recolour the scale ticks/labels from a theme."""
+        self._tick_color = color
+        self.update()
 
 
 # v5.57 (redo): the radial dials became bars. The old name stays as
@@ -410,7 +435,9 @@ class _MetricRow:
         self.meter = (BarMeter(base_color) if base_color is not None
                       else None)
         if self.meter is not None:
-            self.meter.setFixedHeight(10)
+            # P4: the meter is 28px tall now — 10px bar + scale
+            # ticks + 0/100 labels (BarMeter.paintEvent).
+            self.meter.setFixedHeight(28)
             layout.addWidget(self.meter, stretch=1)
         else:
             layout.addStretch(1)
@@ -420,8 +447,9 @@ class _MetricRow:
         right.addStretch(1)
         self.value_label = QLabel("—")
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.value_label.setFont(QFont(first_font_family(MONO_FONT_STACK)))
-        self.value_label.setStyleSheet("font-size: 13px;")
+        font = QFont(first_font_family(MONO_FONT_STACK))
+        font.setPointSizeF(TYPE_BODY)
+        self.value_label.setFont(font)
         right.addWidget(self.value_label)
         self.stats_label = QLabel("")
         self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -449,6 +477,8 @@ class _MetricRow:
             f"color: {text_muted}; font-size: 11px;")
         self.stats_label.setStyleSheet(
             f"color: {text_muted}; font-size: 11px;")
+        if self.meter is not None:
+            self.meter.set_tick_color(text_muted)
 
     def set_value(self, text: str) -> None:
         """Set the row's live value, keeping its minimum width in
@@ -513,6 +543,113 @@ def _metric_word(sample: dict) -> tuple[str, str]:
     if not plugged and _at_most(battery, STRIP_WARN_BATTERY_PCT):
         return ("Battery low", "warning")
     return ("Ready", "ok")
+
+
+class _TrendChart(QWidget):
+    """One trend chart from the 60 recorded samples (§5.5, P4).
+
+    The page recorded 60 samples of history and showed one text
+    line. The chart draws the line: y-axis gridlines at 0/50/100
+    with value labels, x-axis "60 s ago" -> "now", the current
+    value in the title, and an honest empty state ("No readings
+    yet") instead of a flat line at zero. Values are fractions
+    (0..1) for the percent meters; the network chart takes raw
+    bytes/s and scales to its own window peak.
+    """
+
+    def __init__(self, title: str, color: str = ACCENT, parent=None):
+        super().__init__(parent)
+        self._title = title
+        self._color = QColor(color)
+        self._values: list[float] = []
+        self._scale_max = 1.0
+        self._unit = "%"
+        self._text = QColor(TEXT)
+        self._muted = QColor(TEXT_MUTED)
+        self.setMinimumHeight(120)
+
+    def set_series(self, values, unit: str = "%",
+                   scale_max: float | None = None) -> None:
+        """Replace the series (oldest first, up to 60 samples)."""
+        self._values = [float(v) for v in (values or [])]
+        self._unit = unit
+        if scale_max is not None and scale_max > 0:
+            self._scale_max = float(scale_max)
+        elif self._values:
+            self._scale_max = max(1.0, max(self._values))
+        self.update()
+
+    def set_color(self, color: str) -> None:
+        """Recolour the line from a theme."""
+        self._color = QColor(color)
+        self.update()
+
+    def set_text_colors(self, text: str, text_muted: str) -> None:
+        """Recolour the painted labels from a theme."""
+        self._text = QColor(text)
+        self._muted = QColor(text_muted)
+        self.update()
+
+    def series(self) -> list[float]:
+        """The series currently charted (oldest first)."""
+        return list(self._values)
+
+    def paintEvent(self, event):  # noqa: N802 (Qt naming)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        # Title row: name + current value.
+        font = painter.font()
+        font.setPointSizeF(11)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(self._text)
+        current = ("—" if not self._values else
+                   (f"{self._values[-1] * 100:.0f}%"
+                    if self._unit == "%"
+                    else format_rate(self._values[-1])))
+        painter.drawText(0, 14, f"{self._title} — {current}")
+        top, bottom, left, right = 24, 20, 44, 8
+        plot_w = max(1, w - left - right)
+        plot_h = max(1, h - top - bottom)
+        # Y gridlines at 0 / 50 / 100% of the scale, with values.
+        painter.setPen(QPen(self._muted, 1))
+        label_font = QFont()
+        label_font.setPointSizeF(9)
+        painter.setFont(label_font)
+        for frac, label in ((1.0, self._fmt(self._scale_max)),
+                            (0.5, self._fmt(self._scale_max / 2)),
+                            (0.0, self._fmt(0.0))):
+            y = top + (1.0 - frac) * plot_h
+            painter.drawLine(left, int(y), w - right, int(y))
+            painter.drawText(0, int(y) + 3, label)
+        # X axis: oldest -> now.
+        painter.drawText(left, h - 4, "60 samples ago")
+        now_text = "now"
+        painter.drawText(w - right - painter.fontMetrics().horizontalAdvance(
+            now_text), h - 4, now_text)
+        if not self._values:
+            painter.setPen(self._muted)
+            painter.drawText(left, top + 18,
+                             "No readings yet — samples appear here "
+                             "as they are taken.")
+            painter.end()
+            return
+        painter.setPen(QPen(self._color, 2))
+        pts = []
+        n = len(self._values)
+        for i, value in enumerate(self._values):
+            x = left + (i / max(1, _HISTORY_LEN - 1)) * plot_w
+            y = top + (1.0 - min(1.0, max(0.0, value / self._scale_max))) * plot_h
+            pts.append((x, y))
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            painter.drawLine(int(ax), int(ay), int(bx), int(by))
+        painter.end()
+
+    def _fmt(self, value: float) -> str:
+        if self._unit == "%":
+            return f"{value * 100:.0f}%"
+        return format_rate(value)
 
 
 class PulsePage(QWidget):
@@ -603,6 +740,31 @@ class PulsePage(QWidget):
         header.addWidget(self.cadence_combo)
         root.addLayout(header)
 
+        # P4 (§5.5): every dashboard opens with a hero number/status
+        # + cards — the word in the header alone is not a dashboard.
+        hero_row = QHBoxLayout()
+        hero_row.setSpacing(10)
+        self._hero_status = HeroCard(value="Ready",
+                                     label="System status")
+        hero_row.addWidget(self._hero_status, stretch=1)
+        self._hero_uptime = HeroCard(value="—", label="Uptime")
+        hero_row.addWidget(self._hero_uptime, stretch=1)
+        root.addLayout(hero_row)
+
+        # P4 (§5.5): the 60 recorded samples, actually charted —
+        # one trend chart per percent meter, axes + values + grid.
+        trends_card = Card(title="Trends — last 60 samples")
+        trends_row = QHBoxLayout()
+        trends_row.setContentsMargins(0, 0, 0, 0)
+        trends_row.setSpacing(10)
+        self._trend_cpu = _TrendChart("CPU", ACCENT)
+        trends_row.addWidget(self._trend_cpu, stretch=1)
+        self._trend_mem = _TrendChart("Memory", ACCENT)
+        trends_row.addWidget(self._trend_mem, stretch=1)
+        trends_card.content_layout().addLayout(trends_row)
+        root.addWidget(trends_card)
+        self._trends_card = trends_card
+
         self._rows_layout = QVBoxLayout()
         self._rows_layout.setSpacing(0)
         root.addLayout(self._rows_layout, 1)
@@ -657,12 +819,32 @@ class PulsePage(QWidget):
         _tp_layout = QVBoxLayout(self._top_procs_box)
         _tp_layout.setContentsMargins(0, 0, 0, 0)
         _tp_layout.setSpacing(2)
-        self._top_proc_labels: list[QLabel] = []
-        for _i in range(5):
-            _lbl = QLabel("—")
-            _lbl.setObjectName("muted")
-            _tp_layout.addWidget(_lbl)
-            self._top_proc_labels.append(_lbl)
+        # P4 (§5.5): top processes as a real table (Process / CPU /
+        # Memory), not five "—" labels. The old label list stays
+        # as an (empty) attribute so any reader of the name keeps
+        # working; the table is the surface now.
+        self._top_proc_labels: list = []
+        self.top_procs_table = QTableWidget(0, 3)
+        self.top_procs_table.setHorizontalHeaderLabels(
+            ["Process", "CPU", "Memory"])
+        self.top_procs_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch)
+        self.top_procs_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents)
+        self.top_procs_table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents)
+        self.top_procs_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.top_procs_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.NoSelection)
+        self.top_procs_table.verticalHeader().setVisible(False)
+        _tp_layout.addWidget(self.top_procs_table)
+        self._top_procs_empty = EmptyState(
+            headline="No processes yet",
+            sentence="Top processes appear here once the sampler "
+                     "reports them.")
+        self._top_procs_empty.hide()
+        _tp_layout.addWidget(self._top_procs_empty)
         self._top_procs_box.setVisible(False)
         root.addWidget(self._top_procs_box)
 
@@ -813,6 +995,17 @@ class PulsePage(QWidget):
             self.dials[key].set_base_color(accent_2)
         for meter in self.dials.values():
             meter.update()
+        # P4: the trend charts follow the same accent family.
+        for chart in (getattr(self, "_trend_cpu", None),
+                      getattr(self, "_trend_mem", None)):
+            if chart is not None:
+                chart.set_color(accent)
+        if text is not None or text_muted is not None:
+            for chart in (getattr(self, "_trend_cpu", None),
+                          getattr(self, "_trend_mem", None)):
+                if chart is not None:
+                    chart.set_text_colors(text or TEXT,
+                                          text_muted or TEXT_MUTED)
         if text is not None or text_muted is not None:
             # Meter rows plus the D-P4-06 service rows (kept out
             # of _rows — that list is the meter rows — but they
@@ -1006,6 +1199,14 @@ class PulsePage(QWidget):
         self._apply_word(sample)
         self._apply_service_rows()
         self._apply_top_processes()
+        # P4: the trend charts read the meters' recorded history.
+        try:
+            self._trend_cpu.set_series(
+                self.dials["cpu"].history(), unit="%")
+            self._trend_mem.set_series(
+                self.dials["mem"].history(), unit="%")
+        except Exception:  # noqa: BLE001 — charts never break a sample
+            pass
 
     def _apply_word(self, sample: dict):
         word, level = _metric_word(sample)
@@ -1020,6 +1221,16 @@ class PulsePage(QWidget):
         self.word_label.setText(word)
         self.word_label.setStyleSheet(
             f"color: {color}; font-size: 13px; font-weight: 600;")
+        # P4: the hero status mirrors the word (same thresholds);
+        # the edge carries the severity so the word is not printed
+        # twice on the same card.
+        try:
+            self._hero_status.set_value(word)
+            self._hero_status.set_edge(
+                "danger" if level == "error"
+                else "amber" if level == "warning" else "line")
+        except Exception:  # noqa: BLE001 — hero never breaks a sample
+            pass
         # UI Phase 4 (D-P4-07): the word becomes a Doctor link only
         # when the mapping table names a check for it — the table
         # is empty today, so the chip stays hidden and the word
@@ -1137,6 +1348,11 @@ class PulsePage(QWidget):
         row = self._row_by_key["uptime"]
         text = _format_uptime(seconds)
         row.set_value(text if text is not None else "—")
+        try:
+            self._hero_uptime.set_value(
+                text if text is not None else "—")
+        except Exception:  # noqa: BLE001 — hero never breaks a sample
+            pass
 
     def _apply_procs(self, procs):
         row = self._row_by_key["procs"]
@@ -1285,18 +1501,18 @@ class PulsePage(QWidget):
                 rows = getter(5)
             except Exception:  # noqa: BLE001 — the list says so
                 rows = None
+        table = self.top_procs_table
         if rows is None:
-            for lbl in self._top_proc_labels:
-                lbl.setText("—")
-            if self._top_procs_box.isVisible():
-                self._top_proc_labels[0].setText(
-                    "Processes unavailable in this build.")
+            table.setRowCount(1)
+            table.setItem(0, 0, QTableWidgetItem(
+                "Processes unavailable in this build."))
+            table.setItem(0, 1, QTableWidgetItem("—"))
+            table.setItem(0, 2, QTableWidgetItem("—"))
+            self._top_procs_empty.hide()
             return
-        for i, lbl in enumerate(self._top_proc_labels):
-            if i >= len(rows):
-                lbl.setText("—")
-                continue
-            entry = rows[i] or {}
+        table.setRowCount(len(rows))
+        for i, entry in enumerate(rows):
+            entry = entry or {}
             name = entry.get("name") or "—"
             if _private:
                 name = "—"
@@ -1310,4 +1526,7 @@ class PulsePage(QWidget):
                     rss_text = f"{float(rss) / 1e6:.1f} MB"
                 except (TypeError, ValueError):
                     rss_text = "—"
-            lbl.setText(f"{name} · {cpu_text} · {rss_text}")
+            table.setItem(i, 0, QTableWidgetItem(str(name)))
+            table.setItem(i, 1, QTableWidgetItem(cpu_text))
+            table.setItem(i, 2, QTableWidgetItem(rss_text))
+        self._top_procs_empty.setVisible(not rows)

@@ -13,6 +13,17 @@ import time
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 
+from .style_tokens import (
+    ORB_GREY_HI,
+    ORB_GREY_LO,
+    ORB_GREY_MID,
+    ORB_TEAL_BODY,
+    ORB_TEAL_CORE,
+    ORB_TEAL_DIM_CORE,
+    ORB_TEAL_DIM_EDGE,
+    ORB_TEAL_DIM_MID,
+    ORB_TEAL_RIM,
+)
 from .motion import (
     ACK_FLARE_DECAY,
     MOTION_CROSSFADE,
@@ -27,6 +38,7 @@ from .motion import (
     SPRING_ENERGY_RELEASE_PAIR,
     SWELL_DECAY,
     FrameWatchdog,
+    orb_state_motion,
 )
 from .orb_sphere import SphereState
 from .visualizer_glass import GlassState
@@ -51,25 +63,27 @@ def _rgb(hex_color: str) -> list[float]:
 # UI Phase 1 — teal orb (ruling 2026-11-24, Aayur; supersedes
 # the Aura lock). The orb is teal regardless of the UI theme:
 # highlight is the logo's near-white cyan core (239,255,255),
-# mid is the reference's measured rim bright cyan-teal #52C5CC,
-# edge is the reference's measured body deep teal #227084. The
-# theme triple still drives the UI accent; only the orb wears
-# teal. accent_color() (the mid) is what the room glow reads, so
-# the shell wash turns teal with it.
-_TEAL_TRIPLE: tuple[str, str, str] = ("#EFFFFF", "#52C5CC", "#227084")
+# mid is the reference's measured rim bright cyan-teal
+# (ORB_TEAL_RIM), edge is the reference's measured body deep
+# teal (ORB_TEAL_BODY). The theme triple still drives the UI
+# accent; only the orb wears teal. accent_color() (the mid) is
+# what the room glow reads, so the shell wash turns teal with it.
+# Phase 10b item 26a: the triples live in style_tokens now.
+_TEAL_TRIPLE: tuple[str, str, str] = (
+    ORB_TEAL_CORE, ORB_TEAL_RIM, ORB_TEAL_BODY)
 # Disconnected keeps a dim teal core (never grey — the grey ball
 # reads as dead), the same shape as the old dim-blue triple.
 _TEAL_DISCONNECTED: tuple[str, str, str] = (
-    "#8CC8C8", "#186073", "#1B3F4A")
+    ORB_TEAL_DIM_CORE, ORB_TEAL_DIM_MID, ORB_TEAL_DIM_EDGE)
 
 
 # UI Phase 1 (R5): the private-mode palette — a grey triple, so
 # the orb's accents mute and the gold ring goes grey. All three
 # channels equal (spread 0): the quiet is total, not a tint.
 _PRIVATE_GREY: tuple[list[float], list[float], list[float]] = (
-    _rgb("#A8A8A8"),
-    _rgb("#8C8C8C"),
-    _rgb("#6E6E6E"),
+    _rgb(ORB_GREY_HI),
+    _rgb(ORB_GREY_MID),
+    _rgb(ORB_GREY_LO),
 )
 
 
@@ -236,6 +250,21 @@ class OrbStateMixin:
         # suites/harnesses never feed it, so their motion is the
         # tuned motion, bit for bit).
         self._watchdog = FrameWatchdog()
+        # P7 (§7 A8): the degrade ladder's live surface. The
+        # watchdog's level is the single decision source for the
+        # orb AND (via the listeners below) for the backdrop and
+        # the ambience — one ladder, applied everywhere. The
+        # level history is the A15 measurement surface: Doctor /
+        # diagnostics reads it, so a slow PC produces evidence,
+        # not a vibe. Each entry is (monotonic_s, level, ema_ms).
+        self._degrade_history: list[tuple[float, int, float | None]] = []
+        self._degrade_listeners: list = []
+        # P7 (§7 A8): the painted-glow scale for the current
+        # watchdog level (1.0 at levels 0-1, 0.5 at levels 2-3) —
+        # read by the paint pass; degrade resolution, never
+        # presence. The orb itself never freezes: at level 3 the
+        # particles freeze, the orb keeps animating.
+        self._degrade_glow_scale = 1.0
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._on_timer_tick)
         self.timer.start(self._desired_interval_ms())
@@ -396,6 +425,51 @@ class OrbStateMixin:
             return None
         return {"ema_ms": wd.ema_ms, "quality": wd.quality}
 
+    # ------------------------------------------------- P7 degrade ladder
+    @property
+    def degrade_level(self) -> int:
+        """The watchdog's effective degrade level (0-3, §7 A8)."""
+        return self._watchdog.level
+
+    def degrade_policy(self) -> dict:
+        """The ladder entry for the current level, from the single
+        policy owner (gui/design_system/motion.degrade_policy)."""
+        from .design_system.motion import degrade_policy as _policy
+        return _policy(self.degrade_level)
+
+    def add_degrade_listener(self, fn) -> None:
+        """Register fn(level) — called on every watchdog level
+        change, so the window can push the same level to the
+        backdrop and the ambience (one ladder, applied
+        everywhere). A failing listener is noted, never fatal."""
+        if callable(fn) and fn not in self._degrade_listeners:
+            self._degrade_listeners.append(fn)
+
+    def remove_degrade_listener(self, fn) -> None:
+        try:
+            self._degrade_listeners.remove(fn)
+        except ValueError:
+            pass
+
+    def degrade_history(self) -> list:
+        """Level transitions so far: [(monotonic_s, level, ema_ms)].
+
+        The A15 measurement surface — Doctor/diagnostics reads
+        it; bounded to the last 64 entries."""
+        return list(self._degrade_history)
+
+    def _note_degrade_level(self, level: int) -> None:
+        """Record a level change + notify listeners (P7 §7 A8)."""
+        self._degrade_history.append(
+            (time.monotonic(), int(level), self._watchdog.ema_ms))
+        del self._degrade_history[:-64]
+        self._degrade_glow_scale = self._watchdog.glow_scale()
+        for fn in list(self._degrade_listeners):
+            try:
+                fn(int(level))
+            except Exception as exc:  # noqa: BLE001 — never break paint
+                print(f"[VYUK] degrade listener failed: {exc!r}")
+
     def _apply_timer_rate(self):
         try:
             # v5.51 D-3: the watchdog's reduced-rate tier doubles
@@ -414,16 +488,53 @@ class OrbStateMixin:
         else:
             dt = now - self._last_timer_tick
         self._last_timer_tick = now
+        # P7 (§7 A8): the watchdog is fed the RAW lateness (capped
+        # at 1 s) while the animation step below is clamped to
+        # 0.10 s so a stall cannot teleport the springs. Feeding
+        # the clamped dt would make level 3 unreachable: the
+        # level-2 down threshold is 1.8 x 64 ms = 115.2 ms, above
+        # the 100 ms clamp. A single huge sample cannot step the
+        # ladder down on its own — the 10-consecutive rule still
+        # guards that; only sustained lateness steps down.
+        raw_dt_ms = max(1.0, min(1000.0, dt * 1000.0))
         dt = max(0.001, min(0.10, dt))
-        # v5.51 D-3: judge this frame against the state's own
-        # adaptive interval (16 ms live / 33 ms idle), then let a
-        # level change retime the timer for the NEXT frame.
+        # v5.51 D-3: judge this frame against the cadence actually
+        # running (the state's adaptive interval TIMES the
+        # watchdog's interval factor), then let a level change
+        # retime the timer for the NEXT frame.
+        # P7 (§7 A8) ratchet fix: the target used to be the level-0
+        # interval (16 ms live) at every level — but a degraded
+        # timer fires every 32/64 ms by design, so its own ticks
+        # read as permanent overrun (EMA > 1.8x16) and the ladder
+        # could step down but never back up. Judging lateness
+        # against the effective cadence restores the hysteresis:
+        # at level 1 a 32 ms tick is on-cadence (up-run counts),
+        # a 60 ms tick is overrun (down-run counts).
         before = self._watchdog.level
-        self._watchdog.set_target_ms(self._desired_interval_ms())
-        self._watchdog.feed(dt * 1000.0)
+        self._watchdog.set_target_ms(
+            self._desired_interval_ms() * self._watchdog.interval_factor())
+        self._watchdog.feed(raw_dt_ms)
         if self._watchdog.level != before:
+            # P7 (§7 A8): record the transition, update the glow
+            # scale, and push the level to the backdrop/ambience
+            # listeners — one ladder, applied everywhere.
+            self._note_degrade_level(self._watchdog.level)
             self._apply_timer_rate()
         self._animate_frame(dt=dt)
+        self.update()
+        # P7 (§7 A7/A15): schedule this frame's repaint. The timer
+        # used to advance state and never call update() — the orb
+        # only repainted when an overlapping sibling (the Particle-
+        # Field, ~30 fps) repainted over it, so with particles OFF
+        # the orb froze entirely (0 paints in 3 s, measured
+        # offscreen 2026-12-05) and its repaint rate was the
+        # field's, not the watchdog's. The orb is the heartbeat:
+        # it drives its own repaints at the watchdog-controlled
+        # rate. Qt coalesces this with the field's overlapping
+        # repaint into one paint per frame, so there is no double
+        # cost in the hero. Direct _animate_frame() calls (tests /
+        # harnesses) still paint nothing — only the live timer
+        # schedules repaints.
 
     def hideEvent(self, event):  # noqa: N802 (Qt naming)
         super().hideEvent(event)
@@ -495,49 +606,36 @@ class OrbStateMixin:
         return any(n in self.state for n in names)
 
     def _target_palette(self):
+        # P1 (§3.8, D-ORB): the orb follows the theme. The triple
+        # resolves in exactly ONE place — gui/orb_palette.
+        # orb_triple(theme_name, state) — no hidden teal override
+        # here. The default look is unchanged by construction:
+        # orb_triple("Cyan") IS the teal triple. A custom triple
+        # (set_custom_theme) still wins over the named theme.
+        from .orb_palette import orb_triple as _orb_triple
+
         if getattr(self, "_private", False):
-            # UI Phase 1 (R5): private mode goes quiet — the grey
-            # triple, regardless of the session state or the mute
-            # flag. The crossfade holds it here; set_private_mode
-            # snaps the current palette to it immediately.
-            grey_hi, grey_mid, grey_edge = _PRIVATE_GREY
-            return list(grey_hi), list(grey_mid), list(grey_edge), 16.0
+            grey_hi, grey_mid, grey_edge = _orb_triple(None, "PRIVATE")
+            return (_rgb(grey_hi), _rgb(grey_mid), _rgb(grey_edge), 16.0)
         if self._muted:
-            # v5.43 F2: MUTED wins over every session state — the
-            # face must not wear a live palette while the mic is
-            # muted. The TEAL triple (the orb is teal, ruling
-            # 2026-11-24) is pulled toward its own luminance and
-            # dimmed; unmuting returns to the normal resolution
-            # below, untouched.
-            hi, mid, edge = _TEAL_TRIPLE
-
-            def _dim(rgb: list[float]) -> list[float]:
-                lum = 0.35 * rgb[0] + 0.45 * rgb[1] + 0.20 * rgb[2]
-                return [c * 0.38 + lum * 0.30 for c in rgb]
-
-            return _dim(_rgb(hi)), _dim(_rgb(mid)), _dim(_rgb(edge)), 16.0
+            hi, mid, edge = _orb_triple(None, "MUTED")
+            return _rgb(hi), _rgb(mid), _rgb(edge), 16.0
         if self._is("ERROR"):
-            return _rgb("#FFBEBE"), _rgb("#F06E6E"), _rgb("#AA3746"), 40.0
+            hi, mid, edge = _orb_triple(None, "ERROR")
+            return _rgb(hi), _rgb(mid), _rgb(edge), 40.0
         if self._is("DISCONNECTED"):
-            # UI rethink Build 1: a disconnected orb keeps a dim
-            # teal core, never grey — the grey ball read as dead,
-            # and at night it was the brightest thing on the page.
-            # The state itself is still named in words (state line,
-            # status word), never by the orb's colour alone.
-            hi, mid, edge = _TEAL_DISCONNECTED
+            hi, mid, edge = _orb_triple(None, "DISCONNECTED")
             return _rgb(hi), _rgb(mid), _rgb(edge), 22.0
-        # The single palette resolution point: the orb is TEAL
-        # (ruling 2026-11-24, supersedes the Aura lock) — the
-        # teal triple, not the named theme. The theme triple
-        # still drives the UI accent elsewhere; the orb wears
-        # teal in every theme. The THINKING violet blend and the
-        # crossfade treat it identically.
-        hi, mid, edge = _TEAL_TRIPLE
-        hi_l, mid_l, edge_l = _rgb(hi), _rgb(mid), _rgb(edge)
-        if self._is("THINKING"):
-            violet = _rgb("#A78BFA")
-            mid_l = [(a + b) / 2 for a, b in zip(mid_l, violet)]
-        return hi_l, mid_l, edge_l, 65.0 if self._is("THINKING") else 60.0
+        if getattr(self, "_custom_theme", None):
+            hi, mid, edge = self._custom_theme
+            hi_l, mid_l, edge_l = _rgb(hi), _rgb(mid), _rgb(edge)
+            if self._is("THINKING"):
+                violet = _rgb("#A78BFA")
+                mid_l = [(a + b) / 2 for a, b in zip(mid_l, violet)]
+            return hi_l, mid_l, edge_l, 65.0 if self._is("THINKING") else 60.0
+        hi, mid, edge = _orb_triple(self.theme_name, self.state)
+        return (_rgb(hi), _rgb(mid), _rgb(edge),
+                65.0 if self._is("THINKING") else 60.0)
 
     @staticmethod
     def _lerp(cur: list[float], target: list[float], k: float) -> list[float]:
@@ -611,41 +709,28 @@ class OrbStateMixin:
         self._cur_edge = self._lerp(self._cur_edge, t_edge, _pk)
         self._glow_alpha += (t_glow - self._glow_alpha) * _pk
 
+        # P7 (§7 A7): one behaviour per state — the rates come from
+        # gui.motion.orb_state_motion, the same table the mini orb
+        # reads, so the state reads identically at every size. s is
+        # the step in legacy 60 fps frames, so a per-second rate
+        # advances rate/60 per frame-step. The numbers are the
+        # v5.51 per-frame values expressed per second — the motion
+        # itself is unchanged.
+        _orbit_rate, _breathe_rate, _swirl_rate = orb_state_motion(
+            self.state)
         if not frozen:
-            if self._is("DISCONNECTED"):
-                self.breathe_phase += 0.004 * s
-            elif self._is("LISTENING"):
-                self.breathe_phase += 0.035 * s
-            elif self._is("SPEAKING"):
-                self.breathe_phase += 0.03 * s
+            self.breathe_phase += _breathe_rate / 60.0 * s
+            if self._is("SPEAKING"):
                 self.ripple_phase = (self.ripple_phase + 0.012 * s) % 1.0
-            else:
-                self.breathe_phase += 0.016 * s
+            self.swirl_phase += _swirl_rate / 60.0 * s
 
-            if self._is("THINKING"):
-                self.swirl_phase += 0.03 * s
-            else:
-                self.swirl_phase += 0.004 * s
-
-        # Travelling-dot phase: THINKING quickens it 3x, DISCONNECTED
-        # and ERROR crawl; SPEAKING rides the voice; CONNECTING is
-        # eager; LISTENING is calm.
-        if self._is("THINKING"):
-            speed = 3.0
-        elif self._is("DISCONNECTED"):
-            speed = 0.25
-        elif self._is("ERROR"):
-            speed = 0.4
-        elif self._is("SPEAKING"):
-            speed = 1.4
-        elif self._is("CONNECTING"):
-            speed = 1.6
-        elif self._is("LISTENING"):
-            speed = 1.0
-        else:
-            speed = 0.6
+        # Travelling-dot phase: the table's orbit rate, advanced
+        # over the same step — 0.55 * speed * s at 60 fps IS
+        # orbit_rate/60 * s (speed = orbit_rate/33). THINKING
+        # quickens it 3x, DISCONNECTED and ERROR crawl; SPEAKING
+        # rides the voice; CONNECTING is eager; LISTENING is calm.
         if not frozen:
-            self._orbit = (self._orbit + 0.55 * speed * s) % 360.0
+            self._orbit = (self._orbit + _orbit_rate / 60.0 * s) % 360.0
 
         # ---- Orb v5.17 Aura: crossfaded motion + energy spring -------
         # Parameters ease toward the state's targets at k=0.05/frame,
