@@ -37,7 +37,7 @@ from PySide6.QtCore import (
 )
 import math
 
-from .memory_web_graph import (_EDGE_CROSS, _LABEL_FACT_PX, _LABEL_HUB_PX, _TEXT_MAIN, _TEXT_MUTED, _draw_label_halo, _draw_label_text, _node_tooltip, _plan_label_rects, category_color)
+from .memory_web_graph import (_EDGE_CROSS, _LABEL_FACT_PX, _LABEL_HALO, _LABEL_HUB_PX, _TEXT_MAIN, _TEXT_MUTED, _draw_label_halo, _draw_label_text, _node_tooltip, _plan_label_rects, category_color)
 from .memory_web_glconsts import (_GL_BLEND, _GL_COLOR_BUFFER_BIT, _GL_DEPTH_BUFFER_BIT, _GL_DEPTH_TEST, _GL_LINES, _GL_ONE_MINUS_SRC_ALPHA, _GL_POINTS, _GL_PROGRAM_POINT_SIZE, _GL_SRC_ALPHA)
 
 
@@ -196,6 +196,33 @@ class _MemoryWeb3DRenderMixin:
             vbo.release()
             return len(floats)
 
+        def set_theme(self, resolved: dict) -> None:
+            """Recolour the 3D scene from a resolved theme (P4).
+            The GL clear colour follows the theme's bg (the old
+            hardcoded dark clear was a dark rectangle on a Light
+            page); the overlay ink follows text / text_muted."""
+            try:
+                self._theme = dict(resolved or {})
+            except Exception:  # noqa: BLE001 - theme never breaks GL
+                self._theme = None
+            if self._theme:
+                try:
+                    bg = QColor(self._theme.get("bg", BG))
+                    self._clear_color = (
+                        bg.redF(), bg.greenF(), bg.blueF(), 1.0)
+                except Exception:  # noqa: BLE001 - keep the default
+                    pass
+            self.update()
+
+        def _theme_colour(self, key, default):
+            """Theme value for ``key`` (``default`` when unthemed)."""
+            if getattr(self, "_theme", None):
+                try:
+                    return QColor(self._theme.get(key, default))
+                except Exception:  # noqa: BLE001 - fall back
+                    pass
+            return QColor(default)
+
         def paintGL(self):  # noqa: N802 (Qt naming)
             if self._gl_failed or not self._gl_ready:
                 return
@@ -207,7 +234,9 @@ class _MemoryWeb3DRenderMixin:
                     dpr = self.devicePixelRatioF()
                     gl.glViewport(0, 0, int(self.width() * dpr),
                                   int(self.height() * dpr))
-                    gl.glClearColor(0.070, 0.078, 0.098, 1.0)
+                    gl.glClearColor(*getattr(
+                        self, "_clear_color",
+                        (0.070, 0.078, 0.098, 1.0)))
                     gl.glClear(_GL_COLOR_BUFFER_BIT
                                | _GL_DEPTH_BUFFER_BIT)
                     gl.glEnable(_GL_DEPTH_TEST)
@@ -277,6 +306,31 @@ class _MemoryWeb3DRenderMixin:
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
             data = self._data
             if not data.nodes:
+                # P4 (§7 A16i): the empty state is REACHABLE in 3D —
+                # the old early return left a bare themed rectangle
+                # with nothing on it. Headline + one sentence,
+                # centred, in the theme's ink.
+                cy = self.height() / 2.0
+                painter.setPen(self._theme_colour("text", _TEXT_MAIN.name()))
+                font = QFont()
+                font.setPixelSize(max(
+                    1, round(16 * getattr(self, "_font_scale", 1.0))))
+                font.setWeight(QFont.Weight.DemiBold)
+                painter.setFont(font)
+                painter.drawText(
+                    QRectF(0, cy - 26, self.width(), 22),
+                    Qt.AlignmentFlag.AlignHCenter,
+                    "Nothing to weave yet.")
+                painter.setPen(
+                    self._theme_colour("text_muted", _TEXT_MUTED.name()))
+                font = QFont()
+                font.setPixelSize(max(
+                    1, round(13 * getattr(self, "_font_scale", 1.0))))
+                painter.setFont(font)
+                painter.drawText(
+                    QRectF(0, cy + 2, self.width(), 20),
+                    Qt.AlignmentFlag.AlignHCenter,
+                    "Facts VYUK learns will appear here.")
                 return
             active = self._active_ids()
             focus = self._hover or self._selected
@@ -344,10 +398,10 @@ class _MemoryWeb3DRenderMixin:
                     priority, force, sticky = 2, True, False
                 elif node.id == self._hover:
                     priority, force, sticky = 3, True, False
-                elif node.kind == "fact" and self.zoom_factor >= 0.85:
+                elif node.kind == "fact" and self.zoom_factor >= 0.6:
                     priority, force, sticky = 4, False, False
                 else:
-                    continue
+                    continue  # fact labels wait for zoom >= 0.6
                 centre, depth = projected[node.id]
                 if centre.x() < -90 or centre.x() > self.width() + 90 \
                         or centre.y() < -40 \
@@ -383,8 +437,10 @@ class _MemoryWeb3DRenderMixin:
                     fact_entries.append(entry)
                 else:
                     entries.append(entry)
-                colour = QColor(_TEXT_MAIN if node.kind != "fact"
-                                else _TEXT_MUTED)
+                colour = self._theme_colour(
+                    "text" if node.kind != "fact" else "text_muted",
+                    _TEXT_MAIN.name() if node.kind != "fact"
+                    else _TEXT_MUTED.name())
                 colour.setAlpha(int(255 * node_alpha(node)))
                 label_info[node.id] = (label, font, colour)
             # The collision pass is the overlay's only real cost —
@@ -402,7 +458,9 @@ class _MemoryWeb3DRenderMixin:
             planned = _plan_label_rects(entries, obstacles=obstacles)
             for node_id, rect in planned.items():
                 label, font, _colour = label_info[node_id]
-                _draw_label_halo(painter, rect, label, font)
+                _draw_label_halo(
+                    painter, rect, label, font,
+                    self._theme_colour("bg", _LABEL_HALO.name()))
             for node_id, rect in planned.items():
                 label, font, colour = label_info[node_id]
                 _draw_label_text(painter, rect, label, font, colour)
@@ -419,7 +477,8 @@ class _MemoryWeb3DRenderMixin:
                         Qt.AlignmentFlag.AlignCenter, text)
 
             if not any(n.kind == "fact" for n in data.nodes):
-                painter.setPen(_TEXT_MUTED)
+                painter.setPen(self._theme_colour(
+                    "text_muted", _TEXT_MUTED.name()))
                 font = QFont()
                 font.setPixelSize(max(
                     1, round(12 * getattr(self, "_font_scale", 1.0))))

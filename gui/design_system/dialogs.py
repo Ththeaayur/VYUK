@@ -18,9 +18,12 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
 )
@@ -28,19 +31,21 @@ from PySide6.QtWidgets import (
 from ..style import (
     ACCENT,
     AMBER,
+    BG,
     DANGER,
     DISPLAY_FONT_STACK,
     first_font_family,
     LINE_STRONG,
     MONO_FONT_STACK,
     PRIMARY_WASH,
-    SURFACE_1,
-    SURFACE_2,
-    SURFACE_3,
+    SURFACE_L2,
+    SURFACE_L1,
+    SURFACE_L2,
     TEXT,
     TEXT_DISABLED,
     TEXT_MUTED,
 )
+from ..style_tokens import RADIUS_MD, RADIUS_SM, TYPE_TITLE
 from .palette import qcolor
 from .motion import CHAMFER_PX, TICK_PX
 from .panels import chamfered_path
@@ -77,13 +82,16 @@ class HudDialog(QDialog):
             "QDialog { background-color: %s; }"
             "QDialog QLabel { color: %s; }"
             "QDialog QLabel#muted { color: %s; }"
+            # §4.6: the primary action is FILLED accent, not a link
+            # with a border. Secondary stays L1 + hairline.
             "QDialog QPushButton { background-color: %s;"
-            " border: 1px solid %s; border-radius: 2px;"
+            " border: 1px solid %s; border-radius: %spx;"
             " padding: 8px 16px; color: %s; }"
             "QDialog QPushButton:hover { background-color: %s; }"
             "QDialog QPushButton:pressed { background-color: %s; }"
             "QDialog QPushButton:disabled { color: %s; }"
-            "QDialog QPushButton#hudDefaultBtn { border: 1px solid %s; }"
+            "QDialog QPushButton#hudDefaultBtn { background-color: %s;"
+            " border: 1px solid %s; color: %s; }"
             "QDialog QPushButton#hudDangerBtn { border: 1px solid %s;"
             " color: %s; }"
             # A button that is both default AND danger keeps both
@@ -93,19 +101,40 @@ class HudDialog(QDialog):
             " { border: 1px solid %s; color: %s; }"
             "QDialog QPushButton#chipBtn { padding: 8px 14px;"
             " font-size: 12px; }"
+            "QDialog QLabel#hudCountdown { color: %s; font-weight: 600; }"
+            "QDialog QProgressBar#hudCountdownBar { background-color: %s;"
+            " border: 1px solid %s; border-radius: 3px; height: 6px;"
+            " text-align: center; }"
+            "QDialog QProgressBar#hudCountdownBar::chunk {"
+            " background-color: %s; border-radius: 3px; }"
+            "QDialog QLineEdit { background-color: %s; color: %s;"
+            " border: 1px solid %s; border-radius: %spx;"
+            " padding: 8px 12px; }"
             # Phase G: text edits are document surfaces too — a
             # QTextEdit (TermsWidget) fell through to the default
             # light palette inside an otherwise dark dialog.
             # Same treatment as DIALOG_STYLE's QPlainTextEdit rule.
             "QDialog QTextEdit { background-color: %s; color: %s;"
-            " border: 1px solid %s; border-radius: 2px; }"
+            " border: 1px solid %s; border-radius: %spx; }"
+            # P4 (ledger): the title eyebrow rides this sheet too
+            # (object name, below) instead of its own call.
+            "QDialog QLabel#hudEyebrow { color: %s; }"
             % (
-                SURFACE_1, TEXT, TEXT_MUTED, SURFACE_2, LINE_STRONG,
-                TEXT, SURFACE_3, PRIMARY_WASH, TEXT_DISABLED,
-                ACCENT, DANGER, DANGER, DANGER, DANGER,
-                SURFACE_1, TEXT, LINE_STRONG,
+                SURFACE_L2, TEXT, TEXT_MUTED, SURFACE_L1, LINE_STRONG,
+                RADIUS_SM, TEXT, SURFACE_L2, PRIMARY_WASH, TEXT_DISABLED,
+                ACCENT, ACCENT, BG, DANGER, DANGER,
+                AMBER, SURFACE_L1, LINE_STRONG, AMBER,
+                SURFACE_L2, TEXT, LINE_STRONG, RADIUS_MD,
+                SURFACE_L2, TEXT, LINE_STRONG, RADIUS_MD,
+                TEXT_MUTED,
             )
         )
+        # P8 (A13): the countdown row, attached by
+        # attach_countdown() on timed dialogs. None until then.
+        self._countdown_label = None
+        self._countdown_bar = None
+        self._countdown_timer = None
+        self._countdown_remaining_s = None
 
     def _minimum_width(self) -> int:
         """Minimum width, derived from the parent (or screen)
@@ -140,21 +169,27 @@ class HudDialog(QDialog):
         """The layout custom content goes in (created on first use)."""
         if self._layout is None:
             self._layout = QVBoxLayout(self)
-            self._layout.setContentsMargins(20, 20, 20, 16)
-            self._layout.setSpacing(10)
+            # §4.6: dialog interior 24px top / 24px sides / 16px
+            # bottom (the §3.4 grid).
+            self._layout.setContentsMargins(24, 24, 24, 16)
+            self._layout.setSpacing(12)
         return self._layout
 
     def add_title(self, text, eyebrow=None):
-        """Title label (16 px semibold) with an optional eyebrow above."""
+        """Title label (20px Orbitron 600 — dialogs are hero
+        surfaces, §4.6) with an optional eyebrow above."""
         if eyebrow is not None:
             micro = QLabel(eyebrow)
+            micro.setObjectName("hudEyebrow")
             font = QFont(first_font_family(DISPLAY_FONT_STACK), 11)
             font.setLetterSpacing(QFont.PercentageSpacing, 120)
             micro.setFont(font)
-            micro.setStyleSheet("color: %s;" % TEXT_MUTED)
             self.content_layout().addWidget(micro)
         title = QLabel(text)
-        title.setStyleSheet("font-size: 16px; font-weight: 600;")
+        font = QFont(first_font_family(DISPLAY_FONT_STACK))
+        font.setPointSizeF(TYPE_TITLE)
+        font.setWeight(QFont.Weight.DemiBold)
+        title.setFont(font)
         title.setWordWrap(True)
         self.content_layout().addWidget(title)
         return title
@@ -221,6 +256,88 @@ class HudDialog(QDialog):
     def button(self, key):
         """The button built for ``key`` (or None)."""
         return self._buttons.get(key)
+
+    # ------------------------------------------------------------ countdown
+    def attach_countdown(self, timeout_s, consequence, on_expire=None):
+        """Show a visible countdown on a timed dialog (P8, §7 A13).
+
+        Adds a countdown label ("58s left — …") plus a draining
+        bar to the dialog, ticking every 250 ms. ``consequence``
+        is the plain-language outcome of expiry ("If you don't
+        answer in 60s, this is denied and listed under Missed
+        approvals…") — it is shown from the first paint, never
+        discovered after the fact. On expiry the timer stops
+        and ``on_expire`` runs (default: reject the dialog).
+        Returns the QTimer so the caller can stop it in its
+        teardown; the dialog also exposes ``_countdown_label``,
+        ``_countdown_bar`` and ``_countdown_remaining_s`` for
+        tests. A second call replaces the first timer.
+        """
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QLabel, QProgressBar
+
+        try:
+            total_ms = max(1, int(float(timeout_s) * 1000))
+        except (TypeError, ValueError):
+            total_ms = 60000
+        if self._countdown_timer is not None:
+            try:
+                self._countdown_timer.stop()
+            except Exception:  # noqa: BLE001 — teardown never raises
+                pass
+        label = QLabel()
+        label.setObjectName("hudCountdown")
+        label.setWordWrap(True)
+        bar = QProgressBar()
+        bar.setObjectName("hudCountdownBar")
+        bar.setRange(0, total_ms)
+        bar.setValue(total_ms)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(6)
+        layout = self.content_layout()
+        layout.addWidget(label)
+        layout.addWidget(bar)
+        state = {"remaining_ms": total_ms, "shown_s": -1}
+
+        def _render():
+            remaining = max(0, state["remaining_ms"])
+            secs = (remaining + 999) // 1000
+            if secs != state["shown_s"]:
+                state["shown_s"] = secs
+                label.setText(f"{secs}s left — {consequence}")
+            bar.setValue(remaining)
+            self._countdown_remaining_s = secs
+
+        def _tick():
+            state["remaining_ms"] -= 250
+            _render()
+            if state["remaining_ms"] <= 0:
+                try:
+                    timer.stop()
+                except Exception:  # noqa: BLE001 — teardown
+                    pass
+                if on_expire is not None:
+                    on_expire()
+                else:
+                    self.reject()
+
+        _render()
+        timer = QTimer(self)
+        timer.setInterval(250)
+        timer.timeout.connect(_tick)
+        self._countdown_label = label
+        self._countdown_bar = bar
+        self._countdown_timer = timer
+        timer.start()
+        return timer
+
+    def stop_countdown(self):
+        """Stop the attached countdown timer, if any."""
+        if self._countdown_timer is not None:
+            try:
+                self._countdown_timer.stop()
+            except Exception:  # noqa: BLE001 — teardown never raises
+                pass
 
     # ------------------------------------------------------------ chrome
     def paintEvent(self, event):
@@ -302,3 +419,384 @@ class HudDialog(QDialog):
         dialog.add_buttons([("ok", "OK", "accept", True, False)])
         dialog.exec()
         return None
+
+    @classmethod
+    def prompt(cls, parent, title, text, placeholder="", masked=False,
+               ok_label="OK", eyebrow=None):
+        """One in-theme text input (§4.6) — replaces the stock
+        text-input dialog (used twice in a row for passphrase /
+        voice PIN). One entry, masked input with a show/hide
+        toggle when ``masked``. Returns the entered text, or None
+        on cancel / dialog failure (the caller's No)."""
+        dialog = cls(parent, title=title, eyebrow=eyebrow, severity="info")
+        dialog.add_title(title, eyebrow=eyebrow)
+        dialog.add_body(text)
+        field = QLineEdit()
+        field.setPlaceholderText(placeholder)
+        if masked:
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+        dialog.content_layout().addWidget(field)
+        show = None
+        if masked:
+            show = QCheckBox("Show")
+            show.toggled.connect(
+                lambda checked: field.setEchoMode(
+                    QLineEdit.EchoMode.Normal if checked
+                    else QLineEdit.EchoMode.Password))
+            dialog.content_layout().addWidget(show)
+        dialog.add_buttons([
+            (ok_label, ok_label, "accept", True, False),
+            ("cancel", "Cancel", "reject", False, False),
+        ])
+        field.setFocus()
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        return field.text()
+
+    @classmethod
+    def _pick_preamble(cls, parent, title, text, choose_label, eyebrow=None):
+        """The in-theme preamble shared by the file pickers
+        (§4.6): explains what is being picked and why, and the
+        native dialog is never the first thing the user sees
+        for the task. Returns True when the user presses the
+        Choose button, False on Cancel / dialog failure."""
+        dialog = cls(parent, title=title, eyebrow=eyebrow, severity="info")
+        dialog.add_title(title, eyebrow=eyebrow)
+        dialog.add_body(text)
+        dialog.add_buttons([
+            ("choose", choose_label, "accept", True, False),
+            ("cancel", "Cancel", "reject", False, False),
+        ])
+        return dialog.exec() == QDialog.Accepted
+
+    @classmethod
+    def pick_file(cls, parent, title, text, file_filter="All files (*)",
+                  save=False, eyebrow=None, initial=""):
+        """An in-theme file-picker shell (§4.6): the in-theme
+        preamble explains what is being picked and why, and the
+        result returns to the in-theme flow — the native dialog
+        is never the first thing the user sees for the task.
+        ``initial`` is the suggested file name / folder the
+        native picker opens on ("" = the picker default).
+        Returns the chosen path, or "" on cancel / failure."""
+        if not cls._pick_preamble(parent, title, text, "Choose file",
+                                 eyebrow):
+            return ""
+        try:
+            if save:
+                path, _ = QFileDialog.getSaveFileName(
+                    parent, title, initial, file_filter)
+            else:
+                path, _ = QFileDialog.getOpenFileName(
+                    parent, title, initial, file_filter)
+        except Exception:  # noqa: BLE001 — a failed picker is ""
+            return ""
+        return path or ""
+
+    @classmethod
+    def pick_files(cls, parent, title, text,
+                   file_filter="All files (*)", eyebrow=None, initial=""):
+        """Multiple-file sibling of pick_file (P9, §4.6): the
+        same in-theme preamble, then the native multi-select
+        picker. ``initial`` is the folder the native picker
+        opens on. Returns the list of chosen paths, or [] on
+        cancel / failure."""
+        if not cls._pick_preamble(parent, title, text, "Choose files",
+                                 eyebrow):
+            return []
+        try:
+            paths, _ = QFileDialog.getOpenFileNames(
+                parent, title, initial, file_filter)
+        except Exception:  # noqa: BLE001 — a failed picker is []
+            return []
+        return list(paths or [])
+
+    @classmethod
+    def pick_folder(cls, parent, title, text, eyebrow=None, initial=""):
+        """Folder sibling of pick_file (P9, §4.6): the same
+        in-theme preamble, then the native folder picker.
+        ``initial`` is the folder the native picker opens on.
+        Returns the chosen folder, or "" on cancel / failure."""
+        if not cls._pick_preamble(parent, title, text, "Choose folder",
+                                 eyebrow):
+            return ""
+        try:
+            path = QFileDialog.getExistingDirectory(
+                parent, title, initial)
+        except Exception:  # noqa: BLE001 — a failed picker is ""
+            return ""
+        return path or ""
+
+    @classmethod
+    def prompt_confirm(cls, parent, title, text, confirm_text,
+                       placeholder="", masked=True, ok_label="Save",
+                       eyebrow=None, validate=None):
+        """One in-theme secure input with confirmation (P8, §4.6).
+
+        Replaces the stock text-input dialog, asked twice in a
+        row (passphrase / voice PIN): ONE dialog, TWO fields —
+        the value and "type it again" — with a show/hide toggle
+        when ``masked``. A mismatch (or an empty value, or a
+        ``validate`` failure) shows a §4.5 error in place
+        (icon + headline + fix action) and the dialog stays
+        open; nothing is stored until the two fields agree.
+        ``validate`` takes the value and returns None, a
+        plain-words error sentence, or a (headline, sentence)
+        pair. Returns the entered text, or None on cancel /
+        dialog failure (the caller's No).
+        """
+        from .error_state import ErrorState
+
+        dialog = cls(parent, title=title, eyebrow=eyebrow, severity="info")
+        dialog.add_title(title, eyebrow=eyebrow)
+        dialog.add_body(text)
+        first = QLineEdit()
+        first.setPlaceholderText(placeholder)
+        second = QLineEdit()
+        second.setPlaceholderText(confirm_text)
+        if masked:
+            first.setEchoMode(QLineEdit.EchoMode.Password)
+            second.setEchoMode(QLineEdit.EchoMode.Password)
+        dialog.content_layout().addWidget(first)
+        dialog.content_layout().addWidget(second)
+        show = None
+        if masked:
+            show = QCheckBox("Show")
+            show.toggled.connect(
+                lambda checked: (
+                    first.setEchoMode(
+                        QLineEdit.EchoMode.Normal if checked
+                        else QLineEdit.EchoMode.Password),
+                    second.setEchoMode(
+                        QLineEdit.EchoMode.Normal if checked
+                        else QLineEdit.EchoMode.Password)))
+            dialog.content_layout().addWidget(show)
+        error = ErrorState(
+            headline="They did not match",
+            sentence="Type the same value in both boxes.",
+            fix_label="Try again", inline=True)
+        error.setVisible(False)
+
+        def _fix():
+            error.setVisible(False)
+            second.clear()
+            first.setFocus()
+            first.selectAll()
+
+        error.fix_requested.connect(_fix)
+        dialog.content_layout().addWidget(error)
+        dialog._prompt_confirm_error = error
+        dialog._prompt_confirm_first = first
+        dialog._prompt_confirm_second = second
+
+        def _show_error(headline, sentence):
+            error.set_headline(headline)
+            error.set_sentence(sentence)
+            error.setVisible(True)
+
+        def _try_accept():
+            value = first.text()
+            if not value.strip():
+                _show_error(
+                    "Nothing entered",
+                    "Type a value in both boxes, then try again.")
+                return
+            if value != second.text():
+                _show_error(
+                    "They did not match",
+                    "Type the same value in both boxes.")
+                return
+            if validate is not None:
+                try:
+                    problem = validate(value)
+                except Exception:  # noqa: BLE001 — a broken
+                    problem = "That value could not be checked."  # check
+                if problem:
+                    if isinstance(problem, (tuple, list)) \
+                            and len(problem) == 2:
+                        _show_error(str(problem[0]), str(problem[1]))
+                    else:
+                        _show_error("Check what you typed", str(problem))
+                    return
+            dialog.accept()
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        btn_ok = QPushButton(ok_label)
+        btn_ok.setObjectName("hudDefaultBtn")
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(_try_accept)
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(dialog.reject)
+        row.addWidget(btn_ok)
+        row.addWidget(btn_cancel)
+        dialog.content_layout().addLayout(row)
+        dialog._buttons = {"ok": btn_ok, "cancel": btn_cancel}
+        first.setFocus()
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        return first.text()
+
+    @classmethod
+    def pick_color(cls, parent, title, current=ACCENT, eyebrow=None):
+        """An in-theme colour picker (P8, §7 A14).
+
+        Replaces the native ``QColorDialog``: a grid of the
+        named theme accents (``gui/theme.py`` ACCENT_CHOICES —
+        name under each swatch, never nameless) plus a custom
+        hex field with a live preview. No native dialog is
+        opened anywhere in this path. Returns the chosen hex
+        ("#RRGGBB", upper case) or None on cancel / failure.
+        An invalid hex shows a §4.5 error in place and the
+        dialog stays open.
+        """
+        from PySide6.QtWidgets import QLineEdit
+
+        from .error_state import ErrorState
+        from ..style import ACCENT
+
+        try:
+            from ..theme import ACCENT_CHOICES
+            swatches = [(str(name), str(accent))
+                        for name, accent, _accent2 in ACCENT_CHOICES]
+        except Exception:  # noqa: BLE001 — fall back to the
+            swatches = [("Cyan", ACCENT)]  # house accent alone
+        current = str(current or ACCENT).strip() or ACCENT
+        if not current.startswith("#"):
+            current = "#" + current
+        dialog = cls(parent, title=title, eyebrow=eyebrow, severity="info")
+        dialog.add_title(title, eyebrow=eyebrow)
+        dialog.add_body(
+            "Pick a colour. The swatches are the named theme "
+            "accents; or type any hex colour below.")
+        state = {"selected": current.upper()}
+
+        preview = QLabel("  ")
+        preview.setFixedSize(64, 32)
+        preview.setObjectName("hudColorPreview")
+        preview_row = QHBoxLayout()
+        preview_row.addWidget(preview)
+        hex_label = QLabel(state["selected"])
+        hex_label.setObjectName("muted")
+        preview_row.addWidget(hex_label)
+        preview_row.addStretch(1)
+        dialog.content_layout().addLayout(preview_row)
+        dialog._pick_color_preview = preview
+        dialog._pick_color_hex_label = hex_label
+
+        def _paint_preview():
+            preview.setStyleSheet(
+                "background-color: %s; border: 1px solid %s;"
+                " border-radius: 8px;" % (state["selected"], ACCENT))
+
+        _paint_preview()
+        buttons = {}
+
+        def _select(hex_value, name):
+            state["selected"] = str(hex_value).upper()
+            hex_label.setText(state["selected"])
+            hex_field.setText(state["selected"])
+            _paint_preview()
+            for _hex, _btn in buttons.values():
+                _btn.setStyleSheet(
+                    "background-color: %s; border: 2px solid %s;"
+                    " border-radius: 8px;"
+                    % (_hex, ACCENT
+                       if _hex.upper() == state["selected"] else _hex))
+
+        # One vertical stack per swatch (button + name under it),
+        # laid out in a row — the name is truly under its swatch.
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+        cols = QHBoxLayout()
+        cols.setSpacing(8)
+        for name, hex_value in swatches:
+            cell = QWidget()
+            cell_layout = QVBoxLayout(cell)
+            cell_layout.setContentsMargins(0, 0, 0, 0)
+            cell_layout.setSpacing(4)
+            btn = QPushButton(name)
+            btn.setToolTip(name)
+            btn.setFixedSize(46, 30)
+            btn.setStyleSheet(
+                "background-color: %s; border: 2px solid %s;"
+                " border-radius: 8px;" % (hex_value, hex_value))
+            btn.clicked.connect(
+                lambda _checked=False, _h=hex_value, _n=name:
+                _select(_h, _n))
+            buttons[name] = (hex_value, btn)
+            cell_layout.addWidget(btn)
+            name_label = QLabel(name)
+            name_label.setObjectName("muted")
+            name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cell_layout.addWidget(name_label)
+            cols.addWidget(cell)
+        cols.addStretch(1)
+        dialog.content_layout().addLayout(cols)
+        dialog._pick_color_buttons = buttons
+
+        hex_field = QLineEdit()
+        hex_field.setPlaceholderText(ACCENT)
+        hex_field.setText(state["selected"])
+        dialog.content_layout().addWidget(hex_field)
+        dialog._pick_color_hex_field = hex_field
+
+        def _on_hex_changed(text):
+            text = str(text or "").strip()
+            if len(text) == 7 and text.startswith("#"):
+                try:
+                    int(text[1:], 16)
+                except ValueError:
+                    return
+                state["selected"] = text.upper()
+                hex_label.setText(state["selected"])
+                _paint_preview()
+
+        hex_field.textChanged.connect(_on_hex_changed)
+        error = ErrorState(
+            headline="That is not a colour",
+            sentence="Use 6 hex digits, like " + ACCENT + ".",
+            fix_label="Use the current colour",
+            severity="warning", inline=True)
+        error.setVisible(False)
+
+        def _fix_hex():
+            error.setVisible(False)
+            hex_field.setText(state["selected"])
+            hex_field.setFocus()
+
+        error.fix_requested.connect(_fix_hex)
+        dialog.content_layout().addWidget(error)
+        dialog._pick_color_error = error
+
+        def _try_accept():
+            text = hex_field.text().strip()
+            if text:
+                if len(text) == 7 and text.startswith("#"):
+                    try:
+                        int(text[1:], 16)
+                    except ValueError:
+                        error.setVisible(True)
+                        return
+                    state["selected"] = text.upper()
+                else:
+                    error.setVisible(True)
+                    return
+            dialog.accept()
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        btn_ok = QPushButton("Use this colour")
+        btn_ok.setObjectName("hudDefaultBtn")
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(_try_accept)
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(dialog.reject)
+        row.addWidget(btn_ok)
+        row.addWidget(btn_cancel)
+        dialog.content_layout().addLayout(row)
+        dialog._buttons = {"ok": btn_ok, "cancel": btn_cancel}
+        hex_field.setFocus()
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        return state["selected"]

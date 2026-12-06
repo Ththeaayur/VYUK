@@ -52,9 +52,11 @@ web pages disagree, Console does not. Record the tags here:
 | `https://www.googleapis.com/auth/calendar.events.readonly` | Sensitive | If Restricted: calendar reads need CASA — ship send-only + local calendar. |
 | `https://www.googleapis.com/auth/calendar.events` | Disputed | If Restricted: ship calendar read-only first; evaluate `calendar.events.owned` as the write fallback. |
 | `https://www.googleapis.com/auth/gmail.send` | Sensitive | If Restricted: sending mail needs CASA too — drop it, product becomes calendar-only. |
+| `https://www.googleapis.com/auth/gmail.readonly` | Restricted | Phase 14 (14a, 2026-12-05): the owner reversed the exclusion — ADD it. Public release needs the annual CASA assessment; Testing-mode use is $0. |
+| `https://www.googleapis.com/auth/gmail.compose` | Restricted | Phase 14 (14a): ADD it — drafts.create needs it (gmail.send alone does not reach drafts). Same CASA gate as gmail.readonly. |
 
-Do NOT add `gmail.readonly` (or `gmail.metadata`): RESTRICTED,
-paid annual CASA assessment, violates the $0 constraint.
+Do NOT add `gmail.metadata`: RESTRICTED, and nothing in VYUK
+needs headers-only reads.
 Do NOT add `calendar.readonly`: replaced by the narrower
 `calendar.events.readonly`.
 

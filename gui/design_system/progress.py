@@ -19,7 +19,7 @@ from ..style import (
     ACCENT,
     BG,
     MONO_FONT_STACK,
-    SURFACE_3,
+    SURFACE_L2,
     TEXT,
     first_font_family,
 )
@@ -88,13 +88,13 @@ class SegmentBar(QWidget):
         """Recolour the bar + label from a resolved theme.
 
         Look-fix 2 (2026-11-24): the label carried the house TEXT
-        (near-white) and the resting track the house SURFACE_3, so
+        (near-white) and the resting track the house SURFACE_L2, so
         on Light the bar was a solid black slab and "Step 0 of 0"
         was near-white on white — it read as clipped at the panel
         edge, but the geometry fits (proven by probe: the label
         ends 16 px inside the host in both themes); the colour was
         the defect. On light themes the track follows the theme
-        surface_2 and the label the theme text; on dark themes both
+        surface_l2 and the label the theme text; on dark themes both
         stay the house values, so nothing changes. Called from the
         window's appearance pass and from the rail / plan-row build
         sites (which read the stored resolved theme).
@@ -105,8 +105,8 @@ class SegmentBar(QWidget):
             text = (resolved or {}).get("text", TEXT)
             self._label.setStyleSheet("color: %s;" % text)
             self._bar.set_rest_colour(
-                (resolved or {}).get("surface_2", SURFACE_3)
-                if light else SURFACE_3)
+                (resolved or {}).get("surface_l2", SURFACE_L2)
+                if light else SURFACE_L2)
         except Exception:  # noqa: BLE001 — theme never breaks paint
             pass
         self.update()
@@ -151,7 +151,7 @@ class _BarWidget(QWidget):
         self.setMinimumHeight(8)
         self._done = 0
         self._total = 0
-        self._rest = SURFACE_3
+        self._rest = SURFACE_L2
 
     def set_progress(self, done, total):
         self._done, self._total = done, total

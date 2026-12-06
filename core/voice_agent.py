@@ -792,6 +792,21 @@ def validate_flow(steps_json):
                 return None, "step %d: say needs text" % i
             if len(text) > _MAX_SAY_CHARS:
                 return None, "step %d: say text is at most 4000 chars" % i
+            # Phase 19 item 4 (R-19-4a): a flow step that tries to hide
+            # the disclosure is refused, not auto-prefixed — a flow
+            # that hides the disclosure is a bug, not a style choice.
+            from .privacy_copy import step_suppresses_disclosure
+            if step_suppresses_disclosure(text):
+                return None, ("step %d: the flow must not hide that "
+                              "VYUK is an AI — the disclosure is spoken "
+                              "first on every call" % i)
+            # Phase 19 item 5 (D4): voice-phishing guard — a flow
+            # claiming to be a named person (not VYUK) is refused at
+            # validation, before it can reach a called person.
+            from .abuse_guard import check_impersonation
+            _imp = check_impersonation(text)
+            if _imp is not None:
+                return None, "step %d: %s" % (i, _imp)
         elif kind == "gather":
             try:
                 timeout = int(step.get("timeout_s", 10))
@@ -1316,6 +1331,13 @@ class VoiceAgentStore:
             "id INTEGER PRIMARY KEY, direction TEXT, number TEXT, "
             "agent_id INTEGER, started REAL, ended REAL, outcome TEXT, "
             "transcript_json TEXT)")
+        # Phase 19 item 4: every call record carries its disclosure
+        # (spoken / owner-spoken / n/a-with-reason) so the audit can
+        # prove it. Guarded migration for existing databases.
+        try:
+            self.conn.execute("ALTER TABLE calls ADD COLUMN disclosure TEXT")
+        except Exception:  # noqa: BLE001 — column already exists
+            pass
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS events ("
             "id INTEGER PRIMARY KEY, seq INTEGER, ts REAL, kind TEXT, "
@@ -1433,31 +1455,37 @@ class VoiceAgentStore:
     # -- calls ----------------------------------------------------------
     @_locked
     def record_call(self, direction, number, agent_id, started, ended,
-                    outcome, transcript):
+                    outcome, transcript, disclosure=None):
+        # Phase 19 item 4: the disclosure field is part of the record.
+        # Older rows (pre-migration) read back as None, which the
+        # audit treats as "no disclosure recorded", never as spoken.
         cur = self.conn.execute(
             "INSERT INTO calls (direction, number, agent_id, started, "
-            "ended, outcome, transcript_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "ended, outcome, transcript_json, disclosure) VALUES "
+            "(?, ?, ?, ?, ?, ?, ?, ?)",
             (direction, number, agent_id, started, ended, outcome,
-             json.dumps(transcript)))
+             json.dumps(transcript), disclosure))
         self.conn.commit()
         row = self.conn.execute(
             "SELECT id, direction, number, agent_id, started, ended, "
-            "outcome FROM calls WHERE id = ?",
+            "outcome, disclosure FROM calls WHERE id = ?",
             (cur.lastrowid,)).fetchone()
         return dict(zip(("id", "direction", "number", "agent_id",
-                         "started", "ended", "outcome"), row)) \
+                         "started", "ended", "outcome", "disclosure"),
+                        row)) \
             if row else None
 
     @_locked
     def list_calls(self, limit=20):
         rows = self.conn.execute(
             "SELECT c.id, c.direction, c.number, c.agent_id, a.name, "
-            "c.started, c.ended, c.outcome FROM calls c "
+            "c.started, c.ended, c.outcome, c.disclosure FROM calls c "
             "LEFT JOIN agents a ON a.id = c.agent_id "
             "ORDER BY c.id DESC LIMIT ?",
             (limit,)).fetchall()
         return [dict(zip(("id", "direction", "number", "agent_id",
-                          "agent", "started", "ended", "outcome"), r))
+                          "agent", "started", "ended", "outcome",
+                          "disclosure"), r))
                 for r in rows]
 
     @_locked
@@ -1492,6 +1520,71 @@ class VoiceAgentStore:
             transcript = []  # reads as no transcript, never invented.
         call["transcript"] = transcript if isinstance(transcript, list) else []
         return call
+
+    @_locked
+    def update_call_end(self, call_id, ended, outcome=None, note=None):
+        """Phase 14 (14c, D-A50): stamp `ended` on one existing
+        call row — the one mutable field of an otherwise
+        append-only record. Returns the updated row (the
+        record_call shape, no transcript) on success, None when
+        the id does not exist OR `ended` is already set
+        (once-only: a stamped record is history, never
+        re-stamped). `outcome=None` keeps the existing outcome;
+        `note` appends ONE transcript step (append-only — the
+        existing steps are never rewritten). Never rewrites
+        `started`, `number` or `agent_id`."""
+        try:
+            cid = int(call_id)
+        except (TypeError, ValueError):
+            return None
+        row = self.conn.execute(
+            "SELECT id, direction, number, agent_id, started, ended, "
+            "outcome, transcript_json FROM calls WHERE id = ?",
+            (cid,)).fetchone()
+        if row is None:
+            return None
+        if row[5] is not None:
+            return None
+        new_outcome = outcome if outcome is not None else row[6]
+        new_transcript = row[7]
+        if note is not None:
+            try:
+                steps = json.loads(row[7] or "[]")
+            except Exception:  # noqa: BLE001 — a broken transcript
+                steps = []  # reads as no steps, never invented
+            if not isinstance(steps, list):
+                steps = []
+            steps.append({"step": len(steps), "kind": "ended",
+                          "detail": str(note)})
+            new_transcript = json.dumps(steps)
+        self.conn.execute(
+            "UPDATE calls SET ended = ?, outcome = ?, "
+            "transcript_json = ? WHERE id = ?",
+            (float(ended), new_outcome, new_transcript, cid))
+        self.conn.commit()
+        updated = self.conn.execute(
+            "SELECT id, direction, number, agent_id, started, ended, "
+            "outcome FROM calls WHERE id = ?", (cid,)).fetchone()
+        return dict(zip(("id", "direction", "number", "agent_id",
+                         "started", "ended", "outcome"), updated)) \
+            if updated else None
+
+    @_locked
+    def latest_open_phone_link_call(self):
+        """Phase 14 (14c, D-A49): the latest Phone Link call with
+        no `ended` stamp — the handle end/status use to find the
+        call VYUK placed (direction "out", no voice agent, outcome
+        "phone-link"). SIP rows and unverified placements are
+        never returned: only a verified Phone Link placement can
+        be stamped ended. None when there is no such row."""
+        row = self.conn.execute(
+            "SELECT id, direction, number, agent_id, started, ended, "
+            "outcome FROM calls WHERE direction = 'out' "
+            "AND agent_id IS NULL AND outcome = 'phone-link' "
+            "AND ended IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(zip(("id", "direction", "number", "agent_id",
+                         "started", "ended", "outcome"), row)) \
+            if row else None
 
     # -- ledger ---------------------------------------------------------
     @_locked
@@ -1716,6 +1809,13 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
                          transfer_to=agent.get("transfer_to") or "",
                          _renderer=_renderer, _opener=_opener, pace=True)
     transcript = []
+    # Phase 19 item 4: inbound too — the caller called VYUK's number
+    # but may not know it is an AI, so the disclosure is still first.
+    from .privacy_copy import disclosure_voice
+    _disclosure = disclosure_voice()
+    session.say(_disclosure)
+    transcript.append({"step": -2, "kind": "disclosure",
+                       "detail": _disclosure})
     if agent.get("greeting"):
         session.say(agent["greeting"])
         transcript.append({"step": -1, "kind": "say",
@@ -1734,7 +1834,8 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
     record = None
     if store is not None:
         record = store.record_call("in", number, agent_id, started, ended,
-                                   "answered", transcript)
+                                   "answered", transcript,
+                                   disclosure="spoken")
         store.append_event("call_in", {
             "number": number, "agent_id": agent_id,
             "duration_s": round(ended - started, 1),
@@ -2146,6 +2247,15 @@ def _place_call(store, agent_id, flow, steps, greeting, transfer_to,
                              pace=True)
         session.deadline = started + timeout_s
         transcript = []
+        # Phase 19 item 4: the disclosure is the FIRST utterance of
+        # every call, spoken before the stored greeting and before the
+        # flow — the greeting is owner-supplied free text and is never
+        # trusted to identify VYUK as an AI.
+        from .privacy_copy import disclosure_voice
+        _disclosure = disclosure_voice()
+        session.say(_disclosure)
+        transcript.append({"step": -2, "kind": "disclosure",
+                           "detail": _disclosure})
         if greeting:
             session.say(greeting)
             transcript.append({"step": -1, "kind": "say",
@@ -2157,7 +2267,8 @@ def _place_call(store, agent_id, flow, steps, greeting, transfer_to,
             session.hangup()
         ended = time.time()
         record = store.record_call("out", number, agent_id, started,
-                                   ended, "completed", transcript)
+                                   ended, "completed", transcript,
+                                   disclosure="spoken")
         store.append_event("call_out", {
             "number": number,
             "agent_id": agent_id if agent_id is not None else 0,

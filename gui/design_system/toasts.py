@@ -10,7 +10,7 @@ reduced-motion callers).
 from PySide6.QtCore import QPropertyAnimation, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
-from ..style import AMBER, LINE_STRONG, SURFACE_1, TEXT
+from ..style import AMBER, LINE_STRONG, SURFACE_L2, TEXT
 from .motion import TOAST_MS
 
 
@@ -26,7 +26,7 @@ class HudToast(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setStyleSheet(
             "background-color: %s; border: 1px solid %s; color: %s;"
-            " padding: 10px 14px;" % (SURFACE_1, AMBER if attention else LINE_STRONG, TEXT)
+            " padding: 10px 14px;" % (SURFACE_L2, AMBER if attention else LINE_STRONG, TEXT)
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
@@ -51,7 +51,7 @@ class HudToast(QWidget):
 
         The toast is a ToolTip window, so the window sheet cannot
         reach it: without this seam it stays house-dark on Light.
-        The fill follows the theme surface_1, the text the theme
+        The fill follows the theme surface_l2, the text the theme
         text; the attention edge stays amber (a semantic role
         colour shared across themes), the calm edge the house
         hairline. Called from the window's appearance pass; under
@@ -61,7 +61,7 @@ class HudToast(QWidget):
             self.setStyleSheet(
                 "background-color: %s; border: 1px solid %s; color: %s;"
                 " padding: 10px 14px;"
-                % (resolved.get("surface_1", SURFACE_1),
+                % (resolved.get("surface_l2", SURFACE_L2),
                    AMBER if self._attention else LINE_STRONG,
                    resolved.get("text", TEXT))
             )

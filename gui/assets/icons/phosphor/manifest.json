@@ -16,6 +16,11 @@
    "system": "phosphor"
   },
   {
+   "name": "chat",
+   "path": "chat-circle-duotone.svg",
+   "system": "phosphor"
+  },
+  {
    "name": "check",
    "path": "check-duotone.svg",
    "system": "phosphor"
@@ -91,6 +96,11 @@
    "system": "phosphor"
   },
   {
+   "name": "lock",
+   "path": "lock-duotone.svg",
+   "system": "phosphor"
+  },
+  {
    "name": "mic",
    "path": "microphone-duotone.svg",
    "system": "phosphor"
@@ -108,6 +118,11 @@
   {
    "name": "note",
    "path": "note-duotone.svg",
+   "system": "phosphor"
+  },
+  {
+   "name": "palette",
+   "path": "palette-duotone.svg",
    "system": "phosphor"
   },
   {

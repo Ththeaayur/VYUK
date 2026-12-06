@@ -536,18 +536,39 @@ def wormhole_offer(action: str = "status", file: str = "",
         f"offer. Nothing leaves your own network.")
 
 
+# Wormhole keeps its OWN claim registry instead of the shared one in
+# skills_files2_helpers (#24): GAPS-23 pins this module to stdlib-only
+# imports plus the funnel decorator (see the BoundaryTests in the
+# wormhole test file) — importing a skills helper would break the
+# pin, and a function-level import is still an import in the AST
+# walk. The registry is the same shape as the shared claim (a
+# per-process reservation under a lock; the file itself is not
+# created, so a cut-off transfer leaves no empty file behind), just
+# local to this module. One honest limit follows: this registry
+# cannot see the shared one, so a transfer and a files-helper write
+# aimed at the same path in the same instant are not deduped against
+# each other — the exists-check still guards the common case, and the
+# receive writes to a .wormhole-part file and renames, so the second
+# writer cannot silently overwrite the first mid-stream.
+_CLAIMED_PATHS: set[Path] = set()
+_CLAIMED_LOCK = threading.Lock()
+
+
 def _non_clobbering(destination: Path) -> Path:
     """The destination never overwrites: an existing name gets a
     numbered suffix (report_1.pdf, report_2.pdf, ...)."""
-    if not destination.exists():
-        return destination
-    stem, suffix = destination.stem, destination.suffix
-    index = 1
-    while True:
-        candidate = destination.with_name(f"{stem}_{index}{suffix}")
-        if not candidate.exists():
-            return candidate
-        index += 1
+    with _CLAIMED_LOCK:
+        if destination not in _CLAIMED_PATHS and not destination.exists():
+            _CLAIMED_PATHS.add(destination)
+            return destination
+        stem, suffix = destination.stem, destination.suffix
+        index = 1
+        while True:
+            candidate = destination.with_name(f"{stem}_{index}{suffix}")
+            if candidate not in _CLAIMED_PATHS and not candidate.exists():
+                _CLAIMED_PATHS.add(candidate)
+                return candidate
+            index += 1
 
 
 def wormhole_receive(phrase: str = "", sender: str = "",

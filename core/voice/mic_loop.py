@@ -44,6 +44,21 @@ genuine (not drift) are hooks, passed in by the caller:
 * ``should_stop`` — the local engine's listen timeout (v5.17 A15):
   a silent stretch ends the session. Local only; lite/Groq pass
   None and never time out.
+* ``turn_machine`` — Phase 14 (14e): the session's ONE
+  TurnStateMachine (core/brain/turn_machine_state.py), fed on
+  the events the loop already observes. None (the default) means
+  today's behaviour, byte for byte. When one is supplied the
+  machine is a second opinion on the barge-in cut, and the
+  tally the field check reads (see the loop body + D-A53/54/55):
+  a sustained barge-in above the machine's adaptive floor cuts
+  exactly as before; below the floor the candidate is dropped
+  as false — the floor vetoes the cut, strictly more
+  conservative, never less. A fizzled candidate feeds the
+  machine once per episode (tally + floor) but its pause is
+  NOT applied to playback — the sustain discipline already
+  protected her, and a pause on every sub-threshold chunk
+  would stutter her speech on room noise. The tick is driven
+  once per chunk so the pause window resolves.
 
 BEHAVIOUR CHANGES (stated, with before/after numbers) — these are
 the flaw's fix, not incidental drift:
@@ -116,6 +131,7 @@ async def run_mic_loop(
     estimator: NoiseFloorEstimator | None = None,
     pre_roll: tuple[Callable, Callable] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    turn_machine=None,
 ) -> None:
     """Drain ``audio_manager.mic_queue``, group voiced chunks into
     utterances, dispatch each finished utterance through
@@ -167,7 +183,13 @@ async def run_mic_loop(
                                      # utterance) or fizzle (dropped
                                      # as a spike/echo)
     barge_sustained_s = 0.0
+    barge_peak_rms = 0.0  # Phase 14 (14e): loudest held chunk —
+                          # the evidence fed to the turn machine
+                          # once per barge-in episode (never per
+                          # chunk: a per-chunk feed would inflate
+                          # the false-barge tally enormously)
     chunk_s = config.chunk_size / config.sample_rate_in  # fallback duration
+    machine = turn_machine  # Phase 14 (14e): None = unwired
 
     async def _flush_utterance() -> None:
         """Dispatch the open utterance, if any, through
@@ -181,6 +203,14 @@ async def run_mic_loop(
         nonlocal voiced, speech_s, silence_s, pre_roll_pcm
         if not voiced:
             return
+        # Phase 14 (14e): the user's speech ended — the turn
+        # machine's user-speaking state closes here, before the
+        # utterance is dispatched.
+        if machine is not None:
+            try:
+                machine.on_user_speech_end()
+            except Exception:  # noqa: BLE001 — feeding never
+                pass  # breaks a dispatch
         pcm = pre_roll_pcm + b"".join(voiced) if pre_roll_pcm \
             else b"".join(voiced)
         # The silence that satisfied the endpoint rule (or the
@@ -211,6 +241,19 @@ async def run_mic_loop(
 
         duration = (len(chunk) // 2) / config.sample_rate_in or chunk_s
         rms = chunk_rms(chunk)
+        # Phase 14 (14e): drive the turn machine's 2 s pause
+        # window on EVERY chunk — including the held/fizzle
+        # chunks below, which `continue` out before the bottom
+        # of this loop. The returned "resume_playback" is NOT
+        # applied: the loop never paused playback (D-A55), so
+        # there is nothing to resume; the tick's only effect
+        # here is closing the machine's internal window. Cheap
+        # (a lock + a comparison); feeding never breaks the loop.
+        if machine is not None:
+            try:
+                machine.tick()
+            except Exception:  # noqa: BLE001
+                pass
         # A3: the start threshold for THIS chunk comes from the
         # floor estimated from EARLIER chunks — a chunk never
         # judges itself, and a loud first chunk of a session
@@ -220,6 +263,14 @@ async def run_mic_loop(
         seeded = False  # a sustained barge-in seeded `voiced`
                         # with this chunk already counted (A4)
         if is_speaking():
+            # Phase 14 (14e): the assistant started speaking on
+            # this chunk's rising edge (the loop's own
+            # speaking_seen flag is the edge detector).
+            if machine is not None and not speaking_seen:
+                try:
+                    machine.on_assistant_started()
+                except Exception:  # noqa: BLE001 — feeding never
+                    pass  # breaks the loop
             speaking_seen = True
             if rms >= _barge_in_threshold():
                 # Barge-in candidate (A4 sustain): the chunk is
@@ -229,7 +280,49 @@ async def run_mic_loop(
                 # no longer cuts her off.
                 barge_pending.append(chunk)
                 barge_sustained_s += duration
+                if rms > barge_peak_rms:
+                    barge_peak_rms = rms
                 if barge_sustained_s >= _barge_in_sustain_s():
+                    # Sustained: the user really is talking
+                    # over VYUK. Phase 14 (14e, D-A54/D-A55):
+                    # the turn machine is the second opinion —
+                    # its floor is normalised RMS, so the raw
+                    # chunk RMS is divided by 32768 first (a
+                    # raw RMS would always clear the 0.008
+                    # floor and the veto could never fire).
+                    # The veto is read off the floor BEFORE
+                    # the event call: on_barge_in answers an
+                    # already-paused second false barge-in
+                    # with "ignore" (no state change — it is
+                    # already paused), which must NOT read as
+                    # "cut". Below the floor the candidate is
+                    # recorded as false (tally + floor) and the
+                    # cut is vetoed; at or above it the event
+                    # call decides, and only an explicit
+                    # "pause_playback" vetoes there — "ignore"
+                    # means the machine was not in a speaking
+                    # state and has no opinion, so the loop's
+                    # own sustain discipline cuts.
+                    _vetoed = False
+                    if machine is not None:
+                        try:
+                            _level = barge_peak_rms / 32768.0
+                            if _level < machine.interruption_floor():
+                                machine.on_barge_in(
+                                    genuine=False, rms=_level)
+                                _vetoed = True
+                            elif machine.on_barge_in(
+                                    genuine=True,
+                                    rms=_level) == "pause_playback":
+                                _vetoed = True
+                        except Exception:  # noqa: BLE001 — a
+                            _vetoed = False  # broken machine
+                            # never blocks a cut
+                    if _vetoed:
+                        barge_pending = []
+                        barge_sustained_s = 0.0
+                        barge_peak_rms = 0.0
+                        continue
                     # Sustained: the user really is talking
                     # over VYUK — cut her off (faded, not
                     # clipped — see the caller's interrupt) and
@@ -246,14 +339,30 @@ async def run_mic_loop(
                     silence_s = 0.0
                     barge_pending = []
                     barge_sustained_s = 0.0
+                    barge_peak_rms = 0.0
                     seeded = True
                 else:
                     continue  # still proving it is a barge-in
             else:
                 # Below the barge-in bar: any held candidate
-                # fizzled — drop it and keep listening to her.
+                # fizzled — feed the machine ONCE per episode
+                # (the peak RMS is the evidence: tally + floor),
+                # drop it and keep listening to her. The
+                # machine's pause is NOT applied to playback
+                # (D-A55): the sustain discipline already
+                # protected her — a fizzle never paused
+                # anything, and pausing on every sub-threshold
+                # chunk would stutter her speech on room noise.
+                if machine is not None and barge_pending:
+                    try:
+                        machine.on_barge_in(
+                            genuine=False,
+                            rms=barge_peak_rms / 32768.0)
+                    except Exception:  # noqa: BLE001 — feeding
+                        pass  # never breaks the loop
                 barge_pending = []
                 barge_sustained_s = 0.0
+                barge_peak_rms = 0.0
                 continue  # her own voice / room tone while she speaks
 
         if not seeded:
@@ -264,13 +373,31 @@ async def run_mic_loop(
                 # noise floor, or refresh the pre-roll — that
                 # window is where her echo tail lives.
                 speaking_seen = False
+                # Phase 14 (14e): the falling edge — the
+                # assistant finished speaking.
+                if machine is not None:
+                    try:
+                        machine.on_assistant_finished()
+                    except Exception:  # noqa: BLE001 — feeding
+                        pass  # never breaks the loop
                 guard_remaining_s = _barge_in_guard_s()
                 barge_pending = []
                 barge_sustained_s = 0.0
+                barge_peak_rms = 0.0
             if guard_remaining_s > 0.0:
                 guard_remaining_s -= duration
                 continue
             if is_speech:
+                if not voiced:
+                    # Phase 14 (14e): an utterance opens — the
+                    # user's speech started (a barge-in seed
+                    # above already moved the machine via
+                    # on_barge_in, so this is the onset only).
+                    if machine is not None:
+                        try:
+                            machine.on_user_speech_start()
+                        except Exception:  # noqa: BLE001
+                            pass
                 if not voiced and pre_roll is not None and not pre_roll_pcm:
                     # Onset before any quiet chunk refreshed the
                     # snapshot — take the ring audio that precedes

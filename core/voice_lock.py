@@ -111,3 +111,32 @@ class VoiceLock:
         return {"status": ("verified" if score >= self.threshold
                             else "rejected"),
                 "score": score}
+
+
+# Phase 18 §2 (D-PROV-3 / R-18-1): the owner-voice call site.
+# No engine is cleared (see module docstring), so the product
+# state is "unavailable" — and it is NOT a pass. tools_gate's
+# voice_confirm_allowed() consults this FIRST: when R-18-1
+# clears an engine, this is the one site that lights up (the
+# caller passes the cleared lock + a fresh embedding; a
+# "verified" result then allows a spoken yes on its own).
+# Callers must treat anything but "verified" as "do not treat
+# as the owner" — "unavailable" falls through to the
+# session-provenance proof, never to a pass.
+def owner_voice_status(lock: "VoiceLock | None" = None,
+                       embedding: list[float] | None = None) -> dict:
+    """The owner's voice-verification status. Bare (production
+    today): {"status": "unavailable"} — no engine, no template,
+    nothing to verify against. With a cleared lock + a fresh
+    embedding: that lock's verify() result for "owner". Never
+    raises; a broken verify reads as unavailable."""
+    if lock is None or embedding is None:
+        return {"status": "unavailable",
+                "reason": "no voiceprint engine cleared (R-18-1)",
+                "score": None}
+    try:
+        return lock.verify("owner", embedding)
+    except Exception:  # noqa: BLE001 — a broken verify is unavailable
+        return {"status": "unavailable",
+                "reason": "voice verification failed",
+                "score": None}

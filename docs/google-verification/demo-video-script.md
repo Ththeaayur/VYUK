@@ -28,10 +28,11 @@ YouTube and paste the link into the verification form.
 - Click **Connect Google**.
 - The system browser opens to Google's consent screen.
   Hold on it: show the app name (VYUK), the account picker,
-  and the scope list — calendar and mail sending.
+  and the scope list — calendar, mail reading, mail sending.
 - Pick the account, approve. Narrate: "One sign-in, once.
-  VYUK asks for calendar access and permission to send mail
-  when I approve it. It does not ask to read my mail."
+  VYUK asks for calendar access, permission to read my mail
+  while the app is in Testing, and permission to send mail
+  when I approve it."
 - Back in VYUK: "Connected to Google as …" — show the
   status line.
 
@@ -55,8 +56,8 @@ YouTube and paste the link into the verification form.
 - Show the sent mail in Gmail's Sent folder in the browser.
 
 ### 4:00–4:30 — What it does NOT do
-- Narrate, over the Home screen: "VYUK cannot read my mail
-  — that permission is not requested — and it can never
+- Narrate, over the Home screen: "VYUK can read my mail
+  while the app is in Testing — and it can never
   delete mail or events."
 
 ## Recording notes

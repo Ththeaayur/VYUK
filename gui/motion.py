@@ -38,11 +38,32 @@ for the orb renderer.
             ``interval_factor`` (2 — 60 fps toward 30 fps).
   level 2 — reduced repaint AND slowed springs: spring steps are
             integrated with ``spring_factor`` (0.6) of the step,
-            so surges settle lazier under sustained load.
+            so surges settle lazier under sustained load; the
+            glow radius / particle size are halved as well.
+  level 3 — sustained severe load only: as level 2, plus the
+            ambient particles freeze as a static painted
+            backdrop (``freeze_particles``). The orb itself NEVER
+            freezes while the app is alive — it is the heartbeat.
+
+  P7 (§7 A8): the level meanings above ARE the degrade ladder
+  owned by ``gui/design_system/motion.py`` (``DEGRADE_LEVELS`` /
+  ``degrade_policy``) — this class is the decision engine, that
+  module is the single policy definition. The knobs below
+  (``interval_factor``, ``spring_factor``, ``glow_scale``,
+  ``particle_factor``, ``freeze_particles``) mirror
+  ``degrade_policy(level)`` exactly; a test pins the agreement
+  at every level, so the two can never drift apart silently.
 
 Thresholds (documented, hysteresis by construction):
   * dt is tracked as an EMA (alpha 0.15) against the live target
     interval (``target_ms``, 16 ms for the 60 fps rate).
+  * The caller sets ``target_ms`` to the EFFECTIVE cadence — the
+    state's interval times the current ``interval_factor`` (the
+    orb's ``_on_timer_tick`` does this). Judging against the
+    level-0 interval at every level would be a ratchet: a
+    degraded timer fires every 32/64 ms by design, so its own
+    ticks would read as permanent overrun and the ladder could
+    never step back up (P7 fix, 2026-12-05).
   * Step DOWN when the EMA exceeds ``DOWN_FACTOR`` (1.8x) of the
     target for ``DOWN_SAMPLES`` (10) consecutive samples.
   * Step UP only when the EMA falls below ``UP_FACTOR`` (1.15x)
@@ -99,10 +120,21 @@ SPRING_GAUGE_PAIR = SPRING_BRIGHTNESS_PAIR
 EASE_STANDARD = QEasingCurve.Type.OutCubic
 EASE_PANEL = EASE_STANDARD       # page transitions, chat bubbles
 EASE_DIALOG = EASE_STANDARD      # command palette, splash, window fades
+# P1 (§3.6) — the ONE easing vocabulary. Adopt these names
+# everywhere; do not re-invent a curve per call site.
+EASE_ENTER = QEasingCurve.Type.OutCubic    # panels, dialogs, pages
+EASE_EXIT = QEasingCurve.Type.InCubic      # dismissals, fades-out
+EASE_SPRING = SPRING_SCALE_PAIR            # bubbles, composer, orb flare
+EASE_SNAP = QEasingCurve.Type.OutQuart     # toggles, selection, chips
+EASE_LINEAR = QEasingCurve.Type.Linear     # progress, caret, equaliser
 EASING_PRESETS = {
     "standard": EASE_STANDARD,
     "panel": EASE_PANEL,
     "dialog": EASE_DIALOG,
+    "enter": EASE_ENTER,
+    "exit": EASE_EXIT,
+    "snap": EASE_SNAP,
+    "linear": EASE_LINEAR,
 }
 
 # ------------------------------------------------------------- durations (ms)
@@ -112,10 +144,82 @@ DURATION_PAGE_MS = 220           # page transition fade + rise
 DURATION_DISMISS_MS = 220        # splash dismiss crossfade
 DURATION_TAGLINE_MS = 400        # splash tagline fade
 DURATION_WINDOW_FADE_MS = 450    # main window launch fade-in
+DURATION_DIALOG_MS = 320         # P1 (§3.6): dialog entrance (new)
 DURATION_IGNITE_MS = 720         # splash orb-mark ignition
 DURATION_WORDMARK_MS = 760       # splash wordmark draw-on
 DURATION_ACK_MS = 200            # v5.51 E-1: the ack earcon's length — the
                                  # scale the orb flare's decay is tuned to
+# P1 (§3.6) stagger: cards 40ms apart (max 6); list rows 20ms
+# apart (max 10).
+STAGGER_CARD_MS = 40
+STAGGER_CARD_MAX = 6
+STAGGER_ROW_MS = 20
+STAGGER_ROW_MAX = 10
+
+
+# ------------------------------------------------------------- orb state motion
+# P7 (§3.6, §7 A7): ONE behaviour per orb state. The main orb, the
+# mini orb, the chat avatar (a real OrbVisualizer) and the boot /
+# Done-page orbs all read their motion rates from this table, so
+# the same state reads identically at every size. Rates are per
+# SECOND: the main orb converts with its dt-correct step s (one
+# legacy 60 fps frame = 1/60 s) and the mini orb with its fixed
+# 33 ms tick. The values ARE the main orb's long-tuned per-frame
+# numbers (visualizer_state._animate_frame at v5.51) expressed per
+# second — the main orb's motion is unchanged, the mini orb is
+# aligned TO it.
+#
+# orbit: travelling-dot / ring speed, degrees per second.
+# breathe: breathe-phase advance, radians per second.
+# swirl: internal-current swirl phase advance, radians per second.
+ORB_STATE_MOTION: dict[str, tuple[float, float, float]] = {
+    # state:        (orbit deg/s, breathe rad/s, swirl rad/s)
+    "IDLE": (19.8, 0.96, 0.24),
+    "LISTENING": (33.0, 2.10, 0.24),
+    "THINKING": (99.0, 0.96, 1.80),
+    "SPEAKING": (46.2, 1.80, 0.24),
+    "CONNECTING": (52.8, 0.96, 0.24),
+    "DISCONNECTED": (8.25, 0.24, 0.24),
+    "ERROR": (13.2, 0.96, 0.24),
+}
+
+
+def orb_state_motion(state) -> tuple[float, float, float]:
+    """(orbit_deg_per_s, breathe_rad_per_s, swirl_rad_per_s) for a state.
+
+    Substring resolution, with each component resolved in the same
+    precedence its original site used (orbit: THINKING, then
+    DISCONNECTED, ERROR, SPEAKING, CONNECTING, LISTENING, else
+    IDLE; breathe: DISCONNECTED, LISTENING, SPEAKING, else IDLE;
+    swirl: THINKING quickens, else slow). Anything unrecognised —
+    including MUTED / PRIVATE, which are presentation flags, not
+    motion states — is IDLE.
+    """
+    text = str(state or "").upper()
+    if "THINKING" in text:
+        orbit = 99.0
+    elif "DISCONNECTED" in text:
+        orbit = 8.25
+    elif "ERROR" in text:
+        orbit = 13.2
+    elif "SPEAKING" in text:
+        orbit = 46.2
+    elif "CONNECTING" in text:
+        orbit = 52.8
+    elif "LISTENING" in text:
+        orbit = 33.0
+    else:
+        orbit = 19.8
+    if "DISCONNECTED" in text:
+        breathe = 0.24
+    elif "LISTENING" in text:
+        breathe = 2.10
+    elif "SPEAKING" in text:
+        breathe = 1.80
+    else:
+        breathe = 0.96
+    swirl = 1.80 if "THINKING" in text else 0.24
+    return (orbit, breathe, swirl)
 
 
 class FrameWatchdog:
@@ -134,8 +238,15 @@ class FrameWatchdog:
     DOWN_SAMPLES = 10         # consecutive overrun samples to step down
     UP_SAMPLES = 45           # consecutive headroom samples to step up
     COOLDOWN_SAMPLES = 30     # samples between successive steps
-    MAX_LEVEL = 2
-    SPRING_SLOW_FACTOR = 0.6  # level-2 spring step scale
+    MAX_LEVEL = 3             # P7 (§7 A8): level 3 freezes particles
+    SPRING_SLOW_FACTOR = 0.6  # level-2+ spring step scale
+    # P7 (§7 A8): the ladder's per-level knobs, mirroring
+    # design_system.motion.DEGRADE_LEVELS exactly (pinned by
+    # test). rate_factor is the repaint-rate multiplier;
+    # interval_factor is its reciprocal, as an int.
+    _RATE_FACTORS = (1.0, 0.5, 0.25, 0.25)
+    _PARTICLE_FACTORS = (1.0, 0.5, 0.25, 0.0)
+    _GLOW_SCALES = (1.0, 1.0, 0.5, 0.5)
 
     def __init__(self, target_ms: float = TARGET_MS):
         self.target_ms = float(target_ms) if target_ms else self.TARGET_MS
@@ -187,16 +298,39 @@ class FrameWatchdog:
     @property
     def quality(self) -> str:
         return ("full", "reduced_rate",
-                "reduced_rate_slow_springs")[self.level]
+                "reduced_rate_slow_springs",
+                "static_particles")[self.level]
 
     def interval_factor(self) -> int:
-        """Repaint-interval multiplier for the effective level."""
-        return 1 if self.level == 0 else 2
+        """Repaint-interval multiplier for the effective level.
+
+        1 / rate_factor: level 0 -> 1, level 1 -> 2 (60 fps toward
+        30), levels 2-3 -> 4 (60 fps toward 15)."""
+        return int(round(1.0 / self._RATE_FACTORS[self.level]))
 
     def spring_factor(self) -> float:
-        """Spring-step scale for the effective level (level 2
+        """Spring-step scale for the effective level (level 2+
         only; 1.0 = springs exactly as tuned)."""
         return self.SPRING_SLOW_FACTOR if self.level >= 2 else 1.0
+
+    def glow_scale(self) -> float:
+        """Painted-glow radius scale for the effective level.
+
+        Levels 0-1 keep the full glow; levels 2-3 halve the glow
+        radius (and particle size) while keeping every layer
+        present — degrade resolution, never presence."""
+        return self._GLOW_SCALES[self.level]
+
+    def particle_factor(self) -> float:
+        """Visible ambient-particle fraction for the effective
+        level: 1.0, 0.5, 0.25, 0.0 (level 3 freezes them)."""
+        return self._PARTICLE_FACTORS[self.level]
+
+    @property
+    def freeze_particles(self) -> bool:
+        """True only at level 3: particles freeze as a static
+        painted backdrop. The orb itself never freezes."""
+        return self.level >= 3
 
     def reset(self):
         self._level = 0
@@ -263,5 +397,6 @@ __all__ = [
     "DURATION_DISMISS_MS", "DURATION_TAGLINE_MS",
     "DURATION_WINDOW_FADE_MS", "DURATION_IGNITE_MS",
     "DURATION_WORDMARK_MS", "DURATION_ACK_MS",
+    "ORB_STATE_MOTION", "orb_state_motion",
     "FrameWatchdog",
 ]

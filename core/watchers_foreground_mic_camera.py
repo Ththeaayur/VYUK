@@ -377,7 +377,12 @@ def _is_probe_success(name, value) -> bool:
       failure mode is indistinguishable by design there).
     - network: False (offline) is a valid reading; only None fails.
     - idle_seconds: 0.0 (just active) is valid; only None fails.
-    - clipboard: any non-None fingerprint; None fails.
+    - clipboard: any non-None (category, length, sha1-first-12)
+      fingerprint tuple; None fails. (The fingerprint is the
+      probe's return shape — category + length + a 48-bit
+      truncated SHA-1 — not category + length only; see the
+      clipboard note in core/watchers.py for the brute-force
+      caveat on short secrets.)
     - privacy: empty frozenset IS success (nobody using cam/mic,
       probe worked); only None fails.
     - fullscreen: False (not fullscreen) is valid; only None fails.

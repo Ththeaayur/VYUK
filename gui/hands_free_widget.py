@@ -44,6 +44,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .style_tokens import (
+    BLACK,
+    HANDS_FREE_CHECKED,
+    HANDS_FREE_PRESSED,
+    WHITE,
+)
+
 __all__ = [
     "build_hands_free_switch",
     "build_hands_free_panel",
@@ -66,11 +73,13 @@ def build_hands_free_switch(parent, on_toggle):
             "Switch on from the screen only; voice can never "
             "switch it on. Say \"exit hands-free mode\" to leave.")
         switch.setStyleSheet(
-            "QPushButton { color: #000000; background: #FFFFFF;"
-            " border: 2px solid #000000; border-radius: 13px;"
+            "QPushButton { color: %s; background: %s;"
+            " border: 2px solid %s; border-radius: 13px;"
             " padding: 3px 10px; font-size: 12px; font-weight: 600; }"
-            "QPushButton:checked { color: #FFFFFF; background: #0033CC;"
-            " border-color: #0033CC; }")
+            "QPushButton:checked { color: %s; background: %s;"
+            " border-color: %s; }"
+            % (BLACK, WHITE, BLACK, WHITE, HANDS_FREE_CHECKED,
+               HANDS_FREE_CHECKED))
         switch.clicked.connect(
             lambda checked: _safe_call(on_toggle, checked))
         return switch
@@ -109,10 +118,10 @@ def build_hands_free_panel(parent, state, actions=None):
         badge = QLabel(spec["badge_text"], panel)
         badge.setObjectName("handsFreeBadge")
         badge.setStyleSheet(
-            "QLabel { color: #FFFFFF; background: #0033CC;"
+            "QLabel { color: %s; background: %s;"
             " border-radius: 16px; padding: 8px 16px;"
             " font-size: %dpx; font-weight: 700; }"
-            % spec["font_pt"])
+            % (WHITE, HANDS_FREE_CHECKED, spec["font_pt"]))
         badge.setAlignment(Qt.AlignCenter)
         layout.addWidget(badge)
         panel._hands_free_badge = badge
@@ -136,9 +145,10 @@ def build_hands_free_panel(parent, state, actions=None):
                 "QPushButton { color: %s; background: %s;"
                 " border: 3px solid %s; border-radius: 12px;"
                 " font-size: %dpx; font-weight: 700; }"
-                "QPushButton:pressed { background: #D6E4FF; }"
+                "QPushButton:pressed { background: %s; }"
                 % (spec["text"], spec["background"],
-                   spec["accent"], spec["font_pt"]))
+                   spec["accent"], spec["font_pt"],
+                   HANDS_FREE_PRESSED))
             action = actions.get(button["id"])
             if action is not None:
                 btn.clicked.connect(

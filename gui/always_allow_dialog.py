@@ -142,12 +142,15 @@ class AlwaysAllowDialog(HudDialog):
         self._rows_container.setContentsMargins(0, 8, 0, 0)
         self._rows_container.setSpacing(8)
         inner_layout.addLayout(self._rows_container)
-        self._empty_label = QLabel(
-            "Nothing remembered — VYUK asks before every action "
-            "that needs it.")
-        self._empty_label.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-size: 13px;")
-        self._empty_label.setWordWrap(True)
+        # P8 (§4.4): the empty state is the one EmptyState
+        # (art + headline + sentence), never a bare muted
+        # sentence.
+        from .design_system.empty import EmptyState
+
+        self._empty_label = EmptyState(
+            headline="Nothing remembered",
+            sentence="VYUK asks before every action that needs it.",
+            icon="check")
         inner_layout.addWidget(self._empty_label)
         inner_layout.addStretch(1)
         scroll.setWidget(inner)
@@ -170,6 +173,22 @@ class AlwaysAllowDialog(HudDialog):
         self.status_label.setWordWrap(True)
         self.status_label.setVisible(False)
         layout.addWidget(self.status_label)
+
+        # P8 (§4.5): a failed remove shows the one error
+        # state in place (icon + headline + fix action),
+        # never a bare coloured sentence.
+        from .design_system.error_state import ErrorState
+
+        self._remove_error = ErrorState(
+            headline="Couldn't remove that grant",
+            sentence="VYUK will keep asking about it — try again, "
+                     "or remove it in Settings → Permissions.",
+            fix_label="Try again", inline=True)
+        self._remove_error.setVisible(False)
+        self._remove_error.fix_requested.connect(
+            lambda: self._retry_remove())
+        layout.addWidget(self._remove_error)
+        self._remove_retry = None
 
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 8, 0, 0)
@@ -299,19 +318,32 @@ class AlwaysAllowDialog(HudDialog):
         outer.addWidget(btn_remove)
         return frame
 
+    def _retry_remove(self):
+        """Retry the remove the error state is showing for."""
+        retry = self._remove_retry
+        self._remove_retry = None
+        self._remove_error.setVisible(False)
+        if retry is not None:
+            self._on_remove(*retry)
+
     def _on_remove(self, subject: str, thing: str) -> None:
         try:
             ok = _aa.revoke_subject(subject)
         except Exception:  # noqa: BLE001 — the row stays, status says so
             ok = False
         if ok:
+            self._remove_error.setVisible(False)
             self._set_status(
                 f"Removed {thing} — VYUK will ask about it again "
                 "next time.")
         else:
-            self._set_status(
-                f"Couldn't remove {thing} — try again, or remove it "
-                "in Settings → Permissions.")
+            # P8 (§4.5): the failure is the error state, with
+            # its fix action retrying the remove — not a bare
+            # sentence on the status line.
+            self._remove_retry = (subject, thing)
+            self._remove_error.set_headline(
+                f"Couldn't remove {thing}")
+            self._remove_error.setVisible(True)
         self._refresh_rows()
 
     def _on_forget_all(self) -> None:

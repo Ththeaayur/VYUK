@@ -35,7 +35,7 @@ from ..style import (
     AMBER,
     LINE_SUBTLE,
     NEUTRAL,
-    SURFACE_2,
+    SURFACE_L1,
 )
 from .flowlayout import FlowLayout
 
@@ -44,7 +44,7 @@ def _chip_style(colour):
     """One cut-corner chip: role text on the resting surface."""
     return (
         f"color: {colour}; padding: 6px 12px; border-radius: 2px;"
-        f"background-color: {SURFACE_2};"
+        f"background-color: {SURFACE_L1};"
         f"border: 1px solid {LINE_SUBTLE}; font-size: 12px;"
     )
 
@@ -146,8 +146,8 @@ class StatusStrip(QWidget):
         change — this only re-resolves the resting sheet, and
         _set_pill substitutes the same muted value when the role
         colour is neutral. Under Cyan the resolved text_muted
-        is a touch brighter than the house NEUTRAL token
-        — the word reads the same, marginally clearer.
+        (TEXT_MUTED) is a touch brighter than the house NEUTRAL
+        token — the word reads the same, marginally clearer.
         """
         try:
             muted = (resolved or {}).get("text_muted", NEUTRAL)

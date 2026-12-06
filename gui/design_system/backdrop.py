@@ -97,6 +97,30 @@ class HudBackdrop(QWidget):
         self._bg = BG
         self._line = LINE_SUBTLE
         self._cache = None
+        # P7 (§7 A8): the degrade level pushed by the window from
+        # the main orb's watchdog (one ladder, applied everywhere).
+        self._degrade_level = 0
+
+    def set_degrade_level(self, level: int) -> None:
+        """Apply a watchdog degrade level (0-3).
+
+        The backdrop is already the ladder's floor: it renders
+        once into a cached pixmap and repaints as one blit, so
+        there is nothing to halve and nothing to freeze — at
+        level 3 the backdrop IS the static painted backdrop the
+        particles freeze into. The setter records the level so a
+        coordinator can verify all three surfaces (orb, backdrop,
+        ambience) report the same level; the paint path is
+        unchanged by design."""
+        try:
+            level = int(level)
+        except (TypeError, ValueError):
+            return
+        self._degrade_level = max(0, min(3, level))
+
+    @property
+    def degrade_level(self) -> int:
+        return self._degrade_level
 
     @property
     def intensity(self):

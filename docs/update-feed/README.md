@@ -32,6 +32,51 @@ For a NEWER version the manifest must also carry:
 - `"min_version"` (optional) — the oldest build the update can
   be applied from.
 
+## Staged rollout (Phase 19 item 9) — never everyone at once
+
+The manifest may also carry three rollout fields, all inside the
+signed bytes (a tampered cohort assignment fails verification
+exactly like a tampered URL):
+
+- `"rollout_pct"` (0–100, default 100) — the percentage of installs
+  offered this version. Eligibility is deterministic per install:
+  `SHA-256(install_id) mod 100 < rollout_pct`, where `install_id`
+  is a random value created once per install and stored in the data
+  dir (`data/update_install_id`) — never derived from the user's
+  identity, and it must not identify the user.
+- `"cohorts"` (list, e.g. `["internal", "early"]`) — named groups.
+  An install that opted into a listed cohort (Settings, or "Join
+  the early updates" by voice) is offered the version whatever the
+  percentage says. `internal` is the owner's cohort only and cannot
+  be opted into.
+- `"revoked"` (bool) or `"revoked_versions"` (list) — pull-back. A
+  revoked version is never offered; a staged-but-not-applied copy
+  is discarded automatically at the next check; a client that
+  already applied it is offered the existing rollback, with the
+  reason. Pull-back is a feed publish, not a code deploy — it must
+  work when the release itself is broken, because the check path is
+  the *old* client's code reading a new feed.
+
+### The rollout sequence (process — the release checklist)
+
+`internal` (owner only) → `early` (opt-in users) → `general` in
+steps (25% → 50% → 100%, at least 48 hours per step, each step
+gated on no new crash signature in the feedback reports — "no
+signal" is not "no problem": the owner looks before each step).
+Each step is a feed publish (manual, signed, as today) — no
+auto-promotion, ever. `rollout_pct: 100` is only ever published
+after the stepped sequence; a first publish at 100% is forbidden
+by this checklist, not by code — a mistaken publish is still a
+*deliberate* publish, and the process is the guard.
+
+### Mac
+
+The Mac updater (Phase 7, `core/health/updater_mac.py`) reuses the
+same feed fields — the same signed manifest gates both platforms.
+If a Mac build predates the rollout fields, it treats a manifest
+without them as `rollout_pct: 100` (the old behaviour) until it is
+updated; it never invents a cohort.
+
 The updater verifies the `.sig` against the public key pinned
 in `core/health/updater_verify.py` BEFORE parsing any field —
 an unsigned, missing or wrong signature means "untrusted" and

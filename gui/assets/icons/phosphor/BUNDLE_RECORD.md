@@ -140,6 +140,44 @@ the tree's established money glyph is reused rather than
 adding a second money concept (the pages format money with ₹
 in text; the glyph is the coin, not the currency).
 
+## Phase 6 addition (2026-12-06 — UI P6 Navigation)
+
+Same source, same pinned commit
+`2b75f3ad12b420c9504ef05df8d2564a28f8500e`, same fetch +
+verify (HTTP 200, parses as XML, `viewBox="0 0 256 256"`,
+root `fill="currentColor"`, exactly 2 paths, opacities
+`['0.2', None]` — the second path carries no opacity
+attribute, i.e. full opacity, exactly as the original 19).
+Same MIT licence, already cleared — no new licence check
+needed. 1 entry, manifest 35 → 36:
+
+| semantic name | Phosphor stem | used for | SHA-256 |
+| --- | --- | --- | --- |
+| chat | chat-circle | Sidebar — Chat (P6 primary) | cee51ebf9726123b5fcb4139300dcf7f1bc5cb50373db7cb6f5e45a64a87fe3c |
+
+Bundle weight after Phase 6: 20,471 B of SVGs.
+The Chat primary needed a conversation glyph and no bundled glyph
+reads as chat (the nearest, `send` / paper-plane-tilt, is the send
+button's glyph — reusing it for a nav destination would confuse the
+two). `chat-circle` is the same Phosphor stem under the same name
+(no renaming — callers ask for the stem name).
+
+Two more glyphs joined in the same P6 commit, for the Settings
+section rail (same source, same pinned commit, same fetch +
+verify — HTTP 200, `viewBox="0 0 256 256"`, root
+`fill="currentColor"`, exactly 2 paths, opacities `['0.2', None]`):
+
+| semantic name | Phosphor stem | used for | SHA-256 |
+| --- | --- | --- | --- |
+| lock | lock | Settings rail — Privacy & permissions | 08412a11cc0ebb4d842904f2930ebdf66d12439e95bfe6c5a7174505c0280149 |
+| palette | palette | Settings rail — Appearance | f88e53a831d175ba02b0ba49d8be24be22963a1522cd8e55bf07d02897b8c7eb |
+
+Bundle weight after the rail glyphs: 21,819 B of SVGs; manifest
+36 → 38. No bundled glyph reads as privacy (a tick, a globe, a
+square would all be lookalike substitutions, which the resolver
+forbids) and none reads as appearance/theme — hence two honest
+additions instead of reusing a wrong glyph.
+
 ## Honestly missing (template fallback preserved — NOT substituted)
 
 The live loader (`gui/icons.py`) falls back to its inline

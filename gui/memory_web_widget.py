@@ -39,9 +39,10 @@ from PySide6.QtGui import (
     QVector4D,
     QWheelEvent,
 )
+from .design_system.cards import LegendBar
 from .design_system.palette import lighten, with_alpha
 
-from .memory_web_graph import GraphData
+from .memory_web_graph import GraphData, category_color, category_label
 from .memory_web_canvas2d import MemoryWeb2DCanvas
 try:
     from .memory_web_gl import MemoryWeb3DWidget
@@ -105,9 +106,7 @@ class MemoryWebWidget(QWidget):
         # Dimension chips, floating top-right.
         self._chip_bar = QWidget(self)
         self._chip_bar.setObjectName("memDimBar")
-        self._chip_bar.setStyleSheet(
-            f"#memDimBar {{ background: {with_alpha(BG, 175)};"
-            f" border-radius: {RADIUS_BTN}px; }}")
+        self._apply_chip_bar_style(BG)
         bar_layout = QHBoxLayout(self._chip_bar)
         bar_layout.setContentsMargins(2, 2, 2, 2)
         bar_layout.setSpacing(2)
@@ -125,28 +124,62 @@ class MemoryWebWidget(QWidget):
         if self._gl_unavailable:
             self._disable_3d_chip()
         self._chip_bar.adjustSize()
+        # P4 (§7 A16i): the legend/key on the graph itself — one
+        # dot + label per category actually in the web, bottom-left,
+        # floating over the canvas. Rebuilt from the facts in
+        # set_facts; the four known categories first, then the
+        # rest, so the key always matches the hubs on stage.
+        self._legend = LegendBar([], parent=self)
+        self._theme: dict | None = None
         persisted = str(qsettings_get("memory/dimension") or "2d").lower()
         if persisted == "3d" and not self._gl_unavailable:
             # GL needs a shown window — activate on first show.
             self._mode_pending = "3d"
 
-    def set_theme(self, resolved: dict) -> None:
-        """Recolour the dimension chip bar from the resolved theme.
-
-        Look-fix 2026-11-24: the chip bar was built once from the
-        house BG (dark), so on Light it floated as a dark
-        rectangle over the light graph. The canvas already
-        re-resolves per theme (M-21); the chip bar follows the
-        same dict. Called from _mem_sync_canvas_theme on every
-        web refresh.
-        """
+    def _apply_chip_bar_style(self, bg: str) -> None:
+        """The one place the chip bar's sheet lives (ledger)."""
         try:
-            bg = (resolved or {}).get("bg", BG)
             self._chip_bar.setStyleSheet(
                 f"#memDimBar {{ background: {with_alpha(bg, 175)};"
                 f" border-radius: {RADIUS_BTN}px; }}")
-        except Exception:  # noqa: BLE001 — theme never breaks the graph
+        except Exception:  # noqa: BLE001 - theme never breaks the graph
             pass
+
+    def set_theme(self, resolved: dict) -> None:
+        """Recolour the web from the resolved theme (P4, D-LIGHT).
+
+        The chip bar, legend, 2D canvas and 3D view (when built)
+        follow the same dict. Called from _mem_sync_canvas_theme
+        on every web refresh.
+        """
+        try:
+            self._theme = dict(resolved or {})
+        except Exception:  # noqa: BLE001 - theme never breaks the graph
+            self._theme = None
+        if self._theme is None:
+            return
+        try:
+            self._apply_chip_bar_style(self._theme.get("bg", BG))
+        except Exception:  # noqa: BLE001 - theme never breaks the graph
+            pass
+        legend = getattr(self, "_legend", None)
+        if legend is not None:
+            try:
+                legend.set_theme(self._theme)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self._canvas.set_theme(self._theme)
+        except Exception:  # noqa: BLE001
+            pass
+        view3d = getattr(self, "_view3d", None)
+        if view3d is not None:
+            setter = getattr(view3d, "set_theme", None)
+            if setter is not None:
+                try:
+                    setter(self._theme)
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ------------------------------------------------------------ chips/mode
 
@@ -169,6 +202,15 @@ class MemoryWebWidget(QWidget):
         self._chip_bar.move(max(0, self.width()
                                 - self._chip_bar.width() - 10), 10)
         self._chip_bar.raise_()
+        # P4: the legend floats bottom-left, wrapped to the
+        # container width, clear of the canvas edge.
+        legend = getattr(self, "_legend", None)
+        if legend is not None:
+            legend.setFixedWidth(max(200, self.width() - 20))
+            legend.adjustSize()
+            legend.move(10, max(0, self.height()
+                                - legend.height() - 10))
+            legend.raise_()
 
     def showEvent(self, event):  # noqa: N802 (Qt naming)
         super().showEvent(event)
@@ -206,6 +248,15 @@ class MemoryWebWidget(QWidget):
         if self._time_cutoff is not None:
             widget.set_time_cutoff(self._time_cutoff)
         widget.set_font_scale(getattr(self, "_font_scale", 1.0))
+        # P4: a lazily built 3D view takes the stored theme now.
+        theme = getattr(self, "_theme", None)
+        if theme is not None:
+            setter = getattr(widget, "set_theme", None)
+            if setter is not None:
+                try:
+                    setter(theme)
+                except Exception:  # noqa: BLE001
+                    pass
         return True
 
     def _on_gl_failed(self, error: str = "") -> None:
@@ -298,8 +349,12 @@ class MemoryWebWidget(QWidget):
         except Exception:  # noqa: BLE001
             context = None
         ok = bool(view.gl_ready) and context is not None \
-            and context.isValid()
+            and context.isValid() \
+            and hasattr(view, "set_theme")
         if not ok:
+            # P4 (D-GALAXY-3D): an unthemable 3D surface drops to
+            # its 2D canvas rather than shipping a dark rectangle
+            # in a Light page.
             self._gl_unavailable = True
             self._disable_3d_chip()
             self._set_mode("2d", persist=True)
@@ -358,6 +413,26 @@ class MemoryWebWidget(QWidget):
         self._canvas.set_facts(self._facts)
         if self._view3d is not None:
             self._view3d.set_facts(self._facts)
+        # P4 (§7 A16i): the legend key follows the categories
+        # actually in the web — known categories first, then the
+        # rest alphabetically, capped at eight so the key stays a
+        # key and never a second catalogue.
+        try:
+            cats = []
+            for row in self._facts:
+                cat = str((row or {}).get("category") or "general")
+                if cat not in cats:
+                    cats.append(cat)
+            known = ["identity", "learned", "preferences", "note"]
+            ordered = [c for c in known if c in cats] + sorted(
+                c for c in cats if c not in known)
+            legend = getattr(self, "_legend", None)
+            if legend is not None:
+                legend.set_items([
+                    (category_label(c), category_color(c))
+                    for c in ordered[:8]])
+        except Exception:  # noqa: BLE001 - the legend never breaks data
+            pass
 
     def refresh_if_changed(self, facts: list) -> bool:
         self._facts = list(facts or [])

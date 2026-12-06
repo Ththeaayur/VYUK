@@ -264,9 +264,26 @@ def knowledge_semantic_search(query: str, limit: int = 10,
 
 def knowledge_embed_missing(limit: int = 50, db_path=None) -> dict:
     """R8-1 fastembed port: embed every document with no vector
-    for the current model. Bounded work per call (default 50)."""
+    for the current model. Bounded work per call (default 50).
+
+    10e (R2): asking to embed IS the consent to fetch the model —
+    when it is absent, the one-time free download starts in the
+    background (once per process, resumable) and the record says
+    so, with nothing embedded yet and nothing fabricated."""
     store = knowledge_store(db_path=db_path)
-    return store.embed_missing(limit=limit)
+    result = store.embed_missing(limit=limit)
+    if not result.get("available"):
+        try:
+            from .funnel import toolbox_embeddings as _te
+
+            download = _te.request_embedding_model_download()
+            result = dict(result, download=download)
+            result["reason"] = (
+                f"{result.get('reason', '')} "
+                f"{download.get('reason', '')}").strip()
+        except Exception:  # noqa: BLE001 — the download is optional
+            pass
+    return result
 
 
 def knowledge_embedding_status(db_path=None) -> dict:

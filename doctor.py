@@ -73,6 +73,7 @@ _CHECK_CATEGORIES = {
     "check_brain": "model/provider",
     "check_config": "model/provider",
     "check_gemini_key_tier": "model/provider",
+    "check_price_table_freshness": "model/provider",
     "check_oauth_codes": "model/provider",
     "check_piper_voice": "model/provider",
     # runtime — the running app and its capabilities.
@@ -932,6 +933,65 @@ def check_gemini_key_tier():
            "if that matters to you, turn on billing for the "
            "key's project in Google AI Studio (that makes it "
            "paid-tier) — nothing to change inside VYUK")
+
+
+def check_price_table_freshness():
+    """The BYOK price table's freshness (Phase 18 §4a,
+    R-18-6): every cost figure in VYUK is an ESTIMATE from
+    core/byok_price_table.json, so a stale table makes the
+    meter wrong. The table is stale when its newest checked
+    row is more than 90 days old. No table in this tree means
+    BYOK is not installed here, so the question doesn't arise
+    (PASS, not a warning). An unparseable or missing checked
+    date reads as stale — a table whose freshness cannot be
+    proven is not trusted. The rule is the same 90 days as
+    the cloud-text path's _price_table_is_stale (Phase 11);
+    the two must agree, and the merge consolidates them into
+    one function — this check reads the file directly so the
+    Doctor never imports the voice stack."""
+    import json
+    from datetime import date
+
+    table_path = ROOT / "core" / "byok_price_table.json"
+    if not table_path.exists():
+        report("PASS", "BYOK price table",
+               "no BYOK price table in this tree, so the "
+               "freshness question doesn't arise")
+        return
+    try:
+        table = json.loads(table_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 — unreadable: stale
+        report("WARN", "BYOK price table",
+               "the price table could not be read (%s: %s) — its "
+               "freshness cannot be proven, so cost figures are "
+               "untrusted until it is repaired."
+               % (type(exc).__name__, str(exc).strip()),
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json")
+        return
+    checked = str(table.get("checked_date") or "").strip()
+    try:
+        year, month, day = (int(part) for part in checked.split("-"))
+        checked_date = date(year, month, day)
+    except (ValueError, TypeError):
+        report("WARN", "BYOK price table",
+               "the price table has no usable checked date — its "
+               "freshness cannot be proven, so cost figures are "
+               "untrusted until it is dated.",
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json with a checked_date")
+        return
+    age = (date.today() - checked_date).days
+    if age > 90:
+        report("WARN", "BYOK price table",
+               "the price table was last checked %s (%d days ago) "
+               "— prices churn, so the spend meter may be wrong."
+               % (checked, age),
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json")
+        return
+    report("PASS", "BYOK price table",
+           "checked %s (%d days ago)" % (checked, age))
 
 
 def check_oauth_codes():
@@ -2181,7 +2241,15 @@ def check_secrets_storage(platform=None):
     differ (a token saved on a machine with keyring, read back
     on one without), and a stored none-plaintext envelope means
     a secret is STILL on disk readable even though the current
-    backend is fine."""
+    backend is fine.
+
+    Phase 18 §5d (D-TOK-1): the line also names where each Google
+    token lives — the OS keyring, or the envelope file when no
+    keyring engine is usable (the labelled fallback). A token in
+    the file while the keyring is available is the pre-migration
+    state, which heals on the next token read; Doctor reports
+    the location, it does not warn about a state that fixes
+    itself."""
     _register_package()
     try:
         store = importlib.import_module(
@@ -2217,6 +2285,25 @@ def check_secrets_storage(platform=None):
                     stored.add(_b)
     except OSError:
         pass  # unreadable .env — stored detail is best-effort
+
+    token_clause = ""
+    try:
+        token_mod = importlib.import_module(
+            "voice_assistant.core.google_services_token")
+        locations = []
+        for label, name in (("Google sign-in", "google_token.json"),
+                            ("Gemini sign-in", "gemini_token.json")):
+            where = token_mod.token_store_location(name)
+            if where == "keyring":
+                locations.append(f"{label}: keyring")
+            elif where == "envelope-file":
+                locations.append(
+                    f"{label}: envelope file (keyring unavailable "
+                    "— the file is the fallback)")
+        if locations:
+            token_clause = " — " + "; ".join(locations)
+    except Exception:  # noqa: BLE001 — no token locations readable:
+        pass  # the backend line below still reports
     if backend == "none-plaintext":
         # Mac Phase 1: the Windows DPAPI mention does not apply
         # on macOS — the fix names the machine-key file only
@@ -2236,7 +2323,7 @@ def check_secrets_storage(platform=None):
                "machine, so secrets are stored in PLAINTEXT — the "
                "Google token (data/google_token.json) and the API "
                "keys in .env can be read by anyone who can read those "
-               "files",
+               f"files{token_clause}",
                fix)
     elif "none-plaintext" in stored:
         report("WARN", "Secrets at rest",
@@ -2253,6 +2340,7 @@ def check_secrets_storage(platform=None):
         if stored:
             detail += (" (stored envelopes use: "
                        + ", ".join(sorted(stored)) + ")")
+        detail += token_clause
         report("PASS", "Secrets at rest", detail)
 
 
@@ -2516,6 +2604,7 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_module_imports, check_tool_registry, check_pack_registrations,
            check_brain,
            check_memory_profile, check_config, check_gemini_key_tier,
+           check_price_table_freshness,  # Phase 18 R-18-6
            check_oauth_codes,  # Phase 0: bundled Gemini sign-in codes
            check_cloud_doors,  # Fix 5: REST + Live doors, one probe
            check_data, check_presence,

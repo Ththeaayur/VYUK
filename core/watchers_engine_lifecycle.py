@@ -137,6 +137,13 @@ class WatcherEngineLifecycleMixin:
         # hourly cap applies to attempts too — a busy camera must
         # not be retried every poll for an hour).
         self._light_last_attempt = None
+        # Phase 16 (16e): the last phone-notification poll (the
+        # 60 s throttle — notifications are not real-time and must
+        # never claim to be; a closed Phone Link is never polled).
+        self._phone_notif_last_poll = None
+        # Phase 16 (16b): no per-watch instance state — the watch
+        # store (data/watches.json) holds every episode, so a
+        # restart never loses a firing or a held alert.
         # Idle state (N3: _away_since is the moment the away
         # episode armed — the digest's window opens there)
         self._away = False
@@ -377,7 +384,9 @@ class WatcherEngineLifecycleMixin:
                         self._watch_foreground, self._watch_fullscreen,
                         self._watch_load, self._watch_ambient_light,
                         self._watch_meetings, self._watch_anticipation,
-                        self._watch_presence):
+                        self._watch_presence,
+                        self._watch_phone_notifications,
+                        self._watch_user_watches):
             try:
                 watcher(out)
             except Exception as e:  # noqa: BLE001 — one watcher must not kill the others

@@ -712,6 +712,15 @@ class WatcherEngineWatchersMixin:
             return  # probe down this tick — keep the last reading
         self._fg_name = _normalise_process_name(name)
         _set_cached_foreground(self._fg_name)
+        # Phase 16 (16c): sessionise the foreground tick into the
+        # timeline (app NAME only). The recorder is opt-in and
+        # never raises — the watcher must never break on it.
+        try:
+            from . import senses_log as _senses_log
+
+            _senses_log.record_foreground(self._fg_name)
+        except Exception:  # noqa: BLE001 — recorder never breaks watchers
+            pass
 
     def _watch_ambient_light(self, out) -> None:
         """N12: the opt-in ambient-light watcher. OFF by default
@@ -755,6 +764,77 @@ class WatcherEngineWatchersMixin:
         self._write_timeline(
             "light", f"Room brightness measured at about {pct}%.",
             value=pct, unit="%")
+
+    def _watch_phone_notifications(self, out) -> None:
+        """Phase 16 (16e) Route A: surface new phone notifications
+        as watcher events. At most ONE Phone Link read per 60 s,
+        and only while the app is present (the precondition read
+        never launches it — a closed Phone Link is never polled,
+        and there is no always-on phone-monitoring service here).
+        A new notification is announced as sender + app only —
+        never the body (R-16-4) — and the body is never written
+        to the timeline or the ledger. The dedupe lives in
+        read_phone_notifications (ids only). Never raises."""
+        now = self._now_fn()
+        if self._phone_notif_last_poll is not None and \
+                (now - self._phone_notif_last_poll).total_seconds() < 60:
+            return
+        self._phone_notif_last_poll = now
+        try:
+            from . import phone_link as _pl
+        except Exception:  # noqa: BLE001 — no phone link: no poll
+            return
+        try:
+            status = _pl.read_phone_link_status()
+        except Exception:  # noqa: BLE001 — unreadable: skip the poll
+            return
+        if status.get("app_present") is not True:
+            return  # Phone Link closed — never a background scrape
+        try:
+            result = _pl.read_phone_notifications()
+        except Exception:  # noqa: BLE001 — a failed read skips
+            return  # the poll, never the tick
+        if not result.get("ok"):
+            return
+        for item in result.get("new") or []:
+            who = str(item.get("sender") or item.get("app") or "unknown")
+            app = str(item.get("app") or "")
+            message = ("new message from %s%s"
+                       % (who, (" (%s)" % app)
+                          if app and app != who else ""))
+            self._emit("phone_notification", message, out)
+
+    def _watch_user_watches(self, out) -> None:
+        """Phase 16 (16b): poll the user's watches — one alert per
+        episode, quiet hours held for the morning digest. Cheap
+        local kinds evaluate every tick; web kinds (price, page,
+        email reply) run on their slow poll inside poll_watches,
+        at most one web check per tick. A failed delivery leaves
+        the watch fired-but-unalerted, so the next tick retries
+        while the condition still holds. Never raises."""
+        now = self._now_fn()
+        try:
+            from . import skills_web_watch as _ww
+        except Exception:  # noqa: BLE001 — no watches: no poll
+            return
+        try:
+            result = _ww.poll_watches(now, probes=self._probe)
+        except Exception:  # noqa: BLE001 — a failed poll skips
+            return  # the tick, never the engine
+        for _watch_id, message in result.get("alerts", []):
+            self._emit("watch", message, out)
+        for _watch_id, message in result.get("notices", []):
+            self._emit("watch", message, out)
+        digest = result.get("digest")
+        if digest:
+            if self._emit("watch",
+                          "While you were quiet: " + "; ".join(digest),
+                          out):
+                try:
+                    _ww.mark_digest_delivered(
+                        now.date().isoformat())
+                except Exception:  # noqa: BLE001 — digest marking
+                    pass  # never breaks the tick
 
     def _watch_fullscreen(self, out) -> None:
         fs = self._probe("fullscreen")

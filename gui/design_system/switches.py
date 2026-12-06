@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..style import ACCENT, BG, LINE_SUBTLE, NEUTRAL, SURFACE_2, TEXT
+from ..style import ACCENT, BG, LINE_SUBTLE, NEUTRAL, SURFACE_L1, TEXT
+from ..style_tokens import WHITE
 from .palette import luminance, qcolor
 
 
@@ -47,7 +48,7 @@ class HudSwitch(QAbstractButton):
         if text != self.text():
             super().setText(text)
             self.textChanged.emit(text)
-        self._track = SURFACE_2
+        self._track = SURFACE_L1
         self._line = LINE_SUBTLE
         self._accent = ACCENT
         self._knob_on = TEXT
@@ -59,7 +60,7 @@ class HudSwitch(QAbstractButton):
         The unchecked knob stays the house neutral and the border
         the house hairline (neither key exists in the resolved
         theme; both read on light and dark). The track follows the
-        theme surface_2, the checked fill the theme accent. The
+        theme surface_l1, the checked fill the theme accent. The
         checked knob sits ON the accent fill, so it must contrast
         with the accent, not follow the page text — the page text
         is near-black on Light, which made the checked knob a black
@@ -70,13 +71,10 @@ class HudSwitch(QAbstractButton):
         Cyan the values are the house tokens, so nothing changes.
         """
         try:
-            self._track = resolved.get("surface_2", SURFACE_2)
+            self._track = resolved.get("surface_l1", SURFACE_L1)
             self._accent = resolved.get("accent", ACCENT)
             if luminance(resolved.get("bg", BG)) > 0.5:
-                # Pure white (no white token exists — the theme
-                # text on Light is near-black, which would read as
-                # a black square on the blue track).
-                self._knob_on = "#FFFFFF"
+                self._knob_on = WHITE
             else:
                 self._knob_on = resolved.get("text", TEXT)
         except Exception:  # noqa: BLE001 — theme never breaks paint

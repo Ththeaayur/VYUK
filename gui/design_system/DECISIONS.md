@@ -171,6 +171,13 @@ Applied in Phase B; the INV-11 proof is green for the new values
   Labels stay Yes/No and default stays No in every case.
 - The 60 s default-deny lives in confirm_gate + the handler
   thread wait, NOT in HudDialog: no countdown was added.
+  SUPERSEDED 2026-12-06 (P9) for timed dialogs: the locked
+  D-TIMEOUT decision (master plan §7 A13) requires a visible
+  countdown + a Missed list, and P8 implemented it
+  (HudDialog.attach_countdown, risk-scaled timeouts,
+  record_missed_approval). The 2026-11-03 ruling stands only
+  for the S-1 four-field format question it decided; the
+  "no countdown" half no longer governs timed dialogs.
 - `_settings_card` / pf `_card` migrate to HudPanel with
   objectName "hudPanel" (stylesheet rule `#hudPanel` neutralises
   QFrame chrome so paint never double-draws). The PF-5 settings
