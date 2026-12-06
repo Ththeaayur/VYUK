@@ -330,8 +330,8 @@ class WizardPolishTests(_StoreMixin):
 
     def test_profile_taglines_aligned_780(self):
         dlg = self._dialog(780, 560)
-        if not dlg._detour:
-            dlg._toggle_advanced()
+        # P5: the Advanced detour is deleted — a deferred page is
+        # shown directly now.
         self._show_page(dlg, dlg._profile_page)
         spread, ys = self._tagline_spread(dlg.profile_cards)
         self.assertLessEqual(
@@ -349,8 +349,6 @@ class WizardPolishTests(_StoreMixin):
 
     def test_profile_taglines_aligned_1280(self):
         dlg = self._dialog(1280, 560)
-        if not dlg._detour:
-            dlg._toggle_advanced()
         self._show_page(dlg, dlg._profile_page)
         spread, ys = self._tagline_spread(dlg.profile_cards)
         self.assertLessEqual(
@@ -397,8 +395,6 @@ class WizardPolishTests(_StoreMixin):
 
     def test_profile_page_not_taller(self):
         dlg = self._dialog(780, 560)
-        if not dlg._detour:
-            dlg._toggle_advanced()
         self._show_page(dlg, dlg._profile_page)
         self.assertLessEqual(
             dlg._profile_page.sizeHint().height(), 425,
@@ -435,22 +431,22 @@ class WizardPolishTests(_StoreMixin):
                          f"Take back must match the other actions "
                          f"(widths={widths})")
 
-    def test_done_brain_line_emphasised(self):
+    def test_done_page_is_one_line_and_orb(self):
+        # P5: the Done moment is one line + one button + the orb
+        # — the brain recap, greeting line and mission line are
+        # deleted with the redesign.
         dlg = self._dialog(780, 560)
         dlg._select_choice("both")
         self._show_page(dlg, dlg._done_page)
-        style = dlg.done_brain_line.styleSheet() or ""
-        self.assertIn("#E6FBFF", style,
-                      "the brain recap must read in the full text "
-                      "colour, not muted")
-        self.assertIn("600", style,
-                      "the brain recap must be semibold")
-        self.assertIn("She'll think on this PC for now",
-                      dlg.done_brain_line.text(),
-                      "the recap text itself must not change")
-        self.assertEqual(dlg.done_mission_line.objectName(), "muted",
-                         "the mission line stays muted — only the "
-                         "recap is emphasised")
+        texts = [w.text() for w in
+                 dlg._done_page.findChildren(_QLabel)]
+        self.assertIn("You're all set — just talk", texts,
+                      "the Done moment is one line")
+        self.assertIsNotNone(getattr(dlg, "_done_orb", None),
+                             "the Done moment carries the orb")
+        self.assertFalse(hasattr(dlg, "done_brain_line"))
+        self.assertFalse(hasattr(dlg, "done_greeting_line"))
+        self.assertFalse(hasattr(dlg, "done_mission_line"))
 
     def test_welcome_title_body_visible_780(self):
         dlg = self._dialog(780, 560)
@@ -499,11 +495,24 @@ class WizardPolishTests(_StoreMixin):
                              "at 760 wide")
 
     def test_choice_gate_intact(self):
-        dlg = self._dialog(780, 560)
+        # P5: the gate lives in the brain-choice dialog — the
+        # first-run cut has no choice page (brain defaults to
+        # "both"). The gate explains itself via _gate_note now,
+        # instead of a silently disabled Continue.
+        dlg = OnboardingDialog(choice_only=True)
+        self.addCleanup(dlg.deleteLater)
+        dlg.show()
+        self._pump()
+        dlg.resize(780, 560)
+        self._pump(0.2)
         self._show_page(dlg, dlg._choice_page)
         self.assertFalse(dlg.btn_next.isEnabled(),
                          "Continue must stay disabled until a card is "
                          "picked")
+        self.assertTrue(dlg._gate_note.isVisible(),
+                        "the gate must explain itself")
+        self.assertIn("Pick a brain to continue",
+                      dlg._gate_note.text())
 
     def test_signin_page_present(self):
         # Round-3 OAuth build: the key page is gone — the wizard

@@ -989,10 +989,14 @@ class AlwaysAllowDialogTests(_DialogMixin):
         dlg.close()
 
     def test_dialog_shows_no_rows_when_nothing_is_remembered(self):
+        # P8 (§4.4): the empty state is the one EmptyState —
+        # headline + sentence as two labels, not one bare
+        # sentence.
         dlg = AlwaysAllowDialog(settings=self._settings())
-        self.assertIn("Nothing remembered — VYUK asks before every "
-                      "action that needs it.",
-                      self._label_texts(dlg))
+        texts = self._label_texts(dlg)
+        self.assertIn("Nothing remembered", texts)
+        self.assertIn("VYUK asks before every action that needs it.",
+                      texts)
         self.assertNotIn("Remove", self._button_texts(dlg))
         dlg.close()
 

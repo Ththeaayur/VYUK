@@ -467,9 +467,13 @@ class LanguageFirstTests(_DialogMixin, unittest.TestCase):
     """Language first, and the rest of the wizard follows it."""
 
     @_needs_qt
-    def test_language_is_first_applicable_page(self):
+    def test_hello_is_first_applicable_page(self):
+        # P5 (D-ONBOARD): the first-run cut opens on the hello
+        # page — and the language picker lives ON hello now.
         dlg = self._make_dialog()
-        self.assertIs(dlg._applicable_pages()[0], dlg._language_page)
+        self.assertIs(dlg._applicable_pages()[0], dlg._hello_page)
+        self.assertTrue(dlg.ob_language_buttons)
+        self.assertIs(dlg.pages.currentWidget(), dlg._hello_page)
 
     @_needs_qt
     def test_language_pick_drives_voice_session_only(self):
@@ -495,11 +499,16 @@ class LanguageFirstTests(_DialogMixin, unittest.TestCase):
                          wizard_strings.NAV["hi"]["back"])
 
     @_needs_qt
-    def test_voice_and_profile_are_main_flow(self):
+    def test_voice_and_profile_are_deferred(self):
+        # P5: voice and profile are NOT main flow in first-run —
+        # the voice pick lives on the mic page (step 3) and the
+        # profile is deferred to Settings. The Advanced button
+        # that used to hide them is deleted with its detour.
         dlg = self._make_dialog()
-        self.assertTrue(dlg._page_applies(dlg._voice_page))
-        self.assertTrue(dlg._page_applies(dlg._profile_page))
-        self.assertFalse(dlg.btn_advanced.isVisible())
+        self.assertFalse(dlg._page_applies(dlg._voice_page))
+        self.assertFalse(dlg._page_applies(dlg._profile_page))
+        self.assertFalse(hasattr(dlg, "btn_advanced"))
+        self.assertFalse(hasattr(dlg, "_toggle_advanced"))
 
     @_needs_qt
     def test_sample_sentence_follows_the_pick(self):
@@ -520,10 +529,19 @@ class NameThemeFirstTryTests(_DialogMixin, unittest.TestCase):
     """Name, theme, guided first try — staged, then persisted."""
 
     @_needs_qt
-    def test_name_page_in_main_flow(self):
+    def test_name_page_is_deferred_name_field_on_hello(self):
+        # P5: the name page builder still exists, but first-run
+        # never visits it — the name field lives on the hello
+        # page (step 1), and _next reads that field.
         dlg = self._make_dialog()
         self.assertTrue(hasattr(dlg, "_name_page"))
-        self.assertTrue(dlg._page_applies(dlg._name_page))
+        self.assertFalse(dlg._page_applies(dlg._name_page))
+        self.assertIsNotNone(dlg._name_edit)
+        node = dlg._name_edit
+        while node is not None and node is not dlg._hello_page:
+            node = node.parentWidget()
+        self.assertIs(node, dlg._hello_page,
+                      "the name field must live on the hello page")
 
     @_needs_qt
     def test_finish_persists_name(self):
@@ -587,7 +605,11 @@ class NameThemeFirstTryTests(_DialogMixin, unittest.TestCase):
                 pass
 
     @_needs_qt
-    def test_done_names_the_first_try_and_greets(self):
+    def test_done_is_one_line_first_try_still_recorded(self):
+        # P5: the Done page no longer greets by name or names the
+        # first try — it is one line + one button. The first try
+        # itself is still recorded (the guided first task on Home
+        # is where it lands), and the name still stages.
         dlg = self._make_dialog()
         dlg._name_edit.setText("Aayur")
         hi = [rb for rb in dlg.ob_language_buttons
@@ -600,9 +622,10 @@ class NameThemeFirstTryTests(_DialogMixin, unittest.TestCase):
         dlg.pages.setCurrentWidget(dlg._done_page)
         dlg._sync_nav()
         _pump_app(_QA.instance(), 0.2)
-        self.assertIn("water the plants", dlg.done_mission_line.text())
-        self.assertIn("नमस्ते", dlg.done_greeting_line.text())
-        self.assertIn("Aayur", dlg.done_greeting_line.text())
+        self.assertIn("water the plants", dlg._first_try_line)
+        self.assertEqual(dlg._pending_name, "Aayur")
+        self.assertFalse(hasattr(dlg, "done_greeting_line"))
+        self.assertFalse(hasattr(dlg, "done_mission_line"))
 
     @_needs_qt
     def test_skip_records_no_name_or_theme(self):
@@ -627,7 +650,10 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
         dlg = self._make_dialog()
         self.assertIn("home_devices", first_run_asks.ASK_COPY)
         self.assertTrue(hasattr(dlg, "_home_devices_page"))
-        self.assertTrue(dlg._page_applies(dlg._home_devices_page))
+        # P5: the ask page still exists, but first-run never
+        # visits it — permissions are asked when needed, in
+        # context, not as a gauntlet.
+        self.assertFalse(dlg._page_applies(dlg._home_devices_page))
 
     @_needs_qt
     def test_home_devices_yes_grants(self):
@@ -639,10 +665,13 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
             permission_grants.get_state("home_devices"), "granted")
 
     @_needs_qt
-    def test_google_page_in_main_flow(self):
+    def test_google_page_is_deferred(self):
+        # P5: the Google-services page builder still exists, but
+        # first-run never visits it — the one Google consent runs
+        # on the sign-in page (step 2).
         dlg = self._make_dialog()
         self.assertTrue(hasattr(dlg, "_google_page"))
-        self.assertTrue(dlg._page_applies(dlg._google_page))
+        self.assertFalse(dlg._page_applies(dlg._google_page))
 
     @_needs_qt
     def test_google_skip_is_clean(self):

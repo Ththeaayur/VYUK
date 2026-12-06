@@ -60,15 +60,20 @@ except Exception:  # noqa: BLE001 — Qt unavailable, GUI tests skip
     _QT = False
     WindowBase = unittest.TestCase  # type: ignore[assignment]
 
-_FULL = "Type, or hold mic"
-# Tier 8 fixes Group C: the HOME window's placeholder is
-# deliberately "Ask anything" (gui/window_home_hud.py:3349/3359)
-# — the "Type, or hold mic" copy lives in the shell assistant
-# window (window_shell_assistant.py, pinned by the source tests
+_FULL = "Talk to VYUK…"
+# Tier 8 fixes Group C (re-applied here per R-HON-0 — the
+# debug-branch retarget is absent from this tree): the HOME
+# window's placeholder is deliberately "Ask anything"
+# (gui/window_home_hud.py:3349/3359) — the "Talk to VYUK…"
+# copy lives in the shell assistant window
+# (window_shell_assistant.py, pinned by the source tests
 # below). The GUI tests below drive the Home window, so they
-# assert the Home copy.
+# assert the Home copy. P3 (§4.1): the shell copy changed from
+# "Type, or hold mic" to the invitation "Talk to VYUK…"; the
+# HUD sync still overwrites it at runtime, so the source pin
+# below asserts the transient build value, not the steady state.
 _HOME_FULL = "Ask anything"
-_OLD = "Type, or hold the mic to speak"
+_OLD = "Type, or hold mic"
 
 
 def _pump(app, secs=0.6):
@@ -139,15 +144,15 @@ class PlaceholderGuiTests(WindowBase):
 
     @unittest.skipIf(not _QT, "Qt only")
     def test_narrow_rule_button_states(self):
-        # Tier 8 fixes Group C: retargeted to the current tiered
-        # layout (probed live offscreen). At 1280 the chat panel
-        # is tier-clamped to 400 px whatever is asked, and the
-        # panel floor is 400 — the old 300 px floor leg (Dictate
-        # hidden below 380) is unreachable by dragging; the
-        # hide-below-380 rule itself is still source-pinned by
-        # test_narrow_thresholds below.
-        # At the 400 px default panel: screen-share hidden (the
-        # E-F103 threshold move), Dictate visible and icon-only.
+        # The live panel width follows the WINDOW width via
+        # _fix_chat_width (400 px at 1280, 620 px at 1920); the
+        # setSizes ask in _show_composer is ignored — the panel
+        # is frozen per tier. So the legs are driven by window
+        # width, and the old "asked-300 panel hides Dictate" leg
+        # is gone: no window width yields a live panel below
+        # 400, so that leg could never pass.
+        # At the 1280 window (live panel 400): screen-share
+        # hidden, Dictate visible and icon-only, mic visible.
         self._show_composer(width=1280, panel=400)
         self.assertEqual(self.window.chat_panel.width(), 400)
         self.assertFalse(self.window.btn_screen.isVisible())
@@ -162,26 +167,23 @@ class PlaceholderGuiTests(WindowBase):
         self.assertTrue(self.window._btn_dictate.isVisible())
         self.assertEqual(self.window._btn_dictate.text(), "")
         self.assertTrue(self.window.btn_mic.isVisible())
-        # Wide again — at 1920 the tier gives a 620 px panel, so
-        # screen-share comes back and Dictate shows its label
-        # (the button is hidden, not deleted, and the overflow
-        # menu keeps the same action at every width).
-        # KNOWN BUG (Tier 8 fixes Group C, left failing on
-        # purpose): after the 1280 legs above cleared the label,
-        # widening does NOT restore it — the Home override only
-        # ever clears the text (w < 420) and the base rule that
-        # would restore it never runs (the override calls
-        # super()._apply_dock_narrow_rule(panel_w) but the base
-        # takes no argument, so it raises and is swallowed).
-        # The expectation below is the CORRECT behaviour; the
-        # app fix (set the text both ways in the override) is
-        # owed and out of scope for this test-only group.
-        self._show_composer(width=1920, panel=700)
-        self.assertGreaterEqual(self.window.chat_panel.width(), 420)
+        # Widened to 1920 (live panel 620): screen-share comes
+        # back, and the Dictate label comes back too — Phase 10b
+        # #26c: the Home override used to clear the label below
+        # 420 px and never restore it, so once the panel had
+        # narrowed the label was gone for the life of the window
+        # (the base rule that sets it both ways never runs under
+        # the override).
+        self._show_composer(width=1920, panel=620)
         self.assertTrue(self.window.btn_screen.isVisible())
         self.assertTrue(self.window._btn_dictate.isVisible())
         self.assertEqual(self.window._btn_dictate.text(), "Dictate")
-        self.assertTrue(self.window.btn_mic.isVisible())
+        # Narrowed again the label clears; widened once more it
+        # restores — the rule sets the text both ways, every time.
+        self._show_composer(width=1280, panel=400)
+        self.assertEqual(self.window._btn_dictate.text(), "")
+        self._show_composer(width=1920, panel=620)
+        self.assertEqual(self.window._btn_dictate.text(), "Dictate")
 
     @unittest.skipIf(not _QT, "Qt only")
     def test_home_frozen_control(self):

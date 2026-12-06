@@ -270,13 +270,14 @@ class WizardPermissionsTests(_GrantsMixin):
         self.assertTrue(dlg._ob_mic_os.text())
         self.assertTrue(dlg._ob_mic_diag.text())
 
-    def test_advanced_setup_is_a_quiet_link_not_a_button(self):
+    def test_advanced_setup_button_is_gone(self):
+        # P5: the "Advanced setup" button is DELETED — it was
+        # hidden with an unreachable handler and an empty detour
+        # behind it. The deferred pages are reached from
+        # Settings, not from first-run.
         dlg = self._dialog()
-        self.assertEqual(dlg.btn_advanced.text(), "Advanced setup")
-        dlg.btn_advanced.click()
-        self.assertEqual(dlg.btn_advanced.text(), "Back to setup")
-        dlg.btn_advanced.click()
-        self.assertEqual(dlg.btn_advanced.text(), "Advanced setup")
+        self.assertFalse(hasattr(dlg, "btn_advanced"))
+        self.assertFalse(hasattr(dlg, "_toggle_advanced"))
 
     def test_no_memory_or_cloud_explainers(self):
         dlg = self._dialog()

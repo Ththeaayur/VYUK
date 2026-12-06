@@ -292,13 +292,22 @@ class TestVoiceNeverResolves(unittest.TestCase):
                     continue
                 if "confirm_gate.resolve_pending" in line:
                     continue
-                if "_resolve_pending(" in line:
-                    # The Home HUD delegating wrapper
-                    # (window_home_hud._resolve_pending) and its
-                    # callers: the wrapper routes through the
-                    # presenter (resolve_pending_answer +
-                    # TaskLedger), never the coordinator directly —
-                    # the name is a wrapper, not a bypass.
+                stripped = line.strip()
+                # 10b ruling #23 (M11): the scan false-positives on
+                # the presenter path itself — the `def
+                # _resolve_pending` definition in window_home_hud,
+                # its docstring mention in window_memory_activity,
+                # and `self._window._resolve_pending(...)` calls,
+                # which route THROUGH the presenter's method
+                # (which calls resolve_pending_answer). None of
+                # those is a direct coordinator-resolve call, so
+                # they are not offenders; a bare resolve_pending(
+                # call anywhere else still fails.
+                if stripped.startswith("def "):
+                    continue
+                if stripped.startswith(("`", '"', "'", "#")):
+                    continue
+                if "._resolve_pending(" in line:
                     continue
                 offenders.append(f"{path.name}: {line.strip()}")
         self.assertEqual(offenders, [])

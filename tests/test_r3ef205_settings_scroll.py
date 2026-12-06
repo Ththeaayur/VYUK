@@ -121,7 +121,9 @@ class _SettingsBase(WindowBase):
         ]
 
     def _expand_advanced(self):
-        self.window._on_more_toggled()
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the Advanced
+        # drawer is gone — select the Advanced section instead.
+        self.window._select_settings_section("Advanced")
         _pump(self.app, 0.8)
 
 
@@ -152,14 +154,18 @@ class TestNoHorizontalScrollbar(_SettingsBase):
             f"content_min={m['content_min']} with Advanced open")
 
     def test_groups_minimums_fit_908(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): groups are
+        # sections now — every section's content must fit the
+        # 908 viewport.
         self._show_settings(908)
         m = self._measure()
-        for hdr, box in self.window._settings_group_headers.items():
-            with self.subTest(group=hdr.text()):
+        for name, info in self.window._settings_sections.items():
+            with self.subTest(section=name):
                 self.assertLessEqual(
-                    box.minimumSizeHint().width(), m["viewport"],
-                    f"{hdr.text()} min="
-                    f"{box.minimumSizeHint().width()} "
+                    info["content"].minimumSizeHint().width(),
+                    m["viewport"],
+                    f"{name} min="
+                    f"{info['content'].minimumSizeHint().width()} "
                     f"viewport={m['viewport']}")
 
 
@@ -174,38 +180,64 @@ class TestRowsStayUsable(_SettingsBase):
         scroll = self.window.settings_scroll
         vp = scroll.viewport()
         vw = vp.width()
-        # Collapsed: swatches + audition are on the page.
+        # UI P6: the rows live in different sections now — the
+        # swatches are Appearance, the audition buttons Voice &
+        # language, the trust row Advanced. Select each section
+        # before measuring its row.
+        sections = {"swatches": "Appearance",
+                    "audition": "Voice & language",
+                    "trust2": "Advanced"}
         for label, btns in self._row_buttons():
-            if label == "trust2":
-                continue
+            self.window._select_settings_section(sections[label])
+            _pump(self.app, 0.3)
+            vw = scroll.viewport().width()
             for btn in btns:
                 with self.subTest(row=label, button=btn.text()):
                     self.assertTrue(btn.isVisible())
                     right = btn.mapTo(vp, QPoint(btn.width(), 0)).x()
                     self.assertLessEqual(right, vw)
-        # Expanded: the trust row joins them.
-        self._expand_advanced()
-        for _label, btns in self._row_buttons():
-            for btn in btns:
-                with self.subTest(row="expanded", button=btn.text()):
-                    self.assertTrue(btn.isVisible())
-                    right = btn.mapTo(vp, QPoint(btn.width(), 0)).x()
-                    self.assertLessEqual(right, vw)
 
-    def test_rows_single_line_at_1024(self):
-        self._show_settings(1024)
-        self._expand_advanced()
+    def test_rows_single_line_at_1280_and_wrap_gracefully_at_1024(self):
+        # UI P6: the 200 px rail narrows the content column, so
+        # the single-line width moves from 1024 to 1280 — at
+        # 1024 the rows wrap (FlowLayout), and every button stays
+        # reachable and whole. Both halves are pinned: single
+        # line at 1280, graceful wrap (visible, inside the
+        # viewport) at 1024.
+        self._show_settings(1280)
+        sections = {"swatches": "Appearance",
+                    "audition": "Voice & language",
+                    "trust2": "Advanced"}
         for label, btns in self._row_buttons():
+            self.window._select_settings_section(sections[label])
+            _pump(self.app, 0.3)
             with self.subTest(row=label):
                 ys = sorted({b.geometry().y() for b in btns
                              if b.isVisible()})
                 self.assertTrue(ys, f"{label}: no visible buttons")
                 self.assertEqual(
                     max(ys) - min(ys), 0,
-                    f"{label} wraps at 1024: ys={ys}")
+                    f"{label} wraps at 1280: ys={ys}")
+        self._show_settings(1024)
+        scroll = self.window.settings_scroll
+        vp = scroll.viewport()
+        from PySide6.QtCore import QPoint
+        for label, btns in self._row_buttons():
+            self.window._select_settings_section(sections[label])
+            _pump(self.app, 0.3)
+            vw = scroll.viewport().width()
+            for btn in btns:
+                with self.subTest(row=label, button=btn.text(),
+                                  width=1024):
+                    self.assertTrue(btn.isVisible())
+                    right = btn.mapTo(vp, QPoint(btn.width(), 0)).x()
+                    self.assertLessEqual(right, vw)
 
     def test_swatch_selection_still_works(self):
         self._show_settings(908)
+        # UI P6: the swatches live in the Appearance section.
+        self.window._select_settings_section("Appearance")
+        _pump(self.app, 0.3)
         sunset = self.window.theme_buttons["Sunset"]
         cyan = self.window.theme_buttons["Cyan"]
         sunset.click()
@@ -219,6 +251,10 @@ class TestRowsStayUsable(_SettingsBase):
 
     def test_audition_and_trust_buttons_enabled(self):
         self._show_settings(908)
+        # UI P6: the audition buttons live in Voice & language,
+        # the trust buttons in Advanced.
+        self.window._select_settings_section("Voice & language")
+        _pump(self.app, 0.3)
         for btn in self.window.audition_buttons.values():
             with self.subTest(button=btn.text()):
                 self.assertTrue(btn.isEnabled())

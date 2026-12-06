@@ -277,51 +277,45 @@ class TestPreflightFeedMarker(_PreflightBase):
 class TestSessionGateNeverPosts(_PreflightBase):
     def test_chat_completion_raises_before_post(self):
         from core.voice import cloud_text_turn as turn_mod
-        from core.voice.cloud_text_turn import GroqSessionTurnMixin
+        from core.voice.cloud_text_client import GroqSession
 
         path = self.tmp / "cost_ledger.sqlite3"
         _make_ledger(path)
         _corrupt(path)
         posted: list[str] = []
-        mixin = GroqSessionTurnMixin()
+        session = GroqSession(provider="groq")
         with mock.patch.dict(os.environ, self._ledger_env(path)):
             with mock.patch.object(
                     turn_mod, "_post_json",
                     lambda *a, **k: posted.append("called")
                     or (200, {})), \
-                mock.patch.object(turn_mod, "_groq_model",
-                                  lambda: "llama-3.3-70b-versatile"), \
-                mock.patch.object(turn_mod, "_groq_api_key",
-                                  lambda: "test-key"), \
+                mock.patch("core.config.resolve_provider_key",
+                          lambda p, _e=None: ("test-key", "envelope")), \
                 mock.patch.object(turn_mod, "groq_offered_declarations",
                                   lambda: []):
                 with self.assertRaises(cloud_mod._GroqTurnError):
-                    mixin._chat_completion([{"role": "user",
+                    session._chat_completion([{"role": "user",
                                              "content": "hello"}])
         self.assertEqual(posted, [])
 
     def test_vision_completion_raises_before_post(self):
         from core.voice import cloud_text_goal as goal_mod
-        from core.voice.cloud_text_goal import GroqSessionGoalMixin
+        from core.voice.cloud_text_client import GroqSession
 
         path = self.tmp / "cost_ledger.sqlite3"
         _make_ledger(path)
         _corrupt(path)
         posted: list[str] = []
-        mixin = GroqSessionGoalMixin()
-        mixin._windowed_history = lambda: []
-        mixin._system_prompt = ""
+        session = GroqSession(provider="groq")
         with mock.patch.dict(os.environ, self._ledger_env(path)):
             with mock.patch.object(
                     goal_mod, "_post_json",
                     lambda *a, **k: posted.append("called")
                     or (200, {})), \
-                mock.patch.object(goal_mod, "_groq_vision_model",
-                                  lambda: "llama-3.2-11b-vision-preview"), \
-                mock.patch.object(goal_mod, "_groq_api_key",
-                                  lambda: "test-key"):
+                mock.patch("core.config.resolve_provider_key",
+                          lambda p, _e=None: ("test-key", "envelope")):
                 with self.assertRaises(cloud_mod._GroqTurnError):
-                    mixin._vision_completion(b"\x89PNG fake",
+                    session._vision_completion(b"\x89PNG fake",
                                              "image/png",
                                              "what is this?")
         self.assertEqual(posted, [])

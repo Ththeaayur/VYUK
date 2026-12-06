@@ -60,13 +60,22 @@ def _build_valid_db(path: Path) -> MemoryStore:
 
 
 def _import_probe(module: str, db_path: Path) -> subprocess.CompletedProcess:
-    """Import `module` in a fresh interpreter with core.config.DB_PATH
-    pointed at `db_path` BEFORE the memory module is imported, so
-    the module-level store constructs against the staged file.
-    Prints IMPORTED + the corrupt flags on success."""
+    """Import `module` in a fresh interpreter with core.config.DATA_DIR
+    pointed at `db_path`'s parent BEFORE the memory module is imported,
+    so the module-level store constructs against the staged file.
+    Prints IMPORTED + the corrupt flags on success.
+
+    Staged through DATA_DIR, not DB_PATH: since Phase 15 (15.5) the
+    store's default path comes from the profile resolver rooted at
+    config.DATA_DIR, and DB_PATH is no longer read by the store
+    default — setting DB_PATH no longer redirects the store. The
+    guard under test (C3-F2: a corrupt DB never kills the import)
+    is unchanged; only the staging seam moved, to the supported one.
+    """
     code = (
+        "import pathlib as _pl\n"
         "import core.config as _cfg\n"
-        f"_cfg.DB_PATH = {str(db_path)!r}\n"
+        f"_cfg.DATA_DIR = _pl.Path({str(db_path.parent)!r})\n"
         f"import {module} as _m\n"
         "print('IMPORTED')\n"
         "import core.memory.memory as _mem\n"

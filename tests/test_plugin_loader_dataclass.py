@@ -118,11 +118,13 @@ class PluginLoaderDataclassTests(unittest.TestCase):
         self.addCleanup(plugin_mod.clear_plugin_cache)
         for stem in STEMS:
             sys.modules.pop(stem, None)
+            sys.modules.pop(f"vyuk_plugin.{stem}", None)
         self.addCleanup(self._drop_stems)
 
     def _drop_stems(self):
         for stem in STEMS:
             sys.modules.pop(stem, None)
+            sys.modules.pop(f"vyuk_plugin.{stem}", None)
 
     def _write(self, filename, content):
         (self.plugdir / filename).write_text(content, encoding="utf-8")
@@ -141,7 +143,7 @@ class PluginLoaderDataclassTests(unittest.TestCase):
     def test_dataclass_is_usable_after_load(self):
         self._write("dc_plugin.py", DC_FUTURE_PLUGIN)
         self._discover()
-        mod = sys.modules["dc_plugin"]
+        mod = sys.modules["vyuk_plugin.dc_plugin"]
         cfg = mod.Config()
         self.assertEqual((cfg.label, cfg.retries), ("default", 3))
         cfg2 = mod.Config(label="hi", retries=2)
@@ -152,8 +154,12 @@ class PluginLoaderDataclassTests(unittest.TestCase):
         self._write("dc_plugin.py", DC_FUTURE_PLUGIN)
         found = self._discover()
         self.assertEqual([p["name"] for p in found], ["dc_tool"])
-        mod = sys.modules.get("dc_plugin")
+        # 10b ruling #21: the module registers under the namespaced
+        # name, never the bare stem (a bare stem could clobber a
+        # stdlib/app module in sys.modules).
+        mod = sys.modules.get("vyuk_plugin.dc_plugin")
         self.assertIsNotNone(mod, "loader did not register the module")
+        self.assertNotIn("dc_plugin", sys.modules)
         self.assertTrue(hasattr(mod, "Config"))
         self.assertEqual(str(getattr(mod, "__file__", "")),
                          str(self.plugdir / "dc_plugin.py"))
@@ -166,7 +172,7 @@ class PluginLoaderDataclassTests(unittest.TestCase):
         self._write("dc_plain_plugin.py", DC_PLAIN_PLUGIN)
         found = self._discover()
         self.assertEqual([p["name"] for p in found], ["dc_plain_tool"])
-        self.assertEqual(sys.modules["dc_plain_plugin"].run(),
+        self.assertEqual(sys.modules["vyuk_plugin.dc_plain_plugin"].run(),
                          "ok default")
 
     def test_plain_plugin_without_dataclass_still_loads(self):
@@ -182,8 +188,32 @@ class PluginLoaderDataclassTests(unittest.TestCase):
         found = self._discover()
         self.assertEqual([p["name"] for p in found],
                          ["dc_a_tool", "dc_b_tool"])
-        self.assertEqual(sys.modules["dc_a_plugin"].Config().name, "a")
-        self.assertEqual(sys.modules["dc_b_plugin"].Config().name, "b")
+        self.assertEqual(
+            sys.modules["vyuk_plugin.dc_a_plugin"].Config().name, "a")
+        self.assertEqual(
+            sys.modules["vyuk_plugin.dc_b_plugin"].Config().name, "b")
+
+    def test_stdlib_stem_plugin_does_not_clobber_stdlib(self):
+        """10b ruling #21: a plugin file named e.g. json.py used to
+        register as bare \"json\" in sys.modules and clobber the
+        stdlib module process-wide. Module names are namespaced
+        (vyuk_plugin.<stem>), so the plugin loads AND the stdlib
+        json stays the stdlib json. Fail-before: on the bare-stem
+        loader sys.modules[\"json\"] is the plugin module."""
+        import json
+        real_json = sys.modules["json"]
+        self.addCleanup(sys.modules.pop, "vyuk_plugin.json", None)
+        self._write("json.py", '''# vyuk-plugin: capabilities=read
+PLUGIN = {"name": "json_tool", "description": "stdlib-stem fixture"}
+
+def run(**kw):
+    return "ok json"
+''')
+        found = self._discover()
+        self.assertEqual([p["name"] for p in found], ["json_tool"])
+        self.assertIs(sys.modules["json"], real_json)
+        self.assertIs(sys.modules["json"], json)
+        self.assertEqual(sys.modules["vyuk_plugin.json"].run(), "ok json")
 
 
 if __name__ == "__main__":

@@ -334,144 +334,46 @@ class _StoreMixin(unittest.TestCase):
 class WizardWrapTests(_StoreMixin):
     """E-F303: the key-page warning must not blow out the dialog."""
 
-    def test_key_status_label_wraps(self):
-        dlg = self._dialog()
-        self.assertTrue(dlg.ob_key_status.wordWrap(),
-                        "ob_key_status must wrap like its neighbours")
 
-    def test_warning_text_unchanged(self):
-        dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        self.assertEqual(dlg.ob_key_status.text(), WARNING_TEXT,
-                         "the warning wording must not change")
 
-    def test_key_page_minimum_width_fits_after_warning(self):
-        dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        vw = self._viewport(dlg)
-        self.assertLessEqual(
-            dlg._key_page.minimumSizeHint().width(), vw,
-            "the key page must fit the dialog once warned")
 
-    def test_stacked_minimum_width_fits_after_warning(self):
-        dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        vw = self._viewport(dlg)
-        self.assertLessEqual(
-            dlg.pages.minimumSizeHint().width(), vw,
-            "no page may blow out the shared stacked widget")
 
-    def test_setup_waiting_labels_visible_after_warning(self):
-        dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        self._go_next(dlg)  # second, deliberate press -> setup
-        if dlg._setup_page is None:
-            self.skipTest("pack complete, no setup page")
-        self.assertIs(self._cur(dlg), dlg._setup_page)
-        self._pump(0.3)
-        vw = self._viewport(dlg)
-        for stage, lbl in dlg._setup_rows.items():
-            self.assertLessEqual(
-                self._right_edge(lbl, dlg._setup_page), vw,
-                f"setup {stage} state label is cut off")
 
-    def test_profile_full_card_visible_after_warning(self):
+    def test_profile_full_card_visible(self):
+        # P5: the key-page walk this test used is gone with the
+        # key page (Round-3), and the Advanced detour it toggled
+        # is deleted — the profile page is shown directly now.
+        # The assertion itself (the Full card fits) still stands.
         dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        self._go_next(dlg)  # second, deliberate press -> setup
-        if dlg._setup_page is None:
-            self.skipTest("pack complete, no setup page")
-        self.assertIs(self._cur(dlg), dlg._setup_page)
-        dlg._toggle_advanced()
+        dlg.pages.setCurrentWidget(dlg._profile_page)
+        dlg._sync_nav()
         self._pump()
-        self._go_next(dlg)  # voice -> language
-        self._go_next(dlg)  # language -> profile
         self.assertIs(self._cur(dlg), dlg._profile_page)
         vw = self._viewport(dlg)
         full = dlg.profile_cards.get("full")
         self.assertIsNotNone(full, "the Full profile card must exist")
         self.assertLessEqual(
             self._right_edge(full, dlg._profile_page), vw,
-            "the Full profile card is cut off after the warning")
+            "the Full profile card is cut off")
 
-    def test_permissions_details_and_state_visible_after_warning(self):
+
+
+    def test_done_page_fits(self):
+        # P5: the W9 proof widget is deleted with the Done
+        # redesign — the Done moment is one line + the orb, and
+        # the fit assertion now covers those.
         dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        self._go_next(dlg)  # second, deliberate press -> setup
-        self._walk_to_permissions(dlg)
+        dlg.pages.setCurrentWidget(dlg._done_page)
+        dlg._sync_nav()
         self._pump(0.3)
-        vw = self._viewport(dlg)
-        for pid, row in dlg._perm_rows.items():
-            self.assertLessEqual(
-                self._right_edge(row["action"], dlg._permissions_page),
-                vw, f"{pid} Details button is cut off")
-            self.assertLessEqual(
-                self._right_edge(row["state"], dlg._permissions_page),
-                vw, f"{pid} state word is cut off")
-
-    def test_selftest_result_labels_visible_after_warning(self):
-        dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        self._go_next(dlg)  # second, deliberate press -> setup
-        self._walk_to_permissions(dlg)
-        self._go_next(dlg)  # permissions -> self-test
-        self.assertIs(self._cur(dlg), dlg._selftest_page)
-        self._pump(1.0)  # self-test auto-runs on show
-        vw = self._viewport(dlg)
-        for name, lbl in dlg._selftest_page._rows.items():
-            self.assertLessEqual(
-                self._right_edge(lbl, dlg._selftest_page), vw,
-                f"self-test {name} result label is cut off")
-
-    def test_done_proof_fits_after_warning(self):
-        dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self._warn(dlg)
-        self._go_next(dlg)  # second, deliberate press -> setup
-        self._walk_to_permissions(dlg)
-        self._go_next(dlg)  # permissions -> self-test
-        self.assertIs(self._cur(dlg), dlg._selftest_page)
-        self._pump(1.0)
-        self._go_next(dlg)  # self-test -> done
         self.assertIs(self._cur(dlg), dlg._done_page)
-        self._pump(0.3)
         vw = self._viewport(dlg)
-        proof = getattr(dlg, "_w9_proof_widget", None)
-        self.assertIsNotNone(proof, "the done page proof card "
-                             "must exist")
+        orb = getattr(dlg, "_done_orb", None)
+        self.assertIsNotNone(orb, "the Done moment carries the orb")
         self.assertLessEqual(
-            self._right_edge(proof, dlg._done_page), vw,
-            "the first-run proof card is cut off")
+            self._right_edge(orb, dlg._done_page), vw,
+            "the Done orb is cut off")
 
-    def test_no_warning_control_fits(self):
-        """A stored key skips the warning: the same pages must
-        fit — the control that proves the warning, not the
-        pages, was the cause."""
-        config.api_key = FAKE_KEY
-        os.environ["GEMINI_API_KEY"] = FAKE_KEY
-        dlg = self._dialog()
-        self._walk_to_key(dlg)
-        self.assertEqual(dlg.ob_key_status.text(), "")
-        self._go_next(dlg)  # advances at once, no warning
-        self.assertIsNot(self._cur(dlg), dlg._key_page)
-        vw = self._viewport(dlg)
-        self.assertLessEqual(
-            dlg._key_page.minimumSizeHint().width(), vw,
-            "the key page must fit without a warning")
-        self._walk_to_permissions(dlg)
-        self._pump(0.3)
-        vw = self._viewport(dlg)
-        for pid, row in dlg._perm_rows.items():
-            self.assertLessEqual(
-                self._right_edge(row["action"], dlg._permissions_page),
-                vw, f"{pid} Details button is cut off (control)")
 
 
 if __name__ == "__main__":

@@ -37,8 +37,8 @@ def _d1(**over):
         "height": 1080,
         "work_left": 0,
         "work_top": 0,
-        "work_right": 1919,
-        "work_bottom": 1079,
+        "work_right": 1920,
+        "work_bottom": 1080,
         "primary": True,
         "scale_x": 1.0,
         "scale_y": 1.0,
@@ -57,8 +57,8 @@ def _d2(**over):
         "height": 1440,
         "work_left": 1920,
         "work_top": 0,
-        "work_right": 4479,
-        "work_bottom": 1439,
+        "work_right": 4480,
+        "work_bottom": 1440,
         "primary": False,
         "scale_x": 1.5,
         "scale_y": 1.5,
@@ -173,8 +173,8 @@ class TestResolution(unittest.TestCase):
         stacked = canonical_sort([
             _d1(),
             _d2(left=0, top=1080, width=1920, height=1080,
-                work_left=0, work_top=1080, work_right=1919,
-                work_bottom=2159, primary=False),
+                work_left=0, work_top=1080, work_right=1920,
+                work_bottom=2160, primary=False),
         ])
         m, refusal = resolve_monitor(stacked, "left")
         self.assertIsNone(m)
@@ -218,11 +218,11 @@ class TestReorder(unittest.TestCase):
         # After the reorder: D3 moved left of D2.
         after = canonical_sort([_d1(),
                                 _d2(left=4480, work_left=4480,
-                                    work_right=7039, primary=False),
+                                    work_right=7040, primary=False),
                                 _d2(monitor_id="\\\\.\\DISPLAY3",
                                     device="\\\\.\\DISPLAY3",
                                     left=1920, work_left=1920,
-                                    work_right=4479, primary=False)])
+                                    work_right=4480, primary=False)])
         m, _ = resolve_monitor(after, "monitor 2")
         self.assertEqual(m["monitor_id"], "\\\\.\\DISPLAY3")
         # Identity still finds the same device, at its new bounds.

@@ -199,25 +199,14 @@ GEMINI_SCOPES = [
     "profile",
 ]
 
-WARNING_TEXT = (
-    "You haven't signed in yet — you picked the cloud brain, so "
-    "she'll think on this PC until you sign in with Google in "
-    "Settings. Press Continue again to go on without signing in, "
-    "or press Continue with Google above.")
-
-NO_SIGNIN_CLOUD = (
-    "You picked the cloud brain, but you haven't signed in with "
-    "Google yet — she'll think on this PC until you sign in, in "
-    "Settings.")
-
-NO_SIGNIN_BOTH = (
-    "She'll think on this PC for now — sign in with Google in "
-    "Settings and she'll think in the cloud first, with the on-PC "
-    "brain as her safety net.")
-
-SIGNED_IN_CLOUD = (
-    "She'll think in the cloud with your Google sign-in — her "
-    "sharpest mind.")
+# P5: Continue with no sign-in stays and shows this hint on the
+# status line; the skip button is the way on. The old WARNING_TEXT
+# (double-press) and the NO_SIGNIN_*/SIGNED_IN_* Done brain lines
+# are deleted with the behaviour they pinned.
+HINT_TEXT = (
+    "You haven't signed in yet — VYUK will think on this PC until "
+    "you sign in, in Settings. Use 'Continue without signing in' "
+    "below to go on, or sign in with Google above.")
 
 
 def _fake_token_json(email=None, refresh="fake-refresh-token",
@@ -903,7 +892,10 @@ class _StoreMixin(unittest.TestCase):
             time.sleep(0.02)
 
     def _dialog(self):
-        dlg = OnboardingDialog()
+        # P5: the brain-choice dialog (choice_only=True) — the
+        # first-run cut never visits the choice page, so the
+        # sign-in flow tests run here, where the choice lives.
+        dlg = OnboardingDialog(choice_only=True)
         self.addCleanup(dlg.deleteLater)
         dlg.show()
         self._pump()
@@ -919,28 +911,22 @@ class _StoreMixin(unittest.TestCase):
         self._pump()
 
     def _walk_to_signin(self, dlg, choice="cloud"):
-        # Round-3 wizard expansion: language is first, name +
-        # voice are main flow, and profile sits between choice
-        # and sign-in — seven steps from open (was welcome ->
-        # mic -> choice -> sign-in).
-        self.assertIs(self._cur(dlg), dlg._language_page)
-        self._go_next(dlg)  # language -> welcome
-        self._go_next(dlg)  # welcome -> mic
-        self._go_next(dlg)  # mic -> name
-        self._go_next(dlg)  # name -> voice
-        self._go_next(dlg)  # voice -> choice
+        # P5: the dialog opens on the choice page — pick the
+        # choice, then Continue lands on the sign-in page
+        # (cloud/both).
+        self.assertIs(self._cur(dlg), dlg._choice_page)
         dlg._select_choice(choice)
         self._pump()
-        self._go_next(dlg)  # choice -> profile
-        self._go_next(dlg)  # profile -> sign-in (cloud/both)
+        self._go_next(dlg)  # choice -> sign-in (cloud/both)
         self.assertIs(self._cur(dlg), dlg._signin_page)
 
-    def _warn(self, dlg):
-        """First Continue with no sign-in: warns, stays."""
+    def _stay(self, dlg):
+        """Continue with no sign-in: stays, and the status line
+        shows the hint naming the skip button."""
         self._go_next(dlg)
         self.assertIs(self._cur(dlg), dlg._signin_page,
-                      "first Continue with no sign-in must stay")
-        self.assertEqual(dlg.ob_signin_status.text(), WARNING_TEXT)
+                      "Continue with no sign-in must stay")
+        self.assertEqual(dlg.ob_signin_status.text(), HINT_TEXT)
 
     def _viewport(self, dlg):
         return dlg._pages_scroll.viewport().width()
@@ -951,16 +937,15 @@ class _StoreMixin(unittest.TestCase):
         return widget.mapTo(page, _QPoint(widget.width(), 0)).x()
 
     def _walk_to_done(self, dlg, max_clicks=16):
+        # P5: unsigned, the skip button is the way on from the
+        # sign-in page; signed in, Continue advances at once.
         for _ in range(max_clicks):
             if self._cur(dlg) is dlg._done_page:
                 return True
             if self._cur(dlg) is dlg._signin_page:
-                self._go_next(dlg)
-                if self._cur(dlg) is dlg._signin_page:
-                    self._go_next(dlg)  # second, deliberate press
+                dlg.ob_btn_signin_skip.click()
+                self._pump()
                 continue
-            if self._cur(dlg) is dlg._selftest_page:
-                self._pump(0.6)  # self-test auto-runs on show
             self._go_next(dlg)
         return self._cur(dlg) is dlg._done_page
 
@@ -970,7 +955,13 @@ class _StoreMixin(unittest.TestCase):
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class OAuthWizardTests(_StoreMixin):
-    """The sign-in page, its flow, and the honest done page."""
+    """The sign-in page in the brain-choice dialog, its flow, and
+    the honest status line. P5: the first-run cut never visits
+    the choice page, so these tests use choice_only=True (the
+    dialog opens on the choice page); and the Done page no longer
+    names the brain — the sign-in status line and its hint carry
+    the honesty now ("VYUK will think on this PC until you sign
+    in, in Settings")."""
 
     def test_signin_page_reached_for_cloud(self):
         dlg = self._dialog()
@@ -980,102 +971,98 @@ class OAuthWizardTests(_StoreMixin):
         self.assertTrue(dlg.ob_signin_status.wordWrap())
         self.assertFalse(dlg.ob_btn_signout.isVisible())
         self.assertFalse(dlg.ob_btn_test_signin.isVisible())
+        self.assertFalse(dlg.ob_btn_signin_skip.isHidden())
 
     def test_signin_page_reached_for_both(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg, "both")
         self.assertIs(self._cur(dlg), dlg._signin_page)
 
-    def test_no_signin_first_continue_warns(self):
+    def test_no_signin_continue_stays_and_explains(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
-        self._warn(dlg)
+        self._stay(dlg)
 
-    def test_no_signin_second_continue_advances(self):
+    def test_no_signin_skip_button_advances(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
-        self._warn(dlg)
-        self._go_next(dlg)
-        # Round-3 wizard expansion: the Google-services page
-        # now sits between sign-in and the browser ask.
-        self.assertIs(self._cur(dlg), dlg._google_page)
+        self._stay(dlg)
+        dlg.ob_btn_signin_skip.click()
+        self._pump()
+        self.assertIs(self._cur(dlg), dlg._done_page)
 
-    def test_back_and_forth_rewarns(self):
+    def test_back_and_forth_stays_again(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
-        self._warn(dlg)
+        self._stay(dlg)
         dlg.btn_back.click()
         self._pump()
-        # Round-3 wizard expansion: profile sits between choice
-        # and sign-in, so Back lands on profile now.
-        self.assertIs(self._cur(dlg), dlg._profile_page)
-        self._go_next(dlg)  # profile -> sign-in again (warning re-armed)
+        self.assertIs(self._cur(dlg), dlg._choice_page)
+        self._go_next(dlg)  # choice -> sign-in again
         self.assertIs(self._cur(dlg), dlg._signin_page)
-        self._warn(dlg)
+        self._stay(dlg)
 
     def test_local_choice_skips_signin_page(self):
         dlg = self._dialog()
-        # Round-3 wizard expansion: language is first and name
-        # + voice are main flow — five steps to choice now.
-        self._go_next(dlg)  # language -> welcome
-        self._go_next(dlg)  # welcome -> mic
-        self._go_next(dlg)  # mic -> name
-        self._go_next(dlg)  # name -> voice
-        self._go_next(dlg)  # voice -> choice
+        self.assertIs(self._cur(dlg), dlg._choice_page)
         dlg._select_choice("local")
         self._pump()
-        self._go_next(dlg)  # choice -> onward (never the sign-in page)
-        self.assertIsNot(self._cur(dlg), dlg._signin_page)
-        self.assertTrue(self._walk_to_done(dlg))
-        self.assertIn("think on this PC", dlg.done_brain_line.text())
+        # Choice -> onward (never the sign-in page): the Setting
+        # up page may sit between choice and done when the pack
+        # is incomplete, so walk forward instead of assuming one
+        # click lands on Done.
+        for _ in range(4):
+            self.assertIsNot(self._cur(dlg), dlg._signin_page)
+            if self._cur(dlg) is dlg._done_page:
+                break
+            self._go_next(dlg)
+        self.assertIs(self._cur(dlg), dlg._done_page)
+        self.assertEqual(dlg.btn_next.text(), "Finish")
 
-    def test_done_page_no_signin_honest(self):
+    def test_signin_page_no_signin_honest(self):
+        # P5: the Done page no longer names the brain — the
+        # honesty lives here, on the sign-in status line and its
+        # hint. Unsigned, the page says plainly that VYUK thinks
+        # on this PC until the user signs in.
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
-        self.assertTrue(self._walk_to_done(dlg))
-        self.assertEqual(dlg.done_brain_line.text(), NO_SIGNIN_CLOUD)
+        self.assertEqual(dlg.ob_signin_status.text(),
+                         "Not signed in yet.")
+        self._stay(dlg)
+        self.assertIn("think on this PC until you sign in",
+                      dlg.ob_signin_status.text())
 
-    def test_done_page_both_no_signin_honest(self):
+    def test_signin_page_both_no_signin_honest(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg, "both")
-        self.assertTrue(self._walk_to_done(dlg))
-        line = dlg.done_brain_line.text()
-        self.assertEqual(line, NO_SIGNIN_BOTH)
-        self.assertFalse(line.startswith("She'll think in the cloud"),
-                         "without a sign-in the cloud-first claim must not lead")
+        self.assertEqual(dlg.ob_signin_status.text(),
+                         "Not signed in yet.")
+        self._stay(dlg)
+        self.assertIn("think on this PC until you sign in",
+                      dlg.ob_signin_status.text())
 
-    def test_done_page_signed_in_claims_cloud(self):
+    def test_signed_in_advances_to_done(self):
         self._write_token(_fake_token_json())
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
+        self.assertTrue(dlg.ob_signin_status.text().startswith(
+            "Signed in"))
         self._go_next(dlg)  # signed in: advances at once
-        # Round-3 wizard expansion: the Google-services page
-        # now sits between sign-in and the browser ask.
-        self.assertIs(self._cur(dlg), dlg._google_page)
-        self.assertTrue(self._walk_to_done(dlg))
-        self.assertEqual(dlg.done_brain_line.text(), SIGNED_IN_CLOUD)
+        self.assertIs(self._cur(dlg), dlg._done_page)
+        self.assertEqual(dlg.btn_next.text(), "Finish")
 
-    def test_done_page_legacy_key_claims_cloud(self):
+    def test_legacy_key_advances_to_done(self):
         config.api_key = "AIzaSyFAKEKEY"
         os.environ["GEMINI_API_KEY"] = "AIzaSyFAKEKEY"
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
         self._go_next(dlg)  # legacy key: advances at once
-        # Round-3 wizard expansion: the Google-services page
-        # now sits between sign-in and the browser ask.
-        self.assertIs(self._cur(dlg), dlg._google_page)
-        self.assertTrue(self._walk_to_done(dlg))
-        self.assertIn("your Google sign-in", dlg.done_brain_line.text())
+        self.assertIs(self._cur(dlg), dlg._done_page)
 
     def test_choice_page_names_signin_not_key(self):
+        # P5: the choice-only dialog opens on the choice page.
         dlg = self._dialog()
-        # Round-3 wizard expansion: language is first and name
-        # + voice are main flow — five steps to choice now.
-        self._go_next(dlg)  # language -> welcome
-        self._go_next(dlg)  # welcome -> mic
-        self._go_next(dlg)  # mic -> name
-        self._go_next(dlg)  # name -> voice
-        self._go_next(dlg)  # voice -> choice
+        self.assertIs(self._cur(dlg), dlg._choice_page)
         labels = [lbl.text() for lbl in
                   dlg._choice_page.findChildren(_QLabel)]
         self.assertTrue(
@@ -1119,9 +1106,7 @@ class OAuthWizardTests(_StoreMixin):
         self.assertTrue(dlg.ob_btn_signout.isVisible())
         self.assertTrue(dlg.ob_btn_test_signin.isVisible())
         self._go_next(dlg)
-        # Round-3 wizard expansion: the Google-services page
-        # now sits between sign-in and the browser ask.
-        self.assertIs(self._cur(dlg), dlg._google_page)
+        self.assertIs(self._cur(dlg), dlg._done_page)
 
     def test_signout_clears_token(self):
         self._write_token(_fake_token_json())
@@ -1132,37 +1117,44 @@ class OAuthWizardTests(_StoreMixin):
         self._pump()
         self.assertFalse(gemini_oauth.is_signed_in())
         self.assertFalse((ROOT / "data" / "gemini_token.json").exists())
+        # Phase 18 §5d: the disconnect returns the VERIFIED
+        # sentence, which starts "Disconnected", not "Signed out"
+        # (the old wording — this assertion was stale at the
+        # 07f791d baseline too).
         self.assertTrue(
-            dlg.ob_signin_status.text().startswith("Signed out"))
+            dlg.ob_signin_status.text().startswith("Disconnected"))
+        self.assertIn("no trace of the Gemini sign-in",
+                      dlg.ob_signin_status.text())
 
     def test_signin_status_label_wraps(self):
         dlg = self._dialog()
         self.assertTrue(dlg.ob_signin_status.wordWrap(),
                         "ob_signin_status must wrap like its neighbours")
 
-    def test_signin_page_minimum_width_fits_after_warning(self):
+    def test_signin_page_minimum_width_fits_after_hint(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg)
-        self._warn(dlg)
+        self._stay(dlg)
         vw = self._viewport(dlg)
         self.assertLessEqual(
             dlg._signin_page.minimumSizeHint().width(), vw,
-            "the sign-in page must fit the dialog once warned")
+            "the sign-in page must fit the dialog once the hint shows")
 
-    def test_stacked_minimum_width_fits_after_warning(self):
+    def test_stacked_minimum_width_fits_after_hint(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg)
-        self._warn(dlg)
+        self._stay(dlg)
         vw = self._viewport(dlg)
         self.assertLessEqual(
             dlg.pages.minimumSizeHint().width(), vw,
             "no page may blow out the shared stacked widget")
 
-    def test_setup_waiting_labels_visible_after_warning(self):
+    def test_setup_waiting_labels_visible_after_skip(self):
         dlg = self._dialog()
         self._walk_to_signin(dlg, "both")
-        self._warn(dlg)
-        self._go_next(dlg)  # second, deliberate press -> setup
+        self._stay(dlg)
+        dlg.ob_btn_signin_skip.click()
+        self._pump()
         if dlg._setup_page is None:
             self.skipTest("pack complete, no setup page")
         self.assertIs(self._cur(dlg), dlg._setup_page)
@@ -1172,7 +1164,6 @@ class OAuthWizardTests(_StoreMixin):
             self.assertLessEqual(
                 self._right_edge(lbl, dlg._setup_page), vw,
                 f"setup {stage} state label is cut off")
-
 
 @unittest.skipUnless(_QT, "Qt unavailable")
 class OAuthSettingsRowTests(unittest.TestCase):
