@@ -5,23 +5,23 @@ The gap: today's icon language is single-stroke line icons —
 colour) plus a 15-SVG Lucide bundle consulted first, with 5
 names falling back to templates. No duotone anywhere. This
 batch replaces the Lucide bundle with the Phosphor Duotone
-bundle (35 SVGs, MIT) as THE primary icon system and proves:
+bundle (38 SVGs, MIT) as THE primary icon system and proves:
 
 - every icon the set claims to cover exists as a real
-  Phosphor Duotone SVG (never a placeholder): 35 files,
+  Phosphor Duotone SVG (never a placeholder): 38 files,
   viewBox 0 0 256 256, root fill currentColor, exactly 2
   paths, opacities 0.2 + 1;
 - every icon renders cleanly at 16 px (the smallest size the
   UI shows) and at 24 px: non-blank, primary + secondary
   tones both present, the secondary path contributing pixels
-  the primary-only render lacks, all 35 renders distinct;
+  the primary-only render lacks, all 38 renders distinct;
 - every icon is the theme's accent (Aura blue #35D6FF in the
   default theme) in BOTH tones — every painted pixel with
   alpha >= 32 is the accent within +-6 per channel
   (rasterizer rounding on overlapping semi-transparent paths;
   measured worst 5);
-- every surface the set claims to cover has an icon: all 24
-  call-site names resolve — 35 bundled, ``senses`` honestly
+- every surface the set claims to cover has an icon: all 30
+  call-site names resolve — 38 bundled, ``senses`` honestly
   missing from the bundle and falling back to its inline
   template (no Phosphor stem exists for the radar/sonar
   glyph — a lookalike substitution is forbidden);
@@ -63,15 +63,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 BUNDLE_DIR = ROOT / "gui" / "assets" / "icons" / "phosphor"
-BUNDLED = ["address-book", "bell", "calendar", "check", "clock",
+BUNDLED = ["address-book", "bell", "calendar", "chat", "check", "clock",
            "cloud", "cloud-fog", "cloud-lightning", "cloud-rain",
            "cloud-snow", "cloud-sun", "currency-dollar",
            "database", "envelope", "globe", "grid", "heartbeat",
-           "house", "mic", "minus", "monitor", "note", "phone-call",
+           "house", "lock", "mic", "minus", "monitor", "note",
+           "palette", "phone-call",
            "play", "pulse", "search", "send", "shapes", "sliders",
            "spark", "square", "sun", "volume", "volume-off", "x"]
 STEM = {"address-book": "address-book", "bell": "bell",
-        "calendar": "calendar",
+        "calendar": "calendar", "chat": "chat-circle",
         "check": "check", "clock": "clock", "cloud": "cloud",
         "cloud-fog": "cloud-fog",
         "cloud-lightning": "cloud-lightning",
@@ -81,10 +82,10 @@ STEM = {"address-book": "address-book", "bell": "bell",
         "database": "database", "envelope": "envelope",
         "globe": "globe",
         "grid": "grid-four", "heartbeat": "heartbeat",
-        "house": "house",
+        "house": "house", "lock": "lock",
         "mic": "microphone",
         "minus": "minus", "monitor": "monitor", "note": "note",
-        "phone-call": "phone-call",
+        "phone-call": "phone-call", "palette": "palette",
         "play": "play",
         "pulse": "pulse", "search": "magnifying-glass",
         "send": "paper-plane-tilt", "shapes": "shapes",
@@ -106,7 +107,11 @@ CALL_SITE_NAMES = ["spark", "clock", "database", "pulse", "senses",
                    # the list was stale for it; "note" and "house"
                    # are new sidebar call sites ("house" was
                    # already used by the appearance mapping).
-                   "phone-call", "note", "currency-dollar", "house"]
+                   "phone-call", "note", "currency-dollar", "house",
+                   # UI P6 (2026-12-06): the Chat primary's nav
+                   # button ("chat-circle" stem, same name) and the
+                   # Settings rail glyphs ("lock", "palette").
+                   "chat", "lock", "palette"]
 UNBUNDLED = ["senses"]
 ACCENT = "#35D6FF"
 ACCENT_RGB = (53, 214, 255)
@@ -343,7 +348,7 @@ class TestRender(unittest.TestCase):
                                               c.green(), c.blue(),
                                               c.alpha()))
 
-    def test_all_35_renders_are_distinct(self):
+    def test_all_38_renders_are_distinct(self):
         maps = set()
         for name in BUNDLED:
             svg = (BUNDLE_DIR / (STEM[name] + "-duotone.svg")

@@ -693,5 +693,123 @@ class CoordinatorContentTests(unittest.TestCase):
         self.assertIsNone(new[2])
 
 
+# ---------------------------------------------------------------------------
+# 5. M11 (10b ruling #23): the pending-dialog approval carries a token
+# ---------------------------------------------------------------------------
+
+class PendingReissueTokenTests(_FunnelBase):
+    """10b ruling #23 (M11 double-ask): an already-approved
+    compensate/reconcile asked once more through the funnel popup.
+    Decided: the approval carries a token so the popup is skipped —
+    the token is a one-step pending-source record in the SAME Fix 8
+    store, recorded by resolve_pending and consumed on first use,
+    with the same re-verification at dispatch. Only the popup is
+    skipped: every other funnel gate still runs, and a step that is
+    not plan-approvable is refused by approve_reissue, so the
+    funnel pops as before."""
+
+    def _journal_step(self, receipt_id="r1"):
+        store = str(pathlib.Path(self._tmp.name) / "journal.jsonl")
+        step = StepDef.from_mapping({
+            "tool": "journal_action",
+            "args": {"action": "compensate", "receipt_id": receipt_id,
+                     "store_path": store}})
+        return step, store
+
+    def _final_args(self, step):
+        # What the coordinator's re-issue dispatches: the declared
+        # args plus the confirm-arg injection (confirmed=True)
+        # ONLY — confirmed_by is the handler's own default
+        # ("user"), never injected by the re-issue.
+        final = dict(step.args)
+        final["confirmed"] = True
+        return final
+
+    def _fake_task(self, task_id="task-m11", index=0):
+        import types
+        return types.SimpleNamespace(id=task_id, _index=index)
+
+    def test_reissue_covers_exact_step_without_popup(self):
+        step, _store = self._journal_step()
+        recorded = pa.approve_reissue("task-m11", step, 0)
+        self.assertEqual(recorded["approved"], [0])
+        final = self._final_args(step)
+        token = pa.begin_step_dispatch(
+            self._fake_task(), step, final, index=0,
+            extra_strip={"confirmed"})
+        self.assertIsNotNone(token)
+        calls = []
+        self._deny_handler(calls)
+        try:
+            result = self._tools.execute("journal_action", final)
+        finally:
+            pa.end_step_dispatch(token)
+            confirm_gate.clear_handler()
+        self.assertEqual(calls, [])
+        self.assertNotEqual(result.get("kind"), "not_confirmed")
+        # The handler ran (empty store: no such receipt) — the
+        # confirm stage passed it, the popup never fired.
+        self.assertIn("No journal entry", str(result))
+
+    def test_reissue_without_strip_does_not_cover(self):
+        # The confirmed injection is the token's own — without
+        # stripping it the digests differ and the call pops.
+        step, _store = self._journal_step()
+        pa.approve_reissue("task-m11", step, 0)
+        final = self._final_args(step)
+        self.assertIsNone(pa.begin_step_dispatch(
+            self._fake_task(), step, final, index=0))
+
+    def test_reissue_is_single_use(self):
+        step, _store = self._journal_step()
+        pa.approve_reissue("task-m11", step, 0)
+        final = self._final_args(step)
+        token = pa.begin_step_dispatch(
+            self._fake_task(), step, final, index=0,
+            extra_strip={"confirmed"})
+        self.assertIsNotNone(token)
+        try:
+            first = pa.covering_call("journal_action", final)
+            self.assertIsNotNone(first)
+            self.assertEqual(first.get("source"), "pending")
+            # A second dispatch of the same step needs a fresh
+            # approval — the record is consumed on first cover.
+            self.assertIsNone(pa.begin_step_dispatch(
+                self._fake_task(), step, final, index=0,
+                extra_strip={"confirmed"}))
+            self.assertIsNone(
+                pa.covering_call("journal_action", final))
+        finally:
+            pa.end_step_dispatch(token)
+
+    def test_reissue_refuses_non_approvable_tool(self):
+        step = StepDef.from_mapping(
+            {"tool": "send_email",
+             "args": {"to": "a@b.c", "subject": "s", "body": "b"}})
+        recorded = pa.approve_reissue("task-m11", step, 0)
+        self.assertEqual(recorded["approved"], [])
+        self.assertEqual(len(recorded["refused"]), 1)
+
+    def test_reissue_wrong_receipt_pops(self):
+        # Approved for r1; the dispatch names r2 — the digest
+        # differs, the token does not cover, the popup fires.
+        step, _store = self._journal_step(receipt_id="r1")
+        pa.approve_reissue("task-m11", step, 0)
+        final = self._final_args(step)
+        final["receipt_id"] = "r2"
+        token = pa.begin_step_dispatch(
+            self._fake_task(), step, final, index=0,
+            extra_strip={"confirmed"})
+        self.assertIsNone(token)
+        calls = []
+        self._deny_handler(calls)
+        try:
+            result = self._tools.execute("journal_action", final)
+        finally:
+            confirm_gate.clear_handler()
+        self.assertEqual(calls, ["journal_action"])
+        self.assertEqual(result.get("kind"), "not_confirmed")
+
+
 if __name__ == "__main__":
     unittest.main()

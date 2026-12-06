@@ -111,7 +111,9 @@ class QSettingsTableTests(unittest.TestCase):
         # UI Phase 3 (2026-11-25): +1 (calendar/view).
         # UI Phase 4 (2026-11-26): +2 (pulse/refresh_ms,
         # doctor/run_selection).
-        self.assertEqual(len(cs.QSETTINGS_FIELDS), 108)
+        # Phase 18 §6a (2026-12-05): +1 (first_run/guided_task_done).
+        # UI P9 (2026-12-06): +1 (boot/show_boot).
+        self.assertEqual(len(cs.QSETTINGS_FIELDS), 110)
 
     def test_names_and_keys_unique(self):
         names = [n for n, _k, _t, _d in cs.QSETTINGS_FIELDS]
@@ -125,8 +127,12 @@ class QSettingsTableTests(unittest.TestCase):
         # UI Phase 3 (2026-11-25): 105 -> 106 (calendar/view).
         # UI Phase 4 (2026-11-26): 106 -> 108 (pulse/refresh_ms,
         # doctor/run_selection).
-        self.assertEqual(len(set(names)), 108)
-        self.assertEqual(len(set(keys)), 108)
+        # Phase 18 §6a (2026-12-05): 108 -> 109
+        # (first_run/guided_task_done — these two pins missed
+        # that update and were already stale at the P9 baseline).
+        # UI P9 (2026-12-06): 109 -> 110 (boot/show_boot).
+        self.assertEqual(len(set(names)), 110)
+        self.assertEqual(len(set(keys)), 110)
 
     def test_types_valid(self):
         for _n, _k, typ, _d in cs.QSETTINGS_FIELDS:
@@ -143,7 +149,11 @@ class QSettingsTableTests(unittest.TestCase):
         # UI Phase 3 (2026-11-25): 105 -> 106 (calendar/view).
         # UI Phase 4 (2026-11-26): 106 -> 108 (pulse/refresh_ms,
         # doctor/run_selection).
-        self.assertEqual(len(defaults), 108)
+        # Phase 18 §6a (2026-12-05): 108 -> 109
+        # (first_run/guided_task_done — same missed update as
+        # test_names_and_keys_unique).
+        # UI P9 (2026-12-06): 109 -> 110 (boot/show_boot).
+        self.assertEqual(len(defaults), 110)
         table = {k: d for _n, k, _t, d in cs.QSETTINGS_FIELDS}
         self.assertEqual(defaults, table)
 
