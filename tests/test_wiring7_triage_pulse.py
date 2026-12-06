@@ -66,17 +66,20 @@ def _read(rel):
 class TestPulseLabels(unittest.TestCase):
     def test_sidebar_label_is_system_pulse(self):
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): System Pulse is
+        # a grouped page under Activity now, not a sidebar button
+        # — _nav_defs holds only the six primaries. The page
+        # title stays "System Pulse", never bare "Pulse" (pinned
+        # in test_page_shell_title_disambiguates below).
         shell = _read("gui/window_shell_sidebar.py")
         # INTENTIONAL (S1, 2026-10-30): the old enumerate loop
         # is gone — S1 builds sidebar buttons from _nav_defs
         # (Home/Activity/Memory + Advanced + footer Settings).
-        # The label assertion moves to that definition: the
-        # button label is "System Pulse", never bare "Pulse".
         start = shell.index("_nav_defs = [")
         end = shell.index("]\n", start)
         nav_defs = shell[start:end]
-        self.assertIn('"System Pulse"', nav_defs)
-        self.assertNotIn('"Pulse",', nav_defs)
+        self.assertNotIn('"System Pulse"', nav_defs)
+        self.assertIn('"Activity"', nav_defs)
 
     def test_page_shell_title_disambiguates(self):
         # GUI split #8 INTENTIONAL: pulse builder moved verbatim to

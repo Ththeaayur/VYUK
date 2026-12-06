@@ -128,7 +128,7 @@ class _FakeWindow:
 class _FakeBackend:
     """Two monitors (primary 1920x1080, second 1920x1080 to its
     right) and a small window set. The second monitor is what
-    catches monitor-0 geometry: its work area starts at x=1920."""
+    catches second-monitor geometry: its work area starts at x=1920."""
 
     def __init__(self):
         self._active = None
@@ -215,9 +215,9 @@ class TestWindowControl(unittest.TestCase):
     def test_list_assigns_each_windows_own_monitor(self):
         listed = pw.list_windows(backend=self.backend)
         by_handle = {w["handle"]: w for w in listed["windows"]}
-        self.assertEqual(by_handle[101]["monitor"], 0)
+        self.assertEqual(by_handle[101]["monitor"], 1)
         # Window 102 sits on the second monitor (x=2000).
-        self.assertEqual(by_handle[102]["monitor"], 1)
+        self.assertEqual(by_handle[102]["monitor"], 2)
 
     def test_monitors_reports_both_with_work_areas(self):
         got = pw.monitors(backend=self.backend)
@@ -337,19 +337,19 @@ class TestWindowControl(unittest.TestCase):
     def test_snap_left_half_from_primary_work_area(self):
         got = pw.snap(103, "left", backend=self.backend)
         self.assertTrue(got["ok"])
-        self.assertEqual(got["monitor"], 0)
+        self.assertEqual(got["monitor"], 1)
         self.assertEqual(
             (got["geometry"]["left"], got["geometry"]["top"],
              got["geometry"]["width"], got["geometry"]["height"]),
             (0, 0, 960, 1040))
 
-    def test_snap_right_third_uses_second_monitor_not_monitor_0(self):
+    def test_snap_right_third_uses_second_monitor_not_monitor_1(self):
         """The trap this batch exists to close: window 102 is
         on the second monitor, so its right-third is at x=3200,
-        not monitor 0's x=1280."""
+        not monitor 1's x=1280."""
         got = pw.snap(102, "right-third", backend=self.backend)
         self.assertTrue(got["ok"])
-        self.assertEqual(got["monitor"], 1)
+        self.assertEqual(got["monitor"], 2)
         self.assertEqual(
             (got["geometry"]["left"], got["geometry"]["top"],
              got["geometry"]["width"], got["geometry"]["height"]),
@@ -391,7 +391,7 @@ class TestWindowControl(unittest.TestCase):
         got = pw.snap(103, "maximise", backend=self.backend)
         self.assertTrue(got["ok"])
         self.assertEqual(got["state"], "maximised")
-        self.assertEqual(got["monitor"], 0)
+        self.assertEqual(got["monitor"], 1)
 
     def test_snap_bad_position_fails_honestly(self):
         got = pw.snap(103, "diagonal", backend=self.backend)
@@ -428,7 +428,7 @@ class TestWindowControl(unittest.TestCase):
     def test_window_place_snap_reports_actual_geometry(self):
         text = pw.window_place("Calculator", position="left",
                                backend=self.backend)
-        self.assertIn("Snapped 'Calculator' to left on monitor 0",
+        self.assertIn("Snapped 'Calculator' to left on monitor 1",
                       text)
         self.assertIn("(0, 0, 960x1040)", text)
 
