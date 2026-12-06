@@ -115,25 +115,46 @@ class TestMainMiniParity(unittest.TestCase):
         _app()
 
     def test_palette_identical_every_state_and_theme(self):
+        """Wave 0 (V-01): the mini is teal-forced — its palette
+        is the home orb's resolution locked to the house Cyan
+        theme, regardless of the UI theme. Parity with the main
+        orb holds for the Cyan theme and for the
+        theme-independent resolutions (DISCONNECTED, ERROR);
+        under any other named theme the main orb follows the
+        theme while the mini stays teal. That divergence is the
+        V-01 rule, not a drift: the two orbs agree wherever the
+        theme is Cyan."""
         from gui.mini_orb import _AuraMiniCanvas
         from gui.visualizer import OrbVisualizer
 
         main = OrbVisualizer()
         mini = _AuraMiniCanvas()
+        cyan = OrbVisualizer()
+        cyan.set_theme("Cyan")
         for theme in THEMES:
             for state in STATES:
                 main.set_theme(theme)
                 main.set_state(state)
                 mini.set_theme(theme)
                 mini.set_state(state)
+                cyan.set_state(state)
                 hi, mid, edge, _glow = main._target_palette()
                 m_hi, m_mid, m_edge = mini._palette()
-                self.assertEqual((hi, mid, edge),
-                                 ([m_hi.red(), m_hi.green(), m_hi.blue()],
-                                  [m_mid.red(), m_mid.green(), m_mid.blue()],
-                                  [m_edge.red(), m_edge.green(),
-                                   m_edge.blue()]),
-                                 f"{theme}/{state}")
+                mini_rgb = ([m_hi.red(), m_hi.green(), m_hi.blue()],
+                            [m_mid.red(), m_mid.green(), m_mid.blue()],
+                            [m_edge.red(), m_edge.green(), m_edge.blue()])
+                if theme == "Cyan" or state in ("DISCONNECTED", "ERROR"):
+                    self.assertEqual((hi, mid, edge), mini_rgb,
+                                     f"{theme}/{state}")
+                else:
+                    # Teal-forced: the mini resolves like a Cyan
+                    # home orb in the same state, not like the
+                    # themed main orb beside it.
+                    c_hi, c_mid, c_edge, _g = cyan._target_palette()
+                    self.assertEqual((c_hi, c_mid, c_edge), mini_rgb,
+                                     f"{theme}/{state} (mini stays teal)")
+                    self.assertNotEqual((hi, mid, edge), mini_rgb,
+                                        f"{theme}/{state} (main follows theme)")
 
     def test_muted_and_private_parity(self):
         from gui.mini_orb import _AuraMiniCanvas

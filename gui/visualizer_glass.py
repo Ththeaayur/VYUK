@@ -340,7 +340,9 @@ class GlassState:
 
 # --------------------------------------------------------------------------
 # Paint helpers — pure QPainter calls, no state of their own. The two
-# Aura paint sites (visualizer_paint._paint_aura, mini_orb._paint_aura)
+# Aura paint sites (visualizer_paint._paint_aura — the mini orb
+# calls the same shared painter now, Wave 0 V-07, instead of
+# carrying its own copy).
 # call them with the snapshot from their own GlassState.
 # --------------------------------------------------------------------------
 

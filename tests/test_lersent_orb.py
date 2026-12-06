@@ -110,10 +110,23 @@ class GlassAstTests(unittest.TestCase):
         self.assertIn("glass_contour_arc(", src)
 
     def test_mini_paint_calls_the_glass(self):
+        # Wave 0 (V-07): one painter — the mini no longer carries
+        # its own _paint_aura copy, it inherits the shared Aura
+        # paint path (OrbPaintMixin), so the glass calls live in
+        # visualizer_paint.py and reach the mini through
+        # inheritance. The source check follows the inheritance,
+        # not a local call; the runtime glass test below still
+        # proves the mini's glass follows its state.
         src = _src("gui/mini_orb.py")
-        self.assertIn("paint_glass_layers(", src)
-        self.assertIn("glass_contour_path(", src)
-        self.assertIn("self._glass = GlassState()", src)
+        self.assertIn("OrbPaintMixin", src)
+        self.assertIn("OrbStateMixin", src)
+        self.assertNotIn("def _paint_aura", src,
+                         "no second Aura copy on the mini")
+        paint_src = _src("gui/visualizer_paint.py")
+        self.assertIn("paint_glass_layers(", paint_src)
+        self.assertIn("glass_contour_path(", paint_src)
+        self.assertIn("self._glass = GlassState()",
+                      _src("gui/visualizer_state.py"))
 
     def test_home_orb_call_site_exists(self):
         # The glass rides the existing home orb — window_shell_assistant

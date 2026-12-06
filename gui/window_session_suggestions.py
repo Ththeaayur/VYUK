@@ -459,6 +459,19 @@ class SessionSuggestionsMixin:
 
     def _on_tool(self, name: str, result: str):
         pretty = _tool_friendly_name(name)
+        # Wave 3 (H-03): the current-step seam. A tool execution
+        # arrives here on the GUI thread (BridgeSignals) — the
+        # friendly tool name is the HUD's current step until the
+        # 1 s refresh replaces it with the live task's step label.
+        # Only the friendly NAME is forwarded, never the result:
+        # a result can carry message bodies / codes (H-04).
+        try:
+            self._mini_orb_last_step = str(pretty or "")
+            mini = getattr(self, "mini_orb", None)
+            if mini is not None:
+                mini.set_hud(step=str(pretty or ""))
+        except Exception:  # noqa: BLE001 — a HUD feed never breaks a tool card
+            pass
         # Chat UI (2026-11-16): the answer first — the first
         # line of the result, in her voice, at the top of the
         # card, before the detail. A failure reads as itself,

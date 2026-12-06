@@ -616,6 +616,26 @@ class SessionConnectionMixin:
         self.btn_mic.setProperty("active", "true" if active else "false")
         self.btn_mic.setStyle(self.btn_mic.style())
 
+    def _ptt_hold_press(self):
+        """Hold-mode PTT press, mode-independent: the hold flag +
+        mic open, and the session counts as user-started from this
+        press on (SPEAKER-LOCK, v5.45). _on_ptt_pressed's hold
+        branch and the mini orb's hold both run this — one seam for
+        "the mic is open because a human is holding something
+        down". The provenance mark is idempotent, so the double
+        mark in _on_ptt_pressed (which marks before the mode
+        branch) is harmless."""
+        self._mark_session_provenance("user")
+        self._ptt_hold_active = True
+        self._ptt_set_active(True)
+
+    def _ptt_hold_release(self):
+        """Hold-mode PTT release: the hold flag clears and the mic
+        closes. _on_ptt_released's hold path and the mini orb's
+        release both run this."""
+        self._ptt_hold_active = False
+        self._ptt_set_active(False)
+
     def _on_ptt_pressed(self):
         # SPEAKER-LOCK (v5.45): push-to-talk is the user physically
         # driving from the app — the live session counts as
@@ -635,14 +655,12 @@ class SessionConnectionMixin:
         # global-hotkey holds, so the timer muted the user
         # mid-hold. The flag is cleared on release and on
         # connect (see _reset_mute_state_for_connect).
-        self._ptt_hold_active = True
-        self._ptt_set_active(True)
+        self._ptt_hold_press()
 
     def _on_ptt_released(self):
         if str(qsettings_get("ears/ptt_mode", settings=self.settings)) == "toggle":
             return
-        self._ptt_hold_active = False
-        self._ptt_set_active(False)
+        self._ptt_hold_release()
 
     def changeEvent(self, event):  # noqa: N802 (Qt naming)
         # Field-check fix #5 (M9): a Space-key PTT hold outlives

@@ -450,7 +450,7 @@ class OrbPaintMixin:
         return 1.0 + 0.60 * self._aur_rim_breath
 
     def _paint_aura(self, painter, cx, cy, R, highlight, mid, edge,
-                    energy, lod: int = 0):
+                    energy, lod: int = 0, mesh_thin: bool = False):
         """Orb v5.17 'Aura' — a luminous energy sphere.
 
         The anti-dial: no ticks, no rings, no gauge, no text. Back
@@ -645,11 +645,15 @@ class OrbPaintMixin:
         # the core (so it reads across the bright centre), clipped
         # to the glass contour. It turns with the same yaw/pitch/
         # swell as the particles — one sphere, not two.
+        # mesh_thin (mini orb, Wave 0 V-03): the 92 px orb opts
+        # into the thinned mesh (bare icosahedron, 0.6x alpha);
+        # every other caller keeps the lod rule untouched.
         if _sphere is not None:
             painter.save()
             painter.setClipPath(clip)
             paint_mesh_sphere(painter, cx, cy, R, _sphere,
-                              highlight, mid, dimf, lod)
+                              highlight, mid, dimf, lod,
+                              thin=mesh_thin)
             painter.restore()
 
         # -- fresnel rim: dim full contour, bright crown, low bounce -

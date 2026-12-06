@@ -341,6 +341,23 @@ class FrameWatchdog:
         self.samples = 0
 
     # ---------------------------------------------------------- feed
+    def set_level(self, level: int) -> None:
+        """Adopt a level pushed from outside (mini orb, Wave 0):
+        the main orb owns the watchdog and the window pushes its
+        level to the mini, so the mini adopts it outright instead
+        of earning it from its own frame times. The runs and the
+        cooldown reset so stale samples cannot immediately fight
+        the push; later feeds may still move the level, exactly
+        as they do on the home orb."""
+        try:
+            level = int(level)
+        except (TypeError, ValueError):
+            return
+        self._level = max(0, min(self.MAX_LEVEL, level))
+        self._down_run = 0
+        self._up_run = 0
+        self._cooldown = 0
+
     def feed(self, dt_ms: float) -> int:
         """Consume one frame-time sample (ms); return the
         effective level after the decision."""

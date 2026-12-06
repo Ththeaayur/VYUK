@@ -248,9 +248,11 @@ class TestOrbPalette(unittest.TestCase):
     def test_mini_orb_has_no_duplicate_palette(self):
         src = (GUI / "mini_orb.py").read_text(encoding="utf-8")
         self.assertIn("from .orb_palette import", src)
-        # The duplicate THEMES dict is gone as a live definition;
-        # only the import-failure fallback copy remains.
-        self.assertEqual(src.count('"Cyan": ("#E6FBFF"'), 1)
+        # Mini orb Wave 0 (V-01/V-07): the mini inherits the home
+        # orb's painter and resolves through the one palette
+        # source — the import-failure fallback copy is gone too,
+        # so there is no local Cyan triple at all, not even one.
+        self.assertEqual(src.count('"Cyan": ("#E6FBFF"'), 0)
 
 
 class TestIcons(unittest.TestCase):

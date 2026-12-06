@@ -1,0 +1,10090 @@
+{
+  "IDLE": [
+    {
+      "f": 0,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 20.1,
+      "breathe": 0.976,
+      "timer_ms": 33
+    },
+    {
+      "f": 1,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 20.5,
+      "breathe": 0.992,
+      "timer_ms": 33
+    },
+    {
+      "f": 2,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 20.8,
+      "breathe": 1.008,
+      "timer_ms": 33
+    },
+    {
+      "f": 3,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 21.1,
+      "breathe": 1.024,
+      "timer_ms": 33
+    },
+    {
+      "f": 4,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 21.4,
+      "breathe": 1.04,
+      "timer_ms": 33
+    },
+    {
+      "f": 5,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 21.8,
+      "breathe": 1.056,
+      "timer_ms": 33
+    },
+    {
+      "f": 6,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.1,
+      "breathe": 1.072,
+      "timer_ms": 33
+    },
+    {
+      "f": 7,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.4,
+      "breathe": 1.088,
+      "timer_ms": 33
+    },
+    {
+      "f": 8,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.8,
+      "breathe": 1.104,
+      "timer_ms": 33
+    },
+    {
+      "f": 9,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 23.1,
+      "breathe": 1.12,
+      "timer_ms": 33
+    },
+    {
+      "f": 10,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 23.4,
+      "breathe": 1.136,
+      "timer_ms": 33
+    },
+    {
+      "f": 11,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 23.8,
+      "breathe": 1.152,
+      "timer_ms": 33
+    },
+    {
+      "f": 12,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 24.1,
+      "breathe": 1.168,
+      "timer_ms": 33
+    },
+    {
+      "f": 13,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 24.4,
+      "breathe": 1.184,
+      "timer_ms": 33
+    },
+    {
+      "f": 14,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 24.7,
+      "breathe": 1.2,
+      "timer_ms": 33
+    },
+    {
+      "f": 15,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 25.1,
+      "breathe": 1.216,
+      "timer_ms": 33
+    },
+    {
+      "f": 16,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 25.4,
+      "breathe": 1.232,
+      "timer_ms": 33
+    },
+    {
+      "f": 17,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 25.7,
+      "breathe": 1.248,
+      "timer_ms": 33
+    },
+    {
+      "f": 18,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.1,
+      "breathe": 1.264,
+      "timer_ms": 33
+    },
+    {
+      "f": 19,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.4,
+      "breathe": 1.28,
+      "timer_ms": 33
+    },
+    {
+      "f": 20,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.7,
+      "breathe": 1.296,
+      "timer_ms": 33
+    },
+    {
+      "f": 21,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 27.1,
+      "breathe": 1.312,
+      "timer_ms": 33
+    },
+    {
+      "f": 22,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 27.4,
+      "breathe": 1.328,
+      "timer_ms": 33
+    },
+    {
+      "f": 23,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 27.7,
+      "breathe": 1.344,
+      "timer_ms": 33
+    },
+    {
+      "f": 24,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 28.0,
+      "breathe": 1.36,
+      "timer_ms": 33
+    },
+    {
+      "f": 25,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 28.4,
+      "breathe": 1.376,
+      "timer_ms": 33
+    },
+    {
+      "f": 26,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 28.7,
+      "breathe": 1.392,
+      "timer_ms": 33
+    },
+    {
+      "f": 27,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.0,
+      "breathe": 1.408,
+      "timer_ms": 33
+    },
+    {
+      "f": 28,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.4,
+      "breathe": 1.424,
+      "timer_ms": 33
+    },
+    {
+      "f": 29,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.7,
+      "breathe": 1.44,
+      "timer_ms": 33
+    },
+    {
+      "f": 30,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 30.0,
+      "breathe": 1.456,
+      "timer_ms": 33
+    },
+    {
+      "f": 31,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 30.4,
+      "breathe": 1.472,
+      "timer_ms": 33
+    },
+    {
+      "f": 32,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 30.7,
+      "breathe": 1.488,
+      "timer_ms": 33
+    },
+    {
+      "f": 33,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 31.0,
+      "breathe": 1.504,
+      "timer_ms": 33
+    },
+    {
+      "f": 34,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 31.3,
+      "breathe": 1.52,
+      "timer_ms": 33
+    },
+    {
+      "f": 35,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 31.7,
+      "breathe": 1.536,
+      "timer_ms": 33
+    },
+    {
+      "f": 36,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 32.0,
+      "breathe": 1.552,
+      "timer_ms": 33
+    },
+    {
+      "f": 37,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 32.3,
+      "breathe": 1.568,
+      "timer_ms": 33
+    },
+    {
+      "f": 38,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 32.7,
+      "breathe": 1.584,
+      "timer_ms": 33
+    },
+    {
+      "f": 39,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.0,
+      "breathe": 1.6,
+      "timer_ms": 33
+    },
+    {
+      "f": 40,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.3,
+      "breathe": 1.616,
+      "timer_ms": 33
+    },
+    {
+      "f": 41,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.7,
+      "breathe": 1.632,
+      "timer_ms": 33
+    },
+    {
+      "f": 42,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 34.0,
+      "breathe": 1.648,
+      "timer_ms": 33
+    },
+    {
+      "f": 43,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 34.3,
+      "breathe": 1.664,
+      "timer_ms": 33
+    },
+    {
+      "f": 44,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 34.6,
+      "breathe": 1.68,
+      "timer_ms": 33
+    },
+    {
+      "f": 45,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 35.0,
+      "breathe": 1.696,
+      "timer_ms": 33
+    },
+    {
+      "f": 46,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 35.3,
+      "breathe": 1.712,
+      "timer_ms": 33
+    },
+    {
+      "f": 47,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 35.6,
+      "breathe": 1.728,
+      "timer_ms": 33
+    },
+    {
+      "f": 48,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.0,
+      "breathe": 1.744,
+      "timer_ms": 33
+    },
+    {
+      "f": 49,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.3,
+      "breathe": 1.76,
+      "timer_ms": 33
+    },
+    {
+      "f": 50,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.6,
+      "breathe": 1.776,
+      "timer_ms": 33
+    },
+    {
+      "f": 51,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.0,
+      "breathe": 1.792,
+      "timer_ms": 33
+    },
+    {
+      "f": 52,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.3,
+      "breathe": 1.808,
+      "timer_ms": 33
+    },
+    {
+      "f": 53,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.6,
+      "breathe": 1.824,
+      "timer_ms": 33
+    },
+    {
+      "f": 54,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.9,
+      "breathe": 1.84,
+      "timer_ms": 33
+    },
+    {
+      "f": 55,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 38.3,
+      "breathe": 1.856,
+      "timer_ms": 33
+    },
+    {
+      "f": 56,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 38.6,
+      "breathe": 1.872,
+      "timer_ms": 33
+    },
+    {
+      "f": 57,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 38.9,
+      "breathe": 1.888,
+      "timer_ms": 33
+    },
+    {
+      "f": 58,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.3,
+      "breathe": 1.904,
+      "timer_ms": 33
+    },
+    {
+      "f": 59,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.6,
+      "breathe": 1.92,
+      "timer_ms": 33
+    },
+    {
+      "f": 60,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.9,
+      "breathe": 1.936,
+      "timer_ms": 33
+    },
+    {
+      "f": 61,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.3,
+      "breathe": 1.952,
+      "timer_ms": 33
+    },
+    {
+      "f": 62,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.6,
+      "breathe": 1.968,
+      "timer_ms": 33
+    },
+    {
+      "f": 63,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.9,
+      "breathe": 1.984,
+      "timer_ms": 33
+    },
+    {
+      "f": 64,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 41.2,
+      "breathe": 2.0,
+      "timer_ms": 33
+    },
+    {
+      "f": 65,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 41.6,
+      "breathe": 2.016,
+      "timer_ms": 33
+    },
+    {
+      "f": 66,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 41.9,
+      "breathe": 2.032,
+      "timer_ms": 33
+    },
+    {
+      "f": 67,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.2,
+      "breathe": 2.048,
+      "timer_ms": 33
+    },
+    {
+      "f": 68,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.6,
+      "breathe": 2.064,
+      "timer_ms": 33
+    },
+    {
+      "f": 69,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.9,
+      "breathe": 2.08,
+      "timer_ms": 33
+    },
+    {
+      "f": 70,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 43.2,
+      "breathe": 2.096,
+      "timer_ms": 33
+    },
+    {
+      "f": 71,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 43.6,
+      "breathe": 2.112,
+      "timer_ms": 33
+    },
+    {
+      "f": 72,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 43.9,
+      "breathe": 2.128,
+      "timer_ms": 33
+    },
+    {
+      "f": 73,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 44.2,
+      "breathe": 2.144,
+      "timer_ms": 33
+    },
+    {
+      "f": 74,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 44.5,
+      "breathe": 2.16,
+      "timer_ms": 33
+    },
+    {
+      "f": 75,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 44.9,
+      "breathe": 2.176,
+      "timer_ms": 33
+    },
+    {
+      "f": 76,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 45.2,
+      "breathe": 2.192,
+      "timer_ms": 33
+    },
+    {
+      "f": 77,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 45.5,
+      "breathe": 2.208,
+      "timer_ms": 33
+    },
+    {
+      "f": 78,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 45.9,
+      "breathe": 2.224,
+      "timer_ms": 33
+    },
+    {
+      "f": 79,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.2,
+      "breathe": 2.24,
+      "timer_ms": 33
+    },
+    {
+      "f": 80,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.5,
+      "breathe": 2.256,
+      "timer_ms": 33
+    },
+    {
+      "f": 81,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.9,
+      "breathe": 2.272,
+      "timer_ms": 33
+    },
+    {
+      "f": 82,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 47.2,
+      "breathe": 2.288,
+      "timer_ms": 33
+    },
+    {
+      "f": 83,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 47.5,
+      "breathe": 2.304,
+      "timer_ms": 33
+    },
+    {
+      "f": 84,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 47.8,
+      "breathe": 2.32,
+      "timer_ms": 33
+    },
+    {
+      "f": 85,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.2,
+      "breathe": 2.336,
+      "timer_ms": 33
+    },
+    {
+      "f": 86,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.5,
+      "breathe": 2.352,
+      "timer_ms": 33
+    },
+    {
+      "f": 87,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.8,
+      "breathe": 2.368,
+      "timer_ms": 33
+    },
+    {
+      "f": 88,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 49.2,
+      "breathe": 2.384,
+      "timer_ms": 33
+    },
+    {
+      "f": 89,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 49.5,
+      "breathe": 2.4,
+      "timer_ms": 33
+    },
+    {
+      "f": 90,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 49.8,
+      "breathe": 2.416,
+      "timer_ms": 33
+    },
+    {
+      "f": 91,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 50.2,
+      "breathe": 2.432,
+      "timer_ms": 33
+    },
+    {
+      "f": 92,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 50.5,
+      "breathe": 2.448,
+      "timer_ms": 33
+    },
+    {
+      "f": 93,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 50.8,
+      "breathe": 2.464,
+      "timer_ms": 33
+    },
+    {
+      "f": 94,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 51.1,
+      "breathe": 2.48,
+      "timer_ms": 33
+    },
+    {
+      "f": 95,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 51.5,
+      "breathe": 2.496,
+      "timer_ms": 33
+    },
+    {
+      "f": 96,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 51.8,
+      "breathe": 2.512,
+      "timer_ms": 33
+    },
+    {
+      "f": 97,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.1,
+      "breathe": 2.528,
+      "timer_ms": 33
+    },
+    {
+      "f": 98,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.5,
+      "breathe": 2.544,
+      "timer_ms": 33
+    },
+    {
+      "f": 99,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.8,
+      "breathe": 2.56,
+      "timer_ms": 33
+    },
+    {
+      "f": 100,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 53.1,
+      "breathe": 2.576,
+      "timer_ms": 33
+    },
+    {
+      "f": 101,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 53.5,
+      "breathe": 2.592,
+      "timer_ms": 33
+    },
+    {
+      "f": 102,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 53.8,
+      "breathe": 2.608,
+      "timer_ms": 33
+    },
+    {
+      "f": 103,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 54.1,
+      "breathe": 2.624,
+      "timer_ms": 33
+    },
+    {
+      "f": 104,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 54.4,
+      "breathe": 2.64,
+      "timer_ms": 33
+    },
+    {
+      "f": 105,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 54.8,
+      "breathe": 2.656,
+      "timer_ms": 33
+    },
+    {
+      "f": 106,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.1,
+      "breathe": 2.672,
+      "timer_ms": 33
+    },
+    {
+      "f": 107,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.4,
+      "breathe": 2.688,
+      "timer_ms": 33
+    },
+    {
+      "f": 108,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.8,
+      "breathe": 2.704,
+      "timer_ms": 33
+    },
+    {
+      "f": 109,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.1,
+      "breathe": 2.72,
+      "timer_ms": 33
+    },
+    {
+      "f": 110,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.4,
+      "breathe": 2.736,
+      "timer_ms": 33
+    },
+    {
+      "f": 111,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.8,
+      "breathe": 2.752,
+      "timer_ms": 33
+    },
+    {
+      "f": 112,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 57.1,
+      "breathe": 2.768,
+      "timer_ms": 33
+    },
+    {
+      "f": 113,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 57.4,
+      "breathe": 2.784,
+      "timer_ms": 33
+    },
+    {
+      "f": 114,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 57.7,
+      "breathe": 2.8,
+      "timer_ms": 33
+    },
+    {
+      "f": 115,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 58.1,
+      "breathe": 2.816,
+      "timer_ms": 33
+    },
+    {
+      "f": 116,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 58.4,
+      "breathe": 2.832,
+      "timer_ms": 33
+    },
+    {
+      "f": 117,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 58.7,
+      "breathe": 2.848,
+      "timer_ms": 33
+    },
+    {
+      "f": 118,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.1,
+      "breathe": 2.864,
+      "timer_ms": 33
+    },
+    {
+      "f": 119,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.4,
+      "breathe": 2.88,
+      "timer_ms": 33
+    },
+    {
+      "f": 120,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.7,
+      "breathe": 2.896,
+      "timer_ms": 33
+    },
+    {
+      "f": 121,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 60.1,
+      "breathe": 2.912,
+      "timer_ms": 33
+    },
+    {
+      "f": 122,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 60.4,
+      "breathe": 2.928,
+      "timer_ms": 33
+    },
+    {
+      "f": 123,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 60.7,
+      "breathe": 2.944,
+      "timer_ms": 33
+    },
+    {
+      "f": 124,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 61.0,
+      "breathe": 2.96,
+      "timer_ms": 33
+    },
+    {
+      "f": 125,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 61.4,
+      "breathe": 2.976,
+      "timer_ms": 33
+    },
+    {
+      "f": 126,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 61.7,
+      "breathe": 2.992,
+      "timer_ms": 33
+    },
+    {
+      "f": 127,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.0,
+      "breathe": 3.008,
+      "timer_ms": 33
+    },
+    {
+      "f": 128,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.4,
+      "breathe": 3.024,
+      "timer_ms": 33
+    },
+    {
+      "f": 129,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.7,
+      "breathe": 3.04,
+      "timer_ms": 33
+    },
+    {
+      "f": 130,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 63.0,
+      "breathe": 3.056,
+      "timer_ms": 33
+    },
+    {
+      "f": 131,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 63.4,
+      "breathe": 3.072,
+      "timer_ms": 33
+    },
+    {
+      "f": 132,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 63.7,
+      "breathe": 3.088,
+      "timer_ms": 33
+    },
+    {
+      "f": 133,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 64.0,
+      "breathe": 3.104,
+      "timer_ms": 33
+    },
+    {
+      "f": 134,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 64.3,
+      "breathe": 3.12,
+      "timer_ms": 33
+    },
+    {
+      "f": 135,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 64.7,
+      "breathe": 3.136,
+      "timer_ms": 33
+    },
+    {
+      "f": 136,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 65.0,
+      "breathe": 3.152,
+      "timer_ms": 33
+    },
+    {
+      "f": 137,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 65.3,
+      "breathe": 3.168,
+      "timer_ms": 33
+    },
+    {
+      "f": 138,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 65.7,
+      "breathe": 3.184,
+      "timer_ms": 33
+    },
+    {
+      "f": 139,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.0,
+      "breathe": 3.2,
+      "timer_ms": 33
+    },
+    {
+      "f": 140,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.3,
+      "breathe": 3.216,
+      "timer_ms": 33
+    },
+    {
+      "f": 141,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.7,
+      "breathe": 3.232,
+      "timer_ms": 33
+    },
+    {
+      "f": 142,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 67.0,
+      "breathe": 3.248,
+      "timer_ms": 33
+    },
+    {
+      "f": 143,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 67.3,
+      "breathe": 3.264,
+      "timer_ms": 33
+    },
+    {
+      "f": 144,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 67.6,
+      "breathe": 3.28,
+      "timer_ms": 33
+    },
+    {
+      "f": 145,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 68.0,
+      "breathe": 3.296,
+      "timer_ms": 33
+    },
+    {
+      "f": 146,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 68.3,
+      "breathe": 3.312,
+      "timer_ms": 33
+    },
+    {
+      "f": 147,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 68.6,
+      "breathe": 3.328,
+      "timer_ms": 33
+    },
+    {
+      "f": 148,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.0,
+      "breathe": 3.344,
+      "timer_ms": 33
+    },
+    {
+      "f": 149,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.3,
+      "breathe": 3.36,
+      "timer_ms": 33
+    },
+    {
+      "f": 150,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.6,
+      "breathe": 3.376,
+      "timer_ms": 33
+    },
+    {
+      "f": 151,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.0,
+      "breathe": 3.392,
+      "timer_ms": 33
+    },
+    {
+      "f": 152,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.3,
+      "breathe": 3.408,
+      "timer_ms": 33
+    },
+    {
+      "f": 153,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.6,
+      "breathe": 3.424,
+      "timer_ms": 33
+    },
+    {
+      "f": 154,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.9,
+      "breathe": 3.44,
+      "timer_ms": 33
+    },
+    {
+      "f": 155,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 71.3,
+      "breathe": 3.456,
+      "timer_ms": 33
+    },
+    {
+      "f": 156,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 71.6,
+      "breathe": 3.472,
+      "timer_ms": 33
+    },
+    {
+      "f": 157,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 71.9,
+      "breathe": 3.488,
+      "timer_ms": 33
+    },
+    {
+      "f": 158,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.3,
+      "breathe": 3.504,
+      "timer_ms": 33
+    },
+    {
+      "f": 159,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.6,
+      "breathe": 3.52,
+      "timer_ms": 33
+    },
+    {
+      "f": 160,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.9,
+      "breathe": 3.536,
+      "timer_ms": 33
+    },
+    {
+      "f": 161,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 73.3,
+      "breathe": 3.552,
+      "timer_ms": 33
+    },
+    {
+      "f": 162,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 73.6,
+      "breathe": 3.568,
+      "timer_ms": 33
+    },
+    {
+      "f": 163,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 73.9,
+      "breathe": 3.584,
+      "timer_ms": 33
+    },
+    {
+      "f": 164,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 74.2,
+      "breathe": 3.6,
+      "timer_ms": 33
+    },
+    {
+      "f": 165,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 74.6,
+      "breathe": 3.616,
+      "timer_ms": 33
+    },
+    {
+      "f": 166,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 74.9,
+      "breathe": 3.632,
+      "timer_ms": 33
+    },
+    {
+      "f": 167,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 75.2,
+      "breathe": 3.648,
+      "timer_ms": 33
+    },
+    {
+      "f": 168,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 75.6,
+      "breathe": 3.664,
+      "timer_ms": 33
+    },
+    {
+      "f": 169,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 75.9,
+      "breathe": 3.68,
+      "timer_ms": 33
+    },
+    {
+      "f": 170,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 76.2,
+      "breathe": 3.696,
+      "timer_ms": 33
+    },
+    {
+      "f": 171,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 76.6,
+      "breathe": 3.712,
+      "timer_ms": 33
+    },
+    {
+      "f": 172,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 76.9,
+      "breathe": 3.728,
+      "timer_ms": 33
+    },
+    {
+      "f": 173,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.2,
+      "breathe": 3.744,
+      "timer_ms": 33
+    },
+    {
+      "f": 174,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.5,
+      "breathe": 3.76,
+      "timer_ms": 33
+    },
+    {
+      "f": 175,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.9,
+      "breathe": 3.776,
+      "timer_ms": 33
+    },
+    {
+      "f": 176,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 78.2,
+      "breathe": 3.792,
+      "timer_ms": 33
+    },
+    {
+      "f": 177,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 78.5,
+      "breathe": 3.808,
+      "timer_ms": 33
+    },
+    {
+      "f": 178,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 78.9,
+      "breathe": 3.824,
+      "timer_ms": 33
+    },
+    {
+      "f": 179,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 79.2,
+      "breathe": 3.84,
+      "timer_ms": 33
+    }
+  ],
+  "LISTENING": [
+    {
+      "f": 0,
+      "aur_energy": 0.042,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 20.3,
+      "breathe": 0.995,
+      "timer_ms": 16
+    },
+    {
+      "f": 1,
+      "aur_energy": 0.126,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 20.9,
+      "breathe": 1.03,
+      "timer_ms": 16
+    },
+    {
+      "f": 2,
+      "aur_energy": 0.234,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 21.4,
+      "breathe": 1.065,
+      "timer_ms": 16
+    },
+    {
+      "f": 3,
+      "aur_energy": 0.347,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.0,
+      "breathe": 1.1,
+      "timer_ms": 16
+    },
+    {
+      "f": 4,
+      "aur_energy": 0.449,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.5,
+      "breathe": 1.135,
+      "timer_ms": 16
+    },
+    {
+      "f": 5,
+      "aur_energy": 0.529,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 23.1,
+      "breathe": 1.17,
+      "timer_ms": 16
+    },
+    {
+      "f": 6,
+      "aur_energy": 0.585,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 23.6,
+      "breathe": 1.205,
+      "timer_ms": 16
+    },
+    {
+      "f": 7,
+      "aur_energy": 0.618,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 24.2,
+      "breathe": 1.24,
+      "timer_ms": 16
+    },
+    {
+      "f": 8,
+      "aur_energy": 0.645,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 24.7,
+      "breathe": 1.275,
+      "timer_ms": 16
+    },
+    {
+      "f": 9,
+      "aur_energy": 0.666,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 25.3,
+      "breathe": 1.31,
+      "timer_ms": 16
+    },
+    {
+      "f": 10,
+      "aur_energy": 0.68,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 25.8,
+      "breathe": 1.345,
+      "timer_ms": 16
+    },
+    {
+      "f": 11,
+      "aur_energy": 0.689,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.4,
+      "breathe": 1.38,
+      "timer_ms": 16
+    },
+    {
+      "f": 12,
+      "aur_energy": 0.693,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.9,
+      "breathe": 1.415,
+      "timer_ms": 16
+    },
+    {
+      "f": 13,
+      "aur_energy": 0.692,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 27.5,
+      "breathe": 1.45,
+      "timer_ms": 16
+    },
+    {
+      "f": 14,
+      "aur_energy": 0.687,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 28.0,
+      "breathe": 1.485,
+      "timer_ms": 16
+    },
+    {
+      "f": 15,
+      "aur_energy": 0.679,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 28.6,
+      "breathe": 1.52,
+      "timer_ms": 16
+    },
+    {
+      "f": 16,
+      "aur_energy": 0.67,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.1,
+      "breathe": 1.555,
+      "timer_ms": 16
+    },
+    {
+      "f": 17,
+      "aur_energy": 0.659,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.7,
+      "breathe": 1.59,
+      "timer_ms": 16
+    },
+    {
+      "f": 18,
+      "aur_energy": 0.647,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 30.2,
+      "breathe": 1.625,
+      "timer_ms": 16
+    },
+    {
+      "f": 19,
+      "aur_energy": 0.635,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 30.8,
+      "breathe": 1.66,
+      "timer_ms": 16
+    },
+    {
+      "f": 20,
+      "aur_energy": 0.624,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 31.3,
+      "breathe": 1.695,
+      "timer_ms": 16
+    },
+    {
+      "f": 21,
+      "aur_energy": 0.613,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 31.9,
+      "breathe": 1.73,
+      "timer_ms": 16
+    },
+    {
+      "f": 22,
+      "aur_energy": 0.604,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 32.4,
+      "breathe": 1.765,
+      "timer_ms": 16
+    },
+    {
+      "f": 23,
+      "aur_energy": 0.595,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.0,
+      "breathe": 1.8,
+      "timer_ms": 16
+    },
+    {
+      "f": 24,
+      "aur_energy": 0.592,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.5,
+      "breathe": 1.835,
+      "timer_ms": 16
+    },
+    {
+      "f": 25,
+      "aur_energy": 0.591,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 34.1,
+      "breathe": 1.87,
+      "timer_ms": 16
+    },
+    {
+      "f": 26,
+      "aur_energy": 0.592,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 34.6,
+      "breathe": 1.905,
+      "timer_ms": 16
+    },
+    {
+      "f": 27,
+      "aur_energy": 0.594,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 35.2,
+      "breathe": 1.94,
+      "timer_ms": 16
+    },
+    {
+      "f": 28,
+      "aur_energy": 0.596,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 35.7,
+      "breathe": 1.975,
+      "timer_ms": 16
+    },
+    {
+      "f": 29,
+      "aur_energy": 0.598,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.3,
+      "breathe": 2.01,
+      "timer_ms": 16
+    },
+    {
+      "f": 30,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.8,
+      "breathe": 2.045,
+      "timer_ms": 16
+    },
+    {
+      "f": 31,
+      "aur_energy": 0.601,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.4,
+      "breathe": 2.08,
+      "timer_ms": 16
+    },
+    {
+      "f": 32,
+      "aur_energy": 0.601,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.9,
+      "breathe": 2.115,
+      "timer_ms": 16
+    },
+    {
+      "f": 33,
+      "aur_energy": 0.602,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 38.5,
+      "breathe": 2.15,
+      "timer_ms": 16
+    },
+    {
+      "f": 34,
+      "aur_energy": 0.602,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.0,
+      "breathe": 2.185,
+      "timer_ms": 16
+    },
+    {
+      "f": 35,
+      "aur_energy": 0.602,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.6,
+      "breathe": 2.22,
+      "timer_ms": 16
+    },
+    {
+      "f": 36,
+      "aur_energy": 0.603,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.1,
+      "breathe": 2.255,
+      "timer_ms": 16
+    },
+    {
+      "f": 37,
+      "aur_energy": 0.603,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.7,
+      "breathe": 2.29,
+      "timer_ms": 16
+    },
+    {
+      "f": 38,
+      "aur_energy": 0.602,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 41.2,
+      "breathe": 2.325,
+      "timer_ms": 16
+    },
+    {
+      "f": 39,
+      "aur_energy": 0.602,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 41.8,
+      "breathe": 2.36,
+      "timer_ms": 16
+    },
+    {
+      "f": 40,
+      "aur_energy": 0.602,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.3,
+      "breathe": 2.395,
+      "timer_ms": 16
+    },
+    {
+      "f": 41,
+      "aur_energy": 0.602,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.9,
+      "breathe": 2.43,
+      "timer_ms": 16
+    },
+    {
+      "f": 42,
+      "aur_energy": 0.601,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 43.4,
+      "breathe": 2.465,
+      "timer_ms": 16
+    },
+    {
+      "f": 43,
+      "aur_energy": 0.601,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 44.0,
+      "breathe": 2.5,
+      "timer_ms": 16
+    },
+    {
+      "f": 44,
+      "aur_energy": 0.601,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 44.5,
+      "breathe": 2.535,
+      "timer_ms": 16
+    },
+    {
+      "f": 45,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 45.1,
+      "breathe": 2.57,
+      "timer_ms": 16
+    },
+    {
+      "f": 46,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 45.6,
+      "breathe": 2.605,
+      "timer_ms": 16
+    },
+    {
+      "f": 47,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.2,
+      "breathe": 2.64,
+      "timer_ms": 16
+    },
+    {
+      "f": 48,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.7,
+      "breathe": 2.675,
+      "timer_ms": 16
+    },
+    {
+      "f": 49,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 47.3,
+      "breathe": 2.71,
+      "timer_ms": 16
+    },
+    {
+      "f": 50,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 47.8,
+      "breathe": 2.745,
+      "timer_ms": 16
+    },
+    {
+      "f": 51,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.4,
+      "breathe": 2.78,
+      "timer_ms": 16
+    },
+    {
+      "f": 52,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.9,
+      "breathe": 2.815,
+      "timer_ms": 16
+    },
+    {
+      "f": 53,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 49.5,
+      "breathe": 2.85,
+      "timer_ms": 16
+    },
+    {
+      "f": 54,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 50.0,
+      "breathe": 2.885,
+      "timer_ms": 16
+    },
+    {
+      "f": 55,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 50.6,
+      "breathe": 2.92,
+      "timer_ms": 16
+    },
+    {
+      "f": 56,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 51.1,
+      "breathe": 2.955,
+      "timer_ms": 16
+    },
+    {
+      "f": 57,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 51.7,
+      "breathe": 2.99,
+      "timer_ms": 16
+    },
+    {
+      "f": 58,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.2,
+      "breathe": 3.025,
+      "timer_ms": 16
+    },
+    {
+      "f": 59,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.8,
+      "breathe": 3.06,
+      "timer_ms": 16
+    },
+    {
+      "f": 60,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 53.3,
+      "breathe": 3.095,
+      "timer_ms": 16
+    },
+    {
+      "f": 61,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 53.9,
+      "breathe": 3.13,
+      "timer_ms": 16
+    },
+    {
+      "f": 62,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 54.4,
+      "breathe": 3.165,
+      "timer_ms": 16
+    },
+    {
+      "f": 63,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.0,
+      "breathe": 3.2,
+      "timer_ms": 16
+    },
+    {
+      "f": 64,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.5,
+      "breathe": 3.235,
+      "timer_ms": 16
+    },
+    {
+      "f": 65,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.1,
+      "breathe": 3.27,
+      "timer_ms": 16
+    },
+    {
+      "f": 66,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.6,
+      "breathe": 3.305,
+      "timer_ms": 16
+    },
+    {
+      "f": 67,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 57.2,
+      "breathe": 3.34,
+      "timer_ms": 16
+    },
+    {
+      "f": 68,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 57.7,
+      "breathe": 3.375,
+      "timer_ms": 16
+    },
+    {
+      "f": 69,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 58.3,
+      "breathe": 3.41,
+      "timer_ms": 16
+    },
+    {
+      "f": 70,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 58.8,
+      "breathe": 3.445,
+      "timer_ms": 16
+    },
+    {
+      "f": 71,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.4,
+      "breathe": 3.48,
+      "timer_ms": 16
+    },
+    {
+      "f": 72,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.9,
+      "breathe": 3.515,
+      "timer_ms": 16
+    },
+    {
+      "f": 73,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 60.5,
+      "breathe": 3.55,
+      "timer_ms": 16
+    },
+    {
+      "f": 74,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 61.0,
+      "breathe": 3.585,
+      "timer_ms": 16
+    },
+    {
+      "f": 75,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 61.6,
+      "breathe": 3.62,
+      "timer_ms": 16
+    },
+    {
+      "f": 76,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.1,
+      "breathe": 3.655,
+      "timer_ms": 16
+    },
+    {
+      "f": 77,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.7,
+      "breathe": 3.69,
+      "timer_ms": 16
+    },
+    {
+      "f": 78,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 63.2,
+      "breathe": 3.725,
+      "timer_ms": 16
+    },
+    {
+      "f": 79,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 63.8,
+      "breathe": 3.76,
+      "timer_ms": 16
+    },
+    {
+      "f": 80,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 64.3,
+      "breathe": 3.795,
+      "timer_ms": 16
+    },
+    {
+      "f": 81,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 64.9,
+      "breathe": 3.83,
+      "timer_ms": 16
+    },
+    {
+      "f": 82,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 65.4,
+      "breathe": 3.865,
+      "timer_ms": 16
+    },
+    {
+      "f": 83,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.0,
+      "breathe": 3.9,
+      "timer_ms": 16
+    },
+    {
+      "f": 84,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.5,
+      "breathe": 3.935,
+      "timer_ms": 16
+    },
+    {
+      "f": 85,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 67.1,
+      "breathe": 3.97,
+      "timer_ms": 16
+    },
+    {
+      "f": 86,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 67.6,
+      "breathe": 4.005,
+      "timer_ms": 16
+    },
+    {
+      "f": 87,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 68.2,
+      "breathe": 4.04,
+      "timer_ms": 16
+    },
+    {
+      "f": 88,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 68.7,
+      "breathe": 4.075,
+      "timer_ms": 16
+    },
+    {
+      "f": 89,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.3,
+      "breathe": 4.11,
+      "timer_ms": 16
+    },
+    {
+      "f": 90,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.8,
+      "breathe": 4.145,
+      "timer_ms": 16
+    },
+    {
+      "f": 91,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.4,
+      "breathe": 4.18,
+      "timer_ms": 16
+    },
+    {
+      "f": 92,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.9,
+      "breathe": 4.215,
+      "timer_ms": 16
+    },
+    {
+      "f": 93,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 71.5,
+      "breathe": 4.25,
+      "timer_ms": 16
+    },
+    {
+      "f": 94,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.0,
+      "breathe": 4.285,
+      "timer_ms": 16
+    },
+    {
+      "f": 95,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.6,
+      "breathe": 4.32,
+      "timer_ms": 16
+    },
+    {
+      "f": 96,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 73.1,
+      "breathe": 4.355,
+      "timer_ms": 16
+    },
+    {
+      "f": 97,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 73.7,
+      "breathe": 4.39,
+      "timer_ms": 16
+    },
+    {
+      "f": 98,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 74.2,
+      "breathe": 4.425,
+      "timer_ms": 16
+    },
+    {
+      "f": 99,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 74.8,
+      "breathe": 4.46,
+      "timer_ms": 16
+    },
+    {
+      "f": 100,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 75.3,
+      "breathe": 4.495,
+      "timer_ms": 16
+    },
+    {
+      "f": 101,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 75.9,
+      "breathe": 4.53,
+      "timer_ms": 16
+    },
+    {
+      "f": 102,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 76.4,
+      "breathe": 4.565,
+      "timer_ms": 16
+    },
+    {
+      "f": 103,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.0,
+      "breathe": 4.6,
+      "timer_ms": 16
+    },
+    {
+      "f": 104,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.5,
+      "breathe": 4.635,
+      "timer_ms": 16
+    },
+    {
+      "f": 105,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 78.1,
+      "breathe": 4.67,
+      "timer_ms": 16
+    },
+    {
+      "f": 106,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 78.6,
+      "breathe": 4.705,
+      "timer_ms": 16
+    },
+    {
+      "f": 107,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 79.2,
+      "breathe": 4.74,
+      "timer_ms": 16
+    },
+    {
+      "f": 108,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 79.7,
+      "breathe": 4.775,
+      "timer_ms": 16
+    },
+    {
+      "f": 109,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 80.3,
+      "breathe": 4.81,
+      "timer_ms": 16
+    },
+    {
+      "f": 110,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 80.8,
+      "breathe": 4.845,
+      "timer_ms": 16
+    },
+    {
+      "f": 111,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 81.4,
+      "breathe": 4.88,
+      "timer_ms": 16
+    },
+    {
+      "f": 112,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 81.9,
+      "breathe": 4.915,
+      "timer_ms": 16
+    },
+    {
+      "f": 113,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 82.5,
+      "breathe": 4.95,
+      "timer_ms": 16
+    },
+    {
+      "f": 114,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 83.0,
+      "breathe": 4.985,
+      "timer_ms": 16
+    },
+    {
+      "f": 115,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 83.6,
+      "breathe": 5.02,
+      "timer_ms": 16
+    },
+    {
+      "f": 116,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 84.1,
+      "breathe": 5.055,
+      "timer_ms": 16
+    },
+    {
+      "f": 117,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 84.7,
+      "breathe": 5.09,
+      "timer_ms": 16
+    },
+    {
+      "f": 118,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 85.2,
+      "breathe": 5.125,
+      "timer_ms": 16
+    },
+    {
+      "f": 119,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 85.8,
+      "breathe": 5.16,
+      "timer_ms": 16
+    },
+    {
+      "f": 120,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 86.3,
+      "breathe": 5.195,
+      "timer_ms": 16
+    },
+    {
+      "f": 121,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 86.9,
+      "breathe": 5.23,
+      "timer_ms": 16
+    },
+    {
+      "f": 122,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 87.4,
+      "breathe": 5.265,
+      "timer_ms": 16
+    },
+    {
+      "f": 123,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 88.0,
+      "breathe": 5.3,
+      "timer_ms": 16
+    },
+    {
+      "f": 124,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 88.5,
+      "breathe": 5.335,
+      "timer_ms": 16
+    },
+    {
+      "f": 125,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 89.1,
+      "breathe": 5.37,
+      "timer_ms": 16
+    },
+    {
+      "f": 126,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 89.6,
+      "breathe": 5.405,
+      "timer_ms": 16
+    },
+    {
+      "f": 127,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 90.2,
+      "breathe": 5.44,
+      "timer_ms": 16
+    },
+    {
+      "f": 128,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 90.7,
+      "breathe": 5.475,
+      "timer_ms": 16
+    },
+    {
+      "f": 129,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 91.3,
+      "breathe": 5.51,
+      "timer_ms": 16
+    },
+    {
+      "f": 130,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 91.8,
+      "breathe": 5.545,
+      "timer_ms": 16
+    },
+    {
+      "f": 131,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 92.4,
+      "breathe": 5.58,
+      "timer_ms": 16
+    },
+    {
+      "f": 132,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 92.9,
+      "breathe": 5.615,
+      "timer_ms": 16
+    },
+    {
+      "f": 133,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 93.5,
+      "breathe": 5.65,
+      "timer_ms": 16
+    },
+    {
+      "f": 134,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 94.0,
+      "breathe": 5.685,
+      "timer_ms": 16
+    },
+    {
+      "f": 135,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 94.6,
+      "breathe": 5.72,
+      "timer_ms": 16
+    },
+    {
+      "f": 136,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 95.1,
+      "breathe": 5.755,
+      "timer_ms": 16
+    },
+    {
+      "f": 137,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 95.7,
+      "breathe": 5.79,
+      "timer_ms": 16
+    },
+    {
+      "f": 138,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 96.2,
+      "breathe": 5.825,
+      "timer_ms": 16
+    },
+    {
+      "f": 139,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 96.8,
+      "breathe": 5.86,
+      "timer_ms": 16
+    },
+    {
+      "f": 140,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 97.3,
+      "breathe": 5.895,
+      "timer_ms": 16
+    },
+    {
+      "f": 141,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 97.9,
+      "breathe": 5.93,
+      "timer_ms": 16
+    },
+    {
+      "f": 142,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 98.4,
+      "breathe": 5.965,
+      "timer_ms": 16
+    },
+    {
+      "f": 143,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 99.0,
+      "breathe": 6.0,
+      "timer_ms": 16
+    },
+    {
+      "f": 144,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 99.5,
+      "breathe": 6.035,
+      "timer_ms": 16
+    },
+    {
+      "f": 145,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 100.1,
+      "breathe": 6.07,
+      "timer_ms": 16
+    },
+    {
+      "f": 146,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 100.6,
+      "breathe": 6.105,
+      "timer_ms": 16
+    },
+    {
+      "f": 147,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 101.2,
+      "breathe": 6.14,
+      "timer_ms": 16
+    },
+    {
+      "f": 148,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 101.7,
+      "breathe": 6.175,
+      "timer_ms": 16
+    },
+    {
+      "f": 149,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 102.3,
+      "breathe": 6.21,
+      "timer_ms": 16
+    },
+    {
+      "f": 150,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 102.8,
+      "breathe": 6.245,
+      "timer_ms": 16
+    },
+    {
+      "f": 151,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 103.4,
+      "breathe": 6.28,
+      "timer_ms": 16
+    },
+    {
+      "f": 152,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 103.9,
+      "breathe": 6.315,
+      "timer_ms": 16
+    },
+    {
+      "f": 153,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 104.5,
+      "breathe": 6.35,
+      "timer_ms": 16
+    },
+    {
+      "f": 154,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 105.0,
+      "breathe": 6.385,
+      "timer_ms": 16
+    },
+    {
+      "f": 155,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 105.6,
+      "breathe": 6.42,
+      "timer_ms": 16
+    },
+    {
+      "f": 156,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 106.1,
+      "breathe": 6.455,
+      "timer_ms": 16
+    },
+    {
+      "f": 157,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 106.7,
+      "breathe": 6.49,
+      "timer_ms": 16
+    },
+    {
+      "f": 158,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 107.2,
+      "breathe": 6.525,
+      "timer_ms": 16
+    },
+    {
+      "f": 159,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 107.8,
+      "breathe": 6.56,
+      "timer_ms": 16
+    },
+    {
+      "f": 160,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 108.3,
+      "breathe": 6.595,
+      "timer_ms": 16
+    },
+    {
+      "f": 161,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 108.9,
+      "breathe": 6.63,
+      "timer_ms": 16
+    },
+    {
+      "f": 162,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 109.4,
+      "breathe": 6.665,
+      "timer_ms": 16
+    },
+    {
+      "f": 163,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 110.0,
+      "breathe": 6.7,
+      "timer_ms": 16
+    },
+    {
+      "f": 164,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 110.5,
+      "breathe": 6.735,
+      "timer_ms": 16
+    },
+    {
+      "f": 165,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 111.1,
+      "breathe": 6.77,
+      "timer_ms": 16
+    },
+    {
+      "f": 166,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 111.6,
+      "breathe": 6.805,
+      "timer_ms": 16
+    },
+    {
+      "f": 167,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 112.2,
+      "breathe": 6.84,
+      "timer_ms": 16
+    },
+    {
+      "f": 168,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 112.7,
+      "breathe": 6.875,
+      "timer_ms": 16
+    },
+    {
+      "f": 169,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 113.3,
+      "breathe": 6.91,
+      "timer_ms": 16
+    },
+    {
+      "f": 170,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 113.8,
+      "breathe": 6.945,
+      "timer_ms": 16
+    },
+    {
+      "f": 171,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 114.4,
+      "breathe": 6.98,
+      "timer_ms": 16
+    },
+    {
+      "f": 172,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 114.9,
+      "breathe": 7.015,
+      "timer_ms": 16
+    },
+    {
+      "f": 173,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 115.5,
+      "breathe": 7.05,
+      "timer_ms": 16
+    },
+    {
+      "f": 174,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 116.0,
+      "breathe": 7.085,
+      "timer_ms": 16
+    },
+    {
+      "f": 175,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 116.6,
+      "breathe": 7.12,
+      "timer_ms": 16
+    },
+    {
+      "f": 176,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 117.1,
+      "breathe": 7.155,
+      "timer_ms": 16
+    },
+    {
+      "f": 177,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 117.7,
+      "breathe": 7.19,
+      "timer_ms": 16
+    },
+    {
+      "f": 178,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 118.2,
+      "breathe": 7.225,
+      "timer_ms": 16
+    },
+    {
+      "f": 179,
+      "aur_energy": 0.6,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 118.8,
+      "breathe": 7.26,
+      "timer_ms": 16
+    }
+  ],
+  "SPEAKING": [
+    {
+      "f": 0,
+      "aur_energy": 0.056,
+      "swell": 0.0,
+      "rim_breath": 0.011,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 20.6,
+      "breathe": 0.99,
+      "timer_ms": 16
+    },
+    {
+      "f": 1,
+      "aur_energy": 0.167,
+      "swell": 0.0,
+      "rim_breath": 0.042,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 21.3,
+      "breathe": 1.02,
+      "timer_ms": 16
+    },
+    {
+      "f": 2,
+      "aur_energy": 0.312,
+      "swell": 0.0,
+      "rim_breath": 0.096,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.1,
+      "breathe": 1.05,
+      "timer_ms": 16
+    },
+    {
+      "f": 3,
+      "aur_energy": 0.463,
+      "swell": 0.0,
+      "rim_breath": 0.17,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.9,
+      "breathe": 1.08,
+      "timer_ms": 16
+    },
+    {
+      "f": 4,
+      "aur_energy": 0.598,
+      "swell": 0.0,
+      "rim_breath": 0.255,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 23.6,
+      "breathe": 1.11,
+      "timer_ms": 16
+    },
+    {
+      "f": 5,
+      "aur_energy": 0.705,
+      "swell": 0.0,
+      "rim_breath": 0.345,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 24.4,
+      "breathe": 1.14,
+      "timer_ms": 16
+    },
+    {
+      "f": 6,
+      "aur_energy": 0.78,
+      "swell": 0.0,
+      "rim_breath": 0.432,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 25.2,
+      "breathe": 1.17,
+      "timer_ms": 16
+    },
+    {
+      "f": 7,
+      "aur_energy": 0.824,
+      "swell": 0.0,
+      "rim_breath": 0.511,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.0,
+      "breathe": 1.2,
+      "timer_ms": 16
+    },
+    {
+      "f": 8,
+      "aur_energy": 0.86,
+      "swell": 0.0,
+      "rim_breath": 0.581,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.7,
+      "breathe": 1.23,
+      "timer_ms": 16
+    },
+    {
+      "f": 9,
+      "aur_energy": 0.888,
+      "swell": 0.0,
+      "rim_breath": 0.642,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 27.5,
+      "breathe": 1.26,
+      "timer_ms": 16
+    },
+    {
+      "f": 10,
+      "aur_energy": 0.907,
+      "swell": 0.0,
+      "rim_breath": 0.695,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 28.3,
+      "breathe": 1.29,
+      "timer_ms": 16
+    },
+    {
+      "f": 11,
+      "aur_energy": 0.919,
+      "swell": 0.0,
+      "rim_breath": 0.74,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.0,
+      "breathe": 1.32,
+      "timer_ms": 16
+    },
+    {
+      "f": 12,
+      "aur_energy": 0.924,
+      "swell": 0.0,
+      "rim_breath": 0.777,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.8,
+      "breathe": 1.35,
+      "timer_ms": 16
+    },
+    {
+      "f": 13,
+      "aur_energy": 0.922,
+      "swell": 0.0,
+      "rim_breath": 0.806,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 30.6,
+      "breathe": 1.38,
+      "timer_ms": 16
+    },
+    {
+      "f": 14,
+      "aur_energy": 0.916,
+      "swell": 0.0,
+      "rim_breath": 0.828,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 31.3,
+      "breathe": 1.41,
+      "timer_ms": 16
+    },
+    {
+      "f": 15,
+      "aur_energy": 0.906,
+      "swell": 0.0,
+      "rim_breath": 0.843,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 32.1,
+      "breathe": 1.44,
+      "timer_ms": 16
+    },
+    {
+      "f": 16,
+      "aur_energy": 0.893,
+      "swell": 0.0,
+      "rim_breath": 0.853,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 32.9,
+      "breathe": 1.47,
+      "timer_ms": 16
+    },
+    {
+      "f": 17,
+      "aur_energy": 0.878,
+      "swell": 0.0,
+      "rim_breath": 0.858,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.7,
+      "breathe": 1.5,
+      "timer_ms": 16
+    },
+    {
+      "f": 18,
+      "aur_energy": 0.863,
+      "swell": 0.0,
+      "rim_breath": 0.859,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 34.4,
+      "breathe": 1.53,
+      "timer_ms": 16
+    },
+    {
+      "f": 19,
+      "aur_energy": 0.847,
+      "swell": 0.0,
+      "rim_breath": 0.858,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 35.2,
+      "breathe": 1.56,
+      "timer_ms": 16
+    },
+    {
+      "f": 20,
+      "aur_energy": 0.831,
+      "swell": 0.0,
+      "rim_breath": 0.856,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.0,
+      "breathe": 1.59,
+      "timer_ms": 16
+    },
+    {
+      "f": 21,
+      "aur_energy": 0.817,
+      "swell": 0.0,
+      "rim_breath": 0.852,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.7,
+      "breathe": 1.62,
+      "timer_ms": 16
+    },
+    {
+      "f": 22,
+      "aur_energy": 0.805,
+      "swell": 0.0,
+      "rim_breath": 0.848,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.5,
+      "breathe": 1.65,
+      "timer_ms": 16
+    },
+    {
+      "f": 23,
+      "aur_energy": 0.794,
+      "swell": 0.0,
+      "rim_breath": 0.843,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 38.3,
+      "breathe": 1.68,
+      "timer_ms": 16
+    },
+    {
+      "f": 24,
+      "aur_energy": 0.789,
+      "swell": 0.0,
+      "rim_breath": 0.838,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.1,
+      "breathe": 1.71,
+      "timer_ms": 16
+    },
+    {
+      "f": 25,
+      "aur_energy": 0.788,
+      "swell": 0.0,
+      "rim_breath": 0.834,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.8,
+      "breathe": 1.74,
+      "timer_ms": 16
+    },
+    {
+      "f": 26,
+      "aur_energy": 0.789,
+      "swell": 0.0,
+      "rim_breath": 0.83,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.6,
+      "breathe": 1.77,
+      "timer_ms": 16
+    },
+    {
+      "f": 27,
+      "aur_energy": 0.792,
+      "swell": 0.0,
+      "rim_breath": 0.826,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 41.4,
+      "breathe": 1.8,
+      "timer_ms": 16
+    },
+    {
+      "f": 28,
+      "aur_energy": 0.795,
+      "swell": 0.0,
+      "rim_breath": 0.823,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.1,
+      "breathe": 1.83,
+      "timer_ms": 16
+    },
+    {
+      "f": 29,
+      "aur_energy": 0.798,
+      "swell": 0.0,
+      "rim_breath": 0.821,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.9,
+      "breathe": 1.86,
+      "timer_ms": 16
+    },
+    {
+      "f": 30,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.819,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 43.7,
+      "breathe": 1.89,
+      "timer_ms": 16
+    },
+    {
+      "f": 31,
+      "aur_energy": 0.801,
+      "swell": 0.0,
+      "rim_breath": 0.818,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 44.4,
+      "breathe": 1.92,
+      "timer_ms": 16
+    },
+    {
+      "f": 32,
+      "aur_energy": 0.802,
+      "swell": 0.0,
+      "rim_breath": 0.816,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 45.2,
+      "breathe": 1.95,
+      "timer_ms": 16
+    },
+    {
+      "f": 33,
+      "aur_energy": 0.802,
+      "swell": 0.0,
+      "rim_breath": 0.815,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.0,
+      "breathe": 1.98,
+      "timer_ms": 16
+    },
+    {
+      "f": 34,
+      "aur_energy": 0.803,
+      "swell": 0.0,
+      "rim_breath": 0.814,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.8,
+      "breathe": 2.01,
+      "timer_ms": 16
+    },
+    {
+      "f": 35,
+      "aur_energy": 0.803,
+      "swell": 0.0,
+      "rim_breath": 0.813,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 47.5,
+      "breathe": 2.04,
+      "timer_ms": 16
+    },
+    {
+      "f": 36,
+      "aur_energy": 0.803,
+      "swell": 0.0,
+      "rim_breath": 0.812,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.3,
+      "breathe": 2.07,
+      "timer_ms": 16
+    },
+    {
+      "f": 37,
+      "aur_energy": 0.803,
+      "swell": 0.0,
+      "rim_breath": 0.811,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 49.1,
+      "breathe": 2.1,
+      "timer_ms": 16
+    },
+    {
+      "f": 38,
+      "aur_energy": 0.803,
+      "swell": 0.0,
+      "rim_breath": 0.811,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 49.8,
+      "breathe": 2.13,
+      "timer_ms": 16
+    },
+    {
+      "f": 39,
+      "aur_energy": 0.803,
+      "swell": 0.0,
+      "rim_breath": 0.81,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 50.6,
+      "breathe": 2.16,
+      "timer_ms": 16
+    },
+    {
+      "f": 40,
+      "aur_energy": 0.803,
+      "swell": 0.0,
+      "rim_breath": 0.809,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 51.4,
+      "breathe": 2.19,
+      "timer_ms": 16
+    },
+    {
+      "f": 41,
+      "aur_energy": 0.802,
+      "swell": 0.0,
+      "rim_breath": 0.809,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.1,
+      "breathe": 2.22,
+      "timer_ms": 16
+    },
+    {
+      "f": 42,
+      "aur_energy": 0.802,
+      "swell": 0.0,
+      "rim_breath": 0.808,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.9,
+      "breathe": 2.25,
+      "timer_ms": 16
+    },
+    {
+      "f": 43,
+      "aur_energy": 0.801,
+      "swell": 0.0,
+      "rim_breath": 0.807,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 53.7,
+      "breathe": 2.28,
+      "timer_ms": 16
+    },
+    {
+      "f": 44,
+      "aur_energy": 0.801,
+      "swell": 0.0,
+      "rim_breath": 0.807,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 54.5,
+      "breathe": 2.31,
+      "timer_ms": 16
+    },
+    {
+      "f": 45,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.806,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.2,
+      "breathe": 2.34,
+      "timer_ms": 16
+    },
+    {
+      "f": 46,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.806,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.0,
+      "breathe": 2.37,
+      "timer_ms": 16
+    },
+    {
+      "f": 47,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.805,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.8,
+      "breathe": 2.4,
+      "timer_ms": 16
+    },
+    {
+      "f": 48,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.805,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 57.5,
+      "breathe": 2.43,
+      "timer_ms": 16
+    },
+    {
+      "f": 49,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.804,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 58.3,
+      "breathe": 2.46,
+      "timer_ms": 16
+    },
+    {
+      "f": 50,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.804,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.1,
+      "breathe": 2.49,
+      "timer_ms": 16
+    },
+    {
+      "f": 51,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.803,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.8,
+      "breathe": 2.52,
+      "timer_ms": 16
+    },
+    {
+      "f": 52,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.803,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 60.6,
+      "breathe": 2.55,
+      "timer_ms": 16
+    },
+    {
+      "f": 53,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.803,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 61.4,
+      "breathe": 2.58,
+      "timer_ms": 16
+    },
+    {
+      "f": 54,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.803,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.2,
+      "breathe": 2.61,
+      "timer_ms": 16
+    },
+    {
+      "f": 55,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.802,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.9,
+      "breathe": 2.64,
+      "timer_ms": 16
+    },
+    {
+      "f": 56,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.802,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 63.7,
+      "breathe": 2.67,
+      "timer_ms": 16
+    },
+    {
+      "f": 57,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.802,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 64.5,
+      "breathe": 2.7,
+      "timer_ms": 16
+    },
+    {
+      "f": 58,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.802,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 65.2,
+      "breathe": 2.73,
+      "timer_ms": 16
+    },
+    {
+      "f": 59,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.802,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.0,
+      "breathe": 2.76,
+      "timer_ms": 16
+    },
+    {
+      "f": 60,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.8,
+      "breathe": 2.79,
+      "timer_ms": 16
+    },
+    {
+      "f": 61,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 67.5,
+      "breathe": 2.82,
+      "timer_ms": 16
+    },
+    {
+      "f": 62,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 68.3,
+      "breathe": 2.85,
+      "timer_ms": 16
+    },
+    {
+      "f": 63,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.1,
+      "breathe": 2.88,
+      "timer_ms": 16
+    },
+    {
+      "f": 64,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.9,
+      "breathe": 2.91,
+      "timer_ms": 16
+    },
+    {
+      "f": 65,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.6,
+      "breathe": 2.94,
+      "timer_ms": 16
+    },
+    {
+      "f": 66,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 71.4,
+      "breathe": 2.97,
+      "timer_ms": 16
+    },
+    {
+      "f": 67,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.2,
+      "breathe": 3.0,
+      "timer_ms": 16
+    },
+    {
+      "f": 68,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.9,
+      "breathe": 3.03,
+      "timer_ms": 16
+    },
+    {
+      "f": 69,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 73.7,
+      "breathe": 3.06,
+      "timer_ms": 16
+    },
+    {
+      "f": 70,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 74.5,
+      "breathe": 3.09,
+      "timer_ms": 16
+    },
+    {
+      "f": 71,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 75.2,
+      "breathe": 3.12,
+      "timer_ms": 16
+    },
+    {
+      "f": 72,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.801,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 76.0,
+      "breathe": 3.15,
+      "timer_ms": 16
+    },
+    {
+      "f": 73,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 76.8,
+      "breathe": 3.18,
+      "timer_ms": 16
+    },
+    {
+      "f": 74,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.6,
+      "breathe": 3.21,
+      "timer_ms": 16
+    },
+    {
+      "f": 75,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 78.3,
+      "breathe": 3.24,
+      "timer_ms": 16
+    },
+    {
+      "f": 76,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 79.1,
+      "breathe": 3.27,
+      "timer_ms": 16
+    },
+    {
+      "f": 77,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 79.9,
+      "breathe": 3.3,
+      "timer_ms": 16
+    },
+    {
+      "f": 78,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 80.6,
+      "breathe": 3.33,
+      "timer_ms": 16
+    },
+    {
+      "f": 79,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 81.4,
+      "breathe": 3.36,
+      "timer_ms": 16
+    },
+    {
+      "f": 80,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 82.2,
+      "breathe": 3.39,
+      "timer_ms": 16
+    },
+    {
+      "f": 81,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 82.9,
+      "breathe": 3.42,
+      "timer_ms": 16
+    },
+    {
+      "f": 82,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 83.7,
+      "breathe": 3.45,
+      "timer_ms": 16
+    },
+    {
+      "f": 83,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 84.5,
+      "breathe": 3.48,
+      "timer_ms": 16
+    },
+    {
+      "f": 84,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 85.2,
+      "breathe": 3.51,
+      "timer_ms": 16
+    },
+    {
+      "f": 85,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 86.0,
+      "breathe": 3.54,
+      "timer_ms": 16
+    },
+    {
+      "f": 86,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 86.8,
+      "breathe": 3.57,
+      "timer_ms": 16
+    },
+    {
+      "f": 87,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 87.6,
+      "breathe": 3.6,
+      "timer_ms": 16
+    },
+    {
+      "f": 88,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 88.3,
+      "breathe": 3.63,
+      "timer_ms": 16
+    },
+    {
+      "f": 89,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 89.1,
+      "breathe": 3.66,
+      "timer_ms": 16
+    },
+    {
+      "f": 90,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 89.9,
+      "breathe": 3.69,
+      "timer_ms": 16
+    },
+    {
+      "f": 91,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 90.6,
+      "breathe": 3.72,
+      "timer_ms": 16
+    },
+    {
+      "f": 92,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 91.4,
+      "breathe": 3.75,
+      "timer_ms": 16
+    },
+    {
+      "f": 93,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 92.2,
+      "breathe": 3.78,
+      "timer_ms": 16
+    },
+    {
+      "f": 94,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 92.9,
+      "breathe": 3.81,
+      "timer_ms": 16
+    },
+    {
+      "f": 95,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 93.7,
+      "breathe": 3.84,
+      "timer_ms": 16
+    },
+    {
+      "f": 96,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 94.5,
+      "breathe": 3.87,
+      "timer_ms": 16
+    },
+    {
+      "f": 97,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 95.3,
+      "breathe": 3.9,
+      "timer_ms": 16
+    },
+    {
+      "f": 98,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 96.0,
+      "breathe": 3.93,
+      "timer_ms": 16
+    },
+    {
+      "f": 99,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 96.8,
+      "breathe": 3.96,
+      "timer_ms": 16
+    },
+    {
+      "f": 100,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 97.6,
+      "breathe": 3.99,
+      "timer_ms": 16
+    },
+    {
+      "f": 101,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 98.3,
+      "breathe": 4.02,
+      "timer_ms": 16
+    },
+    {
+      "f": 102,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 99.1,
+      "breathe": 4.05,
+      "timer_ms": 16
+    },
+    {
+      "f": 103,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 99.9,
+      "breathe": 4.08,
+      "timer_ms": 16
+    },
+    {
+      "f": 104,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 100.6,
+      "breathe": 4.11,
+      "timer_ms": 16
+    },
+    {
+      "f": 105,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 101.4,
+      "breathe": 4.14,
+      "timer_ms": 16
+    },
+    {
+      "f": 106,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 102.2,
+      "breathe": 4.17,
+      "timer_ms": 16
+    },
+    {
+      "f": 107,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 103.0,
+      "breathe": 4.2,
+      "timer_ms": 16
+    },
+    {
+      "f": 108,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 103.7,
+      "breathe": 4.23,
+      "timer_ms": 16
+    },
+    {
+      "f": 109,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 104.5,
+      "breathe": 4.26,
+      "timer_ms": 16
+    },
+    {
+      "f": 110,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 105.3,
+      "breathe": 4.29,
+      "timer_ms": 16
+    },
+    {
+      "f": 111,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 106.0,
+      "breathe": 4.32,
+      "timer_ms": 16
+    },
+    {
+      "f": 112,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 106.8,
+      "breathe": 4.35,
+      "timer_ms": 16
+    },
+    {
+      "f": 113,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 107.6,
+      "breathe": 4.38,
+      "timer_ms": 16
+    },
+    {
+      "f": 114,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 108.3,
+      "breathe": 4.41,
+      "timer_ms": 16
+    },
+    {
+      "f": 115,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 109.1,
+      "breathe": 4.44,
+      "timer_ms": 16
+    },
+    {
+      "f": 116,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 109.9,
+      "breathe": 4.47,
+      "timer_ms": 16
+    },
+    {
+      "f": 117,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 110.7,
+      "breathe": 4.5,
+      "timer_ms": 16
+    },
+    {
+      "f": 118,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 111.4,
+      "breathe": 4.53,
+      "timer_ms": 16
+    },
+    {
+      "f": 119,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 112.2,
+      "breathe": 4.56,
+      "timer_ms": 16
+    },
+    {
+      "f": 120,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 113.0,
+      "breathe": 4.59,
+      "timer_ms": 16
+    },
+    {
+      "f": 121,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 113.7,
+      "breathe": 4.62,
+      "timer_ms": 16
+    },
+    {
+      "f": 122,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 114.5,
+      "breathe": 4.65,
+      "timer_ms": 16
+    },
+    {
+      "f": 123,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 115.3,
+      "breathe": 4.68,
+      "timer_ms": 16
+    },
+    {
+      "f": 124,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 116.0,
+      "breathe": 4.71,
+      "timer_ms": 16
+    },
+    {
+      "f": 125,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 116.8,
+      "breathe": 4.74,
+      "timer_ms": 16
+    },
+    {
+      "f": 126,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 117.6,
+      "breathe": 4.77,
+      "timer_ms": 16
+    },
+    {
+      "f": 127,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 118.4,
+      "breathe": 4.8,
+      "timer_ms": 16
+    },
+    {
+      "f": 128,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 119.1,
+      "breathe": 4.83,
+      "timer_ms": 16
+    },
+    {
+      "f": 129,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 119.9,
+      "breathe": 4.86,
+      "timer_ms": 16
+    },
+    {
+      "f": 130,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 120.7,
+      "breathe": 4.89,
+      "timer_ms": 16
+    },
+    {
+      "f": 131,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 121.4,
+      "breathe": 4.92,
+      "timer_ms": 16
+    },
+    {
+      "f": 132,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 122.2,
+      "breathe": 4.95,
+      "timer_ms": 16
+    },
+    {
+      "f": 133,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 123.0,
+      "breathe": 4.98,
+      "timer_ms": 16
+    },
+    {
+      "f": 134,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 123.7,
+      "breathe": 5.01,
+      "timer_ms": 16
+    },
+    {
+      "f": 135,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 124.5,
+      "breathe": 5.04,
+      "timer_ms": 16
+    },
+    {
+      "f": 136,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 125.3,
+      "breathe": 5.07,
+      "timer_ms": 16
+    },
+    {
+      "f": 137,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 126.1,
+      "breathe": 5.1,
+      "timer_ms": 16
+    },
+    {
+      "f": 138,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 126.8,
+      "breathe": 5.13,
+      "timer_ms": 16
+    },
+    {
+      "f": 139,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 127.6,
+      "breathe": 5.16,
+      "timer_ms": 16
+    },
+    {
+      "f": 140,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 128.4,
+      "breathe": 5.19,
+      "timer_ms": 16
+    },
+    {
+      "f": 141,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 129.1,
+      "breathe": 5.22,
+      "timer_ms": 16
+    },
+    {
+      "f": 142,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 129.9,
+      "breathe": 5.25,
+      "timer_ms": 16
+    },
+    {
+      "f": 143,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 130.7,
+      "breathe": 5.28,
+      "timer_ms": 16
+    },
+    {
+      "f": 144,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 131.4,
+      "breathe": 5.31,
+      "timer_ms": 16
+    },
+    {
+      "f": 145,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 132.2,
+      "breathe": 5.34,
+      "timer_ms": 16
+    },
+    {
+      "f": 146,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 133.0,
+      "breathe": 5.37,
+      "timer_ms": 16
+    },
+    {
+      "f": 147,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 133.8,
+      "breathe": 5.4,
+      "timer_ms": 16
+    },
+    {
+      "f": 148,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 134.5,
+      "breathe": 5.43,
+      "timer_ms": 16
+    },
+    {
+      "f": 149,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 135.3,
+      "breathe": 5.46,
+      "timer_ms": 16
+    },
+    {
+      "f": 150,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 136.1,
+      "breathe": 5.49,
+      "timer_ms": 16
+    },
+    {
+      "f": 151,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 136.8,
+      "breathe": 5.52,
+      "timer_ms": 16
+    },
+    {
+      "f": 152,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 137.6,
+      "breathe": 5.55,
+      "timer_ms": 16
+    },
+    {
+      "f": 153,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 138.4,
+      "breathe": 5.58,
+      "timer_ms": 16
+    },
+    {
+      "f": 154,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 139.1,
+      "breathe": 5.61,
+      "timer_ms": 16
+    },
+    {
+      "f": 155,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 139.9,
+      "breathe": 5.64,
+      "timer_ms": 16
+    },
+    {
+      "f": 156,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 140.7,
+      "breathe": 5.67,
+      "timer_ms": 16
+    },
+    {
+      "f": 157,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 141.5,
+      "breathe": 5.7,
+      "timer_ms": 16
+    },
+    {
+      "f": 158,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 142.2,
+      "breathe": 5.73,
+      "timer_ms": 16
+    },
+    {
+      "f": 159,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 143.0,
+      "breathe": 5.76,
+      "timer_ms": 16
+    },
+    {
+      "f": 160,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 143.8,
+      "breathe": 5.79,
+      "timer_ms": 16
+    },
+    {
+      "f": 161,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 144.5,
+      "breathe": 5.82,
+      "timer_ms": 16
+    },
+    {
+      "f": 162,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 145.3,
+      "breathe": 5.85,
+      "timer_ms": 16
+    },
+    {
+      "f": 163,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 146.1,
+      "breathe": 5.88,
+      "timer_ms": 16
+    },
+    {
+      "f": 164,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 146.9,
+      "breathe": 5.91,
+      "timer_ms": 16
+    },
+    {
+      "f": 165,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 147.6,
+      "breathe": 5.94,
+      "timer_ms": 16
+    },
+    {
+      "f": 166,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 148.4,
+      "breathe": 5.97,
+      "timer_ms": 16
+    },
+    {
+      "f": 167,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 149.2,
+      "breathe": 6.0,
+      "timer_ms": 16
+    },
+    {
+      "f": 168,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 149.9,
+      "breathe": 6.03,
+      "timer_ms": 16
+    },
+    {
+      "f": 169,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 150.7,
+      "breathe": 6.06,
+      "timer_ms": 16
+    },
+    {
+      "f": 170,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 151.5,
+      "breathe": 6.09,
+      "timer_ms": 16
+    },
+    {
+      "f": 171,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 152.2,
+      "breathe": 6.12,
+      "timer_ms": 16
+    },
+    {
+      "f": 172,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 153.0,
+      "breathe": 6.15,
+      "timer_ms": 16
+    },
+    {
+      "f": 173,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 153.8,
+      "breathe": 6.18,
+      "timer_ms": 16
+    },
+    {
+      "f": 174,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 154.6,
+      "breathe": 6.21,
+      "timer_ms": 16
+    },
+    {
+      "f": 175,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 155.3,
+      "breathe": 6.24,
+      "timer_ms": 16
+    },
+    {
+      "f": 176,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 156.1,
+      "breathe": 6.27,
+      "timer_ms": 16
+    },
+    {
+      "f": 177,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 156.9,
+      "breathe": 6.3,
+      "timer_ms": 16
+    },
+    {
+      "f": 178,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 157.6,
+      "breathe": 6.33,
+      "timer_ms": 16
+    },
+    {
+      "f": 179,
+      "aur_energy": 0.8,
+      "swell": 0.0,
+      "rim_breath": 0.8,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 158.4,
+      "breathe": 6.36,
+      "timer_ms": 16
+    }
+  ],
+  "CONNECTING": [
+    {
+      "f": 0,
+      "aur_energy": 0.0,
+      "swell": 0.007,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 20.7,
+      "breathe": 0.976,
+      "timer_ms": 16
+    },
+    {
+      "f": 1,
+      "aur_energy": 0.0,
+      "swell": 0.016,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 21.6,
+      "breathe": 0.992,
+      "timer_ms": 16
+    },
+    {
+      "f": 2,
+      "aur_energy": 0.0,
+      "swell": 0.027,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 22.4,
+      "breathe": 1.008,
+      "timer_ms": 16
+    },
+    {
+      "f": 3,
+      "aur_energy": 0.0,
+      "swell": 0.04,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 23.3,
+      "breathe": 1.024,
+      "timer_ms": 16
+    },
+    {
+      "f": 4,
+      "aur_energy": 0.0,
+      "swell": 0.053,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 24.2,
+      "breathe": 1.04,
+      "timer_ms": 16
+    },
+    {
+      "f": 5,
+      "aur_energy": 0.0,
+      "swell": 0.067,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 25.1,
+      "breathe": 1.056,
+      "timer_ms": 16
+    },
+    {
+      "f": 6,
+      "aur_energy": 0.0,
+      "swell": 0.082,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.0,
+      "breathe": 1.072,
+      "timer_ms": 16
+    },
+    {
+      "f": 7,
+      "aur_energy": 0.0,
+      "swell": 0.097,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 26.8,
+      "breathe": 1.088,
+      "timer_ms": 16
+    },
+    {
+      "f": 8,
+      "aur_energy": 0.0,
+      "swell": 0.113,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 27.7,
+      "breathe": 1.104,
+      "timer_ms": 16
+    },
+    {
+      "f": 9,
+      "aur_energy": 0.0,
+      "swell": 0.13,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 28.6,
+      "breathe": 1.12,
+      "timer_ms": 16
+    },
+    {
+      "f": 10,
+      "aur_energy": 0.0,
+      "swell": 0.147,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 29.5,
+      "breathe": 1.136,
+      "timer_ms": 16
+    },
+    {
+      "f": 11,
+      "aur_energy": 0.0,
+      "swell": 0.164,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 30.4,
+      "breathe": 1.152,
+      "timer_ms": 16
+    },
+    {
+      "f": 12,
+      "aur_energy": 0.0,
+      "swell": 0.181,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 31.2,
+      "breathe": 1.168,
+      "timer_ms": 16
+    },
+    {
+      "f": 13,
+      "aur_energy": 0.0,
+      "swell": 0.199,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 32.1,
+      "breathe": 1.184,
+      "timer_ms": 16
+    },
+    {
+      "f": 14,
+      "aur_energy": 0.0,
+      "swell": 0.217,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.0,
+      "breathe": 1.2,
+      "timer_ms": 16
+    },
+    {
+      "f": 15,
+      "aur_energy": 0.0,
+      "swell": 0.236,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 33.9,
+      "breathe": 1.216,
+      "timer_ms": 16
+    },
+    {
+      "f": 16,
+      "aur_energy": 0.0,
+      "swell": 0.254,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 34.8,
+      "breathe": 1.232,
+      "timer_ms": 16
+    },
+    {
+      "f": 17,
+      "aur_energy": 0.0,
+      "swell": 0.273,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 35.6,
+      "breathe": 1.248,
+      "timer_ms": 16
+    },
+    {
+      "f": 18,
+      "aur_energy": 0.0,
+      "swell": 0.292,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 36.5,
+      "breathe": 1.264,
+      "timer_ms": 16
+    },
+    {
+      "f": 19,
+      "aur_energy": 0.0,
+      "swell": 0.311,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 37.4,
+      "breathe": 1.28,
+      "timer_ms": 16
+    },
+    {
+      "f": 20,
+      "aur_energy": 0.0,
+      "swell": 0.33,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 38.3,
+      "breathe": 1.296,
+      "timer_ms": 16
+    },
+    {
+      "f": 21,
+      "aur_energy": 0.0,
+      "swell": 0.349,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 39.2,
+      "breathe": 1.312,
+      "timer_ms": 16
+    },
+    {
+      "f": 22,
+      "aur_energy": 0.0,
+      "swell": 0.368,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.0,
+      "breathe": 1.328,
+      "timer_ms": 16
+    },
+    {
+      "f": 23,
+      "aur_energy": 0.0,
+      "swell": 0.387,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 40.9,
+      "breathe": 1.344,
+      "timer_ms": 16
+    },
+    {
+      "f": 24,
+      "aur_energy": 0.0,
+      "swell": 0.406,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 41.8,
+      "breathe": 1.36,
+      "timer_ms": 16
+    },
+    {
+      "f": 25,
+      "aur_energy": 0.0,
+      "swell": 0.425,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 42.7,
+      "breathe": 1.376,
+      "timer_ms": 16
+    },
+    {
+      "f": 26,
+      "aur_energy": 0.0,
+      "swell": 0.444,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 43.6,
+      "breathe": 1.392,
+      "timer_ms": 16
+    },
+    {
+      "f": 27,
+      "aur_energy": 0.0,
+      "swell": 0.463,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 44.4,
+      "breathe": 1.408,
+      "timer_ms": 16
+    },
+    {
+      "f": 28,
+      "aur_energy": 0.0,
+      "swell": 0.482,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 45.3,
+      "breathe": 1.424,
+      "timer_ms": 16
+    },
+    {
+      "f": 29,
+      "aur_energy": 0.0,
+      "swell": 0.501,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 46.2,
+      "breathe": 1.44,
+      "timer_ms": 16
+    },
+    {
+      "f": 30,
+      "aur_energy": 0.0,
+      "swell": 0.52,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 47.1,
+      "breathe": 1.456,
+      "timer_ms": 16
+    },
+    {
+      "f": 31,
+      "aur_energy": 0.0,
+      "swell": 0.538,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.0,
+      "breathe": 1.472,
+      "timer_ms": 16
+    },
+    {
+      "f": 32,
+      "aur_energy": 0.0,
+      "swell": 0.557,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 48.8,
+      "breathe": 1.488,
+      "timer_ms": 16
+    },
+    {
+      "f": 33,
+      "aur_energy": 0.0,
+      "swell": 0.575,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 49.7,
+      "breathe": 1.504,
+      "timer_ms": 16
+    },
+    {
+      "f": 34,
+      "aur_energy": 0.0,
+      "swell": 0.593,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 50.6,
+      "breathe": 1.52,
+      "timer_ms": 16
+    },
+    {
+      "f": 35,
+      "aur_energy": 0.0,
+      "swell": 0.611,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 51.5,
+      "breathe": 1.536,
+      "timer_ms": 16
+    },
+    {
+      "f": 36,
+      "aur_energy": 0.0,
+      "swell": 0.629,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 52.4,
+      "breathe": 1.552,
+      "timer_ms": 16
+    },
+    {
+      "f": 37,
+      "aur_energy": 0.0,
+      "swell": 0.646,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 53.2,
+      "breathe": 1.568,
+      "timer_ms": 16
+    },
+    {
+      "f": 38,
+      "aur_energy": 0.0,
+      "swell": 0.663,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 54.1,
+      "breathe": 1.584,
+      "timer_ms": 16
+    },
+    {
+      "f": 39,
+      "aur_energy": 0.0,
+      "swell": 0.68,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.0,
+      "breathe": 1.6,
+      "timer_ms": 16
+    },
+    {
+      "f": 40,
+      "aur_energy": 0.0,
+      "swell": 0.696,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 55.9,
+      "breathe": 1.616,
+      "timer_ms": 16
+    },
+    {
+      "f": 41,
+      "aur_energy": 0.0,
+      "swell": 0.713,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 56.8,
+      "breathe": 1.632,
+      "timer_ms": 16
+    },
+    {
+      "f": 42,
+      "aur_energy": 0.0,
+      "swell": 0.728,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 57.6,
+      "breathe": 1.648,
+      "timer_ms": 16
+    },
+    {
+      "f": 43,
+      "aur_energy": 0.0,
+      "swell": 0.744,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 58.5,
+      "breathe": 1.664,
+      "timer_ms": 16
+    },
+    {
+      "f": 44,
+      "aur_energy": 0.0,
+      "swell": 0.759,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 59.4,
+      "breathe": 1.68,
+      "timer_ms": 16
+    },
+    {
+      "f": 45,
+      "aur_energy": 0.0,
+      "swell": 0.774,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 60.3,
+      "breathe": 1.696,
+      "timer_ms": 16
+    },
+    {
+      "f": 46,
+      "aur_energy": 0.0,
+      "swell": 0.788,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 61.2,
+      "breathe": 1.712,
+      "timer_ms": 16
+    },
+    {
+      "f": 47,
+      "aur_energy": 0.0,
+      "swell": 0.803,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.0,
+      "breathe": 1.728,
+      "timer_ms": 16
+    },
+    {
+      "f": 48,
+      "aur_energy": 0.0,
+      "swell": 0.816,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 62.9,
+      "breathe": 1.744,
+      "timer_ms": 16
+    },
+    {
+      "f": 49,
+      "aur_energy": 0.0,
+      "swell": 0.829,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 63.8,
+      "breathe": 1.76,
+      "timer_ms": 16
+    },
+    {
+      "f": 50,
+      "aur_energy": 0.0,
+      "swell": 0.842,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 64.7,
+      "breathe": 1.776,
+      "timer_ms": 16
+    },
+    {
+      "f": 51,
+      "aur_energy": 0.0,
+      "swell": 0.855,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 65.6,
+      "breathe": 1.792,
+      "timer_ms": 16
+    },
+    {
+      "f": 52,
+      "aur_energy": 0.0,
+      "swell": 0.867,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 66.4,
+      "breathe": 1.808,
+      "timer_ms": 16
+    },
+    {
+      "f": 53,
+      "aur_energy": 0.0,
+      "swell": 0.878,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 67.3,
+      "breathe": 1.824,
+      "timer_ms": 16
+    },
+    {
+      "f": 54,
+      "aur_energy": 0.0,
+      "swell": 0.889,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 68.2,
+      "breathe": 1.84,
+      "timer_ms": 16
+    },
+    {
+      "f": 55,
+      "aur_energy": 0.0,
+      "swell": 0.9,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 69.1,
+      "breathe": 1.856,
+      "timer_ms": 16
+    },
+    {
+      "f": 56,
+      "aur_energy": 0.0,
+      "swell": 0.91,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.0,
+      "breathe": 1.872,
+      "timer_ms": 16
+    },
+    {
+      "f": 57,
+      "aur_energy": 0.0,
+      "swell": 0.919,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 70.8,
+      "breathe": 1.888,
+      "timer_ms": 16
+    },
+    {
+      "f": 58,
+      "aur_energy": 0.0,
+      "swell": 0.928,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 71.7,
+      "breathe": 1.904,
+      "timer_ms": 16
+    },
+    {
+      "f": 59,
+      "aur_energy": 0.0,
+      "swell": 0.937,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 72.6,
+      "breathe": 1.92,
+      "timer_ms": 16
+    },
+    {
+      "f": 60,
+      "aur_energy": 0.0,
+      "swell": 0.945,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 73.5,
+      "breathe": 1.936,
+      "timer_ms": 16
+    },
+    {
+      "f": 61,
+      "aur_energy": 0.0,
+      "swell": 0.952,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 74.4,
+      "breathe": 1.952,
+      "timer_ms": 16
+    },
+    {
+      "f": 62,
+      "aur_energy": 0.0,
+      "swell": 0.959,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 75.2,
+      "breathe": 1.968,
+      "timer_ms": 16
+    },
+    {
+      "f": 63,
+      "aur_energy": 0.0,
+      "swell": 0.966,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 76.1,
+      "breathe": 1.984,
+      "timer_ms": 16
+    },
+    {
+      "f": 64,
+      "aur_energy": 0.0,
+      "swell": 0.972,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.0,
+      "breathe": 2.0,
+      "timer_ms": 16
+    },
+    {
+      "f": 65,
+      "aur_energy": 0.0,
+      "swell": 0.977,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 77.9,
+      "breathe": 2.016,
+      "timer_ms": 16
+    },
+    {
+      "f": 66,
+      "aur_energy": 0.0,
+      "swell": 0.982,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 78.8,
+      "breathe": 2.032,
+      "timer_ms": 16
+    },
+    {
+      "f": 67,
+      "aur_energy": 0.0,
+      "swell": 0.986,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 79.6,
+      "breathe": 2.048,
+      "timer_ms": 16
+    },
+    {
+      "f": 68,
+      "aur_energy": 0.0,
+      "swell": 0.99,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 80.5,
+      "breathe": 2.064,
+      "timer_ms": 16
+    },
+    {
+      "f": 69,
+      "aur_energy": 0.0,
+      "swell": 0.993,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 81.4,
+      "breathe": 2.08,
+      "timer_ms": 16
+    },
+    {
+      "f": 70,
+      "aur_energy": 0.0,
+      "swell": 0.995,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 82.3,
+      "breathe": 2.096,
+      "timer_ms": 16
+    },
+    {
+      "f": 71,
+      "aur_energy": 0.0,
+      "swell": 0.997,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 83.2,
+      "breathe": 2.112,
+      "timer_ms": 16
+    },
+    {
+      "f": 72,
+      "aur_energy": 0.0,
+      "swell": 0.999,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 84.0,
+      "breathe": 2.128,
+      "timer_ms": 16
+    },
+    {
+      "f": 73,
+      "aur_energy": 0.0,
+      "swell": 1.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 84.9,
+      "breathe": 2.144,
+      "timer_ms": 16
+    },
+    {
+      "f": 74,
+      "aur_energy": 0.0,
+      "swell": 1.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 85.8,
+      "breathe": 2.16,
+      "timer_ms": 16
+    },
+    {
+      "f": 75,
+      "aur_energy": 0.0,
+      "swell": 1.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 86.7,
+      "breathe": 2.176,
+      "timer_ms": 16
+    },
+    {
+      "f": 76,
+      "aur_energy": 0.0,
+      "swell": 0.999,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 87.6,
+      "breathe": 2.192,
+      "timer_ms": 16
+    },
+    {
+      "f": 77,
+      "aur_energy": 0.0,
+      "swell": 0.997,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 88.4,
+      "breathe": 2.208,
+      "timer_ms": 16
+    },
+    {
+      "f": 78,
+      "aur_energy": 0.0,
+      "swell": 0.995,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 89.3,
+      "breathe": 2.224,
+      "timer_ms": 16
+    },
+    {
+      "f": 79,
+      "aur_energy": 0.0,
+      "swell": 0.993,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 90.2,
+      "breathe": 2.24,
+      "timer_ms": 16
+    },
+    {
+      "f": 80,
+      "aur_energy": 0.0,
+      "swell": 0.99,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 91.1,
+      "breathe": 2.256,
+      "timer_ms": 16
+    },
+    {
+      "f": 81,
+      "aur_energy": 0.0,
+      "swell": 0.986,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 92.0,
+      "breathe": 2.272,
+      "timer_ms": 16
+    },
+    {
+      "f": 82,
+      "aur_energy": 0.0,
+      "swell": 0.982,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 92.8,
+      "breathe": 2.288,
+      "timer_ms": 16
+    },
+    {
+      "f": 83,
+      "aur_energy": 0.0,
+      "swell": 0.977,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 93.7,
+      "breathe": 2.304,
+      "timer_ms": 16
+    },
+    {
+      "f": 84,
+      "aur_energy": 0.0,
+      "swell": 0.972,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 94.6,
+      "breathe": 2.32,
+      "timer_ms": 16
+    },
+    {
+      "f": 85,
+      "aur_energy": 0.0,
+      "swell": 0.966,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 95.5,
+      "breathe": 2.336,
+      "timer_ms": 16
+    },
+    {
+      "f": 86,
+      "aur_energy": 0.0,
+      "swell": 0.959,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 96.4,
+      "breathe": 2.352,
+      "timer_ms": 16
+    },
+    {
+      "f": 87,
+      "aur_energy": 0.0,
+      "swell": 0.952,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 97.2,
+      "breathe": 2.368,
+      "timer_ms": 16
+    },
+    {
+      "f": 88,
+      "aur_energy": 0.0,
+      "swell": 0.945,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 98.1,
+      "breathe": 2.384,
+      "timer_ms": 16
+    },
+    {
+      "f": 89,
+      "aur_energy": 0.0,
+      "swell": 0.937,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 99.0,
+      "breathe": 2.4,
+      "timer_ms": 16
+    },
+    {
+      "f": 90,
+      "aur_energy": 0.0,
+      "swell": 0.928,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 99.9,
+      "breathe": 2.416,
+      "timer_ms": 16
+    },
+    {
+      "f": 91,
+      "aur_energy": 0.0,
+      "swell": 0.919,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 100.8,
+      "breathe": 2.432,
+      "timer_ms": 16
+    },
+    {
+      "f": 92,
+      "aur_energy": 0.0,
+      "swell": 0.91,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 101.6,
+      "breathe": 2.448,
+      "timer_ms": 16
+    },
+    {
+      "f": 93,
+      "aur_energy": 0.0,
+      "swell": 0.9,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 102.5,
+      "breathe": 2.464,
+      "timer_ms": 16
+    },
+    {
+      "f": 94,
+      "aur_energy": 0.0,
+      "swell": 0.889,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 103.4,
+      "breathe": 2.48,
+      "timer_ms": 16
+    },
+    {
+      "f": 95,
+      "aur_energy": 0.0,
+      "swell": 0.878,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 104.3,
+      "breathe": 2.496,
+      "timer_ms": 16
+    },
+    {
+      "f": 96,
+      "aur_energy": 0.0,
+      "swell": 0.867,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 105.2,
+      "breathe": 2.512,
+      "timer_ms": 16
+    },
+    {
+      "f": 97,
+      "aur_energy": 0.0,
+      "swell": 0.855,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 106.0,
+      "breathe": 2.528,
+      "timer_ms": 16
+    },
+    {
+      "f": 98,
+      "aur_energy": 0.0,
+      "swell": 0.842,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 106.9,
+      "breathe": 2.544,
+      "timer_ms": 16
+    },
+    {
+      "f": 99,
+      "aur_energy": 0.0,
+      "swell": 0.829,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 107.8,
+      "breathe": 2.56,
+      "timer_ms": 16
+    },
+    {
+      "f": 100,
+      "aur_energy": 0.0,
+      "swell": 0.816,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 108.7,
+      "breathe": 2.576,
+      "timer_ms": 16
+    },
+    {
+      "f": 101,
+      "aur_energy": 0.0,
+      "swell": 0.803,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 109.6,
+      "breathe": 2.592,
+      "timer_ms": 16
+    },
+    {
+      "f": 102,
+      "aur_energy": 0.0,
+      "swell": 0.788,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 110.4,
+      "breathe": 2.608,
+      "timer_ms": 16
+    },
+    {
+      "f": 103,
+      "aur_energy": 0.0,
+      "swell": 0.774,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 111.3,
+      "breathe": 2.624,
+      "timer_ms": 16
+    },
+    {
+      "f": 104,
+      "aur_energy": 0.0,
+      "swell": 0.759,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 112.2,
+      "breathe": 2.64,
+      "timer_ms": 16
+    },
+    {
+      "f": 105,
+      "aur_energy": 0.0,
+      "swell": 0.744,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 113.1,
+      "breathe": 2.656,
+      "timer_ms": 16
+    },
+    {
+      "f": 106,
+      "aur_energy": 0.0,
+      "swell": 0.728,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 114.0,
+      "breathe": 2.672,
+      "timer_ms": 16
+    },
+    {
+      "f": 107,
+      "aur_energy": 0.0,
+      "swell": 0.713,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 114.8,
+      "breathe": 2.688,
+      "timer_ms": 16
+    },
+    {
+      "f": 108,
+      "aur_energy": 0.0,
+      "swell": 0.696,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 115.7,
+      "breathe": 2.704,
+      "timer_ms": 16
+    },
+    {
+      "f": 109,
+      "aur_energy": 0.0,
+      "swell": 0.68,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 116.6,
+      "breathe": 2.72,
+      "timer_ms": 16
+    },
+    {
+      "f": 110,
+      "aur_energy": 0.0,
+      "swell": 0.663,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 117.5,
+      "breathe": 2.736,
+      "timer_ms": 16
+    },
+    {
+      "f": 111,
+      "aur_energy": 0.0,
+      "swell": 0.646,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 118.4,
+      "breathe": 2.752,
+      "timer_ms": 16
+    },
+    {
+      "f": 112,
+      "aur_energy": 0.0,
+      "swell": 0.629,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 119.2,
+      "breathe": 2.768,
+      "timer_ms": 16
+    },
+    {
+      "f": 113,
+      "aur_energy": 0.0,
+      "swell": 0.611,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 120.1,
+      "breathe": 2.784,
+      "timer_ms": 16
+    },
+    {
+      "f": 114,
+      "aur_energy": 0.0,
+      "swell": 0.593,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 121.0,
+      "breathe": 2.8,
+      "timer_ms": 16
+    },
+    {
+      "f": 115,
+      "aur_energy": 0.0,
+      "swell": 0.575,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 121.9,
+      "breathe": 2.816,
+      "timer_ms": 16
+    },
+    {
+      "f": 116,
+      "aur_energy": 0.0,
+      "swell": 0.557,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 122.8,
+      "breathe": 2.832,
+      "timer_ms": 16
+    },
+    {
+      "f": 117,
+      "aur_energy": 0.0,
+      "swell": 0.538,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 123.6,
+      "breathe": 2.848,
+      "timer_ms": 16
+    },
+    {
+      "f": 118,
+      "aur_energy": 0.0,
+      "swell": 0.52,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 124.5,
+      "breathe": 2.864,
+      "timer_ms": 16
+    },
+    {
+      "f": 119,
+      "aur_energy": 0.0,
+      "swell": 0.501,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 125.4,
+      "breathe": 2.88,
+      "timer_ms": 16
+    },
+    {
+      "f": 120,
+      "aur_energy": 0.0,
+      "swell": 0.482,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 126.3,
+      "breathe": 2.896,
+      "timer_ms": 16
+    },
+    {
+      "f": 121,
+      "aur_energy": 0.0,
+      "swell": 0.463,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 127.2,
+      "breathe": 2.912,
+      "timer_ms": 16
+    },
+    {
+      "f": 122,
+      "aur_energy": 0.0,
+      "swell": 0.444,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 128.0,
+      "breathe": 2.928,
+      "timer_ms": 16
+    },
+    {
+      "f": 123,
+      "aur_energy": 0.0,
+      "swell": 0.425,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 128.9,
+      "breathe": 2.944,
+      "timer_ms": 16
+    },
+    {
+      "f": 124,
+      "aur_energy": 0.0,
+      "swell": 0.406,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 129.8,
+      "breathe": 2.96,
+      "timer_ms": 16
+    },
+    {
+      "f": 125,
+      "aur_energy": 0.0,
+      "swell": 0.387,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 130.7,
+      "breathe": 2.976,
+      "timer_ms": 16
+    },
+    {
+      "f": 126,
+      "aur_energy": 0.0,
+      "swell": 0.368,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 131.6,
+      "breathe": 2.992,
+      "timer_ms": 16
+    },
+    {
+      "f": 127,
+      "aur_energy": 0.0,
+      "swell": 0.349,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 132.4,
+      "breathe": 3.008,
+      "timer_ms": 16
+    },
+    {
+      "f": 128,
+      "aur_energy": 0.0,
+      "swell": 0.33,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 133.3,
+      "breathe": 3.024,
+      "timer_ms": 16
+    },
+    {
+      "f": 129,
+      "aur_energy": 0.0,
+      "swell": 0.311,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 134.2,
+      "breathe": 3.04,
+      "timer_ms": 16
+    },
+    {
+      "f": 130,
+      "aur_energy": 0.0,
+      "swell": 0.292,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 135.1,
+      "breathe": 3.056,
+      "timer_ms": 16
+    },
+    {
+      "f": 131,
+      "aur_energy": 0.0,
+      "swell": 0.273,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 136.0,
+      "breathe": 3.072,
+      "timer_ms": 16
+    },
+    {
+      "f": 132,
+      "aur_energy": 0.0,
+      "swell": 0.254,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 136.8,
+      "breathe": 3.088,
+      "timer_ms": 16
+    },
+    {
+      "f": 133,
+      "aur_energy": 0.0,
+      "swell": 0.236,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 137.7,
+      "breathe": 3.104,
+      "timer_ms": 16
+    },
+    {
+      "f": 134,
+      "aur_energy": 0.0,
+      "swell": 0.217,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 138.6,
+      "breathe": 3.12,
+      "timer_ms": 16
+    },
+    {
+      "f": 135,
+      "aur_energy": 0.0,
+      "swell": 0.199,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 139.5,
+      "breathe": 3.136,
+      "timer_ms": 16
+    },
+    {
+      "f": 136,
+      "aur_energy": 0.0,
+      "swell": 0.181,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 140.4,
+      "breathe": 3.152,
+      "timer_ms": 16
+    },
+    {
+      "f": 137,
+      "aur_energy": 0.0,
+      "swell": 0.164,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 141.2,
+      "breathe": 3.168,
+      "timer_ms": 16
+    },
+    {
+      "f": 138,
+      "aur_energy": 0.0,
+      "swell": 0.147,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 142.1,
+      "breathe": 3.184,
+      "timer_ms": 16
+    },
+    {
+      "f": 139,
+      "aur_energy": 0.0,
+      "swell": 0.13,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 143.0,
+      "breathe": 3.2,
+      "timer_ms": 16
+    },
+    {
+      "f": 140,
+      "aur_energy": 0.0,
+      "swell": 0.113,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 143.9,
+      "breathe": 3.216,
+      "timer_ms": 16
+    },
+    {
+      "f": 141,
+      "aur_energy": 0.0,
+      "swell": 0.097,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 144.8,
+      "breathe": 3.232,
+      "timer_ms": 16
+    },
+    {
+      "f": 142,
+      "aur_energy": 0.0,
+      "swell": 0.082,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 145.6,
+      "breathe": 3.248,
+      "timer_ms": 16
+    },
+    {
+      "f": 143,
+      "aur_energy": 0.0,
+      "swell": 0.067,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 146.5,
+      "breathe": 3.264,
+      "timer_ms": 16
+    },
+    {
+      "f": 144,
+      "aur_energy": 0.0,
+      "swell": 0.053,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 147.4,
+      "breathe": 3.28,
+      "timer_ms": 16
+    },
+    {
+      "f": 145,
+      "aur_energy": 0.0,
+      "swell": 0.04,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 148.3,
+      "breathe": 3.296,
+      "timer_ms": 16
+    },
+    {
+      "f": 146,
+      "aur_energy": 0.0,
+      "swell": 0.027,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 149.2,
+      "breathe": 3.312,
+      "timer_ms": 16
+    },
+    {
+      "f": 147,
+      "aur_energy": 0.0,
+      "swell": 0.016,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 150.0,
+      "breathe": 3.328,
+      "timer_ms": 16
+    },
+    {
+      "f": 148,
+      "aur_energy": 0.0,
+      "swell": 0.007,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 150.9,
+      "breathe": 3.344,
+      "timer_ms": 16
+    },
+    {
+      "f": 149,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 151.8,
+      "breathe": 3.36,
+      "timer_ms": 16
+    },
+    {
+      "f": 150,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 152.7,
+      "breathe": 3.376,
+      "timer_ms": 16
+    },
+    {
+      "f": 151,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 153.6,
+      "breathe": 3.392,
+      "timer_ms": 16
+    },
+    {
+      "f": 152,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 154.4,
+      "breathe": 3.408,
+      "timer_ms": 16
+    },
+    {
+      "f": 153,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 155.3,
+      "breathe": 3.424,
+      "timer_ms": 16
+    },
+    {
+      "f": 154,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 156.2,
+      "breathe": 3.44,
+      "timer_ms": 16
+    },
+    {
+      "f": 155,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 157.1,
+      "breathe": 3.456,
+      "timer_ms": 16
+    },
+    {
+      "f": 156,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 158.0,
+      "breathe": 3.472,
+      "timer_ms": 16
+    },
+    {
+      "f": 157,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 158.8,
+      "breathe": 3.488,
+      "timer_ms": 16
+    },
+    {
+      "f": 158,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 159.7,
+      "breathe": 3.504,
+      "timer_ms": 16
+    },
+    {
+      "f": 159,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 160.6,
+      "breathe": 3.52,
+      "timer_ms": 16
+    },
+    {
+      "f": 160,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 161.5,
+      "breathe": 3.536,
+      "timer_ms": 16
+    },
+    {
+      "f": 161,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 162.4,
+      "breathe": 3.552,
+      "timer_ms": 16
+    },
+    {
+      "f": 162,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 163.2,
+      "breathe": 3.568,
+      "timer_ms": 16
+    },
+    {
+      "f": 163,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 164.1,
+      "breathe": 3.584,
+      "timer_ms": 16
+    },
+    {
+      "f": 164,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 165.0,
+      "breathe": 3.6,
+      "timer_ms": 16
+    },
+    {
+      "f": 165,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 165.9,
+      "breathe": 3.616,
+      "timer_ms": 16
+    },
+    {
+      "f": 166,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 166.8,
+      "breathe": 3.632,
+      "timer_ms": 16
+    },
+    {
+      "f": 167,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 167.6,
+      "breathe": 3.648,
+      "timer_ms": 16
+    },
+    {
+      "f": 168,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 168.5,
+      "breathe": 3.664,
+      "timer_ms": 16
+    },
+    {
+      "f": 169,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 169.4,
+      "breathe": 3.68,
+      "timer_ms": 16
+    },
+    {
+      "f": 170,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 170.3,
+      "breathe": 3.696,
+      "timer_ms": 16
+    },
+    {
+      "f": 171,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 171.2,
+      "breathe": 3.712,
+      "timer_ms": 16
+    },
+    {
+      "f": 172,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 172.0,
+      "breathe": 3.728,
+      "timer_ms": 16
+    },
+    {
+      "f": 173,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 172.9,
+      "breathe": 3.744,
+      "timer_ms": 16
+    },
+    {
+      "f": 174,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 173.8,
+      "breathe": 3.76,
+      "timer_ms": 16
+    },
+    {
+      "f": 175,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 174.7,
+      "breathe": 3.776,
+      "timer_ms": 16
+    },
+    {
+      "f": 176,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 175.6,
+      "breathe": 3.792,
+      "timer_ms": 16
+    },
+    {
+      "f": 177,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 176.4,
+      "breathe": 3.808,
+      "timer_ms": 16
+    },
+    {
+      "f": 178,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 177.3,
+      "breathe": 3.824,
+      "timer_ms": 16
+    },
+    {
+      "f": 179,
+      "aur_energy": 0.0,
+      "swell": 0.0,
+      "rim_breath": 0.0,
+      "cur_mid": [
+        82,
+        197,
+        204
+      ],
+      "orbit": 178.2,
+      "breathe": 3.84,
+      "timer_ms": 16
+    }
+  ]
+}

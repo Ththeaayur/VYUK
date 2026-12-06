@@ -379,6 +379,22 @@ class SessionLearningMixin:
             except Exception:  # noqa: BLE001 — the turn stands
                 pass
         self._transcript_history.append({"role": role, "content": text})
+        # Wave 3 (H-03): the last-heard seam. A user transcript
+        # arrives here on the GUI thread (BridgeSignals, queued)
+        # — this is the HUD's ONLY last-heard source; the live
+        # session is never read directly. The text is stored
+        # raw here and allowlisted at the orb boundary
+        # (MiniOrb.set_hud -> core/mini_orb_hud.hud_line), so a
+        # code or password in the user's own words can never
+        # reach the pixels (H-04).
+        if role == "user":
+            try:
+                self._mini_orb_last_heard = str(text or "")
+                mini = getattr(self, "mini_orb", None)
+                if mini is not None:
+                    mini.set_hud(heard=str(text or ""))
+            except Exception:  # noqa: BLE001 — a HUD feed never breaks a turn
+                pass
         if role == "user":
             # Field-check fix #7 (U4 #29): a genuine new user
             # turn supersedes the send Stop just cancelled —

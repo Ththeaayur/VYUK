@@ -110,7 +110,10 @@ def _scan_dialog_files():
 
 
 ALLOWLIST_COLOURS = {
-    'gui/mini_orb.py': {'#35d6ff', '#3d8bff', '#464c56', '#6e7682', '#7c8cff', '#8a919c', '#a78bfa', '#aa3746', '#bec6d0', '#c9ced6', '#e6fbff', '#efe9ff', '#f06e6e', '#fd465a', '#ff5468', '#ff6a00', '#ff7eb6', '#ff9a7a', '#ffb020', '#ffbebe', '#ffe3e6', '#ffe8d6', '#fff1d6', '#ffffff', 'rgb(hex_color:str)'},
+    # Wave 0 (V-01/V-08, 2026-12-06): gui/mini_orb.py left the
+    # allowlist entirely — the named-theme copy (old blue palette)
+    # is deleted and the file carries no colour literal at all
+    # (palette resolves through the one palette source).
     'gui/onboarding.py': {'#3dd68c', '#4dd8d0', '#7c8cff', '#b9c4ff', '#ff9a9a', '#ffb86b', 'rgba(124,140,255,28)', 'rgba(124,140,255,36)', 'rgba(235,238,255,165)', 'rgba(255,255,255,10)', 'rgba(255,255,255,12)', 'rgba(255,255,255,18)', 'rgba(255,255,255,20)', 'rgba(255,255,255,22)', 'rgba(255,255,255,64)', 'rgba(255,255,255,7)'},
     # INTENTIONAL (GUI split #6): gui/style.py split verbatim into
     # style_tokens / style_sheet / style_theme; the old entry's literal

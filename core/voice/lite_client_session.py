@@ -744,6 +744,36 @@ class LiteLiveSession:
                 return
         except Exception:  # noqa: BLE001 — the check never breaks a turn
             pass
+        # Wave 2b (mini orb): a spoken "there" / "look here" /
+        # "click there" / "yes" answering the orb's ask is the
+        # pointer, not a model turn — the deterministic matcher
+        # (core/mini_orb_voice, the phone-link precedent) routes
+        # it to the window's Wave 2 mixin methods, and the turn
+        # ends with the spoken outcome. A "yes" with no orb ask
+        # pending is not consumed and falls through. Runs in the
+        # executor like the phone-link check: the window call hops
+        # to the GUI thread, and a click can take seconds. The
+        # voice flag is evaluated HERE, in the loop thread — a
+        # worker thread starts with fresh contextvars (GAPS-23
+        # F-V7), so reading it inside the executor would always
+        # be False. Best-effort, never turn-breaking.
+        try:
+            from ..mini_orb_voice import (
+                try_mini_orb_voice_turn as _try_mini_orb_turn,
+            )
+            from ..voice_origin import voice_turn_active as _voice_active
+            _loop = asyncio.get_running_loop()
+            _consumed, _message = await _loop.run_in_executor(
+                None, _try_mini_orb_turn, text, _voice_active())
+            if _consumed:
+                self._emit_assistant(_message)
+                _timer.mark("reply_ready")
+                await self._speak(_message)
+                if _own_timer:
+                    finish_turn_timer(self, _timer, "lite")
+                return
+        except Exception:  # noqa: BLE001 — the check never breaks a turn
+            pass
         # 10e (Wave 3 load-bearing fix-up): a mid-task correction
         # ("no, open it in Word, not Notepad") is captured against
         # the live run before the model sees it — the correction

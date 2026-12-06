@@ -4015,6 +4015,24 @@ def stop_reflex_run() -> str:
     return _reflex_report_summary(report, report_game)
 
 
+def reflex_is_running() -> tuple[bool, str | None]:
+    """Structured reflex state for surfaces that need more than a
+    sentence — the mini orb's game row (Wave 4, C-02): (True, game)
+    while a run is live, (False, None) otherwise. Reads the same
+    ``_REFLEX_RUN`` the status sentence reads, under the same lock;
+    never raises. A game with no reflex loop has no toggle — the
+    caller shows read-only status instead of inventing one."""
+    try:
+        with _REFLEX_LOCK:
+            session = _REFLEX_RUN.get("session")
+            game = _REFLEX_RUN.get("game")
+        if session is None:
+            return False, None
+        return True, (str(game) if game else None)
+    except Exception:  # noqa: BLE001 — unreadable reads as not running
+        return False, None
+
+
 def reflex_run_status() -> str:
     """The reflex run status — live while a run goes; the last
     run's summary after it ends. Never invented."""

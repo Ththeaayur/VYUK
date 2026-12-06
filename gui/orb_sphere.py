@@ -304,7 +304,8 @@ def icosphere_edges(subdivisions: int = 1):
 
 def paint_mesh_sphere(painter, cx: float, cy: float, radius: float,
                       state: SphereState, highlight, mid,
-                      dimf: float, lod: int = 0) -> int:
+                      dimf: float, lod: int = 0,
+                      thin: bool = False) -> int:
     """Paint the geodesic wireframe mesh over the particle sphere.
 
     The mesh turns with the same yaw/pitch/swell as the particles
@@ -312,13 +313,21 @@ def paint_mesh_sphere(painter, cx: float, cy: float, radius: float,
     edges faint (alpha ~28), front edges brighter (alpha ~110)
     in the palette mid, with the nearest edges in the highlight.
     Returns the edge count painted.
+
+    ``thin`` (mini orb, Wave 0 V-03): the 92 px orb cannot carry
+    the full 120-edge mesh — it turns to mush. A thin mesh is the
+    bare icosahedron (30 edges) at 0.6x alpha: the wireframe
+    still reads, the sphere still turns as one. At lod >= 2
+    without ``thin`` the mesh stays off (the home orb's rule);
+    ``thin`` is the mini's explicit opt-in, so the home orb is
+    untouched.
     """
     from PySide6.QtCore import QLineF, Qt
     from PySide6.QtGui import QColor, QPen
 
-    if lod >= 2:
+    if lod >= 2 and not thin:
         return 0
-    edges = icosphere_edges(1)
+    edges = icosphere_edges(0 if thin else 1)
     # Project the mesh through the SAME rotation as the particle
     # lattice (yaw around Y, pitch around X — the project_points
     # math, without its far-to-near sort, so the edge pairing
@@ -349,7 +358,10 @@ def paint_mesh_sphere(painter, cx: float, cy: float, radius: float,
             QLineF(cx + a[0], cy + a[1],
                    cx + b[0], cy + b[1]))
     # Far band first (drawn under), near band last (on top).
-    alphas = (28, 58, 110)
+    # Thin (mini) meshes run at 0.6x alpha — fewer lines AND
+    # fainter lines, so the 92 px sphere keeps its wireframe
+    # without turning to mush.
+    alphas = (28, 58, 110) if not thin else (17, 35, 66)
     bases = (mid, mid, highlight)
     painter.setBrush(Qt.BrushStyle.NoBrush)
     for band in (2, 1, 0):

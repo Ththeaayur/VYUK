@@ -1796,12 +1796,21 @@ class MemoryActivityMixin:
             pass  # next launch (the dialog shows again, honestly)
         if outcome == "send" and prepared is not None:
             try:
-                from PySide6.QtWidgets import QFileDialog
+                try:
+                    from .design_system.dialogs import HudDialog
+                except ImportError:
+                    from voice_assistant.gui.design_system.dialogs import (  # type: ignore
+                        HudDialog)
                 from voice_assistant.gui.window_trust import (
                     export_frozen_report)
-                path, _selected = QFileDialog.getSaveFileName(
+                # P9: the export picker is an in-theme preamble now,
+                # not a bare native dialog.
+                path = HudDialog.pick_file(
                     self, "Save crash report",
-                    "vyuk-crash-report.json", "JSON (*.json)")
+                    "Choose where to save the crash report. It is a "
+                    "plain JSON file you can read or share.",
+                    file_filter="JSON (*.json)", save=True,
+                    initial="vyuk-crash-report.json")
                 if path:
                     export_frozen_report(prepared, path)
             except Exception:  # noqa: BLE001 — an unsaved report

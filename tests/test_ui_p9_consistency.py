@@ -57,8 +57,12 @@ class TestPickersExist(unittest.TestCase):
         self.assertNotIn("#35D6FF", dlg)
         self.assertNotIn("#35d6ff", dlg)
         orb = _read("gui/mini_orb.py")
-        self.assertIn("QColor(ORB_GREY_HI), QColor(ORB_GREY_MID), "
-                      "QColor(ORB_GREY_LO)", orb)
+        # Mini orb Wave 0 (V-01/V-07): the mini resolves its
+        # palette — including the private grey triple — through
+        # the one shared source orb_triple(), so there is no
+        # QColor(ORB_GREY_*) reference left to pin and, as before,
+        # no grey literal either.
+        self.assertIn('_orb_triple(None, "PRIVATE")', orb)
         self.assertNotIn("#A8A8A8", orb)
         self.assertNotIn("#8C8C8C", orb)
         self.assertNotIn("#6E6E6E", orb)
