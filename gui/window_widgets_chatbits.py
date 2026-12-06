@@ -6,6 +6,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QGuiApplication,
+    QIcon,
     QPainter,
     QPainterPath,
     QPen,
@@ -44,11 +45,149 @@ from PySide6.QtCore import (
     Signal,
 )
 import math
-from .style import ACCENT_2, BG, DANGER, OK, TEXT, TEXT_MUTED
+from .style import ACCENT, ACCENT_2, BG, DANGER, OK, TEXT, TEXT_MUTED
+from .style_tokens import ICON_SIZES, MONO_FONT_STACK
 from .design_system.palette import parse_color, with_alpha
 
 
 _ASSETS = Path(__file__).resolve().parent / "assets"
+
+
+# ------------------------------------------------------------ P3: painted icons
+def _painted_icon(kind: str, color: str, size: int = 16) -> QIcon:
+    """A small glyph painted with QPainter — for stems the bundled
+    Phosphor set does not carry (plus, three-dots, copy,
+    regenerate, filled square). Real vector icons, never text
+    glyphs (§3.5): a text "■" or "···" renders differently on
+    every machine. ``color`` is a token value passed by the
+    caller; ``size`` is one of the §3.5 scale (16/20/24)."""
+    if size not in ICON_SIZES:
+        raise ValueError(
+            f"icon size must be one of {ICON_SIZES}, got {size!r}")
+    pix = QPixmap(size * 2, size * 2)
+    pix.fill(Qt.GlobalColor.transparent)
+    pix.setDevicePixelRatio(2)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(2, 2)
+    u = size / 20.0
+    c = size / 2.0
+    col = QColor(color)
+    if kind == "plus":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(col)
+        painter.drawRoundedRect(
+            int(c - 6 * u), int(c - 1.3 * u), int(12 * u), int(2.6 * u),
+            1.3 * u, 1.3 * u)
+        painter.drawRoundedRect(
+            int(c - 1.3 * u), int(c - 6 * u), int(2.6 * u), int(12 * u),
+            1.3 * u, 1.3 * u)
+    elif kind == "dots":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(col)
+        for dx in (-6.0, 0.0, 6.0):
+            painter.drawEllipse(
+                int(c + dx * u - 2.2 * u), int(c - 2.2 * u),
+                int(4.4 * u), int(4.4 * u))
+    elif kind == "copy":
+        pen = QPen(col, 1.8 * u, Qt.PenStyle.SolidLine,
+                   Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(
+            int(c - 7 * u), int(c - 4 * u), int(11 * u), int(12 * u),
+            2 * u, 2 * u)
+        painter.drawRoundedRect(
+            int(c - 4 * u), int(c - 7 * u), int(11 * u), int(12 * u),
+            2 * u, 2 * u)
+    elif kind == "regenerate":
+        pen = QPen(col, 2 * u, Qt.PenStyle.SolidLine,
+                   Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        r = 6.5 * u
+        painter.drawArc(
+            int(c - r), int(c - r), int(2 * r), int(2 * r),
+            45 * 16, 270 * 16)
+        # Arrowhead at the arc's end (315° in Qt's angles): the
+        # tip sits on the circle, the triangle points along the
+        # tangent (up-right there).
+        tip_x = c + r * 0.7071
+        tip_y = c + r * 0.7071
+        painter.save()
+        painter.translate(tip_x, tip_y)
+        painter.rotate(-45)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(col)
+        path = QPainterPath()
+        path.moveTo(0, 0)
+        path.lineTo(-7 * u, -4.5 * u)
+        path.lineTo(-7 * u, 4.5 * u)
+        path.closeSubpath()
+        painter.drawPath(path)
+        painter.restore()
+    elif kind == "square-filled":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(col)
+        painter.drawRoundedRect(
+            int(c - 7 * u), int(c - 7 * u), int(14 * u), int(14 * u),
+            2 * u, 2 * u)
+    else:
+        raise ValueError(f"unknown painted icon {kind!r}")
+    painter.end()
+    return QIcon(pix)
+
+
+class _PaintedOrbDisc(QWidget):
+    """Fallback orb mark: a painted radial disc in the theme
+    accent. Used only when the mini-orb canvas cannot be built;
+    the real avatar is _orb_avatar_widget() below."""
+
+    def __init__(self, size: int = 32, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+
+    def paintEvent(self, event):  # noqa: N802 (Qt naming)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        grad = QRadialGradient(
+            self.width() / 2.0, self.height() / 2.0,
+            self.width() / 2.0)
+        grad.setColorAt(0.0, QColor(ACCENT))
+        grad.setColorAt(0.55, QColor(ACCENT_2))
+        edge = QColor(ACCENT_2)
+        edge.setAlpha(0)
+        grad.setColorAt(1.0, edge)
+        painter.setBrush(grad)
+        painter.drawEllipse(0, 0, self.width(), self.height())
+
+
+def _orb_avatar_widget(size: int = 32) -> QWidget:
+    """A 32px orb mark for an assistant bubble / send ack (P3 §4.2).
+
+    The mini-orb canvas, static: its 33 ms timer is stopped so a
+    long transcript does not run one timer per bubble — the live
+    state is carried by the speaking equaliser and the streaming
+    caret, not by fifty breathing orbs. Falls back to a painted
+    disc when the canvas cannot be built."""
+    try:
+        from .mini_orb import _AuraMiniCanvas
+        canvas = _AuraMiniCanvas()
+        canvas.setFixedSize(size, size)
+        timer = getattr(canvas, "_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 — a stopped timer is a bonus
+                pass
+        try:
+            canvas.set_state("IDLE")
+        except Exception:  # noqa: BLE001 — the default state still paints
+            pass
+        return canvas
+    except Exception:  # noqa: BLE001 — painted disc, never a crash
+        return _PaintedOrbDisc(size)
 
 class WaveformWidget(QWidget):
     """Live voice waveform for the dock (Phase 2).
@@ -119,34 +258,39 @@ class MiniEq(QWidget):
             h = 2 + v * 10
             painter.drawRoundedRect(i * 10, int(13 - h), 4, int(h), 2, 2)
 
-class ThinkingDots(QWidget):
-    """Painted thinking indicator — three accent dots on a travelling wave.
+class ThinkingSkeleton(QWidget):
+    """The thinking state (P3 §4.2): a skeleton of the coming reply
+    — three grey bars + "Thinking…" — not three dots in a grey box.
+    The bars pulse in sequence; the window's existing thinking
+    timer drives it through set_phase(), and set_accent() is kept
+    for the call sites that pass the orb's accent (the bars stay
+    muted grey by design)."""
 
-    Refinement A: replaces the old \u25cf \u25cb \u25cb text glyphs (which
-    rendered differently on every machine). Real painted circles whose
-    radius and alpha ride a sine wave; the main window's existing thinking
-    timer drives it through set_phase(), and the colour follows the orb's
-    live accent.
-    """
+    _BAR_W = 26
+    _BAR_GAP = 6
+    _BAR_H = 8
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(48, 14)
         self._phase = 0.0
         self._accent = QColor(ACCENT)
+        fm = QFontMetrics(self.font())
+        text_w = fm.horizontalAdvance("Thinking…")
+        self.setFixedSize(
+            3 * self._BAR_W + 2 * self._BAR_GAP + 8 + text_w, 20)
 
     def set_accent(self, color: QColor):
         try:
             if color is not None and color.isValid():
                 self._accent = QColor(color)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — the bars stay muted
             pass
 
     def set_phase(self, phase: int):
-        self._phase = phase * 0.55
+        self._phase = float(phase) * 0.55
         self.update()
 
-    def paintEvent(self, event):
+    def paintEvent(self, event):  # noqa: N802 (Qt naming)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -154,13 +298,24 @@ class ThinkingDots(QWidget):
         for i in range(3):
             wave = 0.5 + 0.5 * math.sin(
                 2 * math.pi * (self._phase - i * 0.8) / 4.5)
-            r = 2.6 + 1.9 * wave
-            painter.setBrush(QColor(
-                self._accent.red(), self._accent.green(),
-                self._accent.blue(), 80 + int(175 * wave)))
-            cx = 8 + i * 16
-            painter.drawEllipse(
-                int(cx - r), int(cy - r), int(2 * r), int(2 * r))
+            bar_col = QColor(TEXT_MUTED)
+            bar_col.setAlpha(60 + int(120 * wave))
+            painter.setBrush(bar_col)
+            x = i * (self._BAR_W + self._BAR_GAP)
+            painter.drawRoundedRect(
+                int(x), int(cy - self._BAR_H / 2),
+                self._BAR_W, self._BAR_H, 4, 4)
+        painter.setPen(QColor(TEXT_MUTED))
+        painter.setFont(self.font())
+        text_x = 3 * self._BAR_W + 2 * self._BAR_GAP + 8
+        painter.drawText(text_x, int(cy + 5), "Thinking…")
+
+
+# The thinking indicator's old name: _show_thinking_bubble and
+# the window re-export still construct ThinkingDots, so the name
+# stays as an alias for the skeleton — same constructor, same
+# set_phase / set_accent surface.
+ThinkingDots = ThinkingSkeleton
 
 class _ActivitySparkline(QWidget):
     """v5.17 (Ears A13): seven days of listening vs speaking time,
@@ -222,23 +377,71 @@ class _ActivitySparkline(QWidget):
         except Exception:  # noqa: BLE001 — a sparkline must never break the page
             pass
 
-class _CodeBlock(QFrame):
-    """A fenced code block inside a chat bubble: monospace,
-    spacing preserved, horizontally scrollable, with its own
-    Copy button (Phase 2, chatbox #14)."""
+def _highlight_code_html(code: str, language: str) -> str | None:
+    """Pygments HTML for one code block, dark-native.
 
-    def __init__(self, code: str, parent=None):
+    The existing highlighter (Pygments) with its dark "monokai"
+    style, nowrap, no classes: bare spans, no wrapper, no
+    background — the block keeps CODE_BG from the sheet.
+    core/chat_render.highlight_code is NOT reused here: it pins
+    the light default style (a near-white background, dark-red
+    strings), which is unreadable on the dark code panel. None
+    when Pygments is absent — the caller falls back to plain text.
+    """
+    try:
+        from pygments import highlight as _hl
+        from pygments.formatters import HtmlFormatter as _HF
+        from pygments.lexers import (
+            TextLexer as _TL,
+            get_lexer_by_name as _lex,
+        )
+    except Exception:  # noqa: BLE001 — no Pygments, plain text
+        return None
+    try:
+        lexer = _lex(language or "text")
+    except Exception:  # noqa: BLE001 — unknown language, plain text
+        lexer = _TL()
+    try:
+        return _hl(code, lexer,
+                    _HF(nowrap=True, noclasses=True, style="monokai"))
+    except Exception:  # noqa: BLE001 — never break a bubble
+        return None
+
+
+class _CodeBlock(QFrame):
+    """A fenced code block inside a chat bubble (P3 §4.2): the
+    language name is shown (never stripped), syntax-coloured by
+    language, line numbers in the gutter, a Copy button, and a
+    Show more / Show less toggle past 10 lines (then it scrolls
+    inside). Copy takes the original code, never the gutter."""
+
+    _MAX_LINES = 10
+
+    def __init__(self, code: str, language: str = "text", parent=None):
         super().__init__(parent)
         self.setObjectName("codeBlock")
         self._code = code
+        self._language = (language or "text").strip() or "text"
+        self._line_count = max(1, code.count("\n") + 1)
+        self._expanded = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(4)
         head = QHBoxLayout()
-        lbl = QLabel("CODE")
+        lbl = QLabel(self._language)
         lbl.setObjectName("codeHead")
         head.addWidget(lbl)
         head.addStretch()
+        self._more_btn = None
+        if self._line_count > self._MAX_LINES:
+            more = QPushButton("Show more")
+            more.setObjectName("bubbleAction")
+            more.setCursor(Qt.CursorShape.PointingHandCursor)
+            more.setAccessibleDescription(
+                "Show the whole code block")
+            more.clicked.connect(self._toggle_expand)
+            head.addWidget(more)
+            self._more_btn = more
         btn = QPushButton("Copy")
         btn.setObjectName("bubbleAction")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -246,16 +449,69 @@ class _CodeBlock(QFrame):
         btn.clicked.connect(self._copy)
         head.addWidget(btn)
         lay.addLayout(head)
-        edit = QPlainTextEdit()
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(8)
+        gutter = QPlainTextEdit()
+        gutter.setObjectName("codeGutter")
+        gutter.setPlainText("\n".join(
+            str(i + 1) for i in range(self._line_count)))
+        gutter.setReadOnly(True)
+        gutter.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        gutter.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        gutter.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        gutter.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        digits = len(str(self._line_count))
+        gutter.setFixedWidth(
+            gutter.fontMetrics().horizontalAdvance("9" * digits) + 8)
+        body.addWidget(gutter)
+        self._gutter = gutter
+        edit = QTextEdit()
         edit.setObjectName("codeText")
-        edit.setPlainText(code)
         edit.setReadOnly(True)
-        edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        lines = max(1, code.count("\n") + 1)
-        lh = edit.fontMetrics().lineSpacing()
-        edit.setFixedHeight(min(10, lines) * lh + 14)
-        lay.addWidget(edit)
+        edit.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        html = _highlight_code_html(code, self._language)
+        if html is None:
+            edit.setPlainText(code)
+        else:
+            # <pre> keeps the newlines: setHtml would collapse
+            # them to spaces. The mono stack + size are set
+            # inline so the pre never falls back to another face.
+            edit.setHtml(
+                f'<pre style="font-family:{MONO_FONT_STACK};'
+                f'font-size:12.5px;margin:0">{html}</pre>')
+        edit.verticalScrollBar().valueChanged.connect(
+            self._sync_gutter_scroll)
+        body.addWidget(edit, 1)
+        lay.addLayout(body)
         self._edit = edit
+        self._apply_height()
+
+    def _sync_gutter_scroll(self, value: int):
+        try:
+            self._gutter.verticalScrollBar().setValue(value)
+        except Exception:  # noqa: BLE001 — the gutter never breaks
+            pass
+
+    def _toggle_expand(self):
+        self._expanded = not self._expanded
+        if self._more_btn is not None:
+            self._more_btn.setText(
+                "Show less" if self._expanded else "Show more")
+        self._apply_height()
+
+    def _apply_height(self):
+        try:
+            lh = self._edit.fontMetrics().lineSpacing()
+            lines = (self._line_count if self._expanded
+                     else min(self._MAX_LINES, self._line_count))
+            height = lines * lh + 14
+            self._edit.setFixedHeight(height)
+            self._gutter.setFixedHeight(height)
+        except Exception:  # noqa: BLE001 — a stale height never breaks
+            pass
 
     def _copy(self):
         try:
@@ -265,9 +521,10 @@ class _CodeBlock(QFrame):
 
 class _ComposerEdit(QTextEdit):
     """Phase 2 (chatbox #3): the dock composer — multi-line and
-    auto-growing (1–5 lines). Enter sends; Shift+Enter makes a new
-    line. Keeps the small QLineEdit-shaped surface the rest of the
-    window already uses: text(), setText(), clear()."""
+    auto-growing (1–8 lines, P3 §4.1: 56 px single-line, 196 px
+    at 8 lines). Enter sends; Shift+Enter makes a new line. Keeps
+    the small QLineEdit-shaped surface the rest of the window
+    already uses: text(), setText(), clear()."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -324,7 +581,7 @@ class _ComposerEdit(QTextEdit):
         except Exception:  # noqa: BLE001
             doc_h = 22
         line = max(18, self.fontMetrics().lineSpacing())
-        new_h = max(46, min(doc_h + 20, line * 5 + 20))
+        new_h = max(44, min(doc_h + 20, line * 8 + 20))
         # No-op guard: a height set issued from a document-layout
         # signal must not re-enter layout when already correct.
         if new_h != self.height():
@@ -360,3 +617,45 @@ def _aura_chip_pixmap():
             Qt.TransformationMode.SmoothTransformation)
     _aura_chip_pixmap_cache = pm
     return pm
+
+
+class SendAckRow(QWidget):
+    """The in-transcript send acknowledgement (P3 §4.2): an orb
+    flare in the transcript — a small orb mark + "Sent" — shown
+    the moment a message is sent, gone ~1.5 s later. It inserts
+    itself at the end of the chat layout and removes itself; it
+    never touches the transcript tree. The hook lives in
+    _send_typed_message (window_chat_session_typed.py, outside
+    P3's files): one line, SendAckRow.show_after(self.chat_layout).
+    """
+
+    _LIFETIME_MS = 1500
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(8)
+        lay.addWidget(_orb_avatar_widget(28))
+        lbl = QLabel("Sent")
+        lbl.setObjectName("chatMsgTime")
+        lay.addWidget(lbl)
+        lay.addStretch()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self._LIFETIME_MS)
+        self._timer.timeout.connect(self.deleteLater)
+        self._timer.start()
+
+    @staticmethod
+    def show_after(chat_layout):
+        """Insert the ack at the end of a chat layout, or None
+        when there is no layout to attach to."""
+        try:
+            if chat_layout is None:
+                return None
+            row = SendAckRow()
+            chat_layout.addWidget(row)
+            return row
+        except Exception:  # noqa: BLE001 — the ack never breaks send
+            return None

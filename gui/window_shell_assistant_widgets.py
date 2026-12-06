@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLayout,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,

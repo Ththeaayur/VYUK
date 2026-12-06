@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QBoxLayout,
     QComboBox,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -51,9 +50,6 @@ from voice_assistant.core.gui_facade import (
     qsettings_remove,
     qsettings_set,
 )
-
-# Main stack page index for Skills (order in window_shell_sidebar.py).
-PAGE_SKILLS = 3
 
 
 class _ResizeWatcher(QObject):
@@ -861,8 +857,11 @@ class PagesMemoryMixin:
 
     def _on_doc_add_folder(self) -> None:
         """Pick a folder to index into document memory."""
-        folder = QFileDialog.getExistingDirectory(
-            self, "Index a folder into document memory")
+        folder = HudDialog.pick_folder(
+            self, "Index a folder into document memory",
+            "Choose a folder to index into VYUK's document memory. "
+            "Its files become searchable passages; the files "
+            "themselves are never moved or changed.")
         if not folder:
             return
         try:
@@ -892,9 +891,8 @@ class PagesMemoryMixin:
         source = self._doc_selected_source
         if not source:
             return
-        # Tier 8 fixes Group C: stock dialog replaced with the
-        # HUD confirm (Command Deck guard — the Tier 2
-        # pattern, HudDialog.confirm, default No).
+        # P9: the forget confirm is an in-theme confirm now,
+        # not a stock message box.
         if not HudDialog.confirm(
                 self, "Forget document",
                 f"Forget this document?\n{source}\n\nIts passages leave "
@@ -907,12 +905,12 @@ class PagesMemoryMixin:
         except Exception as exc:  # noqa: BLE001 — say so, don't crash
             self._doc_detail.setText(f"Couldn't forget it: {exc}")
             return
-        if not (result or {}).get("ok"):
+        if not result.get("ok"):
             self._doc_detail.setText(
-                f"Couldn't forget it: {(result or {}).get('reason', 'unknown')}")
+                f"Couldn't forget it: {result.get('reason', 'unknown')}")
             return
         self._doc_detail.setText(
-            f"Forgotten: {(result or {}).get('passages_removed', 0)} "
+            f"Forgotten: {result.get('passages_removed', 0)} "
             "passage(s) removed.")
         self._refresh_documents()
 
@@ -1455,7 +1453,10 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
-            return int(_store.episode_count())
+            rows = _store._execute(
+                "SELECT COUNT(*) AS n FROM episodes", fetch_one=True)
+            if isinstance(rows, dict):
+                return int(rows.get("n") or 0)
         except Exception:  # noqa: BLE001
             pass
         return 0
@@ -1831,8 +1832,11 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
-            days = _store.episode_days(limit=30)
-            return list(days) if isinstance(days, list) else []
+            rows = _store._execute(
+                "SELECT date, COUNT(*) AS count FROM episodes "
+                "GROUP BY date ORDER BY date DESC LIMIT 30",
+                fetch=True)
+            return list(rows) if isinstance(rows, list) else []
         except Exception:  # noqa: BLE001
             return []
 
@@ -1842,8 +1846,11 @@ class PagesMemoryMixin:
         try:
             from voice_assistant.core.gui_facade import (
                 memory_store as _store)
-            entries = _store.episode_entries(date_str)
-            return list(entries) if isinstance(entries, list) else []
+            rows = _store._execute(
+                "SELECT id, date, ts, kind, text FROM episodes "
+                "WHERE date = ? ORDER BY id ASC LIMIT 50",
+                (date_str,), fetch=True)
+            return list(rows) if isinstance(rows, list) else []
         except Exception:  # noqa: BLE001
             return []
 
@@ -2044,15 +2051,7 @@ class PagesMemoryMixin:
         left_widget = QWidget()
         left = QVBoxLayout(left_widget)
         left.setContentsMargins(0, 0, 0, 0)
-        # Tier 8 0g: spacing 10 -> 8. The left column's row gaps
-        # used to match the page shell's spacing (10); trimming
-        # 2 px per gap recovers 8 px of the 12 px galaxy-page
-        # overflow at 1280x800 (the other 12 come from the galaxy
-        # container's padding above — 20 px saved in total, so the
-        # page minimum is 661 px against the 669 px viewport, with
-        # headroom for font-metric wobble). The catalogue view
-        # shares this column and already fit; it only gains room.
-        left.setSpacing(8)
+        left.setSpacing(10)
         # v5.18 (Eyes E21): the catalogue, two ways of looking at
         # it — the grouped list, or the Galaxy star map. The choice
         # persists (skills/view); the galaxy is built lazily.
@@ -2160,14 +2159,7 @@ class PagesMemoryMixin:
         self.skills_galaxy_container = QFrame()
         self.skills_galaxy_container.setObjectName("card")
         sg_layout = QHBoxLayout(self.skills_galaxy_container)
-        # Tier 8 0g: the galaxy page's honest minimum was 681 px
-        # against a 669 px viewport at 1280x800, so it scrolled
-        # by 12 px (visible on Light, where the scroll area
-        # honours the minimum; Dark masked it with stale sizing
-        # after the lazy galaxy build). The canvas minimum
-        # (360 px) is guarded, so the 12 px comes out of this
-        # container's vertical padding instead: 8 -> 2.
-        sg_layout.setContentsMargins(8, 2, 8, 2)
+        sg_layout.setContentsMargins(8, 8, 8, 8)
         sg_layout.setSpacing(8)
         self.skills_galaxy_container.setVisible(False)
         left.addWidget(self.skills_galaxy_container, stretch=3)
@@ -2580,7 +2572,7 @@ class PagesMemoryMixin:
         scroll = None
         page_v = None
         try:
-            scroll = self.pages.widget(PAGE_SKILLS)
+            scroll = self.pages.widget(3)
             page_v = scroll.verticalScrollBar().value()
         except Exception:  # noqa: BLE001
             scroll = None

@@ -43,6 +43,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QShortcut,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -52,7 +53,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -70,6 +70,9 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import (
     QEvent,
     QMetaObject,
+    QObject,
+    QPoint,
+    QPropertyAnimation,
     QRectF,
     QSettings,
     QSize,
@@ -81,6 +84,8 @@ from PySide6.QtCore import (
 )
 import datetime
 from .icons import make_icon
+from .window_widgets_chatbits import _painted_icon
+from .design_system.dialogs import HudDialog
 from .design_system.palette import parse_color, with_alpha
 from .room_home import RoomLight
 from .window_shell_assistant_widgets import _ChipFlowLayout, _ChipRow, _ChipScrollArea, _ChipStripWheelFilter, _HeroWidget, _DotsSplitterHandle, _DotsSplitter
@@ -150,6 +155,29 @@ class _HeightForWidthWidget(QWidget):
         super().resizeEvent(event)
         if event.oldSize().width() != event.size().width():
             self.updateGeometry()
+
+
+class _FindBarWatcher(QObject):
+    """Keeps the find bar pinned top-right of the chat scroll
+    viewport, and clears the in-place find highlight when the bar
+    hides — Esc, the Close button, or any other path hides it, and
+    the highlight must not outlive the bar. Installed on the
+    scroll area (Resize) and on the bar itself (Show/Hide)."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self._owner = owner
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self._owner, "chat_scroll", None):
+            if event.type() == QEvent.Type.Resize:
+                self._owner._position_find_bar()
+        elif obj is getattr(self._owner, "_find_bar", None):
+            if event.type() == QEvent.Type.Hide:
+                self._owner._chat_clear_find_highlight()
+            elif event.type() == QEvent.Type.Show:
+                self._owner._position_find_bar()
+        return super().eventFilter(obj, event)
 
 
 class ShellAssistantMixin:
@@ -635,7 +663,7 @@ class ShellAssistantMixin:
         _b_btns.addStretch(1)
         self.btn_briefing = QPushButton("Play briefing")
         self.btn_briefing.setObjectName("chipBtn")
-        self.btn_briefing.setIcon(make_icon("play", TEXT, 13))
+        self.btn_briefing.setIcon(make_icon("play", TEXT, 16))
         self.btn_briefing.clicked.connect(self._play_briefing)
         _b_btns.addWidget(self.btn_briefing)
         self.btn_briefing_expand = QPushButton("▾")
@@ -819,6 +847,99 @@ class ShellAssistantMixin:
         _f_row.addStretch()
         _f_layout.addLayout(_f_row)
         stage_layout.addWidget(self.selftest_card)
+        # Phase 18 §6a (installer plan C2): the guided first task
+        # — one card, first thing on Home, shown until the user
+        # tries it or dismisses it. The task is fully local and
+        # reliable: no sign-in, no extension, no network — open
+        # Notepad and type the user's name. "Try it" sends the
+        # command through the existing typed-chat send (the
+        # hands-free panel's _send pattern), then asks the I4
+        # question once, in the card: "Did VYUK just do what you
+        # asked?" Yes / Not quite. The answer is recorded in the
+        # ledger (record_first_run_feedback) — a "Not quite"
+        # carries the ledger's last-turn entries, so the failure
+        # is diagnosable instead of merely counted. The three
+        # example commands are tappable too, and are local by
+        # design. "Not now" dismisses the offer for good — the
+        # guided task is an offer, not a gate — and records
+        # nothing.
+        self.first_task_card = QFrame()
+        self.first_task_card.setObjectName("settingsCard")
+        _t_layout = QVBoxLayout(self.first_task_card)
+        _t_layout.setContentsMargins(16, 12, 16, 12)
+        _t_layout.setSpacing(4)
+        _t_title = QLabel("Try your first task")
+        _t_title.setObjectName("briefingSummary")
+        _t_title.setWordWrap(True)
+        _t_layout.addWidget(_t_title)
+        self._first_task_body = QLabel(
+            "Ask VYUK to open Notepad and type your name — say it "
+            "out loud, or tap Try it.")
+        self._first_task_body.setObjectName("muted")
+        self._first_task_body.setWordWrap(True)
+        _t_layout.addWidget(self._first_task_body)
+        _t_row = QHBoxLayout()
+        _t_row.setSpacing(8)
+        self.btn_first_task_try = QPushButton("Try it")
+        self.btn_first_task_try.setObjectName("primaryBtn")
+        self.btn_first_task_try.setAccessibleName(
+            "Try the first task")
+        self.btn_first_task_try.clicked.connect(
+            self._on_first_task_try)
+        _t_row.addWidget(self.btn_first_task_try)
+        self.btn_first_task_dismiss = QPushButton("Not now")
+        self.btn_first_task_dismiss.setObjectName("chipBtn")
+        self.btn_first_task_dismiss.setAccessibleName(
+            "Dismiss the first task")
+        self.btn_first_task_dismiss.clicked.connect(
+            self._on_first_task_dismiss)
+        _t_row.addWidget(self.btn_first_task_dismiss)
+        _t_row.addStretch()
+        _t_layout.addLayout(_t_row)
+        _t_ex = QHBoxLayout()
+        _t_ex.setSpacing(8)
+        _t_ex_label = QLabel("Or try:")
+        _t_ex_label.setObjectName("muted")
+        _t_ex.addWidget(_t_ex_label)
+        self._first_task_examples = []
+        for _example in ("What time is it?", "Open Calculator",
+                         "What can you do?"):
+            _btn = QPushButton(_example)
+            _btn.setObjectName("chipBtn")
+            _btn.setAccessibleName(_example)
+            _btn.clicked.connect(
+                lambda _=False, text=_example:
+                    self._send_home_command(text))
+            _t_ex.addWidget(_btn)
+            self._first_task_examples.append(_btn)
+        _t_ex.addStretch()
+        _t_layout.addLayout(_t_ex)
+        # I4: the question, shown only after the task is tried.
+        self._first_task_ask_row = QWidget()
+        _t_ask = QHBoxLayout(self._first_task_ask_row)
+        _t_ask.setContentsMargins(0, 8, 0, 0)
+        _t_ask.setSpacing(8)
+        _t_ask_label = QLabel("Did VYUK just do what you asked?")
+        _t_ask_label.setWordWrap(True)
+        _t_ask.addWidget(_t_ask_label)
+        self.btn_first_task_yes = QPushButton("Yes")
+        self.btn_first_task_yes.setObjectName("chipBtn")
+        self.btn_first_task_yes.setAccessibleName(
+            "Yes, VYUK did what I asked")
+        self.btn_first_task_yes.clicked.connect(
+            lambda _=False: self._on_first_task_answer("yes"))
+        _t_ask.addWidget(self.btn_first_task_yes)
+        self.btn_first_task_no = QPushButton("Not quite")
+        self.btn_first_task_no.setObjectName("chipBtn")
+        self.btn_first_task_no.setAccessibleName(
+            "Not quite, VYUK did not do what I asked")
+        self.btn_first_task_no.clicked.connect(
+            lambda _=False: self._on_first_task_answer("not_quite"))
+        _t_ask.addWidget(self.btn_first_task_no)
+        _t_ask.addStretch()
+        self._first_task_ask_row.setVisible(False)
+        _t_layout.addWidget(self._first_task_ask_row)
+        stage_layout.addWidget(self.first_task_card)
         self._refresh_setup_cards()
         stage_layout.addWidget(self.briefing_card)
         self._briefing_worker = None
@@ -911,7 +1032,9 @@ class ShellAssistantMixin:
         self.chat_scroll.setWidgetResizable(True)
         chat_content = QWidget()
         self.chat_layout = QVBoxLayout(chat_content)
-        self.chat_layout.setContentsMargins(4, 4, 4, 4)
+        # P3 (§5): the transcript breathes — 16px at the sides,
+        # 8px top/bottom, instead of the 4px strip it was.
+        self.chat_layout.setContentsMargins(16, 8, 16, 8)
         # UI rethink Build 1: the transcript sets its own rhythm —
         # spacing 0, and each row carries its top margin (6 above a
         # message, 2 between grouped messages, 14 between speakers,
@@ -1006,6 +1129,35 @@ class ShellAssistantMixin:
         # visible — an empty header row is a void above the chat.
         self._chat_header_row.setVisible(False)
         panel_layout.addWidget(self._chat_header_row)
+        # P3 (§5): the chat header is permanent — New chat, the
+        # day title, and Find. It never hides: the old header row
+        # above hides when it has no pins/back-to-latest, which
+        # would hide New chat with it. The title is updated by
+        # _restore_chat_history to the newest day label.
+        self._chat_top_row = QWidget()
+        _top = QHBoxLayout(self._chat_top_row)
+        _top.setContentsMargins(4, 2, 4, 2)
+        _top.setSpacing(6)
+        self._btn_new_chat = QPushButton("New chat")
+        self._btn_new_chat.setObjectName("chipBtn")
+        self._btn_new_chat.setAccessibleName("Start a new chat")
+        self._btn_new_chat.setToolTip("Start a new chat")
+        self._btn_new_chat.clicked.connect(self._chat_new_chat)
+        _top.addWidget(self._btn_new_chat)
+        self._chat_title_lbl = QLabel("Today")
+        self._chat_title_lbl.setObjectName("muted")
+        _top.addWidget(self._chat_title_lbl, 1)
+        self._btn_chat_find = QPushButton()
+        self._btn_chat_find.setObjectName("iconBtn")
+        self._btn_chat_find.setFixedSize(42, 42)
+        self._btn_chat_find.setIcon(make_icon("search", TEXT_MUTED, 20))
+        self._btn_chat_find.setIconSize(QSize(20, 20))
+        self._btn_chat_find.setAccessibleName("Find in chat")
+        self._btn_chat_find.setToolTip("Find in chat (Ctrl+F)")
+        self._btn_chat_find.clicked.connect(
+            self._chat_open_find_from_header)
+        _top.addWidget(self._btn_chat_find)
+        panel_layout.addWidget(self._chat_top_row)
         panel_layout.addWidget(self.chat_scroll, stretch=1)
         # Phase 2 (chatbox #10): the "new messages" pill, overlaid
         # on the chat viewport; shown only when the user has
@@ -1044,14 +1196,22 @@ class ShellAssistantMixin:
 
         # v5.31: the find bar — hidden until Ctrl+F. Counts and
         # walks matches across every bubble's plain text.
+        # P3 (§5/A16h): it is an OVERLAY now, not a second input
+        # row — parented to the chat scroll area and pinned
+        # top-right of the viewport by _FindBarWatcher. The
+        # mixin's find handlers still own the search; the extra
+        # slots below only add the in-place highlight on top.
         self._find_bar = QWidget()
+        self._find_bar.setObjectName("findBar")
         find_row = QHBoxLayout(self._find_bar)
-        find_row.setContentsMargins(4, 2, 4, 2)
+        find_row.setContentsMargins(8, 4, 8, 4)
         find_row.setSpacing(6)
         self.find_input = QLineEdit()
         self.find_input.setObjectName("dockInput")
         self.find_input.setPlaceholderText("Find in chat…")
         self.find_input.textChanged.connect(self._chat_find_reset)
+        self.find_input.textChanged.connect(
+            self._chat_find_highlight_current)
         self.find_input.installEventFilter(self)
         find_row.addWidget(self.find_input, stretch=1)
         self.find_count = QLabel("")
@@ -1063,6 +1223,8 @@ class ShellAssistantMixin:
         self.btn_find_prev.setToolTip("Previous match (Shift+Enter)")
         self.btn_find_prev.clicked.connect(
             lambda _=False: self._chat_find_step(-1))
+        self.btn_find_prev.clicked.connect(
+            self._chat_find_highlight_current)
         find_row.addWidget(self.btn_find_prev)
         self.btn_find_next = QPushButton("↓")
         self.btn_find_next.setObjectName("chipBtn")
@@ -1070,6 +1232,8 @@ class ShellAssistantMixin:
         self.btn_find_next.setToolTip("Next match (Enter)")
         self.btn_find_next.clicked.connect(
             lambda _=False: self._chat_find_step(1))
+        self.btn_find_next.clicked.connect(
+            self._chat_find_highlight_current)
         find_row.addWidget(self.btn_find_next)
         self.btn_find_close = QPushButton("✕")
         self.btn_find_close.setObjectName("chipBtn")
@@ -1080,10 +1244,22 @@ class ShellAssistantMixin:
         self._find_bar.setVisible(False)
         self._find_matches: list = []
         self._find_index = -1
-        panel_layout.addWidget(self._find_bar)
+        self._find_highlighted_bubble = None
+        # P3: the bar floats over the transcript — parented to the
+        # scroll area (NOT the panel layout, and NOT the viewport,
+        # whose children scroll with the content). raise_() puts
+        # it above the viewport; the watcher pins it top-right
+        # and clears the highlight when it hides.
+        self._find_bar.setParent(self.chat_scroll)
+        self._find_bar.raise_()
+        self._find_bar_watcher = _FindBarWatcher(self)
+        self.chat_scroll.installEventFilter(self._find_bar_watcher)
+        self._find_bar.installEventFilter(self._find_bar_watcher)
         self._find_shortcut = QShortcut(
             QKeySequence("Ctrl+F"), self)
         self._find_shortcut.activated.connect(self._open_chat_find)
+        self._find_shortcut.activated.connect(
+            self._chat_find_highlight_current)
 
         # Phase 2 (chatbox #18): ONE contextual chip row above the
         # dock — starters and quick actions while the chat is
@@ -1157,8 +1333,33 @@ class ShellAssistantMixin:
         self._composer_context_row.setVisible(False)
         panel_layout.addWidget(self._composer_context_row)
 
+        # P3 (§4.1/Phase 19 flow): staged attachments live in a
+        # chip row above the pill — one chip per file, × removes
+        # it (and its [file: ...] token from the draft). Hidden
+        # until the first file is staged.
+        self._attached_files = []
+        self._attach_row = QWidget()
+        _attach_lay = QHBoxLayout(self._attach_row)
+        _attach_lay.setContentsMargins(4, 2, 4, 2)
+        _attach_lay.setSpacing(6)
+        self._attach_row.setVisible(False)
+        panel_layout.addWidget(self._attach_row)
+
         dock = QHBoxLayout()
         dock.setSpacing(12)
+        # P3 (§4.1): the dock is one pill — attach, text field,
+        # waveform, mic and send the SAME size inside it, overflow
+        # last. Dictate and Share screen live in the overflow menu
+        # (phantom buttons below), not in the dock.
+        self._btn_attach = QPushButton()
+        self._btn_attach.setObjectName("iconBtn")
+        self._btn_attach.setFixedSize(42, 42)
+        self._btn_attach.setIcon(_painted_icon("plus", TEXT_MUTED, 20))
+        self._btn_attach.setIconSize(QSize(20, 20))
+        self._btn_attach.setAccessibleName("Attach a file")
+        self._btn_attach.setToolTip("Attach a file to this message")
+        self._btn_attach.clicked.connect(self._chat_attach_file)
+        dock.addWidget(self._btn_attach)
         self.input_cmd = _ComposerEdit()
         self.input_cmd.setObjectName("dockInput")
         # UI rethink Build 1: the text field never goes below 120 px
@@ -1172,40 +1373,38 @@ class ShellAssistantMixin:
         self.input_cmd.setAccessibleDescription(
             "Type a message; Enter sends it, Up arrow recalls "
             "the last sent message")
-        # Command Deck Phase E (§9.2 Dock): the ›_ prompt glyph.
-        # E-F103 (2026-11-20): the placeholder was "Type, or hold
-        # the mic to speak" (195 px in Sora 13 px) but the input
-        # only shows ~106 px at the 400 px default panel and ~70 px
-        # at the 300 px floor, so it wrapped to a hidden second
-        # line and read "Type, or" at every width — the full copy
-        # cannot fit at 908, measured, not assumed. The shortened
-        # copy (112 px) keeps both actions and the mic instruction
-        # ("hold mic" is the mic's own hold-to-talk wording) and
-        # reads whole at every width once the narrow rule below
-        # gives the input room (screen-share hides below 420,
-        # Dictate hides below 380).
-        self.input_cmd.setPlaceholderText("Type, or hold mic")
+        # P3 (§4.1): the placeholder is the invitation — "Talk to
+        # VYUK…". (The HUD's _sync_composer_placeholder still
+        # overwrites it at runtime; that is a P2 follow-up.)
+        self.input_cmd.setPlaceholderText("Talk to VYUK…")
         self.input_cmd.on_send = self._send_typed_message
         self.input_cmd.on_recall = self._composer_recall
         dock.addWidget(self.input_cmd, stretch=1)
 
         # Phase 2 (chatbox #2): a real Send button — mouse users
         # should not have to discover Enter on their own.
+        # P3 (§4.1): 42px, the same size as the mic inside the
+        # pill, and NEVER disabled — an empty send shakes instead
+        # of silently doing nothing (see _chat_shake_empty_send).
         self.btn_send = QPushButton()
         self.btn_send.setObjectName("sendBtn")
-        self.btn_send.setFixedSize(44, 44)
+        self.btn_send.setFixedSize(42, 42)
         self.btn_send.setIcon(make_icon("send", TEXT, 20))
         self.btn_send.setIconSize(QSize(20, 20))
         self.btn_send.setToolTip("Send (Enter)")
         self.btn_send.setAccessibleName("Send message")
         self.btn_send.setAccessibleDescription(
             "Send the typed message. Enter works too.")
-        self.btn_send.setEnabled(False)
+        self.btn_send.setEnabled(True)
         # Chat UI (2026-11-16): the button dispatches — Stop
         # while a turn is in flight, Send otherwise (see
         # _on_send_button). Enter still sends through on_send.
         self.btn_send.clicked.connect(self._on_send_button)
-        dock.addWidget(self.btn_send)
+        self.btn_send.clicked.connect(self._chat_shake_empty_send)
+        # P3: the dock order is attach, input, waveform, mic,
+        # send, overflow — so the send button is added to the
+        # dock after the mic below, not here.
+
         self.input_cmd.textChanged.connect(self._sync_send_button)
         # Chat UI (2026-11-16): the composer's draft persists —
         # a 1 s debounce, not a write per keystroke — so a
@@ -1220,14 +1419,15 @@ class ShellAssistantMixin:
 
         # Chat UI (2026-11-16): Dictate — the mic's words stage
         # in the composer as a draft for review (Ctrl+D), never
-        # sent unreviewed. UI rethink Build 1: it carries an icon
-        # as well as the label, so it can collapse to icon-only
-        # below 420 px panel width (see _apply_dock_narrow_rule)
-        # — the label is what squeezed the input to "cta".
-        # Field-check fix #6 (U3 #47): the icon is a pencil, not
-        # a second mic — at the shipped 300 px panel width the
-        # label is gone and the two controls were two identical
-        # mic glyphs with only tooltips between them.
+        # sent unreviewed.
+        # P3 (§4.1): Dictate is a PHANTOM button now — the real
+        # button object (same objectName, icon, connections, and
+        # checkable state, so the dictation toggle, the narrow
+        # rule, and the tests keep working on it), but it is NOT
+        # in the dock layout and never paints: the overflow menu
+        # is the visible entry point. WA_DontShowOnScreen keeps
+        # the narrow rule's setVisible calls from ever painting
+        # it, and NoFocus keeps it out of the tab chain.
         self._btn_dictate = QPushButton("Dictate")
         self._btn_dictate.setObjectName("squareBtn")
         self._btn_dictate.setCheckable(True)
@@ -1240,7 +1440,10 @@ class ShellAssistantMixin:
             "Dictate into the composer as a draft for review; "
             "nothing is sent until you press Send")
         self._btn_dictate.clicked.connect(self._chat_toggle_dictation)
-        dock.addWidget(self._btn_dictate)
+        self._btn_dictate.setParent(self)
+        self._btn_dictate.setAttribute(
+            Qt.WidgetAttribute.WA_DontShowOnScreen)
+        self._btn_dictate.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         # Phase 2 (chatbox #19): the waveform only takes dock
         # width while sound is actually flowing (the telemetry
@@ -1251,23 +1454,23 @@ class ShellAssistantMixin:
 
         self.btn_mic = QPushButton()
         self.btn_mic.setObjectName("micBtn")
-        self.btn_mic.setFixedSize(56, 56)
-        self.btn_mic.setIcon(make_icon("mic", TEXT, 26))
-        self.btn_mic.setIconSize(QSize(26, 26))
+        # P3 (§4.1): the mic is 42px — the same size as send
+        # inside the pill. The drop shadow is gone: the pill
+        # provides the elevation now. (The speech service's
+        # audio-reactive glow reads _mic_shadow with getattr and
+        # skips it when None, so removing the effect is safe.)
+        self.btn_mic.setFixedSize(42, 42)
+        self.btn_mic.setIcon(make_icon("mic", TEXT, 20))
+        self.btn_mic.setIconSize(QSize(20, 20))
         self.btn_mic.setToolTip("Hold to talk (or hold Space)")
         self.btn_mic.setAccessibleName("Hold to talk")
         self.btn_mic.setAccessibleDescription(
             "Press and hold to talk; release to send. Holding "
             "the Space key works too, except while typing.")
-        shadow = QGraphicsDropShadowEffect(self.btn_mic)
-        shadow.setBlurRadius(26)
-        shadow.setColor(QColor(*parse_color(ACCENT)[:3], 130))
-        shadow.setOffset(0, 6)
-        self.btn_mic.setGraphicsEffect(shadow)
-        self._mic_shadow = shadow
         self.btn_mic.pressed.connect(self._on_ptt_pressed)
         self.btn_mic.released.connect(self._on_ptt_released)
         dock.addWidget(self.btn_mic)
+        dock.addWidget(self.btn_send)
 
         self.btn_mute = QPushButton("Mute")
         # Command Deck Phase E (§9.2 Dock): square transport
@@ -1290,13 +1493,246 @@ class ShellAssistantMixin:
         # buttons, not pills/circles.
         self.btn_screen.setObjectName("squareBtn")
         self.btn_screen.setFixedSize(42, 42)
-        self.btn_screen.setIcon(make_icon("monitor", TEXT_MUTED, 19))
+        self.btn_screen.setIcon(make_icon("monitor", TEXT_MUTED, 20))
         self.btn_screen.setToolTip("Share your screen with VYUK")
         self.btn_screen.setAccessibleName("Share screen")
         self.btn_screen.clicked.connect(self._send_screen_capture)
-        dock.addWidget(self.btn_screen)
+        # P3 (§4.1): Share screen is a PHANTOM button, like
+        # Dictate above — same object, connections, and narrow-
+        # rule behaviour, but never in the dock and never painted.
+        # The overflow menu is the visible entry point.
+        self.btn_screen.setParent(self)
+        self.btn_screen.setAttribute(
+            Qt.WidgetAttribute.WA_DontShowOnScreen)
+        self.btn_screen.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        # P3 (§4.1): the overflow button — the last control in
+        # the pill. Dictate and Share screen live in its menu
+        # instead of shedding silently at narrow widths.
+        self._btn_overflow = QPushButton()
+        self._btn_overflow.setObjectName("iconBtn")
+        self._btn_overflow.setFixedSize(42, 42)
+        self._btn_overflow.setIcon(
+            _painted_icon("dots", TEXT_MUTED, 20))
+        self._btn_overflow.setIconSize(QSize(20, 20))
+        self._btn_overflow.setAccessibleName("More composer actions")
+        self._btn_overflow.setToolTip(
+            "More actions (Dictate, Share screen)")
+        self._btn_overflow.clicked.connect(
+            self._show_composer_overflow_menu)
+        dock.addWidget(self._btn_overflow)
         panel_layout.addLayout(dock)
         return page
+
+    # ------------------------------------------------------------ P3 (Chat)
+    def _chat_new_chat(self):
+        """P3 (§5): start a fresh conversation — clear the view
+        (the history file's _clear_chat_view also clears the
+        thread, the live reply, and the queue) and put the cursor
+        in the composer."""
+        try:
+            self._clear_chat_view()
+        except Exception:  # noqa: BLE001 — new chat never breaks
+            pass
+        try:
+            self.input_cmd.setFocus()
+        except Exception:  # noqa: BLE001 — focus is best-effort
+            pass
+
+    def _chat_open_find_from_header(self):
+        """P3 (§5): the header's Find button opens the overlay
+        find bar, then highlights the first match in place."""
+        self._open_chat_find()
+        self._chat_find_highlight_current()
+
+    def _chat_find_highlight_current(self):
+        """P3 (§4.2/A16h): after the mixin's find step glows the
+        match, wash the matching text in place — the glow says
+        WHERE the match is, the highlight says WHAT matched.
+        Runs after _chat_find_step on every find signal (step
+        buttons, text change, Ctrl+F), so it reads the mixin's
+        just-updated _find_matches/_find_index."""
+        query = (self.find_input.text() or "").strip()
+        prev = getattr(self, "_find_highlighted_bubble", None)
+        bubble = None
+        matches = getattr(self, "_find_matches", []) or []
+        idx = getattr(self, "_find_index", -1)
+        if query and 0 <= idx < len(matches):
+            kind, target = matches[idx]
+            if kind == "bubble":
+                bubble = target
+        if prev is not None and prev is not bubble:
+            try:
+                prev.clear_highlight()
+            except RuntimeError:
+                pass
+        if bubble is not None:
+            # The mixin's amber glow already pointed at the
+            # match; the in-place highlight carries it from here,
+            # so the glow stands down (its 1200 ms clear timer
+            # is guarded and becomes a no-op).
+            try:
+                bubble.setGraphicsEffect(None)
+            except RuntimeError:
+                bubble = None
+            if bubble is not None:
+                try:
+                    bubble.highlight_match(query)
+                except RuntimeError:
+                    bubble = None
+        self._find_highlighted_bubble = bubble
+
+    def _chat_clear_find_highlight(self):
+        """Drop the in-place find highlight (the find bar hid —
+        Esc, Close, or any other path)."""
+        prev = getattr(self, "_find_highlighted_bubble", None)
+        if prev is not None:
+            try:
+                prev.clear_highlight()
+            except RuntimeError:
+                pass
+            self._find_highlighted_bubble = None
+
+    def _position_find_bar(self):
+        """Pin the find overlay top-right of the chat viewport
+        (the bar is parented to the scroll area, so it floats
+        above the transcript instead of scrolling with it)."""
+        bar = getattr(self, "_find_bar", None)
+        scroll = getattr(self, "chat_scroll", None)
+        if bar is None or scroll is None or not bar.isVisible():
+            return
+        vp = scroll.viewport()
+        w = min(360, max(220, vp.width() - 24))
+        bar.setFixedWidth(w)
+        bar.move(vp.x() + vp.width() - w - 12, vp.y() + 8)
+
+    def _chat_attach_file(self):
+        """P3 (§4.1/Phase 19 flow): pick files to send with the
+        message. Each file stages as a chip above the pill and
+        appends a visible [file: <full path>] token to the
+        composer draft — the user sees and can edit it, and the
+        existing file-QA path can act on the path. (Drag-drop
+        and phone upload are Phase 19 scope, not built here.)"""
+        # P9: the attach picker is an in-theme preamble now.
+        paths = HudDialog.pick_files(
+            self, "Attach a file",
+            "Choose files to send with this message. Each file "
+            "stages as a chip above the composer.")
+        for path in paths or []:
+            self._chat_stage_file(path)
+
+    def _chat_stage_file(self, path):
+        """Stage one file: remember it, append its token to the
+        draft, show its chip."""
+        staged = getattr(self, "_attached_files", None)
+        if staged is None:
+            staged = self._attached_files = []
+        if path in staged:
+            return
+        staged.append(path)
+        token = f"[file: {path}]"
+        cur = self.input_cmd.toPlainText()
+        if token not in cur:
+            joined = (cur + (" " if cur and not cur.endswith(" ")
+                             else "") + token)
+            self.input_cmd.setPlainText(joined)
+            cursor = self.input_cmd.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.input_cmd.setTextCursor(cursor)
+        self._refresh_attach_row()
+
+    def _chat_unstage_file(self, path):
+        """Remove one staged file: forget it, drop its token
+        from the draft, drop its chip."""
+        staged = getattr(self, "_attached_files", [])
+        if path in staged:
+            staged.remove(path)
+        token = f"[file: {path}]"
+        cur = self.input_cmd.toPlainText()
+        if token in cur:
+            cleaned = " ".join(cur.replace(token, "").split())
+            self.input_cmd.setPlainText(cleaned)
+        self._refresh_attach_row()
+
+    def _refresh_attach_row(self):
+        """Rebuild the staged-attachment chips from
+        _attached_files; the row hides when nothing is staged."""
+        row = getattr(self, "_attach_row", None)
+        if row is None:
+            return
+        lay = row.layout()
+        while lay.count():
+            item = lay.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for path in getattr(self, "_attached_files", []):
+            name = path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+            chip = QPushButton(f"{name} ✕")
+            chip.setObjectName("chipBtn")
+            chip.setAccessibleName(f"Remove attached file {name}")
+            chip.setToolTip(path)
+            chip.clicked.connect(
+                lambda _=False, p=path: self._chat_unstage_file(p))
+            lay.addWidget(chip)
+        lay.addStretch()
+        row.setVisible(bool(getattr(self, "_attached_files", [])))
+
+    def _chat_shake_empty_send(self):
+        """P3 (§4.1): the send button is never disabled — an
+        empty send shakes the button (120 ms) instead of doing
+        nothing silently. A streaming turn stops instead
+        (_on_send_button already handled that before this slot
+        runs), so the shake only fires when the mode is Send.
+        Reduced motion (the _animate_enabled gate the page
+        transitions consult) skips the shake — the button just
+        stays still."""
+        if self.input_cmd.toPlainText().strip():
+            return
+        try:
+            if not self._animate_enabled():
+                return
+        except Exception:  # noqa: BLE001 — no gate: shake
+            pass
+        try:
+            if self._chat_send_mode() == "stop":
+                return
+        except Exception:  # noqa: BLE001 — unknown mode: shake
+            pass
+        btn = getattr(self, "btn_send", None)
+        if btn is None:
+            return
+        geom = btn.geometry()
+        anim = QPropertyAnimation(btn, b"geometry")
+        anim.setDuration(120)
+        anim.setStartValue(geom)
+        anim.setKeyValueAt(0.25, geom.translated(-4, 0))
+        anim.setKeyValueAt(0.5, geom.translated(4, 0))
+        anim.setKeyValueAt(0.75, geom.translated(-2, 0))
+        anim.setEndValue(geom)
+        anim.finished.connect(lambda: btn.setGeometry(geom))
+        anim.start()
+        # Kept alive until it finishes — an animation with no
+        # reference is collected mid-shake.
+        self._send_shake_anim = anim
+
+    def _show_composer_overflow_menu(self):
+        """P3 (§4.1): Dictate and Share screen live in the
+        overflow menu instead of shedding silently at narrow
+        widths. The actions delegate to the phantom buttons, so
+        the dictation toggle, the screen capture, and the narrow
+        rule all run on the same objects as before."""
+        menu = QMenu(self)
+        dictate = menu.addAction("Dictate")
+        dictate.setCheckable(True)
+        dictate.setChecked(bool(getattr(self, "_dictation_mode", False)))
+        dictate.triggered.connect(
+            lambda _checked=False: self._btn_dictate.click())
+        screen = menu.addAction("Share screen")
+        screen.triggered.connect(
+            lambda _checked=False: self.btn_screen.click())
+        menu.exec(self._btn_overflow.mapToGlobal(
+            QPoint(0, self._btn_overflow.height())))
 
     def _refresh_setup_cards(self):
         """Round-3 wizard expansion: show or hide the two
@@ -1393,6 +1829,98 @@ class ShellAssistantMixin:
             label.setText(
                 f"Self-test found: {faults}. Run it again, or open "
                 "Diagnostics for the full Doctor with fixes.")
+        # Phase 18 §6a (C2): the guided first-task card shows
+        # while onboarded and the task is neither tried-answered
+        # nor dismissed (first_run/guided_task_done). It is the
+        # first thing on Home — the setup card may show beside
+        # it; the two are independent offers.
+        tcard = getattr(self, "first_task_card", None)
+        if tcard is not None:
+            _task_done = False
+            try:
+                from voice_assistant.core.gui_facade import (
+                    qsettings_get as _qt_get)
+
+                _task_done = bool(
+                    _qt_get("first_run/guided_task_done"))
+            except Exception:  # noqa: BLE001 — unreadable: show it
+                _task_done = False
+            tcard.setVisible(bool(_onboarded) and not _task_done)
+
+    def _send_home_command(self, text: str) -> None:
+        """Send a plain command through the existing typed-chat
+        send (the hands-free panel's _send pattern): the text
+        goes into the composer, then _send_typed_message runs
+        it exactly as if it were typed. Never raises."""
+        try:
+            composer = getattr(self, "input_cmd", None)
+            if composer is not None:
+                composer.setText(text)
+            send = getattr(self, "_send_typed_message", None)
+            if send is not None:
+                send()
+        except Exception:  # noqa: BLE001 — a tap never breaks Home
+            pass
+
+    def _on_first_task_try(self):
+        """Phase 18 §6a (C2): the guided task — send the command,
+        stamp when it was sent (the I4 answer attaches the
+        ledger entries recorded after this stamp), and show the
+        I4 question in the card."""
+        try:
+            import datetime
+
+            self._first_task_sent_at = (
+                datetime.datetime.now().astimezone().isoformat(
+                    timespec="seconds"))
+        except Exception:  # noqa: BLE001 — no stamp: the answer
+            self._first_task_sent_at = None  # carries no excerpt
+        self._send_home_command("Open Notepad and type my name")
+        row = getattr(self, "_first_task_ask_row", None)
+        if row is not None:
+            row.setVisible(True)
+        try:
+            self.btn_first_task_try.setEnabled(False)
+        except Exception:  # noqa: BLE001 — the question is the state
+            pass
+
+    def _on_first_task_dismiss(self):
+        """The guided task is an offer, not a gate: "Not now"
+        dismisses it for good and records nothing — a dismissal
+        is not an answer, so it must never read as one."""
+        try:
+            from voice_assistant.core.gui_facade import qsettings_set
+
+            qsettings_set("first_run/guided_task_done", True)
+        except Exception:  # noqa: BLE001 — the card stays up
+            pass
+        try:
+            self._refresh_setup_cards()
+        except Exception:  # noqa: BLE001 — the card keeps its state
+            pass
+
+    def _on_first_task_answer(self, answer: str):
+        """I4: record the one first-run answer in the ledger (a
+        "Not quite" carries the ledger's last-turn entries), mark
+        the guided task done, and hide the card."""
+        try:
+            from voice_assistant.core.gui_facade import record_family
+
+            record_family.record_first_run_feedback(
+                answer, task="open Notepad and type my name",
+                since=getattr(self, "_first_task_sent_at", None))
+        except Exception:  # noqa: BLE001 — the answer is still
+            pass  # the user's; the card hides either way
+        try:
+            from voice_assistant.core.gui_facade import qsettings_set
+
+            qsettings_set("first_run/guided_task_done", True)
+        except Exception:  # noqa: BLE001 — the card stays up
+            pass
+        try:
+            self._refresh_setup_cards()
+        except Exception:  # noqa: BLE001 — the card keeps its state
+            pass
 
     def _on_setup_card_snooze(self):
         """Loophole batch 7 (#8): the setup card's "Remind me

@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -87,7 +86,7 @@ class ShellTrayMixin:
         if icon_path.exists():
             self._app_icon = QIcon(str(icon_path))
         else:
-            self._app_icon = make_icon("spark", ACCENT, 22)
+            self._app_icon = make_icon("spark", ACCENT, 24)
         self.setWindowIcon(self._app_icon)
         self.tray = None
         try:

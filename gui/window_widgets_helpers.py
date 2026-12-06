@@ -172,6 +172,18 @@ def _is_fatal_error(raw: str) -> bool:
         # human waits (or turns on billing), the app does not retry.
         "live_quota", "quota", "429", "resource_exhausted",
         "resource exhausted", "rate limit", "rate_limit",
+        # Phase 18 §5b (N-1): a dead OAuth sign-in must never
+        # burn the auto-reconnect episode either — the client
+        # is disabled or the token revoked, and retrying it
+        # only fails the same way. The brain side already
+        # falls back to local on these (brain_session_core
+        # _auth_fallback_warranted); this is the GUI side of
+        # the same rule, for a drop the brain did not catch.
+        # The markers are the OAuth vocabulary the tree
+        # emits (invalid_grant, unauthenticated,
+        # unauthorized); a Groq-style 401 already reads as
+        # fatal via "api key" above.
+        "invalid_grant", "unauthenticated", "unauthorized",
     )):
         return True
     return "model" in low and "not" in low

@@ -696,6 +696,21 @@ class PagesActivityMixin:
         self._activity_recovery_btn.clicked.connect(
             self._review_recovery)
         _pending_row.addWidget(self._activity_recovery_btn)
+        # P9: the Missed offer — expired approvals/questions/
+        # decisions that timed out and were recorded instead of
+        # silently denied. Same shape as the four offers above
+        # (hidden while none is missed, count refreshed by
+        # _refresh_activity_tabs); clicking it lists each missed
+        # entry with "Ask again" (re-present the dialog) and
+        # "Deny" (resolve the denial now). The Missed list is
+        # the only place an expired ask stays findable.
+        self._activity_missed_btn = QPushButton(
+            "Review missed approvals")
+        self._activity_missed_btn.setObjectName("chipBtn")
+        self._activity_missed_btn.setVisible(False)
+        self._activity_missed_btn.clicked.connect(
+            self._review_missed_approvals)
+        _pending_row.addWidget(self._activity_missed_btn)
         _ip_layout.addWidget(_pending_wrap)
         self._activity_in_progress_list = QListWidget()
         self._activity_in_progress_list.setObjectName("activityList")

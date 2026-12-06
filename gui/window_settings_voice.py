@@ -3,7 +3,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QAbstractScrollArea,
     QAbstractSpinBox,
-    QColorDialog,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -663,6 +662,18 @@ class SettingsVoiceMixin:
         glass_hint.setObjectName("cardHint")
         glass_hint.setWordWrap(True)
         appear.addWidget(glass_hint)
+        # UI P9: the boot-screen toggle (P5 follow-up) — the
+        # orb-ignition moment on launch, with a visible Skip.
+        # Off hides the boot overlay on every launch; the
+        # "Don't show again" box on the overlay writes the same
+        # key (boot/show_boot), so the two never disagree.
+        self.chk_boot_screen = HudSwitch(text="Show the boot screen")
+        self.chk_boot_screen.toggled.connect(self._on_boot_toggled)
+        appear.addWidget(toggle_row(self.chk_boot_screen))
+        boot_hint = QLabel("The orb lights up for a couple of seconds when VYUK starts. Turn it off to go straight to Home.")
+        boot_hint.setObjectName("cardHint")
+        boot_hint.setWordWrap(True)
+        appear.addWidget(boot_hint)
         self._sync_appearance_controls()
 
         presence = self._settings_card(_g_connect, "Presence", "How VYUK lives on this PC — starting by itself, the floating orb, and speaking first.")

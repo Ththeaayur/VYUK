@@ -737,6 +737,10 @@ class SessionConnectionMixin:
         # session state. Unmuting clears both, exactly.
         try:
             self.visualizer.set_muted(muted)
+            # P9 (P7 wiring owed): the mini orb carries the same
+            # mute — dimmed, stilled, badged — or the two orbs
+            # disagree about whether VYUK is muted.
+            self._forward_to_mini_orb("set_muted", muted)
         except Exception:  # noqa: BLE001
             pass
         # The floating mini orb carries the same mute (its canvas

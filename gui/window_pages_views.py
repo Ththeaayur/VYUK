@@ -62,7 +62,6 @@ from PySide6.QtWidgets import (
     QDateTimeEdit,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -101,6 +100,7 @@ from .style import (
     TEXT_MUTED,
     TYPE_CARD_TITLE,
 )
+from .style_tokens import CONTACT_TINTS, SELECTED_INK, WHITE
 
 # Stack indices (frozen 0–7 stay put; the views take 8–11).
 PAGE_CALENDAR = 8
@@ -127,7 +127,7 @@ _MAX_CONTACT_DETAIL_CHARS = 200
 # body-sheet, p-selector and no-sheet all render nothing bright,
 # while an inline span renders 307 solid pixels at full brightness),
 # so the body's default colour left the event line faint grey while
-# the conflict span (inline #B0C1CD) read bright — the hierarchy
+# the conflict span (inline, theme text_muted) read bright — the hierarchy
 # inverted. The token is long and distinctive so no real event title
 # (already html-escaped) can contain it.
 _VIEWS_ROW_INK = "__VYUK_ROW_INK__"
@@ -348,7 +348,7 @@ class _ViewsMonthDelegate(QStyledItemDelegate):
         self._text = QColor(TEXT)
         self._muted = QColor(TEXT_MUTED)
         self._accent = QColor(ACCENT)
-        self._selected_ink = QColor("#06222B")
+        self._selected_ink = QColor(SELECTED_INK)
 
     def set_theme(self, resolved: dict) -> None:
         try:
@@ -453,7 +453,7 @@ class _ViewsWeekDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self._text = QColor(TEXT)
         self._accent = QColor(ACCENT)
-        self._ink = QColor("#06222B")
+        self._ink = QColor(SELECTED_INK)
         self._today_col = -1
         self._today_tint = QColor(ACCENT)
         self._today_tint.setAlpha(20)
@@ -462,7 +462,7 @@ class _ViewsWeekDelegate(QStyledItemDelegate):
         try:
             self._text = QColor(resolved.get("text", TEXT))
             self._accent = QColor(resolved.get("accent", ACCENT))
-            self._ink = QColor("#06222B")
+            self._ink = QColor(SELECTED_INK)
             self._today_tint = QColor(self._accent)
             self._today_tint.setAlpha(20)
         except Exception:  # noqa: BLE001 — theme never breaks paint
@@ -561,18 +561,18 @@ class _ViewsRichTextDelegate(QStyledItemDelegate):
         # dark ink the table delegates use on selection. A table
         # cell's selection background is a solid accent fill, so
         # dark ink reads there; a list row's selection background
-        # is only a faint accent tint (rgba(53, 214, 255, 52) —
-        # the selected row measured #0b2c34 over black, every
-        # top-band pixel dark), so dark ink on a selected row is
-        # dark-on-dark and the event line vanishes. The tint is
-        # dark in both themes, so the light text stays readable.
+        # is only a faint accent tint — the selected row measured
+        # (11, 44, 52) over black, every top-band pixel dark — so
+        # dark ink on a selected row is dark-on-dark and the event
+        # line vanishes. The tint is dark in both themes, so the
+        # light text stays readable.
         ink = self._text
         doc = QTextDocument()
         doc.setDefaultFont(opt.font)
         # The event line's ink rides inline (see _VIEWS_ROW_INK):
         # the body's default stylesheet does NOT colour the text
         # in this Qt build — the line rendered faint grey while
-        # the conflict span (inline #B0C1CD) read bright — so the
+        # the conflict span (inline, theme text_muted) read bright — so the
         # paint-time ink is substituted into the row markup here.
         # Selected rows take the dark ink, like the month cells.
         _html = (index.data(Qt.ItemDataRole.DisplayRole) or "")
@@ -636,7 +636,7 @@ class _ViewsNowTag(QLabel):
         from PySide6.QtGui import QPainter
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(ACCENT))
-        painter.setPen(QColor("#06222B"))
+        painter.setPen(QColor(SELECTED_INK))
         painter.setFont(self.font())
         painter.drawText(self.rect(),
                          Qt.AlignmentFlag.AlignCenter, "Now")
@@ -970,7 +970,7 @@ class PagesViewsMixin:
                         f" gridline-color: {line}; }}"
                         f"QTableWidget::item {{ color: {text}; }}"
                         f"QTableWidget::item:selected {{"
-                        f" background: {accent}; color: #06222B; }}"
+                        f" background: {accent}; color: {SELECTED_INK}; }}"
                         f"QTableWidget QHeaderView::section {{"
                         f" background: {surface_2}; color: {text}; }}")
             delegate = getattr(self, "_views_month_delegate", None)
@@ -3303,8 +3303,10 @@ class PagesViewsMixin:
         confirm (P3-15): at most 5, at most 25 MB each; a missing
         or unreadable file refuses the send in the drawer, before
         the approval card is ever shown."""
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Add attachments")
+        paths = HudDialog.pick_files(
+            self, "Add attachments",
+            "Choose files to attach to this email. At most 5 "
+            "attachments, at most 25 MB each.")
         for path in paths or []:
             if attach_list.count() >= _ATTACH_MAX_FILES:
                 receipt.setText(
@@ -3569,7 +3571,7 @@ class PagesViewsMixin:
         return 1
 
     def _views_contact_tint(self, name: str) -> str:
-        tints = ("#7C6AA8", "#5B8C7B", "#8C6B4A", "#5B7A9C", "#9C5B74")
+        tints = CONTACT_TINTS
         idx = sum(name.encode("utf-8", "ignore")) % len(tints)
         return tints[idx]
 
@@ -3679,9 +3681,9 @@ class PagesViewsMixin:
         disc.setFixedSize(48, 48)
         disc.setAlignment(Qt.AlignCenter)
         disc.setStyleSheet(
-            "border-radius: 24px; background: %s; color: #FFFFFF; "
+            "border-radius: 24px; background: %s; color: %s; "
             "font-size: 17px; font-weight: 600;"
-            % self._views_contact_tint(name))
+            % (self._views_contact_tint(name), WHITE))
         top.addWidget(disc)
         name_lbl = QLabel(name)
         name_lbl.setObjectName("bodyStrong")

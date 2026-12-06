@@ -40,7 +40,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -78,6 +77,7 @@ from PySide6.QtCore import (
 from voice_assistant.core.gui_facade import qsettings_get, qsettings_store
 from .breakpoints import (
     COMPACT_WIDTH,
+    RAIL_WIDTH,
     WINDOW_MINIMUM,
     chat_floor_for,
     chat_target,
@@ -174,6 +174,12 @@ class ShellFrameMixin(ShellBootMixin):
         # default; Qt clamps any below-minimum default up to the
         # (908, 500) minimum, which still fits those work areas.
         self.setMinimumSize(*WINDOW_MINIMUM)
+        # Phase 19 item 11 (D1): the window accepts dropped files.
+        # The drop sets the current-file context (core/file_qa) and
+        # VYUK acknowledges by voice; the USE of the file is voice,
+        # the handoff is the mouse gesture — the voice-alone bar
+        # applies to the use, not the handoff.
+        self.setAcceptDrops(True)
         _avail = None
         try:
             _screen = QGuiApplication.primaryScreen()
@@ -273,6 +279,7 @@ class ShellFrameMixin(ShellBootMixin):
             self._on_game_play_status)
         self.signals.key_test_completed.connect(self._on_key_test_completed)
         self.signals.groq_key_test_completed.connect(self._on_groq_key_test_completed)
+        self.signals.byok_key_test_completed.connect(self._on_byok_key_test_completed)
         self.signals.gemini_signin_completed.connect(self._on_gemini_signin_completed)
         self.signals.update_check_completed.connect(self._on_update_check_completed)
         self.signals.update_stage_completed.connect(self._on_update_stage_completed)
@@ -607,6 +614,61 @@ class ShellFrameMixin(ShellBootMixin):
         QTimer.singleShot(0, self._hook_screen_changed)
 
 
+
+        # Phase 19 item 11 (D2): the Send-to inbox poll. A second
+        # launch (right-click "Send to VYUK" while VYUK is already
+        # running) cannot open a second window — it writes the file
+        # paths to the inbox and exits, and the running instance
+        # picks them up here, every 5 s, as current-file context.
+        self._send_to_timer = QTimer(self)
+        self._send_to_timer.timeout.connect(self._check_send_to_inbox)
+        self._send_to_timer.start(5000)
+        QTimer.singleShot(1000, self._check_send_to_inbox)
+
+    # -- Phase 19 item 11: file intake (drag-drop + Send-to inbox) --
+
+    def dragEnterEvent(self, event):  # noqa: N802 - Qt naming
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):  # noqa: N802 - Qt naming
+        paths = [url.toLocalFile() for url in
+                 event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self._accept_handed_files(paths)
+
+    def _accept_handed_files(self, paths) -> None:
+        """Shared intake for drag-drop, Send-to launch, and the
+        inbox poll: set the current-file context and acknowledge by
+        voice. Never raises; a failed intake is spoken, not silent."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                describe_current_files, set_current_files)
+            result = set_current_files(paths)
+            message = describe_current_files()
+            for refused in result.get("refused", []):
+                message += (f" I could not take {refused['path']}: "
+                            f"{refused['reason']}.")
+        except Exception as exc:  # noqa: BLE001 — intake never breaks UI
+            message = f"I couldn't take those files: {exc}"
+        try:
+            from voice_assistant.core.gui_facade import speak_text
+            speak_text(message)
+        except Exception:  # noqa: BLE001 — a silent drop still sets context
+            pass
+
+    def _check_send_to_inbox(self) -> None:
+        try:
+            from voice_assistant.core.gui_facade import collect_send_to_inbox
+            paths = collect_send_to_inbox()
+        except Exception:  # noqa: BLE001 — the poll never breaks the UI
+            return
+        if paths:
+            self._accept_handed_files(paths)
+
     def _hook_screen_changed(self):
         try:
             handle = self.windowHandle()
@@ -667,18 +729,21 @@ class ShellFrameMixin(ShellBootMixin):
         if hasattr(self, "_grip"):
             self._grip.move(self.width() - 18, self.height() - 18)
             self._grip.raise_()
-        # Sci-fi Home: the collapsed briefing summary is elided to
-        # one line against the label's width — re-elide after a
-        # resize, since the available width changed. The synchronous
-        # pass runs before the layout settles (its width is the
-        # pre-resize one — a 5-line reminder state elided to a bare
-        # "Connect…" that way), so a deferred pass re-elides once
-        # the layout has the settled width (the Build 1 pattern).
+        # P2: the briefing summary (like the greeting and banner)
+        # re-elides through the HUD's single debounced pass
+        # (_schedule_home_reelide), once the layout has settled.
+        # The old shape — a synchronous re-elide against the
+        # pre-resize width plus a deferred one — showed the text
+        # elide, un-elide, then elide again on every resize.
         try:
-            _reelide = getattr(self, "_reelide_briefing_summary", None)
-            if _reelide is not None:
-                _reelide()
-                QTimer.singleShot(0, _reelide)
+            _sched = getattr(self, "_schedule_home_reelide", None)
+            if _sched is not None:
+                _sched()
+            else:
+                _reelide = getattr(
+                    self, "_reelide_briefing_summary", None)
+                if _reelide is not None:
+                    _reelide()
         except Exception:  # noqa: BLE001 — cosmetic
             pass
         try:
@@ -763,17 +828,16 @@ class ShellFrameMixin(ShellBootMixin):
 
     def _apply_breakpoint_tier(self) -> None:
         """UI breakpoints slice: apply the current width tier's
-        floors to the stage and hero. Comfort (>= 1008 px) keeps
-        the S5 floors (stage 420, hero 400); narrow (908–1007 px)
-        relaxes both (stage 320, hero 320) so the splitter can
-        honour the chat's 300 floor without squeezing the stage
-        below its tier floor or the hero below the orb's floor.
-        Stage 0 features batch 5 adds the compact tier (< 908 px):
-        stage 240, hero 240, chat floor 240, and the sidebar
-        collapses to its 64 px icon rail (labels hidden, tooltips
-        carry the names) via _apply_sidebar_compact — the old
-        "sidebar fixed 220 at every tier" note is superseded by
-        the parent ruling below 908; there is still no drawer.
+        floors to the stage and hero. P2: the tiers are the one
+        layout table in gui/breakpoints.py (compact < 770,
+        narrow < 962, standard < 1152, wide < 1600, ultrawide
+        >= 1600) — the frame's old 908/1008 tiers were the second
+        competing system and are gone; the frame reads the table
+        through stage_floor_for / hero_min_width_for /
+        chat_floor_for and the sidebar rail follows RAIL_WIDTH
+        (962). The hero floor keeps the orb's floor, the stage
+        floor keeps the splitter able to honour the chat floor
+        without squeezing the stage below its tier floor.
         No-op before the assistant page exists. Called from
         _fix_chat_width, which runs on every resize and at first
         show, so tier changes track the window width without a
@@ -839,14 +903,18 @@ class ShellFrameMixin(ShellBootMixin):
             # edge even once the layout ran. Relax the panel to
             # the tier floor with the stage; chat_target already
             # clamps the split to the same floor, and the tier
-            # restores 300 when the window grows back past 908.
+            # restores 300 when the window grows back past 962.
             chat = getattr(self, "chat_panel", None)
             if chat is not None:
                 chat.setMinimumWidth(chat_floor_for(width))
-            # Batch 5: the sidebar rail follows the compact tier.
+            # Batch 5: the sidebar rail follows the rail tier
+            # (below RAIL_WIDTH, 962 — the boundary where the
+            # sidebar row itself becomes 64 px), not the compact
+            # tier; the old 908/770 rail threshold stranded the
+            # rail visible while the sidebar row was already 64.
             apply_rail = getattr(self, "_apply_sidebar_compact", None)
             if apply_rail is not None:
-                apply_rail(width < COMPACT_WIDTH)
+                apply_rail(width < RAIL_WIDTH)
         except Exception:  # noqa: BLE001 — floors are a nicety
             pass
 
@@ -934,12 +1002,11 @@ class ShellFrameMixin(ShellBootMixin):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 0, 6, 0)
         layout.setSpacing(8)
-        mark = QLabel("V")
-        mark.setObjectName("brandMark")
-        mark.setFixedSize(20, 20)
-        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # Phase D: title-bar chrome follows the 2 px shape rule.
-        mark.setStyleSheet("font-size: 11px; border-radius: 2px;")
+        # P2 (§5.1): the titlebar mark is the orb mark, not a
+        # typed "V" — the same mark as the sidebar, at 20 px.
+        from .orb_mark import OrbMark
+
+        mark = OrbMark(20)
         name = QLabel(config.assistant_name)
         name.setObjectName("titleBarName")
         layout.addWidget(mark)
@@ -949,8 +1016,8 @@ class ShellFrameMixin(ShellBootMixin):
         self.btn_cmd_pill = QPushButton("Search or command\u2026   Ctrl+K")
         self.btn_cmd_pill.setObjectName("cmdPill")
         try:
-            self.btn_cmd_pill.setIcon(make_icon("search", TEXT_MUTED, 14))
-            self.btn_cmd_pill.setIconSize(QSize(14, 14))
+            self.btn_cmd_pill.setIcon(make_icon("search", TEXT_MUTED, 16))
+            self.btn_cmd_pill.setIconSize(QSize(16, 16))
         except Exception:  # noqa: BLE001
             pass
         self.btn_cmd_pill.setToolTip("Open the command palette (Ctrl+K)")
@@ -963,21 +1030,21 @@ class ShellFrameMixin(ShellBootMixin):
         btn_min.setAccessibleName("Minimize window")
         btn_min.setToolTip("Minimize window")
         btn_min.setFixedSize(36, 26)
-        btn_min.setIcon(make_icon("minus", TEXT_MUTED, 13))
+        btn_min.setIcon(make_icon("minus", TEXT_MUTED, 16))
         btn_min.clicked.connect(self.showMinimized)
         btn_max = QPushButton()
         btn_max.setObjectName("winBtn")
         btn_max.setAccessibleName("Maximize window")
         btn_max.setToolTip("Maximize window")
         btn_max.setFixedSize(36, 26)
-        btn_max.setIcon(make_icon("square", TEXT_MUTED, 12))
+        btn_max.setIcon(make_icon("square", TEXT_MUTED, 16))
         btn_max.clicked.connect(self._toggle_maximize)
         btn_close = QPushButton()
         btn_close.setObjectName("winBtn")
         btn_close.setAccessibleName("Close window")
         btn_close.setToolTip("Close window")
         btn_close.setFixedSize(36, 26)
-        btn_close.setIcon(make_icon("x", TEXT_MUTED, 13))
+        btn_close.setIcon(make_icon("x", TEXT_MUTED, 16))
         btn_close.setStyleSheet(f"QPushButton:hover {{ background-color: {with_alpha(DANGER, 160)}; }}")
         btn_close.clicked.connect(self.close)
         # Stored for the main-window Tab chain (see
