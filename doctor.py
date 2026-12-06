@@ -73,6 +73,8 @@ _CHECK_CATEGORIES = {
     "check_brain": "model/provider",
     "check_config": "model/provider",
     "check_gemini_key_tier": "model/provider",
+    "check_price_table_freshness": "model/provider",
+    "check_oauth_codes": "model/provider",
     "check_piper_voice": "model/provider",
     # runtime — the running app and its capabilities.
     "check_process_load": "runtime",
@@ -880,6 +882,114 @@ def check_gemini_key_tier():
            "if that matters to you, turn on billing for the "
            "key's project in Google AI Studio (that makes it "
            "paid-tier) — nothing to change inside VYUK")
+
+
+def check_price_table_freshness():
+    """The BYOK price table's freshness (Phase 18 §4a,
+    R-18-6): every cost figure in VYUK is an ESTIMATE from
+    core/byok_price_table.json, so a stale table makes the
+    meter wrong. The table is stale when its newest checked
+    row is more than 90 days old. No table in this tree means
+    BYOK is not installed here, so the question doesn't arise
+    (PASS, not a warning). An unparseable or missing checked
+    date reads as stale — a table whose freshness cannot be
+    proven is not trusted. The rule is the same 90 days as
+    the cloud-text path's _price_table_is_stale (Phase 11);
+    the two must agree, and the merge consolidates them into
+    one function — this check reads the file directly so the
+    Doctor never imports the voice stack."""
+    import json
+    from datetime import date
+
+    table_path = ROOT / "core" / "byok_price_table.json"
+    if not table_path.exists():
+        report("PASS", "BYOK price table",
+               "no BYOK price table in this tree, so the "
+               "freshness question doesn't arise")
+        return
+    try:
+        table = json.loads(table_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 — unreadable: stale
+        report("WARN", "BYOK price table",
+               "the price table could not be read (%s: %s) — its "
+               "freshness cannot be proven, so cost figures are "
+               "untrusted until it is repaired."
+               % (type(exc).__name__, str(exc).strip()),
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json")
+        return
+    checked = str(table.get("checked_date") or "").strip()
+    try:
+        year, month, day = (int(part) for part in checked.split("-"))
+        checked_date = date(year, month, day)
+    except (ValueError, TypeError):
+        report("WARN", "BYOK price table",
+               "the price table has no usable checked date — its "
+               "freshness cannot be proven, so cost figures are "
+               "untrusted until it is dated.",
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json with a checked_date")
+        return
+    age = (date.today() - checked_date).days
+    if age > 90:
+        report("WARN", "BYOK price table",
+               "the price table was last checked %s (%d days ago) "
+               "— prices churn, so the spend meter may be wrong."
+               % (checked, age),
+               "re-check the providers' price pages and rebuild "
+               "core/byok_price_table.json")
+        return
+    report("PASS", "BYOK price table",
+           "checked %s (%d days ago)" % (checked, age))
+
+
+def check_oauth_codes():
+    """The Gemini OAuth codes (commercial Phase 0, 2026-12-02):
+    "Continue with Google" was dead in every build because
+    nothing ever injected VYUK's own client codes — the sign-in
+    returned _NO_CODES before a browser opened. The codes live
+    on the BUILD machine and ride into a frozen release as
+    _internal/vyuk_oauth_codes.json (core/packaged_oauth.py);
+    a source checkout reads them from env/.env instead. PASS =
+    codes present (bundled or env). A frozen build without them
+    is FAIL — it ships a dead sign-in button, and only a rebuild
+    with the codes fixes it. A source run without them is WARN —
+    normal for a dev box, and the fix names the build step."""
+    _register_package()
+    try:
+        packaged = importlib.import_module(
+            "voice_assistant.core.packaged_oauth")
+    except Exception as e:  # noqa: BLE001
+        report("FAIL", "Google sign-in codes",
+               "core/packaged_oauth.py could not be imported "
+               f"({type(e).__name__}: {e})",
+               "open core/packaged_oauth.py — it must import cleanly "
+               "with no google libraries installed (stdlib only)")
+        return
+    try:
+        status, detail = packaged.oauth_codes_status()
+    except Exception as e:  # noqa: BLE001 — a broken check is a verdict
+        report("FAIL", "Google sign-in codes",
+               f"the codes check itself could not run ({type(e).__name__}: {e})",
+               "open core/packaged_oauth.py — oauth_codes_status() "
+               "must answer without the google libraries installed")
+        return
+    if status in ("bundled", "env"):
+        report("PASS", "Google sign-in codes", detail)
+        return
+    if getattr(sys, "frozen", False):
+        report("FAIL", "Google sign-in codes", detail,
+               "rebuild on the build machine with "
+               "GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET set "
+               "from its secret store and VYUK_REQUIRE_OAUTH_CODES=1 — "
+               "installer/check_oauth_codes.py --require checks this "
+               "before the freeze")
+        return
+    report("WARN", "Google sign-in codes", detail,
+           "source run — 'Continue with Google' is unavailable in "
+           "this build; the release build injects the codes at "
+           "freeze time (see installer/WINDOWS_BUILD_CHECKLIST.md, "
+           "Phase 0 addendum)")
 
 
 def check_data():
@@ -2048,7 +2158,15 @@ def check_secrets_storage():
     (keyring / DPAPI / machine key); WARN — in plain words — when
     the backend is "none-plaintext": there is no way to protect
     the secrets here, and the user should know they sit on disk
-    readable rather than be told a comforting fiction."""
+    readable rather than be told a comforting fiction.
+
+    Phase 18 §5d (D-TOK-1): the line also names where each Google
+    token lives — the OS keyring, or the envelope file when no
+    keyring engine is usable (the labelled fallback). A token in
+    the file while the keyring is available is the pre-migration
+    state, which heals on the next token read; Doctor reports
+    the location, it does not warn about a state that fixes
+    itself."""
     _register_package()
     try:
         store = importlib.import_module(
@@ -2059,18 +2177,36 @@ def check_secrets_storage():
                f"could not load core.secrets_store ({type(e).__name__}: {e})",
                "open core/secrets_store.py — the Google token and the .env API keys are protected through it")
         return
+    token_clause = ""
+    try:
+        token_mod = importlib.import_module(
+            "voice_assistant.core.google_services_token")
+        locations = []
+        for label, name in (("Google sign-in", "google_token.json"),
+                            ("Gemini sign-in", "gemini_token.json")):
+            where = token_mod.token_store_location(name)
+            if where == "keyring":
+                locations.append(f"{label}: keyring")
+            elif where == "envelope-file":
+                locations.append(
+                    f"{label}: envelope file (keyring unavailable "
+                    "— the file is the fallback)")
+        if locations:
+            token_clause = " — " + "; ".join(locations)
+    except Exception:  # noqa: BLE001 — no token locations readable:
+        pass  # the backend line below still reports
     if backend == "none-plaintext":
         report("WARN", "Secrets at rest",
                "WARNING: no protection backend is available on this "
                "machine, so secrets are stored in PLAINTEXT — the "
-               "Google token (data/google_token.json) and the API "
-               "keys in .env can be read by anyone who can read those "
-               "files",
+               "API keys in .env and any Google token in its envelope "
+               "file can be read by anyone who can read those "
+               f"files{token_clause}",
                "make the app folder writable (the machine-key file .vyuk_secret_key lives beside .env), or run on Windows (DPAPI) — see core/secrets_store.py")
     else:
         report("PASS", "Secrets at rest",
                f"secrets backend: {backend} — the Google token and "
-               f"the secret .env keys are stored protected")
+               f"the secret .env keys are stored protected{token_clause}")
 
 
 def data_egress_lines():
@@ -2286,6 +2422,8 @@ _CHECKS = [check_python, check_layout, check_process_load, check_compile, check_
            check_module_imports, check_tool_registry, check_pack_registrations,
            check_brain,
            check_memory_profile, check_config, check_gemini_key_tier,
+           check_price_table_freshness,  # Phase 18 R-18-6
+           check_oauth_codes,  # Phase 0: bundled Gemini sign-in codes
            check_cloud_doors,  # Fix 5: REST + Live doors, one probe
            check_data, check_presence,
            check_watchers, check_tool_payload, check_tool_router,

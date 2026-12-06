@@ -135,6 +135,11 @@ class LocalLiveSessionLifecycleMixin:
         mic loop, keep-alive, DISCONNECTED — is shared verbatim.
         """
         injection.clear_taint()  # fresh session, fresh trust state (v5.3)
+        # Phase 14 (14e, D-A56): session start — the directedness
+        # gate is seeded from this moment (entry IS the directed
+        # event: wake / Connect / PTT), so the first turn is
+        # directed and the 20 s window rolls from here.
+        self._session_started_at = time.monotonic()
         _bump_epoch("local start")  # v5.48 (programme item 20)
         self._notify_status("CONNECTING")
         self._backend = (config.local_backend or "builtin").strip().lower()

@@ -68,9 +68,16 @@ episode, not once per poll):
   once; removals are silent.
 - clipboard — (v5.20, Windows) the clipboard's TEXT changes to a
   link, a file path that exists, or a long passage (200+ chars).
-  The probe returns only a fingerprint — category, length and a
-  truncated hash — so the copied content itself never reaches a
-  message, a log or this engine's state.
+  The probe returns only a fingerprint — (category, length,
+  sha1-first-12) — never the text itself. The fingerprint IS
+  kept in this engine's state as the change baseline
+  (`_clip_prev` in the clipboard watcher) and the length IS
+  named in the long-passage notice; only the text itself never
+  reaches a message, a log or the state. Known caveat (Tier 4
+  MED, still open): the 48-bit truncated SHA-1 is
+  brute-forceable for short secrets like OTPs/PINs — salting
+  it or dropping the hash (category + length only) is owed,
+  not done here.
 - privacy — (v5.20, Windows) an app starts using the camera or the
   microphone (the per-app ConsentStore "in use" flags). New users
   are announced once (one message per tick even if camera and mic

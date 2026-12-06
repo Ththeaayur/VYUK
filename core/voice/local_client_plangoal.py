@@ -6,6 +6,29 @@ from ..brain.picker_history import render_picker_history  # B18
 from ..funnel.tools_registry import tools
 from .local_client_toolparse import _extract_tool_call, _parse_goal_action_reply
 
+#: Tests set this to a recording fake to prove the prefetch wire
+#: runs; production leaves it None (the real prefetch_layout).
+_PREFETCH_LAYOUT_FN = None
+
+
+def _prefetch_layout_for_pick() -> None:
+    """Speculative layout prefetch (Phase 17.5 P5): while the
+    model generates — the turn's dead time — warm the layout
+    cache for the foreground window, so the next step's
+    observation reads it instead of re-walking. Gate-checked
+    inside prefetch_layout, never acts; a wrong prediction costs
+    only the wasted walk. Never raises — a failed warm is a
+    dropped cache, not a broken turn."""
+    try:
+        fn = _PREFETCH_LAYOUT_FN
+        if fn is None:
+            from ..desktop.uia_marks import prefetch_layout as _prefetch
+
+            fn = _prefetch
+        fn()
+    except Exception:  # noqa: BLE001 — prefetch never breaks a turn
+        pass
+
 
 class LocalLiveSessionPlanGoalMixin:
 
@@ -158,6 +181,10 @@ class LocalLiveSessionPlanGoalMixin:
                 "Use a candidate or another registered tool name "
                 "exactly; do not invent tools.")
             loop = asyncio.get_running_loop()
+            # Phase 17.5 (P5): prefetch during model generation —
+            # the turn's dead time. The next step's observation
+            # reads the warmed layout instead of re-walking.
+            _prefetch_layout_for_pick()
             try:
                 if self._backend == "ollama":
                     reply = await loop.run_in_executor(

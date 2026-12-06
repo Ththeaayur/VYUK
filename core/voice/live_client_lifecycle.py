@@ -398,6 +398,18 @@ class GeminiLiveSessionLifecycleMixin:
         body start() used to run inside its `async with` block."""
         self._session = session
         self.is_connected = True
+        # Phase 18 §1 (D-LED-1): the session is established — your
+        # voice now flows to Gemini for the whole session. One
+        # entry per session (the audio is continuous, so per-turn
+        # entries would spam the ledger and say nothing new).
+        try:
+            from .. import record_family as _rf
+
+            _rf.record_egress(
+                "gemini-cloud", "voice",
+                purpose="for the live voice session")
+        except Exception:  # noqa: BLE001 — ledger never breaks live
+            pass
         # The session's own loop, captured for thread-side seams
         # that must schedule work onto it (N4's ambient refresh).
         self._event_loop = asyncio.get_running_loop()

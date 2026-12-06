@@ -15,6 +15,11 @@ empty allowlist, so a literal here fails the suite from birth.
 _LAZY = {
     "HudPanel": "panels",
     "chamfered_path": "panels",
+    "Card": "cards",
+    "HeroCard": "cards",
+    "LegendBar": "cards",
+    "Chip": "cards",
+    "format_usd": "cards",
     "HudDialog": "dialogs",
     "HudToast": "toasts",
     "HudBackdrop": "backdrop",
@@ -30,6 +35,7 @@ _LAZY = {
     "ContextDrawer": "drawer",
     "TelemetryPanel": "telemetry",
     "EmptyState": "empty",
+    "ErrorState": "error_state",
     "OrbThumbnail": "orbthumb",
     "StatusStrip": "statusstrip",
 }

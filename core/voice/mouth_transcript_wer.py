@@ -76,6 +76,40 @@ def repair_transcript(segments: list[TranscriptSegment],
     return " ".join(out), repaired_any, best_margin
 
 
+def hearing_from_segments(segments) -> str:
+    """'clear' or 'uncertain' for one transcription's segments
+    (Phase 18 section 3, D-RISK-3): the hearing flag the gate
+    consults. Uncertain when ANY segment is low-confidence —
+    the same thresholds repair_transcript uses (avg logprob
+    below REPAIR_LOGPROB_THRESHOLD, or no-speech probability
+    above REPAIR_NO_SPEECH_THRESHOLD) — or when there are no
+    segments at all (silence is not clear hearing), or when a
+    segment carries no confidence data at all (fail-closed: no
+    evidence of clear hearing is not clear hearing). Segments
+    may be TranscriptSegment objects (whose defaults are 0.0)
+    or the plain dicts asr._segment_to_dict returns (whose
+    missing confidences are None) — both shapes read here, so
+    the _transcribe methods need no conversion."""
+    if not segments:
+        return "uncertain"
+    for segment in segments:
+        if isinstance(segment, dict):
+            avg = segment.get("avg_logprob")
+            no_speech = segment.get("no_speech_prob")
+        else:
+            avg = getattr(segment, "avg_logprob", None)
+            no_speech = getattr(segment, "no_speech_prob", None)
+        if avg is None or no_speech is None:
+            return "uncertain"
+        try:
+            if (float(avg) < REPAIR_LOGPROB_THRESHOLD
+                    or float(no_speech) > REPAIR_NO_SPEECH_THRESHOLD):
+                return "uncertain"
+        except (TypeError, ValueError):
+            return "uncertain"
+    return "clear"
+
+
 @dataclass
 class TranscriptLogEntry:
     speaker: str  # "user" | "assistant"

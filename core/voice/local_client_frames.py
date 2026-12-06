@@ -7,6 +7,8 @@ through the composed LocalLiveSession class.
 
 import asyncio
 from .. import (injection)
+from ..brain.context import note_session_turn
+from ..brain.turn_machine_state import gate_for
 from .local_client_guards import (_NO_VISION_PROMPT)
 from .local_client_vlm import (_VLM_OCR_SPARSE_CHARS, _frame_window_title, _ocr_frame_text, _vlm_mode, _vlm_prompt_for_frame)
 from ..memory.memory import (memory_store)
@@ -29,6 +31,9 @@ class LocalLiveSessionFramesMixin:
         # they are not the user taking the wheel.
         if not (text or "").lstrip().startswith("["):
             injection.clear_taint()
+        # Phase 14 (14e, D-A58): the typed turn joins the session's
+        # turn list (typing is always directed, so no gate here).
+        note_session_turn(self, "user", text)
         if self.on_transcript:
             self.on_transcript("user", text)
         memory_store.log_message("user", text)
@@ -37,7 +42,22 @@ class LocalLiveSessionFramesMixin:
             # pre-model stop path as spoken ones.
             if await self._handle_cancel_all(text):
                 return {"status": "accepted"}
-            await self._brain_turn(text)
+            # 10g turn timing: the safety net — if _brain_turn
+            # owned a timer and raised before finalizing it, close
+            # it here so the next turn never inherits a stranded
+            # timer. A no-op on the normal path (already finished).
+            from .live_latency import (
+                finalize_stray_turn_timer as _finalize_stray)
+
+            try:
+                await self._brain_turn(text)
+                # Phase 14 (14e): a typed turn is directed (typing
+                # is always directed) — the 20 s follow-up window
+                # rolls from it, so a spoken follow-up needs no
+                # wake word.
+                gate_for(self).note_directed_turn_ended()
+            finally:
+                _finalize_stray(self, "local")
         return {"status": "accepted"}
 
     @staticmethod
@@ -165,5 +185,8 @@ class LocalLiveSessionFramesMixin:
             prompt = await loop.run_in_executor(
                 None, self._describe_frame, image_bytes
             )
-            await self._brain_turn(prompt)
+            await self._brain_turn(
+                prompt, resolve_referents=False)  # Phase 14 (14e):
+            # a constructed OCR prompt, not the user's words —
+            # resolving referents inside it would corrupt it.
 

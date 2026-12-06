@@ -2,12 +2,14 @@
 # from core/voice/local_client.py. INTENTIONAL: imports below are the
 # subset of the old module's import block that this group's code uses.
 import asyncio
+import functools
 from typing import Any
 from ..config import config
 from .. import config_spec
 from ..funnel.tools_registry import tools
 from ..memory.memory import memory_store
 from ..brain import planner
+from ..brain.context import note_session_turn
 from ..languages import reply_language_directive
 from . import local_assets
 from .local_client_guards import (HISTORY_CAP, HISTORY_WINDOW, MAX_TOOL_REPAIRS,
@@ -15,15 +17,63 @@ from .local_client_guards import (HISTORY_CAP, HISTORY_WINDOW, MAX_TOOL_REPAIRS,
     _state_guard_for, _tool_call_signature, _tool_progress_report)
 from .local_client_vlm import _executed_tool_succeeded, _feed_text, _spoken_fallback
 from .local_client_toolparse import (_closest_tool_hints, _extract_tool_call,
-    _extract_tool_calls, _invented_tool_name, _looks_like_tool_attempt, _strip_think)
+    _extract_tool_calls, _looks_like_tool_attempt, _strip_think,
+    repair_text_for_reply, validate_tool_call)
 from .local_client_budgets import (_DeliberationBudget, _RepairBudget,
     _est_tokens, _tool_line)
 from .local_client_render import _render_tool_protocol
 from .local_client_classifier import entry_profile, escalate_turn_profile
 
 
+def _note_stage(session, name):
+    """Stamp one builtin-turn stage on BOTH turn timers (Phase
+    17.5 P6): the brain's TurnTimings (the ``turn_timings`` tool's
+    session-independent record) and the live session's
+    TurnStageTimer (the Doctor / status surface). One call stamps
+    both, so the two records agree by construction. Best-effort
+    and never turn-breaking."""
+    try:
+        from ..brain.turn_machine_state import record_turn_stage
+
+        record_turn_stage(name)
+    except Exception:  # noqa: BLE001 — timing never breaks a turn
+        pass
+    try:
+        from .live_latency import mark_turn_stage
+
+        mark_turn_stage(session, name)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _turn_timed(fn):
+    """Begin/end turn tracking around one builtin brain turn
+    (Phase 17.5 P4+P6): begin_turn() opens the turn id and its
+    timings, end_turn() freezes them as the last turn — every
+    return and every exception path closes the turn. Never breaks
+    the turn it wraps."""
+    @functools.wraps(fn)
+    async def _wrapped(self, *args, **kwargs):
+        try:
+            from ..brain import turn_machine_state as _tms
+
+            _tms.begin_turn()
+        except Exception:  # noqa: BLE001 — tracking never breaks
+            _tms = None  # a turn
+        try:
+            return await fn(self, *args, **kwargs)
+        finally:
+            if _tms is not None:
+                try:
+                    _tms.end_turn()
+                except Exception:  # noqa: BLE001
+                    pass
+    return _wrapped
+
+
 class LocalLiveSessionBuiltinMixin:
 
+    @_turn_timed
     async def _brain_turn_builtin(self, user_text: str):
         """Runs one built-in (llama.cpp) chat turn.
 
@@ -249,6 +299,9 @@ class LocalLiveSessionBuiltinMixin:
                             t, model=self._llama))
                 except Exception:  # noqa: BLE001 — never break a turn
                     pass
+                # Phase 17.5 (P6): the planner stage — the model
+                # call is the turn's largest unmeasured stage.
+                _note_stage(self, "planner")
                 reply_text = await loop.run_in_executor(
                     None, self._llama_chat, messages
                 )
@@ -332,6 +385,8 @@ class LocalLiveSessionBuiltinMixin:
                         # on that dict) stay byte-identical.
                         from ..funnel import tool_envelope as _envelope  # Phase 3 V1b: moved to core/voice/; Phase 3 F2a: tool_envelope moved to core/funnel/
 
+                        # Phase 17.5 (P6): the dispatch stage.
+                        _note_stage(self, "dispatch")
                         _binv = _envelope.from_local_call(bname, bargs)
                         bresult = _envelope.execute_envelope(
                             _binv, tools.execute).to_funnel()
@@ -529,22 +584,17 @@ class LocalLiveSessionBuiltinMixin:
                                     repair_rounds=budget.used,
                                     low_confidence=True)
                             messages.append({"role": "assistant", "content": _strip_think(reply_text)})
-                            # v5.29: if the reply named a tool that
-                            # doesn't exist, say THAT — a generic
-                            # "invalid JSON" repair leaves the model
-                            # apologising for its punctuation while
-                            # keeping the fantasy tool.
-                            invented = _invented_tool_name(reply_text)
-                            if invented is not None:
-                                repair_text = (
-                                    f"There is no tool called "
-                                    f"'{invented}' — nothing was run. "
-                                    f"Reply with ONLY valid JSON for "
-                                    f"a real tool call, or plain text."
-                                    f"{_closest_tool_hints(invented)} "
-                                    f"(Repair attempt {budget.used} of "
-                                    f"{MAX_TOOL_REPAIRS}.)")
-                            else:
+                            # 17.4 (M2): the repair text is the
+                            # extracted pure builder — byte-identical
+                            # to the inline construction it replaces
+                            # (invented name first, then the generic
+                            # invalid-JSON text; plain speech earns
+                            # None, unreachable here — the branch
+                            # already established a tool attempt).
+                            repair_text = repair_text_for_reply(
+                                reply_text, attempt=budget.used,
+                                total=MAX_TOOL_REPAIRS)
+                            if repair_text is None:
                                 repair_text = (
                                     "That reply was not valid tool-call "
                                     "JSON. Reply with ONLY valid JSON "
@@ -576,11 +626,31 @@ class LocalLiveSessionBuiltinMixin:
                 # returns the raw funnel dict verbatim, so
                 # the repair branches below stay
                 # byte-identical.
-                from ..funnel import tool_envelope as _envelope  # Phase 3 V1b: moved to core/voice/; Phase 3 F2a: tool_envelope moved to core/funnel/
+                # 17.4 (M2): pre-dispatch validation — the SAME
+                # validator execute() runs, checked BEFORE the
+                # envelope so a bad call never enters the stage
+                # pipeline. An invented name or invalid args
+                # becomes a synthetic validation_error result
+                # and falls into the EXISTING repair branch below
+                # (same budget, same message shape, same schema
+                # note); the post-execute branch stays as the
+                # backstop. A validator failure ("validator-error")
+                # passes through to execute() unchanged — a broken
+                # validator must never newly block a call.
+                _pre = validate_tool_call(name, args)
+                if not _pre["valid"] and _pre["reason"] in (
+                        "invented-tool", "invalid-args"):
+                    result = {"status": "error", "kind": "validation",
+                              "message": _pre["problem"] or "",
+                              "validation_error": True}
+                else:
+                    from ..funnel import tool_envelope as _envelope  # Phase 3 V1b: moved to core/voice/; Phase 3 F2a: tool_envelope moved to core/funnel/
 
-                _linv = _envelope.from_local_call(name, args)
-                result = _envelope.execute_envelope(
-                    _linv, tools.execute).to_funnel()
+                    # Phase 17.5 (P6): the dispatch stage.
+                    _note_stage(self, "dispatch")
+                    _linv = _envelope.from_local_call(name, args)
+                    result = _envelope.execute_envelope(
+                        _linv, tools.execute).to_funnel()
                 # v5.29: an INVENTED tool name used to fall into the
                 # success path below — execute() reports it as a
                 # plain error result, so the turn counted it as a
@@ -714,6 +784,8 @@ class LocalLiveSessionBuiltinMixin:
                                    "more tools.",
                     })
                     try:
+                        # Phase 17.5 (P6): the planner stage.
+                        _note_stage(self, "planner")
                         answer = await loop.run_in_executor(
                             None, self._llama_chat, messages
                         )
@@ -741,6 +813,8 @@ class LocalLiveSessionBuiltinMixin:
         # fabrication is caught exactly like a first-attempt one.
         if not final_text and not tools_used:
             try:
+                # Phase 17.5 (P6): the planner stage (retry).
+                _note_stage(self, "planner")
                 retry_text = await loop.run_in_executor(
                     None, self._llama_chat,
                     messages + [{
@@ -791,7 +865,17 @@ class LocalLiveSessionBuiltinMixin:
         self._record_turn_actions(turn_actions)
         self._history.append({"role": "assistant", "content": final_text})
         self._history = self._history[-HISTORY_CAP:]
+        # Phase 14 (14e, D-A58): the assistant reply joins the
+        # session's turn list (the resolver's evidence).
+        note_session_turn(self, "assistant", final_text)
         if self.on_transcript:
             self.on_transcript("assistant", final_text)
         memory_store.log_message("assistant", final_text)
+        # 10g turn timing: the reply is computed — TTS playback
+        # time is not turn latency.
+        from .live_latency import mark_turn_stage as _mark_turn_stage
+
+        _mark_turn_stage(self, "reply_ready")
+        # Phase 17.5 (P6): the TTS stage.
+        _note_stage(self, "tts")
         await self._speak(final_text)

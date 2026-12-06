@@ -21,28 +21,32 @@ import sys
 import time
 
 from PySide6.QtCore import QThread, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QScrollArea,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from .design_system.cards import Card
 from .design_system.dialogs import HudDialog
+from .design_system.flowlayout import FlowLayout
+from .icons import make_icon
 from .style import (
     TYPE_CARD_TITLE,
     # Command Deck Phase E: Doctor carries no colour literals —
     # finding severities are the role colours.
     BG,
+    DISPLAY_FONT_STACK,
+    first_font_family,
     TEXT,
     LINE_SUBTLE,
     SELECTION_BG,
@@ -51,6 +55,7 @@ from .style import (
     DANGER,
     RADIUS_BTN,
 )
+from .style_tokens import TYPE_DISPLAY, TYPE_SECTION
 
 # GUI split #1 INTENTIONAL: worker extracted to doctor_worker.py.
 from .doctor_worker import _DoctorWorker
@@ -212,6 +217,13 @@ class DoctorPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
+        # P4 (ledger): the Pulse hook's highlight edge rides one
+        # page sheet (the finding rows are QFrame#settingsCard;
+        # the attribute selector outranks the app rule) instead
+        # of a sheet call per highlight plus one per clear.
+        self.setStyleSheet(
+            "QFrame#settingsCard[highlighted='true'] { border: 2px"
+            f" solid {AMBER}; border-radius: 8px; }}")
 
         # UI Phase 4 (D-P4-28): the S1 truth — the Doctor HAS a
         # sidebar entry now (owner override 2026-10-24, sidebar
@@ -220,12 +232,20 @@ class DoctorPage(QWidget):
         # gone. The sidebar is the way back; nothing here
         # re-runs or resets the checks on exit.
 
-        # Status hero.
-        self.hero = QFrame()
-        self.hero.setObjectName("settingsCard")
-        hero_layout = QVBoxLayout(self.hero)
-        hero_layout.setContentsMargins(16, 14, 16, 14)
-        hero_layout.setSpacing(4)
+        # Status hero — the one Card (§4.3), with the hero number
+        # in display type (Orbitron 28px, §3.2): checks passed/total
+        # as the hero number. The headline word ("Healthy" /
+        # "N issues") stays 20px Sora semibold — the pinned
+        # test_rethink_build6 contract — under the number.
+        self.hero = Card()
+        hero_layout = self.hero.content_layout()
+        self.hero_number = QLabel("—")
+        self.hero_number.setObjectName("heroNumber")
+        font = QFont(first_font_family(DISPLAY_FONT_STACK))
+        font.setPointSizeF(TYPE_DISPLAY)
+        font.setWeight(QFont.Weight.DemiBold)
+        self.hero_number.setFont(font)
+        hero_layout.addWidget(self.hero_number)
         self.hero_title = QLabel("Not run yet")
         # Build 6 (§6.6): the headline is the page's one large
         # element — 20 Sora semibold. It is a state, not a display
@@ -241,6 +261,16 @@ class DoctorPage(QWidget):
         self.hero_last = QLabel("")
         self.hero_last.setObjectName("muted")
         hero_layout.addWidget(self.hero_last)
+        # Phase 18 §6c (D-PC-1): the measured machine profile, in
+        # plain words — the one line that says what this PC is and
+        # which brain tier it runs. Refreshed when the page opens
+        # and after each Doctor run (the measurement may land while
+        # the user is elsewhere).
+        self.hero_machine = QLabel("")
+        self.hero_machine.setObjectName("muted")
+        self.hero_machine.setWordWrap(True)
+        hero_layout.addWidget(self.hero_machine)
+        self._refresh_machine_profile()
         self._read_last_run()
         # UI Phase 4 (D-P4-18): run selected checks — six
         # category checkboxes above Run ("Run" runs the
@@ -296,6 +326,18 @@ class DoctorPage(QWidget):
         self.btn_export.clicked.connect(self._on_export_clicked)
         row.addWidget(self.btn_export,
                       alignment=Qt.AlignmentFlag.AlignLeft)
+        # Phase 18 §6b (installer plan D-DIST-3): user-controlled
+        # diagnostics — a preview (version + Doctor summary +
+        # ledger excerpt, nothing else) the user approves, then a
+        # report FILE under data/diagnostics/ + a ledger entry
+        # naming the file. There is no support endpoint to upload
+        # to, so the file is the transport (the
+        # core/feedback_report.py no-upload precedent).
+        self.btn_diagnostics = QPushButton("Send diagnostics")
+        self.btn_diagnostics.clicked.connect(
+            self._on_send_diagnostics)
+        row.addWidget(self.btn_diagnostics,
+                      alignment=Qt.AlignmentFlag.AlignLeft)
         self.export_result = QLabel("")
         self.export_result.setObjectName("muted")
         self.export_result.setWordWrap(True)
@@ -314,14 +356,8 @@ class DoctorPage(QWidget):
         # and an undo button for the last undoable change. Both
         # are confirm-gated (default No); neither enables wake,
         # capture, or voiceprint, and neither runs a tool.
-        self.resilience_card = QFrame()
-        self.resilience_card.setObjectName("settingsCard")
-        res_layout = QVBoxLayout(self.resilience_card)
-        res_layout.setContentsMargins(16, 14, 16, 14)
-        res_layout.setSpacing(4)
-        res_title = QLabel("Resilience + undo")
-        res_title.setStyleSheet("font-size: 16px; font-weight: 700;")
-        res_layout.addWidget(res_title)
+        self.resilience_card = Card(title="Resilience + undo")
+        res_layout = self.resilience_card.content_layout()
         self.resilience_label = QLabel(
             "Resilience wiring: not yet configured in this session.")
         self.resilience_label.setObjectName("muted")
@@ -345,10 +381,12 @@ class DoctorPage(QWidget):
         res_layout.addWidget(self.btn_resilience_details,
                              alignment=Qt.AlignmentFlag.AlignLeft)
         self._resilience_full_lines: list = []
+        # P4 (§5.5): resilience actions are ONE action row, not
+        # five stacked buttons.
+        res_actions = FlowLayout(spacing=8)
         self.btn_resilience_rearm = QPushButton("Re-arm resilience")
         self.btn_resilience_rearm.clicked.connect(self._on_resilience_rearm)
-        res_layout.addWidget(self.btn_resilience_rearm,
-                             alignment=Qt.AlignmentFlag.AlignLeft)
+        res_actions.addWidget(self.btn_resilience_rearm)
         # Code-Perfection Build 1 — "Reset failsafe", same card,
         # no new page, no new sidebar entry. Re-arm alone could
         # never resume control after a failsafe trip; this is the
@@ -356,12 +394,11 @@ class DoctorPage(QWidget):
         # reset path, confirm-gated like re-arm and undo.
         self.btn_failsafe_reset = QPushButton("Reset failsafe")
         self.btn_failsafe_reset.clicked.connect(self._on_failsafe_reset)
-        res_layout.addWidget(self.btn_failsafe_reset,
-                             alignment=Qt.AlignmentFlag.AlignLeft)
+        res_actions.addWidget(self.btn_failsafe_reset)
         self.btn_undo_last = QPushButton("Undo last change")
         self.btn_undo_last.clicked.connect(self._on_undo_last)
-        res_layout.addWidget(self.btn_undo_last,
-                             alignment=Qt.AlignmentFlag.AlignLeft)
+        res_actions.addWidget(self.btn_undo_last)
+        res_layout.addLayout(res_actions)
         # Wave 7 Build 2 — upfront cannot-take-back disclosure,
         # on the same card, no new page, no renumbering. The
         # list is shown BEFORE any change, never after it;
@@ -389,14 +426,8 @@ class DoctorPage(QWidget):
         # has no writer anywhere in its module, so this button can
         # never edit another product's settings. No new page, no
         # new sidebar entry.
-        self.dev_posture_card = QFrame()
-        self.dev_posture_card.setObjectName("settingsCard")
-        dev_layout = QVBoxLayout(self.dev_posture_card)
-        dev_layout.setContentsMargins(16, 14, 16, 14)
-        dev_layout.setSpacing(4)
-        dev_title = QLabel("Developer telemetry posture")
-        dev_title.setStyleSheet("font-size: 16px; font-weight: 700;")
-        dev_layout.addWidget(dev_title)
+        self.dev_posture_card = Card(title="Developer telemetry posture")
+        dev_layout = self.dev_posture_card.content_layout()
         self.dev_posture_label = QLabel(
             "Report-only: VS Code, repo CLI, embedded-platform, "
             "agent, and Cline telemetry posture, as read from "
@@ -427,14 +458,8 @@ class DoctorPage(QWidget):
         # the harness's own rules; approve never enables, and
         # revoke is terminal. The harness governs extensions;
         # it never loads or runs extension code.
-        self.ext_card = QFrame()
-        self.ext_card.setObjectName("settingsCard")
-        ext_layout = QVBoxLayout(self.ext_card)
-        ext_layout.setContentsMargins(16, 14, 16, 14)
-        ext_layout.setSpacing(4)
-        ext_title = QLabel("Extensions (harness)")
-        ext_title.setStyleSheet("font-size: 16px; font-weight: 700;")
-        ext_layout.addWidget(ext_title)
+        self.ext_card = Card(title="Extensions (harness)")
+        ext_layout = self.ext_card.content_layout()
         self.ext_label = QLabel(
             "No extensions registered yet. Register an extension "
             "with the extension_register tool, then approve and "
@@ -445,22 +470,21 @@ class DoctorPage(QWidget):
         self.ext_name = QLineEdit()
         self.ext_name.setPlaceholderText("Extension name")
         ext_layout.addWidget(self.ext_name)
+        # P4 (§5.5): extension actions are ONE action row.
+        ext_actions = FlowLayout(spacing=8)
         self.btn_ext_refresh = QPushButton("Refresh extension status")
         self.btn_ext_refresh.clicked.connect(self._refresh_ext_status)
-        ext_layout.addWidget(self.btn_ext_refresh,
-                             alignment=Qt.AlignmentFlag.AlignLeft)
+        ext_actions.addWidget(self.btn_ext_refresh)
         self.btn_ext_approve = QPushButton("Approve")
         self.btn_ext_approve.clicked.connect(self._on_ext_approve)
-        ext_layout.addWidget(self.btn_ext_approve,
-                             alignment=Qt.AlignmentFlag.AlignLeft)
+        ext_actions.addWidget(self.btn_ext_approve)
         self.btn_ext_enable = QPushButton("Enable")
         self.btn_ext_enable.clicked.connect(self._on_ext_enable)
-        ext_layout.addWidget(self.btn_ext_enable,
-                             alignment=Qt.AlignmentFlag.AlignLeft)
+        ext_actions.addWidget(self.btn_ext_enable)
         self.btn_ext_revoke = QPushButton("Revoke")
         self.btn_ext_revoke.clicked.connect(self._on_ext_revoke)
-        ext_layout.addWidget(self.btn_ext_revoke,
-                             alignment=Qt.AlignmentFlag.AlignLeft)
+        ext_actions.addWidget(self.btn_ext_revoke)
+        ext_layout.addLayout(ext_actions)
         self.ext_result = QLabel("")
         self.ext_result.setObjectName("muted")
         self.ext_result.setWordWrap(True)
@@ -469,34 +493,21 @@ class DoctorPage(QWidget):
         self._refresh_ext_status()
 
         # Findings, grouped by severity (failures first).
-        self.findings_scroll = QScrollArea()
-        self.findings_scroll.setWidgetResizable(True)
-        # UI Phase 4 (leg-found, render gate): the findings list
-        # MUST have a usable height. The page's outer scroll area
-        # sizes its content to the sections' size hints, and a
-        # QScrollArea's hint is tiny — without a floor the list
-        # was crushed to 56 px (measured on the live tree AND on
-        # the pre-Phase-4 tree, so pre-existing, not a Phase 4
-        # regression) and the 24 finding cards showed only as a
-        # 2-line slit. 480 px shows 3+ cards at 1280 and 2+ at
-        # 640; the outer page scrolls, so a taller list costs
-        # nothing at any window height.
-        self.findings_scroll.setMinimumHeight(480)
+        # P4 (§5.5): NO scroll-in-scroll — the findings list is a
+        # plain widget in the page layout; the page itself scrolls
+        # (window_pages_system._build_doctor_page sits in the
+        # shell's scroll area). The old nested QScrollArea crushed
+        # the list to a 56px slit without its 480px floor.
         self.findings_inner = QWidget()
         self.findings_layout = QVBoxLayout(self.findings_inner)
         self.findings_layout.setContentsMargins(0, 0, 0, 0)
         self.findings_layout.setSpacing(12)
-        self.findings_scroll.setWidget(self.findings_inner)
-        # QScrollArea.setWidget() flips the widget's autoFillBackground
-        # on — an opaque white fill that would wash out the cards
-        # (their solid surface over the dark page).
-        # The Settings content widget runs with autoFill off; match
-        # it, as the codebase already does for its suggestion row.
         self.findings_inner.setAutoFillBackground(False)
-        layout.addWidget(self.findings_scroll, stretch=1)
+        layout.addWidget(self.findings_inner, stretch=1)
 
-        # The full text report, one disclosure away.
-        self.report_toggle = QPushButton("Full text report ▸")
+        # The full report, one disclosure away — "Full report",
+        # not a monospace dump as the page.
+        self.report_toggle = QPushButton("Full report ▸")
         self.report_toggle.setStyleSheet(
             f"text-align: left; font-weight: 600; color: {TEXT};"
             " background: transparent; border: none; padding: 8px 2px;")
@@ -1002,6 +1013,21 @@ class DoctorPage(QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    def _refresh_machine_profile(self):
+        """Phase 18 §6c (D-PC-1): the hero's machine line, from
+        data/machine_profile.json. The profile is measured on
+        first run (onboarding, worker thread); when it is absent
+        the line says so plainly instead of guessing. Never
+        raises — a missing profile is a line, not an error."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                machine_profile_sentence, read_machine_profile)
+
+            self.hero_machine.setText(machine_profile_sentence(
+                read_machine_profile()))
+        except Exception:  # noqa: BLE001 — the line stays empty
+            pass
+
     def ensure_initial_run(self):
         """First visit runs the checks; later visits show the last
         result until Run again is pressed (idempotent)."""
@@ -1113,6 +1139,7 @@ class DoctorPage(QWidget):
         self.btn_run.setText("Run again")
         self._clear_findings()
         if not payload.get("ok"):
+            self.hero_number.setText("—")
             self.hero_title.setText("Doctor couldn't run")
             self.hero_title.setStyleSheet(
                 "font-size: 20px; font-weight: 600; color: %s;" % _BROKEN)
@@ -1136,6 +1163,10 @@ class DoctorPage(QWidget):
         _hero = payload.get("check_counts") or payload["counts"]
         n_pass, n_warn, n_fail = (_hero["PASS"], _hero["WARN"],
                                   _hero["FAIL"])
+        # P4: the hero number is checks passed/total in display
+        # type; the counts line keeps the breakdown.
+        _total = n_pass + n_warn + n_fail
+        self.hero_number.setText(f"{n_pass}/{_total} checks")
         self.hero_counts.setText(
             f"{n_pass} checks passed · {n_warn} warnings · "
             f"{n_fail} failures")
@@ -1170,6 +1201,7 @@ class DoctorPage(QWidget):
         except Exception:  # noqa: BLE001
             pass
         self.hero_last.setText(f"Last run: {stamp}")
+        self._refresh_machine_profile()
         self._last_report_text = str(payload.get("text") or "")
         findings = payload["findings"]
         # M-58 confirm popup (click-anywhere Batch 0, Plan 9 §7.2):
@@ -1195,14 +1227,12 @@ class DoctorPage(QWidget):
             break
         self._finding_cards = {}
         if not findings:
-            card = QFrame()
-            card.setObjectName("settingsCard")
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(16, 12, 16, 12)
+            # P4: the all-clear state is a Card, not a bare frame.
+            card = Card()
             ok = QLabel("No findings — every check passed.")
             ok.setObjectName("muted")
             ok.setWordWrap(True)
-            card_layout.addWidget(ok)
+            card.content_layout().addWidget(ok)
             self.findings_layout.addWidget(card)
         else:
             for group, wanted in (("FAILURES", "FAIL"),
@@ -1212,8 +1242,16 @@ class DoctorPage(QWidget):
                 if not group_findings:
                     continue
                 kicker = QLabel(group)
-                kicker.setStyleSheet(f"font-size: {TYPE_CARD_TITLE}px; font-weight: 600;"
-                                     f" color: {TEXT};")
+                font = QFont()
+                font.setPointSizeF(TYPE_SECTION)
+                font.setWeight(QFont.Weight.DemiBold)
+                kicker.setFont(font)
+                # P4 (ledger): size rides QFont and the colour the
+                # palette (no QSS rule matches this bare label, so
+                # the palette ink is what paints) — no sheet call.
+                _pal = kicker.palette()
+                _pal.setColor(QPalette.ColorRole.WindowText, QColor(TEXT))
+                kicker.setPalette(_pal)
                 self.findings_layout.addWidget(kicker)
                 # UI Phase 4 (D-P4-17): group by category inside
                 # severity, in _CATEGORY_ORDER, with a category
@@ -1228,7 +1266,7 @@ class DoctorPage(QWidget):
                         continue
                     cat_kicker = QLabel(cat.upper() if cat else "OTHER")
                     cat_kicker.setStyleSheet(
-                        f"font-size: {TYPE_CARD_TITLE}px; font-weight: 600;"
+                        f"font-size: {TYPE_SECTION}px; font-weight: 600;"
                         f" color: {TEXT};")
                     self.findings_layout.addWidget(cat_kicker)
                     for finding in cat_findings:
@@ -1478,6 +1516,33 @@ class DoctorPage(QWidget):
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(12, 8, 12, 8)
         row_layout.setSpacing(12)
+        # P4 (§5.5, A16j): severity gets a visual language —
+        # colour + icon + headline + fix, not 13px semibold text
+        # alone. The row stays a QFrame "settingsCard" with a
+        # QHBoxLayout (the pinned test_findings_are_rows_not_cards
+        # contract); the language is a 3px accent bar + a 20px
+        # Phosphor severity icon at the row's left.
+        _sev = str(finding.get("status", ""))
+        _sev_color = DANGER if _sev == "FAIL" else AMBER
+        _sev_icon = "x" if _sev == "FAIL" else "cloud-lightning"
+        _bar = QLabel()
+        _bar.setFixedWidth(3)
+        # P4 (ledger): the 3px bar's colour rides the palette
+        # (auto-fill paints the Window role) — no sheet call.
+        _bar.setAutoFillBackground(True)
+        _bar_pal = _bar.palette()
+        _bar_pal.setColor(QPalette.ColorRole.Window, QColor(_sev_color))
+        _bar.setPalette(_bar_pal)
+        row_layout.addWidget(_bar)
+        _icon = QLabel()
+        try:
+            _icon.setPixmap(make_icon(
+                _sev_icon, color=_sev_color,
+                size=20).pixmap(20, 20))
+        except Exception:  # noqa: BLE001 — icon never breaks a row
+            _icon.setVisible(False)
+        _icon.setAlignment(Qt.AlignmentFlag.AlignTop)
+        row_layout.addWidget(_icon)
         left = QVBoxLayout()
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(2)
@@ -1911,12 +1976,15 @@ class DoctorPage(QWidget):
                 "Run the checks first — there is no report to "
                 "export yet.")
             return
-        try:
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Export Doctor report",
-                "vyuk-doctor-report.txt",
-                "Text files (*.txt);;All files (*)")
-        except Exception:  # noqa: BLE001 — no dialog, no export
+        # P9: the export picker is an in-theme preamble now,
+        # not a bare native dialog.
+        path = HudDialog.pick_file(
+            self, "Export Doctor report",
+            "Choose where to save the Doctor report. It is a "
+            "plain-text file you can read or share.",
+            "Text files (*.txt);;All files (*)", save=True,
+            initial="vyuk-doctor-report.txt")
+        if not path:
             return
         if not path:
             return
@@ -1926,6 +1994,95 @@ class DoctorPage(QWidget):
             self.export_result.setText(f"Report exported to {path}.")
         except Exception as exc:  # noqa: BLE001
             self.export_result.setText(f"Export failed: {exc}")
+
+    def _on_send_diagnostics(self):
+        """Phase 18 §6b (installer plan D-DIST-3): preview, then
+        save. The preview is exactly what the report carries —
+        version + Doctor summary + ledger excerpt, nothing else
+        — in a read-only text view with Save / Cancel (Cancel
+        is the default; nothing is written unless the user
+        approves). On Save the report file lands under
+        data/diagnostics/ and a ledger entry names the file.
+        Blocked in private mode, like Export: the ledger
+        excerpt is still sentences, but private mode means
+        nothing leaves the machine's own records at all."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                private_mode as _private_mode)
+            _private = bool(_private_mode.private_mode_on())
+        except Exception:  # noqa: BLE001 — a broken read reads public
+            _private = False
+        if _private:
+            self.export_result.setText(
+                "Diagnostics are blocked while private mode is on.")
+            return
+        if not self._last_report_text:
+            self.export_result.setText(
+                "Run the checks first — there is no Doctor summary "
+                "to send yet.")
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                VERSION as _VERSION, feedback_report as _fr,
+                record_family as _rf)
+        except Exception:  # noqa: BLE001 — no report, no dialog
+            self.export_result.setText(
+                "Diagnostics are unavailable right now.")
+            return
+        doctor_lines = [line.strip() for line in
+                        str(self._last_report_text).splitlines()
+                        if line.strip()][:40]
+        try:
+            ledger_sentences = [
+                sentence for sentence in (
+                    _rf.ledger_entry_sentence(entry)
+                    for entry in _rf.ledger_entries(limit=20))
+                if sentence][:20]
+        except Exception:  # noqa: BLE001 — an unreadable ledger
+            ledger_sentences = []  # sends no excerpt
+        try:
+            report = _fr.build_diagnostics_report(
+                doctor_lines=doctor_lines,
+                ledger_sentences=ledger_sentences)
+        except Exception:  # noqa: BLE001 — a bad line blocks
+            self.export_result.setText(  # the save, never the UI
+                "Diagnostics could not be prepared — nothing saved.")
+            return
+        preview = "\n".join(
+            ["VYUK %s" % str(_VERSION),
+             "Generated %s" % str(report["generated_at"]),
+             "",
+             "Doctor summary:"] + doctor_lines
+            + ["", "Ledger excerpt:"] + ledger_sentences
+            + ["",
+               "This file is saved on your machine — nothing is "
+               "uploaded. Send it to support yourself."])
+        dialog = HudDialog(self, title="Send diagnostics",
+                           eyebrow="DIAGNOSTICS")
+        dialog.add_title("Send diagnostics")
+        dialog.add_body(
+            "This is everything the report will contain — "
+            "version, Doctor summary and ledger excerpt, nothing "
+            "else. Save it as a file you can send to support.")
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(preview)
+        dialog.content_layout().addWidget(view)
+        dialog.add_buttons([
+            ("save", "Save report", "accept", False, False),
+            ("cancel", "Cancel", "reject", True, False),
+        ])
+        if dialog.exec() != QDialog.Accepted:
+            return
+        written = _fr.write_diagnostics_report(report)
+        if written is None:
+            self.export_result.setText(
+                "Diagnostics could not be saved — nothing sent.")
+            return
+        _rf.record_diagnostics_report(written.name)
+        self.export_result.setText(
+            f"Diagnostics saved to {written} — send that file to "
+            "support yourself.")
 
     # ------------------------------------------------------------ Pulse hook
     def highlight_finding(self, label: str):
@@ -1937,12 +2094,24 @@ class DoctorPage(QWidget):
         if card is None:
             return
         try:
-            self.findings_scroll.ensureWidgetVisible(card)
+            # P4: the findings list is no longer its own scroll
+            # area (no scroll-in-scroll) — the page's outer scroll
+            # is the one that moves, and QWidget.ensureVisible
+            # finds the nearest enclosing scroll area itself.
+            card.ensureVisible()
         except Exception:  # noqa: BLE001 — best-effort
             pass
         try:
-            card.setStyleSheet(
-                f"border: 2px solid {AMBER}; border-radius: 8px;")
+            # P4: the highlight is a property now — the page
+            # sheet's selector edges the card, and _clear_highlight
+            # clears the property (re-polish so the sheet
+            # re-evaluates). The scroll itself is card.ensureVisible
+            # above: the findings list is no longer its own scroll
+            # area (no scroll-in-scroll) — the page's outer scroll
+            # is the one that moves.
+            card.setProperty("highlighted", True)
+            card.style().unpolish(card)
+            card.style().polish(card)
             QTimer.singleShot(
                 2000, lambda: self._clear_highlight(card))
         except Exception:  # noqa: BLE001 — best-effort
@@ -1950,7 +2119,9 @@ class DoctorPage(QWidget):
 
     def _clear_highlight(self, card):
         try:
-            card.setStyleSheet("")
+            card.setProperty("highlighted", False)
+            card.style().unpolish(card)
+            card.style().polish(card)
         except Exception:  # noqa: BLE001 — the card may be gone
             pass
 
@@ -1958,4 +2129,4 @@ class DoctorPage(QWidget):
         visible = not self.report_view.isVisible()
         self.report_view.setVisible(visible)
         self.report_toggle.setText(
-            "Full text report ▾" if visible else "Full text report ▸")
+            "Full report ▾" if visible else "Full report ▸")

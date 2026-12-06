@@ -487,3 +487,140 @@ def _looks_like_tool_attempt(text: str) -> bool:
     the builtin brain's repair attempts."""
     stripped = (text or "").strip()
     return stripped.startswith("{") or stripped.startswith("```")
+
+
+# --- Phase 17.4 (M2) — tool-call validation, repair text, validity ------
+# The builtin brain's repair loop already validates calls inside
+# tools.execute() (the canonical validator — validate_args) and
+# already repairs invented names with closest hints. What it did
+# NOT have is a pure, testable seam for any of it: the repair
+# text was built inline in _brain_turn_builtin, and the failure
+# rate of the text-protocol parser was unmeasured. These three
+# functions are that seam. They change no behaviour by
+# themselves; the builtin loop wires validate_tool_call in as a
+# pre-dispatch check (same repair branch, same budget) and
+# repair_text_for_reply replaces the inline construction.
+
+def validate_tool_call(name: str, args: Any) -> dict[str, Any]:
+    """Validates one parsed (name, args) pair against the declared
+    schema — the SAME validator tools.execute() runs
+    (tools.validate_args), so a pre-dispatch check can never
+    disagree with dispatch.
+
+    Returns {"valid", "reason", "problem", "hints"}:
+      valid True  — reason "ok", problem None.
+      valid False — reason "invented-tool" (name is not a
+        registered tool; problem is validate_args' "Unknown tool"
+        text and hints carries _closest_tool_hints) or
+        "invalid-args" (the validator's exact problem text).
+    Never raises: a validator failure returns reason
+    "validator-error" with the exception as the problem — the
+    builtin pre-dispatch check passes THOSE through to
+    execute() unchanged (fail-open to the existing path), so a
+    broken validator can never newly block a call."""
+    if not isinstance(name, str) or not name:
+        return {"valid": False, "reason": "invented-tool",
+                "problem": f"Unknown tool: {name!r}",
+                "hints": ""}
+    try:
+        problem = tools.validate_args(name, args)
+    except Exception as exc:  # noqa: BLE001 — validator failure is data
+        return {"valid": False, "reason": "validator-error",
+                "problem": f"validator failed: {exc}",
+                "hints": ""}
+    if problem is None:
+        return {"valid": True, "reason": "ok", "problem": None,
+                "hints": ""}
+    if _tool_line(name) is None:
+        return {"valid": False, "reason": "invented-tool",
+                "problem": problem,
+                "hints": _closest_tool_hints(name)}
+    return {"valid": False, "reason": "invalid-args",
+            "problem": problem, "hints": ""}
+
+
+def repair_text_for_reply(text: str, *, attempt: int,
+                          total: int) -> str | None:
+    """The builtin brain's repair text for one failed reply,
+    extracted verbatim from _brain_turn_builtin (17.4 M2 — the
+    inline construction lived there; this function is the pure,
+    testable copy, byte-identical strings).
+
+    An invented tool name earns the invented-tool repair (the
+    name is wrong — say THAT — plus the closest real tools'
+    exact schemas); any other tool-shaped reply earns the
+    generic invalid-JSON repair. Plain speech earns None (it is
+    an answer, not a failed call). `attempt` is the repair
+    number already consumed (budget.used), `total` is
+    MAX_TOOL_REPAIRS."""
+    invented = _invented_tool_name(text)
+    if invented is not None:
+        return (
+            f"There is no tool called '{invented}' — nothing was "
+            f"run. Reply with ONLY valid JSON for a real tool call, "
+            f"or plain text.{_closest_tool_hints(invented)} "
+            f"(Repair attempt {attempt} of {total}.)")
+    if _looks_like_tool_attempt(text):
+        return (
+            "That reply was not valid tool-call JSON. Reply with "
+            "ONLY valid JSON for the tool call, or plain text. "
+            f"(Repair attempt {attempt} of {total}.)")
+    return None
+
+
+def measure_tool_call_validity(replies: list[str]) -> dict[str, Any]:
+    """The M1 parser-half measurement, on a fixed reply corpus:
+    how often does the text protocol produce a valid call?
+
+    Classes per reply: "valid" (parses AND validates),
+    "invented" (names a tool that does not exist),
+    "malformed" (tool-shaped but unparseable, or parsed with
+    invalid arguments), "plain-text" (no tool attempt — speech,
+    not a failed call). valid_rate is valid / tool attempts
+    (plain-text excluded from the denominator — speech is not a
+    call the parser failed on). Pure: no I/O, no model."""
+    details: list[dict[str, Any]] = []
+    counts = {"valid": 0, "invented": 0, "malformed": 0,
+              "plain_text": 0}
+    for reply in replies:
+        parsed = _extract_tool_call(reply or "")
+        if parsed is not None:
+            name, args = parsed
+            verdict = validate_tool_call(name, args)
+            if verdict["valid"]:
+                cls = "valid"
+                problem = None
+            else:
+                cls = "malformed"
+                problem = verdict["problem"]
+            details.append({"reply": reply, "class": cls, "tool": name,
+                            "problem": problem})
+            counts[cls] += 1
+            continue
+        invented = _invented_tool_name(reply or "")
+        if invented is not None:
+            details.append({"reply": reply, "class": "invented",
+                            "tool": invented, "problem": None})
+            counts["invented"] += 1
+            continue
+        if _looks_like_tool_attempt(reply or ""):
+            details.append({"reply": reply, "class": "malformed",
+                            "tool": None, "problem": "unparseable"})
+            counts["malformed"] += 1
+            continue
+        details.append({"reply": reply, "class": "plain_text",
+                        "tool": None, "problem": None})
+        counts["plain_text"] += 1
+    attempts = (counts["valid"] + counts["invented"]
+                + counts["malformed"])
+    return {
+        "total": len(replies),
+        "valid": counts["valid"],
+        "invented": counts["invented"],
+        "malformed": counts["malformed"],
+        "plain_text": counts["plain_text"],
+        "attempts": attempts,
+        "valid_rate": (counts["valid"] / attempts
+                       if attempts else None),
+        "details": details,
+    }

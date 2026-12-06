@@ -34,6 +34,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
@@ -98,14 +99,23 @@ class FirstOpenPromptDialog(HudDialog):
         choices = prompt["choices"]
         self.btn_yes = QPushButton(choices[0])
         self.btn_no = QPushButton(choices[1])
-        # Default is No: No is the default button, and any
-        # path that is not an explicit Yes press leaves
-        # choice_yes False.
+        # P5: the two choices sit side by side in one row, not
+        # stacked full-width. Yes is the filled primary action
+        # (§4.6) — but No keeps the keyboard default and initial
+        # focus, exactly as before: an explicit Yes press is the
+        # ONLY path that records Yes (see _on_yes), and Enter
+        # still declines. The safe default is unchanged.
+        self.btn_yes.setObjectName("hudDefaultBtn")
         self.btn_no.setDefault(True)
+        self.btn_no.setFocus()
         self.btn_yes.clicked.connect(self._on_yes)
         self.btn_no.clicked.connect(self.reject)
-        root.addWidget(self.btn_yes)
-        root.addWidget(self.btn_no)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.btn_no)
+        btn_row.addWidget(self.btn_yes)
+        root.addLayout(btn_row)
 
         # Resizable, never fixed: a modest floor (HudDialog's
         # 480 px width floor kept), and an initial size fitted

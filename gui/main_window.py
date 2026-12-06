@@ -76,7 +76,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDialog,
     QFrame,
@@ -89,7 +88,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,

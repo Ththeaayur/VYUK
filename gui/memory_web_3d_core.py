@@ -106,6 +106,13 @@ class _MemoryWeb3DCoreMixin:
             self._gl_ready = False
             self._gl_failed = False
             self._gl_error = ""
+            # P4 (§7 A16i): the GL clear colour + overlay ink follow
+            # the resolved theme — the old hardcoded
+            # glClearColor(0.070, 0.078, 0.098) was a dark rectangle
+            # on a Light page. Set by set_theme (render mixin); the
+            # dark house values are the default until then.
+            self._theme: dict | None = None
+            self._clear_color = (0.070, 0.078, 0.098, 1.0)
             self._prog_points = None
             self._prog_lines = None
             self._vao_points = None

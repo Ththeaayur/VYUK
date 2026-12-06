@@ -24,12 +24,11 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QProgressBar,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -37,6 +36,10 @@ from voice_assistant.core.gui_facade import (
     LADDER_LEVELS,
     LessonPanelState,
 )
+
+from .design_system.cards import Card
+from .style import ACCENT, TEXT, TEXT_MUTED
+from .style_tokens import TYPE_BODY, TYPE_CAPTION, TYPE_SECTION
 
 # Board space is 0–100 in both axes (visual_channel); the widget
 # scales it to its own rect with a small margin.
@@ -183,43 +186,83 @@ class BoardWidget(QWidget):
             painter.drawLine(int(x1), int(y1), int(hx), int(hy))
 
 
-class LessonPanel(QWidget):
+class LessonPanel(Card):
     """The lesson panel: bite text, check question, hint-ladder
     level, mastery bar, source attribution, and the progressive
     board — all from one LessonPanelState. The panel stores only
     the state dataclass. It never holds the bite, the gold, or the
-    model, so it cannot write mastery and cannot leak the answer."""
+    model, so it cannot write mastery and cannot leak the answer.
+
+    P4 (§5): a real card surface (the one Card, level 1) with a
+    16px section title and body text distinct from it — the old
+    panel was a bare stack where every label was the same 13px
+    Sora, and the ladder was text glyphs (○/●), which the plan
+    bans as icons. The dots are painted now: a 10px disc, filled
+    accent when reached, a muted ring when not.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("lessonPanel")
         self._state = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
+        # P4 (ledger): ONE stylesheet for the whole panel, with
+        # descendant selectors — every label's colour and the
+        # ladder dots' two states ride this sheet. Sizes ride
+        # QFont, not the sheet. Appended to the Card sheet, never
+        # replacing it.
+        self.setStyleSheet(self.styleSheet() +
+            "QLabel#lessonTitle { color: %s; }"
+            "QLabel#lessonBite { color: %s; }"
+            "QLabel#lessonCheck { color: %s; }"
+            "QLabel#lessonLadder { color: %s; }"
+            "QLabel#lessonMastery { color: %s; }"
+            "QLabel#lessonSource { color: %s; }"
+            "QLabel#lessonLadderDot[reached='true'] {"
+            " background-color: %s; border-radius: 5px; }"
+            "QLabel#lessonLadderDot { background-color: transparent;"
+            " border: 1px solid %s; border-radius: 5px; }"
+            % (TEXT, TEXT, TEXT_MUTED, TEXT_MUTED, TEXT, TEXT_MUTED,
+               ACCENT, TEXT_MUTED))
+        layout = self.content_layout()
         layout.setSpacing(6)
 
         self.title_lbl = QLabel("Lesson")
         self.title_lbl.setObjectName("lessonTitle")
+        font = self.title_lbl.font()
+        font.setPointSizeF(TYPE_SECTION)
+        font.setWeight(QFont.Weight.DemiBold)
+        self.title_lbl.setFont(font)
         layout.addWidget(self.title_lbl)
 
         self.bite_lbl = QLabel()
         self.bite_lbl.setObjectName("lessonBite")
         self.bite_lbl.setWordWrap(True)
+        font = self.bite_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.bite_lbl.setFont(font)
         layout.addWidget(self.bite_lbl)
 
         self.check_lbl = QLabel()
         self.check_lbl.setObjectName("lessonCheck")
         self.check_lbl.setWordWrap(True)
+        font = self.check_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.check_lbl.setFont(font)
         layout.addWidget(self.check_lbl)
 
         ladder_row = QHBoxLayout()
         self.ladder_lbl = QLabel()
         self.ladder_lbl.setObjectName("lessonLadder")
+        font = self.ladder_lbl.font()
+        font.setPointSizeF(TYPE_CAPTION)
+        self.ladder_lbl.setFont(font)
         ladder_row.addWidget(self.ladder_lbl)
         self.ladder_dots = []
         for _ in range(LADDER_LEVELS):
-            dot = QLabel("○")
+            dot = QLabel("")
             dot.setObjectName("lessonLadderDot")
+            dot.setFixedSize(10, 10)
+            self._paint_dot(dot, False)
             self.ladder_dots.append(dot)
             ladder_row.addWidget(dot)
         ladder_row.addStretch()
@@ -234,15 +277,30 @@ class LessonPanel(QWidget):
         mastery_row.addWidget(self.mastery_bar, stretch=1)
         self.mastery_lbl = QLabel()
         self.mastery_lbl.setObjectName("lessonMastery")
+        font = self.mastery_lbl.font()
+        font.setPointSizeF(TYPE_BODY)
+        self.mastery_lbl.setFont(font)
         mastery_row.addWidget(self.mastery_lbl)
         layout.addLayout(mastery_row)
 
         self.source_lbl = QLabel()
         self.source_lbl.setObjectName("lessonSource")
+        font = self.source_lbl.font()
+        font.setPointSizeF(TYPE_CAPTION)
+        self.source_lbl.setFont(font)
         layout.addWidget(self.source_lbl)
 
         self.board = BoardWidget(self)
         layout.addWidget(self.board)
+
+    @staticmethod
+    def _paint_dot(dot, reached: bool) -> None:
+        """One ladder dot, painted — never a text glyph. The
+        state is a property; the panel sheet's selector colours
+        it (re-polish so the sheet re-evaluates)."""
+        dot.setProperty("reached", bool(reached))
+        dot.style().unpolish(dot)
+        dot.style().polish(dot)
 
     def show_state(self, state: LessonPanelState):
         """Render a panel state and show the panel. The state is
@@ -253,7 +311,7 @@ class LessonPanel(QWidget):
         self.ladder_lbl.setText(
             f"Hint level {state.ladder_level} of {state.ladder_max}")
         for i, dot in enumerate(self.ladder_dots):
-            dot.setText("●" if i < state.ladder_level else "○")
+            self._paint_dot(dot, i < state.ladder_level)
         self.mastery_bar.setValue(int(round(state.mastery_p * 100)))
         transfers = state.transfers
         word = "transfer" if transfers == 1 else "transfers"

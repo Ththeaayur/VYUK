@@ -83,6 +83,7 @@ class WaveformRibbon(QWidget):
         self._held = 0.0
         self._mode = "idle"
         self._last_push = 0.0
+        self._degrade_level = 0  # P7 (§7 A8): see set_degrade_level
         self._colors = {
             "listening": QColor(LISTENING_HEX),
             "speaking": QColor(SPEAKING_HEX),
@@ -93,6 +94,26 @@ class WaveformRibbon(QWidget):
         self._timer.timeout.connect(self._on_tick)
 
     # ---------------------------------------------------------- API
+
+    # P7 (§7 A8): the degrade ladder, applied to the ribbon.
+    # The ribbon is a live data strip, not particles: degrade
+    # halves its repaint rate (33 -> 66 -> 132 ms) but never
+    # freezes it — freezing would hide live telemetry.
+    def set_degrade_level(self, level: int) -> None:
+        try:
+            level = int(level)
+        except (TypeError, ValueError):
+            return
+        level = max(0, min(3, level))
+        interval = (_TICK_MS, _TICK_MS * 2, _TICK_MS * 4,
+                    _TICK_MS * 4)[level]
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
+        self._degrade_level = level
+
+    @property
+    def degrade_level(self) -> int:
+        return getattr(self, "_degrade_level", 0)
 
     def push(self, level: float, mode: str) -> None:
         """Append one telemetry sample. ``level`` clamps to 0..1;
@@ -216,6 +237,19 @@ class ParticleField(QWidget):
     _SEED = 518207
     _AURA_BLUE = PARTICLE_AURA_BLUE
     _AURA_PALE = PARTICLE_AURA_PALE
+    # P7 (§3.6, §7 A7/A8): the motes are the room's lamplight, not
+    # dust you need a magnifier to see. The 2026-11-16 dimming
+    # (alpha 25-70) tuned them to invisibility on Home; the P7
+    # retune (alpha 55-120, radius 1.2-2.8, a soft halo under each
+    # mote) makes the room feel lit at a glance without competing
+    # with content — still dim, still behind the canvas, still
+    # gone entirely when the Appearance toggle is off. Night still
+    # dims them (set_night); reduced motion still paints one
+    # static frame; degrade level 3 still freezes them.
+    _ALPHA_MIN = 55
+    _ALPHA_MAX = 120
+    _RADIUS_MIN = 1.2
+    _RADIUS_MAX = 2.8
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -226,6 +260,12 @@ class ParticleField(QWidget):
         self._night = False
         self._density = 1.0
         self._t = 0.0
+        # P7 (§7 A8): the degrade level pushed by the window from
+        # the main orb's watchdog (one ladder, applied everywhere).
+        # Level 1 halves the repaint rate + visible motes, level 2
+        # halves again + shrinks them, level 3 freezes the field
+        # as a static painted backdrop. The orb never freezes.
+        self._degrade_level = 0
         self._particles: list = []
         self._build_particles(self.BASE_COUNT)
         self._timer = QTimer(self)
@@ -272,6 +312,46 @@ class ParticleField(QWidget):
     def particle_count(self) -> int:
         return len(self._particles)
 
+    # P7 (§7 A8): the degrade ladder, applied to this field.
+    def set_degrade_level(self, level: int) -> None:
+        """Apply a watchdog degrade level (0-3).
+
+        Level 1 halves the repaint rate (33 -> 66 ms) and the
+        visible motes; level 2 halves again (132 ms) and shrinks
+        the motes; level 3 freezes the field — the timer stops
+        and the paint stays one static frame, every mote still
+        present. Degrade resolution, never presence; the orb is
+        the heartbeat and never freezes."""
+        try:
+            level = int(level)
+        except (TypeError, ValueError):
+            return
+        level = max(0, min(3, level))
+        if level == self._degrade_level:
+            return
+        self._degrade_level = level
+        self._update_timer_state()
+        self.update()
+
+    @property
+    def degrade_level(self) -> int:
+        return self._degrade_level
+
+    def visible_particle_count(self) -> int:
+        """Motes actually drawn now (the degrade draw cap).
+
+        Levels 1-2 halve the visible motes; level 3 draws ALL of
+        them again — frozen, not removed. (The watchdog's
+        particle_factor is 0.0 at level 3 because 0 motes are
+        *animated*, not because 0 are drawn.)"""
+        factor = (1.0, 0.5, 0.25, 1.0)[self._degrade_level]
+        return int(len(self._particles) * factor)
+
+    def _visible_particles(self) -> list:
+        if self._degrade_level >= 3:
+            return list(self._particles)
+        return self._particles[:self.visible_particle_count()]
+
     def particle_positions(self) -> list:
         """Current particle centres in widget pixels, sway included,
         always inside the widget bounds (empty list at zero size
@@ -279,7 +359,7 @@ class ParticleField(QWidget):
         w = max(1, self.width())
         h = max(1, self.height())
         out = []
-        for p in self._particles:
+        for p in self._visible_particles():
             x = (p["x"] + math.sin(self._t * p["sway_speed"] + p["phase"])
                  * p["sway_amp"]) % 1.0
             y = (p["y"] + math.cos(self._t * p["sway_speed"] * 0.9 + p["phase"])
@@ -298,19 +378,27 @@ class ParticleField(QWidget):
                 "y": rng.random(),
                 "vx": rng.uniform(-0.012, 0.012),
                 "vy": rng.uniform(-0.009, 0.009),
-                "radius": rng.uniform(1.0, 2.2),
+                "radius": rng.uniform(self._RADIUS_MIN, self._RADIUS_MAX),
                 "sway_amp": rng.uniform(0.002, 0.006),
                 "sway_speed": rng.uniform(0.10, 0.35),
                 "phase": rng.uniform(0.0, math.tau),
                 "twinkle_speed": rng.uniform(0.4, 1.1),
-                "alpha": rng.uniform(25, 70),
+                "alpha": rng.uniform(self._ALPHA_MIN, self._ALPHA_MAX),
                 "rgb": self._AURA_BLUE if rng.random() < 0.7 else self._AURA_PALE,
             })
         self._particles = particles
 
     def _update_timer_state(self) -> None:
+        # P7 (§7 A8): the degrade rate is the timer interval
+        # (33 -> 66 -> 132 ms); level 3 stops the timer — the
+        # field freezes as a static painted backdrop.
+        interval = (_TICK_MS, _TICK_MS * 2, _TICK_MS * 4,
+                    _TICK_MS * 4)[self._degrade_level]
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
         active = (self.isVisible() and self._enabled
-                  and not self._reduced_motion)
+                  and not self._reduced_motion
+                  and self._degrade_level < 3)
         if active and not self._timer.isActive():
             self._timer.start()
         elif not active and self._timer.isActive():
@@ -348,18 +436,32 @@ class ParticleField(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
+        # P7 (§7 A8): only the visible motes are drawn — the
+        # degrade draw cap, never a rebuild, so recovery is
+        # instant. Level 2-3 halves the mote size; level 3 draws
+        # every mote, frozen (see visible_particle_count).
+        size_scale = 0.5 if self._degrade_level >= 2 else 1.0
+        visible = self._visible_particles()
         positions = self.particle_positions()
-        for p, (x, y) in zip(self._particles, positions):
+        for p, (x, y) in zip(visible, positions):
             twinkle = 0.6 + 0.4 * math.sin(
                 self._t * p["twinkle_speed"] + p["phase"])
             alpha = p["alpha"] * twinkle
             if self._night:
                 alpha *= PARTICLE_NIGHT_FACTOR
             r, g, b = p["rgb"]
+            radius = p["radius"] * size_scale
+            # P7 (§3.6): a soft halo under each mote — the room's
+            # lamplight. One faint wide ellipse + the core dot.
+            halo = QColor(r, g, b)
+            halo.setAlpha(max(1, int(alpha * 0.22)))
+            painter.setBrush(halo)
+            painter.drawEllipse(
+                int(x - radius * 3), int(y - radius * 3),
+                int(radius * 6), int(radius * 6))
             color = QColor(r, g, b)
             color.setAlpha(int(alpha))
             painter.setBrush(color)
-            radius = p["radius"]
             painter.drawEllipse(
                 int(x - radius), int(y - radius),
                 int(radius * 2), int(radius * 2))

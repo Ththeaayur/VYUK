@@ -1,92 +1,97 @@
 """Settings redesign (2026-11-16, §4a + R3): the Connect screen.
 
-One screen, two entries: the first-run wizard's Connect step
-and the always-available repair flow. The same screen is
-reachable in one tap from Home and deep-linked from every
-"can't reach the cloud" error — the pain recurs whenever the
-connection breaks, so the repair flow is where it recurs.
+One screen, one meaning (§6.4): the free Google sign-in — the
+same one-tap consent as onboarding Step 2 and Settings → How
+VYUK thinks. The same screen is reachable in one tap from Home
+and deep-linked from every "can't reach the cloud" error — the
+pain recurs whenever the connection breaks, so the repair flow
+is where it recurs.
 
-Content (no jargon — no "model", "endpoint", "tier"):
-  what Gemini is, where to get a key (a link that opens the
-  right Google page), a paste box, a Test button that says
-  "connected" or the exact error in plain words, Save. The
-  key goes in by paste/type only — never spoken (Class C).
+No key box lives here any more (P5): provider keys live only
+in Settings → Advanced → "Your own model keys" (Phase 11), and
+this dialog carries only the one-line signpost pointing there.
+The word "Connect" is never used for key entry.
 
-The key test reuses the cloud diagnostic (core/voice/
-cloud_diag.diagnose_cloud — the same two-door probe the
-Settings card's Test key button runs) on a worker thread;
-the verdict wording lives in key_test_verdict(), mirroring
-the Settings card's lines (window_brain_cloud.
-_on_key_test_completed) so the two screens say the same
-thing about the same verdict.
+The pure helpers below (key_test_verdict, diagnose_key) stay:
+they are the shared plain-words wording for a key test, pinned
+by the suites and reused by the Advanced key rows. This dialog
+no longer calls them — it signs in, tests the sign-in, and
+signs out, through the same Google consent the wizard runs.
 """
 
 from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QVBoxLayout,
-    QWidget,
 )
 
 from .design_system.dialogs import HudDialog
 
-#: Where to get a key, per provider (opened in the browser).
-KEY_URLS = {
-    "gemini": "https://aistudio.google.com/apikey",
-    "groq": "https://console.groq.com/keys",
-}
-
-#: Plain-words key-test verdicts, per kind — the same lines the
-#: Settings card shows (window_brain_cloud._on_key_test_completed
-#: reads this function, so the wording has one source).
-_KEY_TEST_VERDICTS = {
-    "ok": None,  # the message carries the two-door detail
-    "model": None,  # message-dependent: bidi vs wrong name
-    "quota": ("Google refused with a quota / rate limit — this key "
-              "has hit its Live usage limit for now. Wait a while, "
-              "or turn on billing for the key's project in Google "
-              "AI Studio."),
-    "auth": ("That key was rejected by Google — check it in AI "
-             "Studio and paste it again."),
-    "network": "Couldn't reach Google from this PC.",
-    "library": ("The Google library isn't installed here, so the key "
-                "can't be tested — it will be checked when you connect."),
-}
-
-
-def key_test_verdict(kind: str, message: str) -> str:
+def key_test_verdict(kind: str, message: str,
+                     provider: str = "gemini") -> str:
     """One honest sentence for a key-test verdict kind.
 
     Pure (no Qt, no network): kind + the diagnostic's message
     in, plain words out. The "ok" and "model" kinds carry
     their detail in the message; every other kind has a fixed
-    plain-words line.
+    plain-words line. The provider names the fixed lines
+    (Gemini's name Google; a BYOK provider names itself).
     """
     kind = (kind or "").strip().lower()
     message = (message or "").strip()
+    provider = (provider or "gemini").strip().lower()
+    display = "Google"
+    if provider != "gemini":
+        try:
+            from voice_assistant.core.gui_facade import (
+                TEXT_PROVIDER_TABLE as _table)
+
+            row = _table.get(provider)
+            display = str(row["display"]) if row else provider
+        except Exception:  # noqa: BLE001
+            display = provider
     if kind == "ok":
         return message or "Key works — connected."
     if kind == "model":
-        if "bidi" in message.lower():
+        if provider == "gemini" and "bidi" in message.lower():
             return ("Key works for normal requests, but Google refused "
                     "it for live voice (not supported for "
                     "bidiGenerateContent) — try another voice model, "
                     "or a key from a project with the Gemini API "
                     "enabled.")
-        return ("Key works, but the voice model name is wrong — VYUK "
-                "will auto-try alternates when you connect.")
-    fixed = _KEY_TEST_VERDICTS.get(kind)
-    if fixed is not None:
-        return fixed
+        if provider == "gemini":
+            return ("Key works, but the voice model name is wrong — VYUK "
+                    "will auto-try alternates when you connect.")
+        return message or "Key works, but the model name is wrong."
+    if kind == "auth":
+        if provider == "gemini":
+            return ("That key was rejected by Google — check it in AI "
+                    "Studio and paste it again.")
+        return (f"That key was rejected by {display} — check it and "
+                "paste it again.")
+    if kind == "network":
+        return f"Couldn't reach {display} from this PC."
+    if kind == "quota":
+        if provider == "gemini":
+            return ("Google refused with a quota / rate limit — this key "
+                    "has hit its Live usage limit for now. Wait a while, "
+                    "or turn on billing for the key's project in Google "
+                    "AI Studio.")
+        return (f"{display} refused with a quota / rate limit — this key "
+                "has hit its usage limit for now. Wait a while, or check "
+                "the key's usage and billing.")
+    if kind == "library":
+        if provider == "gemini":
+            return ("The Google library isn't installed here, so the key "
+                    "can't be tested — it will be checked when you connect.")
+        return ("The key check isn't available in this build — the key "
+                "will be checked when you connect.")
     if message:
         return f"Couldn't verify the key — {message[:160]}"
     return "Couldn't verify the key."
@@ -104,13 +109,16 @@ def diagnose_key(key: str, provider: str = "gemini"):
     if not key:
         return "unknown", ""
     try:
-        if provider == "groq":
+        if provider != "gemini":
+            # Wave 2 Track A (Phase 11, 11-7): every BYOK provider
+            # validates through the one validator (the Groq-only
+            # spelling was its wrapper).
             from voice_assistant.core.gui_facade import cloud_text_client as _ctc
 
-            helper = getattr(_ctc, "validate_groq_key", None)
+            helper = getattr(_ctc, "validate_provider_key", None)
             if helper is None:
                 return "library", ""
-            return helper(key)
+            return helper(provider, key)
         from voice_assistant.core.gui_facade import cloud_diag as _cd
         from voice_assistant.core.gui_facade import config as _config
 
@@ -134,89 +142,76 @@ def diagnose_key(key: str, provider: str = "gemini"):
 class ConnectDialog(HudDialog):
     """The Connect screen as a standalone dialog (repair flow).
 
-    ``parent`` is the MainWindow when opened from the app: Save
-    offers the cloud switch through the parent's own methods
-    (the same offer the Settings key save makes), and the
+    One meaning (§6.4): the free Google sign-in — the same
+    one-tap consent the wizard's Step 2 runs and Settings →
+    How VYUK thinks offers. Sign in, test the sign-in, sign
+    out. No key box, no provider picker: keys live only in
+    Settings → Advanced → "Your own model keys" (Phase 11),
+    and this dialog carries only the one-line signpost to it.
+
+    ``parent`` is the MainWindow when opened from the app: the
     "Open Settings" button asks the parent to show the "How
     VYUK thinks" card. Without a MainWindow parent the dialog
-    still saves and tests — it just skips the switch offer.
+    still signs in and out — it just skips the Settings jump.
     """
 
-    key_test_completed = Signal(str, str)
+    signin_completed = Signal(str, str)
+    signin_test_completed = Signal(str, str)
     open_settings_requested = Signal()
 
     def __init__(self, parent=None):
-        super().__init__(parent, title="Connect to the cloud")
+        super().__init__(parent, title="Connect VYUK")
         self.setAccessibleName("Connect dialog")
         layout = self.content_layout()
         layout.setSpacing(8)
 
         head = QLabel(
-            "Gemini is Google's cloud brain — her sharpest mind and "
-            "most natural voice. A free key from Google AI Studio "
-            "is all it takes, and it stays only on this device.")
+            "Sign in once with Google and VYUK thinks in the cloud — "
+            "the same sign-in switches on your calendar and mail "
+            "sending. The cloud brain runs on a shared free "
+            "allowance, not unlimited — the on-device brain takes "
+            "over when it's used up. Your sign-in is stored only on this device, never anywhere else.")
         head.setObjectName("muted")
         head.setWordWrap(True)
         layout.addWidget(head)
 
-        provider_row = QHBoxLayout()
-        provider_row.setSpacing(6)
-        provider_label = QLabel("Cloud service")
-        provider_label.setObjectName("cardHint")
-        provider_row.addWidget(provider_label)
-        self.combo_provider = QComboBox()
-        self.combo_provider.setAccessibleName("Cloud brain provider")
-        self.combo_provider.addItem("Gemini Live — best voice",
-                                    "gemini")
-        self.combo_provider.addItem(
-            "Groq — Llama 3.3 70B, fast text brain", "groq")
-        self.combo_provider.currentIndexChanged.connect(
-            self._sync_provider)
-        provider_row.addWidget(self.combo_provider, stretch=1)
-        layout.addLayout(provider_row)
+        self.signin_status = QLabel("")
+        self.signin_status.setObjectName("muted")
+        self.signin_status.setWordWrap(True)
+        self.signin_status.setAccessibleName("Sign-in status")
+        layout.addWidget(self.signin_status)
 
-        self.key_hint = QLabel("")
-        self.key_hint.setObjectName("cardHint")
-        self.key_hint.setWordWrap(True)
-        layout.addWidget(self.key_hint)
+        self.btn_signin = QPushButton("Sign in with Google")
+        self.btn_signin.setObjectName("primaryBtn")
+        self.btn_signin.setMinimumHeight(34)
+        self.btn_signin.setAccessibleName("Sign in with Google")
+        self.btn_signin.clicked.connect(self._signin_google)
+        layout.addWidget(self.btn_signin)
 
-        self.input_key = QLineEdit()
-        self.input_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.input_key.setAccessibleName("Connect API key")
-        self.input_key.setPlaceholderText("Paste your key…")
-        self.input_key.textChanged.connect(self._sync_test_button)
-        layout.addWidget(self.input_key)
+        self.btn_test_signin = QPushButton("Test sign-in")
+        self.btn_test_signin.setAccessibleName("Test sign-in")
+        self.btn_test_signin.setMinimumHeight(34)
+        self.btn_test_signin.clicked.connect(self._test_signin)
+        layout.addWidget(self.btn_test_signin)
 
-        link_row = QHBoxLayout()
-        link_row.setSpacing(6)
-        self.btn_get_key = QPushButton("Get a free key")
-        self.btn_get_key.setObjectName("chipBtn")
-        self.btn_get_key.setAccessibleName("Get a free key")
-        self.btn_get_key.clicked.connect(self._open_key_url)
-        link_row.addWidget(self.btn_get_key)
-        link_row.addStretch()
-        layout.addLayout(link_row)
+        self.signin_test_label = QLabel("")
+        self.signin_test_label.setObjectName("muted")
+        self.signin_test_label.setWordWrap(True)
+        self.signin_test_label.setAccessibleName("Sign-in test result")
+        layout.addWidget(self.signin_test_label)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        self.btn_save_key = QPushButton("Save key")
-        self.btn_save_key.setObjectName("primaryBtn")
-        self.btn_save_key.setAccessibleName("Save key")
-        self.btn_save_key.setMinimumHeight(34)
-        self.btn_save_key.clicked.connect(self._save_key)
-        btn_row.addWidget(self.btn_save_key, stretch=1)
-        self.btn_test_key = QPushButton("Test key")
-        self.btn_test_key.setAccessibleName("Test key")
-        self.btn_test_key.setMinimumHeight(34)
-        self.btn_test_key.clicked.connect(self._test_key)
-        btn_row.addWidget(self.btn_test_key)
-        layout.addLayout(btn_row)
+        self.btn_signout = QPushButton("Sign out")
+        self.btn_signout.setMinimumHeight(34)
+        self.btn_signout.setAccessibleName("Sign out")
+        self.btn_signout.clicked.connect(self._signout_google)
+        layout.addWidget(self.btn_signout)
 
-        self.key_status = QLabel("")
-        self.key_status.setObjectName("cardHint")
-        self.key_status.setWordWrap(True)
-        self.key_status.setAccessibleName("Key test result")
-        layout.addWidget(self.key_status)
+        signpost = QLabel(
+            "Use your own key instead? Add one in Settings → "
+            "Advanced → Your own model keys.")
+        signpost.setObjectName("cardHint")
+        signpost.setWordWrap(True)
+        layout.addWidget(signpost)
 
         self.btn_open_settings = QPushButton(
             "Open Settings → How VYUK thinks")
@@ -225,171 +220,159 @@ class ConnectDialog(HudDialog):
             self.open_settings_requested.emit)
         layout.addWidget(self.btn_open_settings)
 
-        self.key_test_completed.connect(self._on_key_test_completed)
-        self._key_testing = False
-        self._sync_provider()
-        self._sync_test_button()
+        self.signin_completed.connect(self._on_signin_completed)
+        self.signin_test_completed.connect(
+            self._on_signin_test_completed)
+        self._signin_running = False
+        self._signin_testing = False
+        self._refresh()
 
     # ------------------------------------------------------------ internals
 
-    def _provider(self) -> str:
-        combo = getattr(self, "combo_provider", None)
-        if combo is not None and combo.currentIndex() >= 0:
-            value = combo.itemData(combo.currentIndex())
-            if value in ("gemini", "groq"):
-                return str(value)
-        return "gemini"
+    def _refresh(self):
+        """Syncs the dialog with the stored sign-in: the status
+        line, and which buttons are live. Read-only — showing
+        the dialog never signs anyone in or out. The sign-in
+        button is hidden when VYUK's sign-in codes are not in
+        this build at all — a button that can only fail is a
+        dead button."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                google_signin as _signin)
 
-    def _sync_provider(self):
-        provider = self._provider()
-        if provider == "groq":
-            self.key_hint.setText(
-                "Groq thinks on its own computers — your laptop just "
-                "sends and receives words. Get a free key from "
-                "console.groq.com. Stored only on this device, never "
-                "shared.")
-            self.input_key.setPlaceholderText("Paste your Groq key…")
-            self.btn_get_key.setText("Get a free Groq key")
-        else:
-            self.key_hint.setText(
-                "Only needed for the cloud brain. Get a free key from "
-                "Google AI Studio. Stored only on this device, never "
-                "shared.")
-            self.input_key.setPlaceholderText("Paste your key…")
-            self.btn_get_key.setText("Get a free key")
-        self._sync_test_button()
+            codes = _signin.client_available()
+        except Exception:  # noqa: BLE001 — no sign-in readable = no codes
+            codes = True
+        try:
+            from voice_assistant.core.gui_facade import gemini_oauth as _oauth
 
-    def _sync_test_button(self):
-        btn = getattr(self, "btn_test_key", None)
-        if btn is None:
+            signed_in = _oauth.is_signed_in()
+            email = _oauth.signed_in_email() if signed_in else None
+        except Exception:  # noqa: BLE001 — no sign-in readable = signed out
+            signed_in, email = False, None
+        status = getattr(self, "signin_status", None)
+        if status is not None:
+            if signed_in:
+                status.setText(
+                    f"Signed in as {email}." if email else
+                    "Signed in with Google.")
+            elif not codes:
+                status.setText(
+                    "Google sign-in isn't set up in this build yet — "
+                    "the release build includes it. The on-device "
+                    "brain works without it.")
+            else:
+                status.setText("Not signed in yet.")
+        signin = getattr(self, "btn_signin", None)
+        if signin is not None:
+            signin.setVisible(not signed_in and codes)
+        test = getattr(self, "btn_test_signin", None)
+        if test is not None:
+            test.setVisible(signed_in)
+        signout = getattr(self, "btn_signout", None)
+        if signout is not None:
+            signout.setVisible(signed_in)
+
+    def _signin_google(self):
+        """Runs the installed-app OAuth flow on a worker thread
+        (it opens the browser and waits for consent), then
+        validates the sign-in with one models.get, and reports
+        back on signin_completed so the verdict lands on the GUI
+        thread. A second click while a flow runs is a no-op."""
+        if getattr(self, "_signin_running", False):
             return
-        if getattr(self, "_key_testing", False):
+        self._signin_running = True
+        btn = getattr(self, "btn_signin", None)
+        if btn is not None:
             btn.setEnabled(False)
-            btn.setText("Testing…")
-            return
-        btn.setText("Test key")
-        btn.setEnabled(bool(self.input_key.text().strip()))
-
-    def _open_key_url(self):
-        url = KEY_URLS.get(self._provider(),
-                           KEY_URLS["gemini"])
-        try:
-            QDesktopServices.openUrl(QUrl(url))
-        except Exception:  # noqa: BLE001 — a failed open is not fatal
-            pass
-
-    def _save_key(self):
-        key = self.input_key.text().strip()
-        if not key:
-            self.key_status.setText(
-                "Paste a key first — there's nothing to save yet.")
-            return
-        provider = self._provider()
-        try:
-            from voice_assistant.core.gui_facade import config as _config
-
-            if provider == "groq":
-                _config.groq_api_key = key
-                from voice_assistant.core.gui_facade import (
-                    save_env_setting as _save_env)
-
-                _save_env("GROQ_API_KEY", key)
-            else:
-                _config.save_api_key(key)
-        except Exception as exc:  # noqa: BLE001 — a failed save says so
-            self.key_status.setText(
-                f"Couldn't save that key — {exc}")
-            return
-        # v5.22 two-halves honesty (the same rule the Settings
-        # key saves follow): the key only drives Connect when
-        # she's thinking in the cloud AND (for Groq) Groq is the
-        # selected cloud service. The save says both halves, or
-        # "Saved" reads as "the key worked" when Connect will
-        # never use it on this engine.
-        engine = ""
-        cloud_provider = "gemini"
-        try:
-            from voice_assistant.core.gui_facade import config as _config
-
-            engine = str(getattr(_config, "brain_engine", "")
-                         or "").strip().lower()
-            cloud_provider = str(getattr(
-                _config, "cloud_provider", "gemini")
-                or "gemini").strip().lower()
-        except Exception:  # noqa: BLE001 — the plain line stands
-            pass
-        if engine == "local":
-            # The Settings key save offers the cloud switch when
-            # she's set to think on this PC (v5.29) — the same
-            # offer here, through the parent's own methods, only
-            # on an explicit yes, and only when the parent has
-            # them. Without a parent, the line says both halves.
-            parent = self.parentWidget()
-            offered = False
-            try:
-                if (provider == "gemini" and parent is not None
-                        and hasattr(parent, "_brain_engine")
-                        and parent._brain_engine() == "local"
-                        and hasattr(parent, "_offer_cloud_switch")
-                        and parent._offer_cloud_switch()
-                        and hasattr(parent, "_switch_engine_to")):
-                    parent._switch_engine_to("gemini")
-                    offered = True
-            except Exception:  # noqa: BLE001 — the save stands
-                pass
-            if offered:
-                self.key_status.setText(
-                    "Key saved, and she's now set to think with "
-                    "Gemini in the cloud. You're ready to Connect.")
-            elif provider == "groq":
-                self.key_status.setText(
-                    "Groq key saved. Right now she's set to think "
-                    "on this PC, so Connect will use the on-PC "
-                    "brain — the Groq key applies when she's set "
-                    "to Cloud with Groq as the cloud service in "
-                    "“How VYUK thinks”.")
-            else:
-                self.key_status.setText(
-                    "Key saved. Right now she's set to think on "
-                    "this PC, so Connect will use the on-PC brain "
-                    "— the cloud key works once she's set to "
-                    "think in the Cloud (Settings → “How VYUK "
-                    "thinks”).")
-        elif provider == "groq" and cloud_provider != "groq":
-            self.key_status.setText(
-                "Groq key saved. Gemini is the selected cloud "
-                "service right now — the Groq key applies when "
-                "Groq is picked in “How VYUK thinks”.")
-        elif provider == "groq":
-            self.key_status.setText(
-                "Groq key saved. You're ready to Connect.")
-        else:
-            self.key_status.setText(
-                "Key saved. You're ready to Connect.")
-        self._sync_test_button()
-
-    def _test_key(self):
-        if getattr(self, "_key_testing", False):
-            return
-        key = self.input_key.text().strip()
-        if not key:
-            self.key_status.setText(
-                "Paste a key first — there's nothing to test yet.")
-            return
-        provider = self._provider()
-        self._key_testing = True
-        self._sync_test_button()
-        self.key_status.setText("Testing the key with Google…"
-                                if provider == "gemini"
-                                else "Testing the key with Groq…")
+            btn.setText("Waiting for Google…")
+        label = getattr(self, "signin_status", None)
+        if label is not None:
+            label.setText(
+                "Your browser should have opened Google's sign-in — "
+                "approve it there, then come back here.")
 
         def run():
-            kind, message = diagnose_key(key, provider)
-            self.key_test_completed.emit(str(kind), str(message))
+            try:
+                from voice_assistant.core.gui_facade import (
+                    google_signin as _signin)
+
+                message = _signin.connect_all()
+                from voice_assistant.core.gui_facade import (
+                    gemini_oauth as _oauth)
+
+                if not _oauth.is_signed_in():
+                    self.signin_completed.emit("auth", message)
+                    return
+                ok, kind, detail = _oauth.validate_token()
+                self.signin_completed.emit(
+                    "ok" if ok else kind,
+                    message if ok else detail)
+            except Exception as exc:  # noqa: BLE001
+                self.signin_completed.emit("unknown", str(exc))
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _on_key_test_completed(self, kind: str, message: str):
-        self._key_testing = False
-        self._sync_test_button()
-        self.key_status.setText(key_test_verdict(kind, message))
+    def _on_signin_completed(self, kind: str, message: str):
+        self._signin_running = False
+        btn = getattr(self, "btn_signin", None)
+        if btn is not None:
+            btn.setEnabled(True)
+            btn.setText("Sign in with Google")
+        self._refresh()
+        if kind != "ok":
+            label = getattr(self, "signin_status", None)
+            if label is not None:
+                label.setText(message)
+
+    def _test_signin(self):
+        """Re-checks the stored sign-in (one models.get) on a
+        worker thread; reports on signin_test_completed."""
+        if getattr(self, "_signin_testing", False):
+            return
+        self._signin_testing = True
+        btn = getattr(self, "btn_test_signin", None)
+        if btn is not None:
+            btn.setEnabled(False)
+            btn.setText("Testing…")
+        label = getattr(self, "signin_test_label", None)
+        if label is not None:
+            label.setText("Testing the sign-in with Google…")
+
+        def run():
+            try:
+                from voice_assistant.core.gui_facade import (
+                    gemini_oauth as _oauth)
+
+                _ok, kind, message = _oauth.validate_token()
+            except Exception as exc:  # noqa: BLE001
+                kind, message = "unknown", str(exc)
+            self.signin_test_completed.emit(str(kind), str(message))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_signin_test_completed(self, kind: str, message: str):
+        self._signin_testing = False
+        btn = getattr(self, "btn_test_signin", None)
+        if btn is not None:
+            btn.setEnabled(True)
+            btn.setText("Test sign-in")
+        label = getattr(self, "signin_test_label", None)
+        if label is not None:
+            label.setText(message)
+
+    def _signout_google(self):
+        """Signs out of Google (revokes + deletes the local token)
+        and refreshes the dialog. Sync — disconnect() is local
+        work plus one best-effort revoke with a 3 s timeout."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                gemini_oauth as _oauth)
+
+            message = _oauth.disconnect()
+        except Exception as exc:  # noqa: BLE001
+            message = f"Couldn't sign out ({exc})."
+        self._refresh()
+        label = getattr(self, "signin_status", None)
+        if label is not None:
+            label.setText(message)

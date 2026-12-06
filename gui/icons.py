@@ -24,49 +24,25 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 _TEMPLATES: dict[str, str] = {
-    # four-point sparkle — Assistant
-    "spark": '<path d="M12 3c.7 4.8 2.2 6.9 7 8-4.8 1.1-6.3 3.2-7 8-.7-4.8-2.2-6.9-7-8 4.8-1.1 6.3-3.2 7-8Z"/>',
-    # clock — Reminders
-    "clock": '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/>',
-    # database — Memory
-    "database": '<ellipse cx="12" cy="5.8" rx="7.5" ry="2.9"/><path d="M4.5 5.8v12.4c0 1.6 3.4 2.9 7.5 2.9s7.5-1.3 7.5-2.9V5.8"/><path d="M4.5 12c0 1.6 3.4 2.9 7.5 2.9s7.5-1.3 7.5-2.9"/>',
-    # grid — Skills
-    "grid": '<rect x="4" y="4" width="7" height="7" rx="1.8"/><rect x="13" y="4" width="7" height="7" rx="1.8"/><rect x="4" y="13" width="7" height="7" rx="1.8"/><rect x="13" y="13" width="7" height="7" rx="1.8"/>',
-    # sliders — Settings
-    "sliders": '<path d="M5 7h6M15 7h4M5 12h2M11 12h8M5 17h10M19 17h0"/><circle cx="13" cy="7" r="2.1"/><circle cx="9" cy="12" r="2.1"/><circle cx="17" cy="17" r="2.1"/>',
-    # microphone
-    "send": '<path d="M20.5 3.8 10 14.3M20.5 3.8 14 20.2l-3.8-5.9L4.2 10.5Z"/>',
-    "mic": '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0M12 17.5V21M9 21h6"/>',
+    # P1 (§3.5): the 21 inline SVG templates are pruned to the
+    # documented fallback only — names with NO Phosphor stem in
+    # the bundled set (gui/assets/icons/phosphor/manifest.json,
+    # 35 entries). Every other name resolves through the bundle;
+    # a name in neither place is an error, not a silent glyph.
+    # Fallback names: "senses" (radar/sonar — no Phosphor stem)
+    # and "pencil" (Dictate — no Phosphor stem bundled).
+    "senses": '<path d="M12 12h.01"/><path d="M15.5 8.5a5 5 0 1 0 0 7"/><path d="M18.4 5.6a9 9 0 1 0 0 12.8"/><path d="M12 12l6.5-6.5"/>',
     # pencil — Dictate (field-check fix #6, U3 #47): dictation
     # writes words down as a draft, so its button carries a
     # pencil, not a second mic — at the shipped 300 px panel
     # width the Dictate label collapses away and two mic glyphs
     # were all that was left to tell the controls apart.
     "pencil": '<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="M15 5l4 4"/>',
-    # monitor / screen share
-    "monitor": '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M12 16.5V20M8.5 20h7"/>',
-    # volume on
-    "volume": '<path d="M4 9.8v4.4h3L12 19V5l-5 4.8H4Z"/><path d="M15.5 9.5a4 4 0 0 1 0 5M18 7a7.5 7.5 0 0 1 0 10"/>',
-    # volume off / mute
-    "volume_off": '<path d="M4 9.8v4.4h3L12 19V5l-5 4.8H4Z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
-    # window controls
-    "minus": '<path d="M6 12h12"/>',
-    "square": '<rect x="6" y="6" width="12" height="12" rx="2"/>',
-    "x": '<path d="M6 6l12 12M18 6L6 18"/>',
-    # play (briefing / previews)
-    "play": '<path d="M8 5.5v13l11-6.5Z" fill="{color}" stroke="none"/>',
-    # check
-    "check": '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-    # bell
-    "bell": '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.2 2.5H4.8L6 16Z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
-    # search / magnifier (Phase 3 command palette pill)
-    "search": '<circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 20.5 20.5"/>',
-    # pulse / activity (v5.18 Pulse page nav)
-    "pulse": '<path d="M2.5 12h4l2.5-6.5 4.5 13L16 12h5.5"/>',
-    "senses": '<path d="M12 12h.01"/><path d="M15.5 8.5a5 5 0 1 0 0 7"/><path d="M18.4 5.6a9 9 0 1 0 0 12.8"/><path d="M12 12l6.5-6.5"/>',
-    # globe (Wave 5 extension nav): circle with meridian + parallel.
-    "globe": '<circle cx="12" cy="12" r="8.2"/><ellipse cx="12" cy="12" rx="3.6" ry="8.2"/><path d="M3.8 12h16.4M5.5 7.5h13M5.5 16.5h13"/>',
 }
+
+# One icon scale (§3.5): 16 inline/list, 20 buttons/nav/composer
+# (default), 24 hero/empty-state/dialog severity. No other sizes.
+ICON_SIZES = (16, 20, 24)
 
 _cache: dict[tuple[str, str, int], QIcon] = {}
 
@@ -134,11 +110,18 @@ def _render_bundled_svg(path, color: str, size: int) -> QIcon:
 
 
 def make_icon(name: str, color: str = None, size: int = 20) -> QIcon:
-    """Render the named line icon in the given colour as a QIcon.
+    """Render the named duotone icon in the given colour as a QIcon.
 
     Command Deck Phase E: the default icon colour is the muted
     text token; callers pass an explicit colour when they need one.
+    ``size`` must be one of the §3.5 scale (16, 20, 24) — any
+    other size raises ValueError, so no call site can invent a
+    fifth icon size. Icons inherit TEXT_MUTED by default, accent
+    only when active/selected, role colour only for status.
     """
+    if size not in ICON_SIZES:
+        raise ValueError(
+            f"icon size must be one of {ICON_SIZES}, got {size!r}")
     if color is None:
         from .style import TEXT_MUTED as _DEFAULT_ICON_COLOR
         color = _DEFAULT_ICON_COLOR
@@ -183,3 +166,18 @@ def make_icon(name: str, color: str = None, size: int = 20) -> QIcon:
     icon = QIcon(pix)
     _cache[key] = icon
     return icon
+
+
+def make_icon_filled(name: str, color: str = None, size: int = 20) -> QIcon:
+    """The Fill variant of a Phosphor stem, at the same size (§3.5).
+
+    Active/selected state = the same stem in Fill, in accent, at
+    the same size as the duotone idle. Honest limitation: no Fill
+    SVG stems are bundled yet (the bundle is Duotone only, MIT),
+    so today this renders the bundled Duotone stem with its
+    primary path at full opacity — visually the same glyph at
+    full strength, not a true Fill stem. Bundling the Fill stems
+    (Phosphor, MIT, $0) is a named follow-up; the call sites and
+    the size assert are already in place.
+    """
+    return make_icon(name, color=color, size=size)

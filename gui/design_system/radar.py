@@ -29,9 +29,9 @@ from ..style import (
     INPUT_BG,
     LINE_SUBTLE,
     PRIMARY_WASH,
-    SURFACE_1,
-    SURFACE_2,
-    SURFACE_3,
+    SURFACE_L2,
+    SURFACE_L1,
+    SURFACE_L2,
     TEXT,
     TEXT_MUTED,
 )
@@ -67,9 +67,9 @@ class CommandRadar(QDialog):
             "QDialog QListWidget::item:selected { background-color: %s;"
             " color: %s; }"
             % (
-                SURFACE_1, TEXT, INPUT_BG, LINE_SUBTLE, TEXT,
-                SURFACE_2, LINE_SUBTLE, TEXT_MUTED, PRIMARY_WASH,
-                ACCENT, TEXT, SURFACE_3, TEXT,
+                SURFACE_L2, TEXT, INPUT_BG, LINE_SUBTLE, TEXT,
+                SURFACE_L1, LINE_SUBTLE, TEXT_MUTED, PRIMARY_WASH,
+                ACCENT, TEXT, SURFACE_L2, TEXT,
             )
         )
         self._items = []

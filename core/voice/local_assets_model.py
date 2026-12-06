@@ -112,6 +112,221 @@ def auto_tier_for_ram(ram_gb: float | None) -> str:
     return "quality"
 
 
+#: The machine profile's file, beside the ledger and the cost
+#: ledger in data/ (Phase 18 §6c, D-PC-1). A JSON file, not a
+#: config field: the profile is measured state (RAM, cores, GPU,
+#: disk), not a user setting, and the data folder is where the
+#: user's measured state already lives (the Track A quota file
+#: sets the precedent).
+MACHINE_PROFILE_FILENAME = "machine_profile.json"
+
+#: The CPU probe's hard budget, in seconds (D-PC-1: the whole
+#: first-run measurement stays under 5 s — RAM read + bounded
+#: CPU probe + GPU query).
+CPU_PROBE_BUDGET_S = 2.0
+
+
+def _cpu_probe(budget_s: float = CPU_PROBE_BUDGET_S) -> dict:
+    """A bounded CPU speed probe: count iterations of a small
+    arithmetic kernel until the budget expires. Returns
+    {"iters": int, "seconds": float}. The count is a rough speed
+    signal, only ever compared against itself on this machine —
+    never a benchmark score. Never raises; zero iterations is
+    the honest "could not run", never a fabricated number."""
+    import time
+
+    start = time.perf_counter()
+    iters = 0
+    x = 0
+    try:
+        while True:
+            for _ in range(1000):
+                x += 1
+                x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+                x ^= x >> 13
+            iters += 1000
+            if time.perf_counter() - start >= budget_s:
+                break
+    except Exception:  # noqa: BLE001 — a broken probe is unknown
+        pass
+    return {"iters": iters,
+            "seconds": round(time.perf_counter() - start, 3)}
+
+
+def _gpu_name() -> str:
+    """The dedicated graphics name, or "" when none is found.
+    Best-effort: a missing GPU is "no GPU found", never an
+    error. gpu_info() (skills_system_bench) returns sentences,
+    not a bare name — "Graphics card: <name>." for one adapter,
+    "N graphics adapters:" + "• <name>" lines for several, and
+    an "I couldn't read..." sentence when no source answers —
+    so this parses the public shapes, and any other shape reads
+    as no GPU rather than as a name. The Windows path
+    (nvidia-smi / WMI) and the Linux path (lspci) both live in
+    skills_system_bench."""
+    try:
+        from ..skills_system_bench import gpu_info
+
+        text = str(gpu_info() or "").strip()
+        if text.startswith("Graphics card: "):
+            name = text[len("Graphics card: "):].strip()
+            if name.endswith("."):
+                name = name[:-1]
+            return name[:60]
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("• "):
+                return line[2:].strip()[:60]
+        return ""
+    except Exception:  # noqa: BLE001 — unknown GPU, not an error
+        return ""
+
+
+def measure_machine_profile(
+        *, cpu_budget_s: float = CPU_PROBE_BUDGET_S,
+        data_dir=None) -> dict:
+    """Measure this PC once, for first-run sizing (Phase 18 §6c,
+    D-PC-1): RAM total (reuses total_ram_gb), CPU cores + a
+    bounded speed probe (< 2 s), GPU presence (best-effort),
+    disk free. The profile is written to data/ atomically and
+    returned. Never raises — an unreadable value is None (or ""
+    for the GPU), never a guessed number. The Whisper tier
+    recorded here is the effective tier (small/turbo/custom)
+    with its reason: this tree has no "tiny" selection path —
+    tiny exists only as the model.bin sanity floor — so the
+    profile records the tier the ears will actually use rather
+    than inventing a fallback tier."""
+    import datetime
+    import shutil
+
+    ram_gb = total_ram_gb()
+    try:
+        cores = os.cpu_count()
+    except Exception:  # noqa: BLE001 — unknown cores, not an error
+        cores = None
+    probe = _cpu_probe(cpu_budget_s)
+    try:
+        disk_free = shutil.disk_usage(
+            Path(data_dir) if data_dir is not None
+            else DATA_DIR).free / 1_000_000_000
+    except Exception:  # noqa: BLE001 — unknown disk, not an error
+        disk_free = None
+    try:
+        from .local_assets_whisper import effective_whisper_model
+
+        whisper = effective_whisper_model()
+        whisper_tier = str(whisper.get("tier") or "small")
+        whisper_source = str(whisper.get("source") or "auto")
+    except Exception:  # noqa: BLE001 — the tier read is best-effort
+        whisper_tier, whisper_source = "small", "auto"
+    profile = {
+        "ram_gb": (round(ram_gb, 2) if ram_gb is not None else None),
+        "cpu_cores": cores,
+        "cpu_probe_iters": probe["iters"],
+        "cpu_probe_seconds": probe["seconds"],
+        "gpu": _gpu_name(),
+        "disk_free_gb": (round(disk_free, 2)
+                         if disk_free is not None else None),
+        "local_tier": auto_tier_for_ram(ram_gb),
+        "whisper_tier": whisper_tier,
+        "whisper_source": whisper_source,
+        "measured_at": datetime.datetime.now().astimezone().isoformat(
+            timespec="seconds"),
+    }
+    try:
+        write_machine_profile(profile, data_dir=data_dir)
+    except Exception:  # noqa: BLE001 — the return is the record
+        pass
+    return profile
+
+
+def machine_profile_path(data_dir=None) -> Path:
+    """The profile file's path (data/machine_profile.json)."""
+    base = Path(data_dir) if data_dir is not None else DATA_DIR
+    return base / MACHINE_PROFILE_FILENAME
+
+
+def write_machine_profile(profile: dict, data_dir=None) -> Path:
+    """Write the profile atomically (tmp + replace). Returns the
+    path written. Raises on failure — the caller decides whether
+    a failed write matters (measure_machine_profile treats it as
+    best-effort)."""
+    import json
+
+    path = machine_profile_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(profile, indent=2, sort_keys=True),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def read_machine_profile(data_dir=None) -> dict | None:
+    """The stored profile, or None when absent or unreadable.
+    Never raises — a corrupt profile reads as "not measured"."""
+    import json
+
+    try:
+        data = json.loads(
+            machine_profile_path(data_dir).read_text(
+                encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — absent/corrupt: not measured
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def machine_profile_needs_refresh(profile: dict | None = None,
+                                  *, data_dir=None) -> bool:
+    """True when the profile should be re-measured (D-PC-2): no
+    profile stored, or the stored RAM differs from today's RAM
+    by more than 1 GB (RAM added/removed), or the core count
+    changed. A re-measure never re-downloads anything — the
+    tier resolution (local_assets) only sizes fresh downloads,
+    and a fully-downloaded tier always wins — so a bigger
+    machine is offered the bigger tier by the existing rules,
+    not by silent re-downloads."""
+    if profile is None:
+        profile = read_machine_profile(data_dir=data_dir)
+    if not isinstance(profile, dict):
+        return True
+    ram_gb = total_ram_gb()
+    stored_ram = profile.get("ram_gb")
+    if ram_gb is not None and isinstance(stored_ram, (int, float)):
+        if abs(ram_gb - stored_ram) > 1.0:
+            return True
+    try:
+        cores = os.cpu_count()
+    except Exception:  # noqa: BLE001 — unknown cores: no refresh
+        cores = None
+    if cores is not None and profile.get("cpu_cores") is not None:
+        if cores != profile.get("cpu_cores"):
+            return True
+    return False
+
+
+def machine_profile_sentence(profile: dict | None) -> str:
+    """The profile in plain words for Settings (D-PC-1), e.g.
+    "8 GB RAM, 4 cores, no dedicated graphics — running the
+    Lite brain." Unknown values read as unknown, never guessed.
+    None (never measured) says so plainly."""
+    if not isinstance(profile, dict):
+        return ("This PC hasn't been measured yet — it measures "
+                "on first run.")
+    ram = profile.get("ram_gb")
+    ram_part = (f"{round(ram)} GB RAM"
+                if isinstance(ram, (int, float)) else "RAM unknown")
+    cores = profile.get("cpu_cores")
+    cores_part = (f"{cores} core" + ("s" if cores != 1 else "")
+                  if isinstance(cores, int) else "cores unknown")
+    gpu = str(profile.get("gpu") or "").strip()
+    gpu_part = (f"dedicated graphics ({gpu})" if gpu
+                else "no dedicated graphics")
+    tier = str(profile.get("local_tier") or "balanced")
+    tier_part = f"running the {tier.capitalize()} brain"
+    return f"{ram_part}, {cores_part}, {gpu_part} — {tier_part}."
+
+
 def explicit_model_file() -> str | None:
     """The LOCAL_MODEL_FILE the user explicitly set (environment or
     .env), or None when nothing was set and the config value is just
@@ -269,11 +484,26 @@ def model_path() -> Path:
     """Where the built-in LLM file lives — the RESOLVED path every
     consumer (model_ready(), the llama load, the doctor) reads.
 
-    v4.0: a bundled GGUF (shipped inside the install) wins — it is
-    read-only install content, verified at build time. Otherwise the
-    EFFECTIVE model (v3.2 — the explicit pick, else a tier already on
-    disk, else the RAM-sized tier; see effective_model()) under
-    data/models, exactly as before."""
+    Commercial Phase 2: a DOWNLOADED copy of the effective model
+    wins over the bundled one. v4.0 made the bundled GGUF win
+    unconditionally, which silently broke the upgrade path the
+    installer plan promises: a Lite-bundled install whose user
+    picked Balanced in Settings would download the 2.5 GB file
+    into data/models and then keep loading the bundled Lite
+    forever, because the load path reads this function. The
+    bundled copy is now the FLOOR a fresh install starts from,
+    not a ceiling: the effective file (explicit pick, else a tier
+    already on disk, else the RAM-sized tier — see
+    effective_model()) serves from data/ as soon as it clears
+    the readiness floor, and the bundled copy serves only while
+    it has not landed yet — so the Lite brain keeps working
+    during a bigger-brain download and hands over on the next
+    local connect. With no downloaded copy the behaviour is
+    exactly as before (bundled, else the effective path under
+    data/models)."""
+    downloaded = MODELS_DIR / effective_model_file()
+    if _size(downloaded) > MIN_MODEL_BYTES:
+        return downloaded
     bundled = bundled_model_path()
     if bundled is not None:
         return bundled

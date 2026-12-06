@@ -118,18 +118,24 @@ def describe_frame_vlm(image_bytes: bytes,
     content the same way."""
     if not image_bytes:
         return None
-    # B5: the Qwen3-VL leg first, through the one vision adapter.
-    # When the Qwen3-VL pair is ready the answer comes from it;
-    # anything else (weights missing, handler missing, load or
-    # inference failure) falls through to the existing Qwen2.5-VL
-    # path below, unchanged — a machine without Qwen3-VL weights
-    # behaves exactly as before.
+    # Phase 17.1 (D-SEE-5): the one describe seam. The frame
+    # path calls describe_image (local-only here — no cloud rung
+    # in this path; the cloud rung is wired at the ask_screen /
+    # tool level where the Gemini path exists) and takes its
+    # meaning answer when the local rung produces one.
+    # Anything else (weights missing, handler missing, load or
+    # inference failure, grounding-refused) falls through to
+    # the existing Qwen2.5-VL path below, unchanged — a machine
+    # without Qwen3-VL weights behaves exactly as before.
     try:
-        from ..vision_backend import describe as _vb_describe
+        from ..vision_backend import describe_image as _describe_image
 
-        result = _vb_describe(image_bytes, question)
-        if result.get("ok") and (result.get("text") or "").strip():
-            return result["text"].strip()
+        seam = _describe_image(image_bytes, question)
+        if (isinstance(seam, dict) and seam.get("ok")
+                and str(seam.get("rung") or "") in
+                ("local-vlm", "local-document")
+                and (seam.get("text") or "").strip()):
+            return str(seam["text"]).strip()
     except Exception:  # noqa: BLE001 — adapter failure = old path
         pass
     try:

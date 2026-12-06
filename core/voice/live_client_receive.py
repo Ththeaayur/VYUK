@@ -167,6 +167,15 @@ class GeminiLiveSessionReceiveMixin:
                 f"interrupted={_summary['interrupted']}")
         except Exception:  # noqa: BLE001 — logging never breaks a turn
             pass
+        # 10g (F1): turn-end durability point for Live turns —
+        # the latency record is filed, so the audit trail lands
+        # on disk now. Best-effort; never breaks the turn.
+        try:
+            from ..audit_chain import flush as _audit_flush
+
+            _audit_flush(force=True)
+        except Exception:  # noqa: BLE001 — flush never breaks a turn
+            pass
 
     async def _filler_watchdog_loop(self):
         """P2 speed pass: the filler bridge's tick. Every

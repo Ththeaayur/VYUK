@@ -53,11 +53,39 @@ Windows render check can settle it. This module sets window
 attributes only; it does not change any paint or stylesheet bytes
 to force the issue.
 
+P7 (§7 A2, D-MICA) — the one-shot Mica attempt, executed here:
+:func:`attempt_mica` is THE attempt. It (1) refuses honestly off
+Windows (DWM does not exist there — no render is faked or
+simulated), (2) checks the shell's translucency preconditions
+with :func:`check_shell_translucent` — the window must carry
+``WA_TranslucentBackground`` AND its stylesheet must not paint an
+opaque background over the window — and (3) applies Mica to the
+main window only when both hold. A successful DWM call is still
+NOT visual proof: the screenshot verdict (wallpaper visible
+through the shell margins, text still ≥4.5:1) remains OWED on
+real Windows 11.
+
+P7 finding (verified in code, 2026-12-05): the shell DOES set
+``WA_TranslucentBackground`` (``gui/window_shell_frame.py:155``)
+but its sheet paints an opaque background over the window —
+``gui/style_sheet.py:17`` (``QMainWindow { background-color:
+${BG}; }``). That one line is the Mica blocker, and it lives in
+P1-owned ``style_sheet.py`` (frozen) on a P2-owned shell: P7
+cannot remove it without touching another phase's files. So on
+this Linux VM the attempt is doubly not runnable (no DWM, opaque
+shell), the shipped behaviour stays honest opaque + painted
+elevation with Acrylic only for transient dialogs, and the
+Windows attempt + screenshot verdict are OWED as a field check.
+No UI copy mentions Mica anywhere (verified 2026-12-05), so
+there is nothing to delete if the attempt fails — the fallback
+branch of A2 is already the shipped state.
+
 No telemetry, no network, stdlib only (``ctypes`` + ``sys``).
 """
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, field
 
@@ -67,10 +95,18 @@ MODULE_VERSION = "5.64.0"
 #: so no render is claimed anywhere in this module: the proof is a
 #: Windows 11 screenshot pass (Mica on the main window, Acrylic on a
 #: transient dialog, Mica Alt on a tabbed window) on real hardware.
+#: P7 (2026-12-05): the one-shot Mica attempt (attempt_mica) is
+#: implemented; on Linux it refuses honestly (blocked_by=platform),
+#: and the shell sheet still paints opaque (style_sheet.py:17), so
+#: the Windows attempt + screenshot verdict are owed as a field
+#: check — see the module docstring.
 RENDER_PROOF = (
     "OWED: Windows 11 render proof (screenshots of Mica / Acrylic / "
     "Mica Alt on real Win11 hardware). DWM cannot render on this "
-    "Linux VM; no render is claimed or simulated."
+    "Linux VM; no render is claimed or simulated. P7: attempt_mica "
+    "implemented; Linux outcome is an honest refusal "
+    "(blocked_by=platform) + opaque shell sheet (style_sheet.py:17); "
+    "Windows attempt + screenshot verdict owed."
 )
 
 # ------------------------------------------------------------- DWM constants
@@ -406,3 +442,186 @@ def on_dpi_changed(target, role: str, dpi=None) -> BackdropResult:
         + f"; {result.reason}"
     )
     return result
+
+
+# ------------------------------------------------------------- P7: Mica attempt
+# §7 A2 / D-MICA — the one-shot attempt, executed exactly once, on
+# the main window only. See the module docstring for the P7 finding
+# (opaque shell sheet) and what is owed on real Windows.
+
+#: QSS background spellings that are transparent (Mica-safe):
+#: "transparent" / "none", or rgba() with a zero alpha. rgb()
+#: is never transparent — it has no alpha channel.
+_TRANSPARENT_BG = re.compile(
+    r"^(transparent|none|rgba\([^)]*,\s*0(\.0*)?\s*\))$",
+    re.IGNORECASE,
+)
+
+#: QMainWindow { ... background(-color): <value>; ... } in a sheet.
+_QMAINWINDOW_BG_RE = re.compile(
+    r"QMainWindow\s*\{[^}]*?background(?:-color)?\s*:\s*([^;}\n]+)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+#: QFrame#appShell { ... background(-color): <value>; ... } — the
+#: shell frame, if one carries that objectName. A secondary
+#: blocker: it only matters when an appShell widget exists.
+_APPSHELL_BG_RE = re.compile(
+    r"QFrame#appShell\s*\{[^}]*?background(?:-color)?\s*:\s*([^;}\n]+)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _is_opaque_bg(value: str) -> bool:
+    """True when a QSS background value paints opaque pixels."""
+    value = (value or "").strip()
+    if not value:
+        return False
+    if _TRANSPARENT_BG.match(value):
+        return False
+    return True
+
+
+def check_shell_translucent(window) -> dict:
+    """Check the shell preconditions for Mica on a live window.
+
+    Runs on ANY platform (no DWM needed): it inspects the Qt
+    window attribute and the window's own stylesheet. Returns a
+    plain dict: ``translucent_attribute`` (WA_TranslucentBackground
+    set), ``opaque_rules`` (the sheet rules that would paint over
+    Mica, as matched snippets), ``blocked`` and ``what_unblocks``
+    (the exact file/line that must change, or "" when clear).
+    A window with no stylesheet and no attribute is reported
+    blocked, not clear — silence is not translucency.
+    """
+    from PySide6.QtCore import Qt as _Qt
+
+    translucent = False
+    try:
+        translucent = bool(
+            window.testAttribute(_Qt.WidgetAttribute.WA_TranslucentBackground))
+    except Exception:  # noqa: BLE001 — an untestable window is blocked
+        translucent = False
+    sheet = ""
+    try:
+        sheet = window.styleSheet() or ""
+    except Exception:  # noqa: BLE001
+        sheet = ""
+    opaque: list[str] = []
+    for pattern, label in ((_QMAINWINDOW_BG_RE, "QMainWindow"),
+                           (_APPSHELL_BG_RE, "QFrame#appShell")):
+        match = pattern.search(sheet)
+        if match and _is_opaque_bg(match.group(1)):
+            opaque.append(f"{label} background: {match.group(1).strip()}")
+    blocked = (not translucent) or bool(opaque)
+    what_unblocks = ""
+    if not translucent:
+        what_unblocks = (
+            "set WA_TranslucentBackground on the main window "
+            "(gui/window_shell_frame.py already does this)")
+    elif opaque:
+        what_unblocks = (
+            "remove the opaque background from the shell's paint "
+            "path — gui/style_sheet.py:17 "
+            "(QMainWindow { background-color: ${BG}; }) — and keep "
+            "opaque fills only on the child panels (cards, chat "
+            "column), so text legibility never depends on the "
+            "wallpaper. That line lives in P1-owned style_sheet.py "
+            "on a P2-owned shell: P7 cannot change it."
+        )
+    return {
+        "translucent_attribute": translucent,
+        "opaque_rules": opaque,
+        "blocked": blocked,
+        "what_unblocks": what_unblocks,
+    }
+
+
+@dataclass
+class MicaAttempt:
+    """Outcome of the one-shot Mica attempt (P7 §7 A2).
+
+    ``attempted`` is True only when the DWM call was actually
+    made on Windows with the preconditions met. ``applied`` is
+    True only when DWM accepted Mica — which is still NOT visual
+    proof: ``screenshot_verdict`` stays "OWED" until a real
+    Windows 11 screenshot shows the wallpaper through the shell
+    margins with text still ≥4.5:1. The fallback (honest opaque
+    + painted elevation, Acrylic only for transient dialogs) is
+    the shipped behaviour either way; Mica is a bonus, never a
+    dependency.
+    """
+
+    attempted: bool
+    applied: bool
+    blocked_by: str = ""
+    reason: str = ""
+    what_unblocks: str = ""
+    screenshot_verdict: str = "OWED"
+    backdrop: BackdropResult | None = None
+
+    def as_dict(self) -> dict:
+        return {
+            "attempted": self.attempted,
+            "applied": self.applied,
+            "blocked_by": self.blocked_by,
+            "reason": self.reason,
+            "what_unblocks": self.what_unblocks,
+            "screenshot_verdict": self.screenshot_verdict,
+            "backdrop": (self.backdrop.as_dict()
+                         if self.backdrop is not None else None),
+        }
+
+
+def attempt_mica(window) -> MicaAttempt:
+    """The one-shot Mica attempt (P7 §7 A2, D-MICA): main window only.
+
+    Order: (1) platform — off Windows this is an honest refusal,
+    never a fake; (2) shell preconditions via
+    :func:`check_shell_translucent`; (3) the DWM call itself
+    (``apply_backdrop(window, "base")``). Re-application on theme
+    / DPI change is the existing contract (:func:`on_theme_changed`
+    / :func:`on_dpi_changed`); call this once, then re-apply.
+    """
+    if not is_supported():
+        return MicaAttempt(
+            attempted=False,
+            applied=False,
+            blocked_by="platform",
+            reason=(
+                "DWM exists only on Windows; running on "
+                f"{sys.platform}, so no Mica call was made and no "
+                "render is claimed or simulated. Windows render "
+                "proof remains OWED (see render_proof)."
+            ),
+            what_unblocks="run on real Windows 11",
+        )
+    check = check_shell_translucent(window)
+    if check["blocked"]:
+        return MicaAttempt(
+            attempted=False,
+            applied=False,
+            blocked_by="opaque-shell",
+            reason=(
+                "shell preconditions not met: "
+                + ("WA_TranslucentBackground not set; " if not check[
+                    "translucent_attribute"] else "")
+                + ("opaque sheet rule(s): " + "; ".join(
+                    check["opaque_rules"]) if check["opaque_rules"]
+                   else "stylesheet unreadable")
+            ),
+            what_unblocks=check["what_unblocks"],
+        )
+    result = apply_backdrop(window, "base", trigger="mica-attempt")
+    return MicaAttempt(
+        attempted=True,
+        applied=bool(result.applied),
+        blocked_by="" if result.applied else "dwm-call",
+        reason=result.reason,
+        what_unblocks=(
+            "" if result.applied
+            else "DWM rejected the backdrop call; see backdrop.error"
+        ),
+        screenshot_verdict="OWED",
+        backdrop=result,
+    )
