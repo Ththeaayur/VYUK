@@ -277,6 +277,7 @@ FILES_TOOL_NAMES = frozenset({
     # when given; omitted ('') passes scope and lands in the
     # internal data/rights_ledger.db default.
     "creative_rights_add", "creative_rights_check",
+    "creative_rights_list", "creative_rights_update",
     # PF-18 batch 8: study workspace tools — workspace_dir is the
     # folder the handler writes its JSON record into.
     "study_exam_prep", "study_plan", "study_progress",
@@ -317,7 +318,7 @@ HOME_TOOL_NAMES = frozenset({
 })
 
 # Binding table, batch 9 + Phase 10 item 10b (#13 trace):
-# microphone + camera + screen + browser + files (now 129 tools)
+# microphone + camera + screen + browser + files (now 131 tools)
 # are bound; home_devices binds stage_lighting (the first device
 # tool — D10 honest-empty ended when the trace found it). The
 # check_home_device hook below + the generic funnel stage mean a
@@ -341,7 +342,7 @@ _SCOPE_NOTES = {
     "microphone": "All audio input: mic tools, sound-event sidecar, live-voice mic.",
     "camera": "Webcam capture tools: webcam_snapshot, ip_camera, describe_camera_view, screen_brightness_auto.",
     "screen": "Screen-frame tools: take_screenshot, screen_look, ocr_screen, screenshot_region, capture_window, screen_diff, occluded_capture, ask_screen, get_pixel_color; denying screen also turns the screen-watch switch off.",
-    "files": "File tools (129): read/write/manage user files, scoped by the D9 folder allowlist — denied refuses all file tools; granted refuses paths outside the allowed folders; unknown asks per call (Choice B, D3). (PF-18 batch 8 corrects batch 7's note, which wrongly said unknown also refuses out-of-list paths — the Choice B test proves unknown passes scope.)",
+    "files": "File tools (131): read/write/manage user files, scoped by the D9 folder allowlist — denied refuses all file tools; granted refuses paths outside the allowed folders; unknown asks per call (Choice B, D3). (PF-18 batch 8 corrects batch 7's note, which wrongly said unknown also refuses out-of-list paths — the Choice B test proves unknown passes scope.)",
     "browser": "Browser tools: browser_control/read/click/type/select/press + open_url, plus live-session observers (browser_console, browser_network, browser_performance, tab_census) and profile reads (browser_history, browser_bookmarks); denying browser also closes VYUK's browser session.",
     "home_devices": "Home-device tools: stage_lighting (Art-Net/sACN lighting nodes) — the first device tool; D10 honest-empty ended with the Phase 10 item 10b #13 trace. Phase 16 (16a) adds home_control (Home Assistant turn_on/off/toggle through the HM-1 gate, read-back verified); home_list / home_state are unbound reads. Future device tools route through check_home_device + the funnel map.",
 }

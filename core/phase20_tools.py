@@ -742,6 +742,121 @@ def upload_youtube_video_handler(file: str = "", title: str = "",
     })
 
 
+def enable_youtube_upload_handler() -> str:
+    """Enable YouTube API upload (W-81): the opt-in second
+    consent for the youtube.upload scope. Opens the system
+    browser for Google's consent page; the scope is added to
+    the existing grant, never replacing it. T2: opening a
+    consent flow asks first."""
+    from .google_signin import connect_youtube_upload
+
+    return json.dumps({
+        "ok": True,
+        "message": connect_youtube_upload(),
+    })
+
+
+def enable_youtube_studio_handler() -> str:
+    """Enable YouTube Studio management (W-82): the opt-in
+    second consent for the youtube.force-ssl scope (edits,
+    deletes, channel list). Opens the system browser for
+    Google's consent page; the scope is added to the existing
+    grant, never replacing it. T2: opening a consent flow asks
+    first."""
+    from .youtube_upload import connect_youtube_studio
+
+    return json.dumps({
+        "ok": True,
+        "message": connect_youtube_studio(),
+    })
+
+
+def edit_youtube_video_handler(video: str = "", title: str = "",
+                               description: str = "",
+                               tags: str = "") -> str:
+    """Change a video's title / description / tags (W-82).
+    ``video`` is a video id or a title to match; the edit is
+    verified by a read-back. T2: an edit asks first."""
+    from .youtube_upload import _resolve_video_id, edit_youtube_video
+
+    kwargs = {}
+    if "youtube_studio" in _PHASE20_INJECT:
+        kwargs.update(_PHASE20_INJECT["youtube_studio"])
+    kwargs = {k: v for k, v in kwargs.items()
+              if k in ("client", "scope_check")}
+    resolved = _resolve_video_id(video, **kwargs)
+    if not resolved.get("ok"):
+        return _error(resolved["reason"])
+    out = edit_youtube_video(
+        resolved["video_id"],
+        title=title or None, description=description or None,
+        tags=tags or None, **kwargs)
+    if not out.get("ok"):
+        return _error(out["reason"])
+    return json.dumps({
+        "ok": True,
+        "message": (f"Changed '{out['title']}'"
+                    + (f" — privacy is now {out['privacy']}."
+                       if out.get("privacy") else ".")),
+        "video_id": out["video_id"], "title": out["title"],
+        "privacy": out.get("privacy"),
+    })
+
+
+def list_youtube_uploads_handler(limit: int = 10) -> str:
+    """List the channel's recent uploads (W-82). Read-only."""
+    from .youtube_upload import list_youtube_uploads
+
+    kwargs = {}
+    if "youtube_studio" in _PHASE20_INJECT:
+        kwargs.update(_PHASE20_INJECT["youtube_studio"])
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 10
+    out = list_youtube_uploads(max_results=limit, **kwargs)
+    if not out.get("ok"):
+        return _error(out["reason"])
+    uploads = out.get("uploads") or []
+    if not uploads:
+        return json.dumps({
+            "ok": True,
+            "message": "No uploads on the channel yet.",
+            "uploads": [],
+        })
+    lines = [f"  • {u.get('title')} ({u.get('published_at', '')[:10]})"
+             for u in uploads]
+    return json.dumps({
+        "ok": True,
+        "message": ("Your recent uploads:\n" + "\n".join(lines)),
+        "uploads": uploads,
+    })
+
+
+def delete_youtube_video_handler(video: str = "") -> str:
+    """Delete a video (W-82) — separately confirmed: the delete
+    itself asks again, naming the title, and a refusal deletes
+    nothing. T3: a deletion is separately confirmed."""
+    from .youtube_upload import _resolve_video_id, delete_youtube_video
+
+    kwargs = {}
+    if "youtube_studio" in _PHASE20_INJECT:
+        kwargs.update(_PHASE20_INJECT["youtube_studio"])
+    resolve_kwargs = {k: v for k, v in kwargs.items()
+                      if k in ("client", "scope_check")}
+    resolved = _resolve_video_id(video, **resolve_kwargs)
+    if not resolved.get("ok"):
+        return _error(resolved["reason"])
+    out = delete_youtube_video(resolved["video_id"], **kwargs)
+    if not out.get("ok"):
+        return _error(out["reason"])
+    return json.dumps({
+        "ok": True,
+        "message": f"Deleted '{out['title']}'.",
+        "video_id": out["video_id"], "title": out["title"],
+    })
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -903,4 +1018,51 @@ def register_all(registry) -> None:
                           "description": "The thumbnail image to set after the upload (optional)"},
         }, "required": ["file", "title", "privacy"]},
         handler=upload_youtube_video_handler,
+    )
+    registry.register(
+        name="enable_youtube_upload",
+        description="Enable YouTube API upload: the opt-in second consent for the youtube.upload scope. Opens the system browser for Google's consent page; the scope is added to the existing grant, never replacing it. Say this when an upload fails with scope-missing. This asks first.",
+        parameters={"type": "object", "properties": {},
+                    "required": []},
+        handler=enable_youtube_upload_handler,
+    )
+    registry.register(
+        name="enable_youtube_studio",
+        description="Enable YouTube Studio management: the opt-in second consent for the youtube.force-ssl scope (edit titles and descriptions, list uploads, delete videos). Opens the system browser for Google's consent page; the scope is added to the existing grant, never replacing it. Say this when a Studio action fails with scope-missing. This asks first.",
+        parameters={"type": "object", "properties": {},
+                    "required": []},
+        handler=enable_youtube_studio_handler,
+    )
+    registry.register(
+        name="edit_youtube_video",
+        description="Change a video's title, description, or tags on YouTube: give the video (its title or id) and what to change. The edit is verified by reading the video back. This asks first.",
+        parameters={"type": "object", "properties": {
+            "video": {"type": "string",
+                      "description": "The video to edit — its title or its video id (required)"},
+            "title": {"type": "string",
+                      "description": "The new title"},
+            "description": {"type": "string",
+                            "description": "The new description"},
+            "tags": {"type": "string",
+                     "description": "The new tags, separated by commas"},
+        }, "required": ["video"]},
+        handler=edit_youtube_video_handler,
+    )
+    registry.register(
+        name="list_youtube_uploads",
+        description="List the channel's recent uploads: video titles with their publish dates. Read-only.",
+        parameters={"type": "object", "properties": {
+            "limit": {"type": "integer",
+                      "description": "How many recent uploads to list (default 10, at most 50)"},
+        }, "required": []},
+        handler=list_youtube_uploads_handler,
+    )
+    registry.register(
+        name="delete_youtube_video",
+        description="Delete a video from YouTube: give the video (its title or id). Deleting is separately confirmed — the delete asks again, naming the video's title, and a refusal deletes nothing. This asks first, and the delete itself asks again.",
+        parameters={"type": "object", "properties": {
+            "video": {"type": "string",
+                      "description": "The video to delete — its title or its video id (required)"},
+        }, "required": ["video"]},
+        handler=delete_youtube_video_handler,
     )

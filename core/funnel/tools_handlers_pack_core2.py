@@ -283,6 +283,86 @@ class MindWorldPacksMixin:
         except Exception as e:  # noqa: BLE001
             print(f"[Tools] resume_tools module failed to register: {e}")
             _record_pack_failure("_register_mind_tools", 'resume_tools', e)
+        # Wave 2 (W-58 / B25): stop a running goal by voice —
+        # the funnel tool for the standing directive "stop word
+        # always works". The handler trips the failsafe (the
+        # same trip the goal pill's Stop and the panic hotkey
+        # use), so the goal loop halts at its next step
+        # boundary. Confirm: NONE — a stop must not ask
+        # permission (free-by-design, "app-state", in
+        # core/funnel/tool_classification.py).
+        try:
+            from ..brain import goal_client_supply as _supply
+
+            self.register(
+                name="stop_goal",
+                description="Stop the goal that's running right now: say 'Stop' mid-goal and the run halts at the next step instead of carrying on. Pass the goal you're stopping (you know it) so the answer names what stopped. This never asks first — a stop is the owner's word, not a request.",
+                parameters={"type": "object", "properties": {
+                    "goal": {"type": "string",
+                             "description": "The goal to stop, e.g. 'book the flight' (optional — without it, the running goal stops unnamed)"},
+                }, "required": []},
+                handler=_supply.stop_goal_handler,
+            )
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] stop_goal failed to register: {e}")
+            _record_pack_failure("_register_mind_tools", 'stop_goal', e)
+        # Wave 3c (W-16/W-18/W-19/W-20/W-21): the Phase 18 voice
+        # surfaces — spend meter, key test, key delete, Disconnect
+        # Google, provider-privacy comparison. The module owns its
+        # catalogue via register_all (the undo_tools coordinator
+        # pattern); this method only wires it in. The cap half
+        # (W-15) needs no tool (app_settings allowlist) and smart
+        # routing (W-17) needs none either (session behaviour).
+        try:
+            from .. import phase18_voice_tools as _p18
+
+            _p18.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] phase18_voice_tools failed to register: {e}")
+            _record_pack_failure(
+                "_register_mind_tools", 'phase18_voice_tools', e)
+        # Wave 4e (W-01–W-05, W-22–W-27, W-88, W-89): the study /
+        # teach / hands-free / crash-dialog / setup / coach /
+        # feedback / updater / handed-file / missed-approvals
+        # voice tools. The module owns its catalogue via
+        # register_all, like phase18_voice_tools above; this
+        # method only wires it in. W-89 needs no tool of its own:
+        # show_boot lives on the app_settings allowlist.
+        try:
+            from .. import wave4e_voice_tools as _w4e
+
+            _w4e.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] wave4e_voice_tools failed to register: {e}")
+            _record_pack_failure(
+                "_register_mind_tools", 'wave4e_voice_tools', e)
+        # Wave 4c (W-72): the update check, by voice — the same
+        # check() the Settings Updates card runs, spoken. The
+        # module owns its catalogue via register_all, like
+        # phase18_voice_tools above; this method only wires it in.
+        try:
+            from .. import update_voice_tools as _upd
+
+            _upd.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] update_voice_tools failed to register: {e}")
+            _record_pack_failure(
+                "_register_mind_tools", 'update_voice_tools', e)
+        # Wave 4f (W-07–W-94 tail): the long tail — run_day,
+        # daily-nudge enrolment, photo captions / find / forget,
+        # auto-start, live folder watch, forget-fact, on-this-day,
+        # review-learned, people graph, grant-site, update
+        # download / rollback, Doctor, microphone calibration,
+        # itinerary from email, relational-memory read. Same
+        # wiring shape as update_voice_tools above.
+        try:
+            from .. import wave4f_voice_tools as _w4f
+
+            _w4f.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] wave4f_voice_tools failed to register: {e}")
+            _record_pack_failure(
+                "_register_mind_tools", 'wave4f_voice_tools', e)
 
     def _register_episode_tools(self):
         """Registers the episodic-memory tools (core/episodes.py):
@@ -404,8 +484,10 @@ class MindWorldPacksMixin:
 
         self.register(
             name="get_todays_schedule",
-            description="Get the user's Google Calendar schedule for today: every event across all their calendars, with its time, title, and location. Today only — for events beyond today use get_upcoming_events. Requires Google connected (Settings → Your world); if it isn't, the result explains how to connect.",
-            parameters={"type": "object", "properties": {}, "required": []},
+            description="Get the user's Google Calendar schedule for today: every event across all their calendars, with its time, title, and location. Today only — for events beyond today use get_upcoming_events. Requires Google connected (Settings → Your world); if it isn't, the result explains how to connect. Pass for_person ONLY when the user asks for another named person's calendar ('show me Priya's calendar') — a cross-profile read is refused, never silently answered from the wrong person's calendar; leave it out for the speaker's own calendar.",
+            parameters={"type": "object", "properties": {
+                "for_person": {"type": "string", "description": "Optional: the named person whose calendar was asked for, e.g. 'Priya' — only when the user asked for someone else's calendar"},
+            }, "required": []},
             handler=google_services.todays_schedule,
         )
         self.register(
@@ -416,12 +498,13 @@ class MindWorldPacksMixin:
         )
         self.register(
             name="get_upcoming_events",
-            description="Get the user's upcoming Google Calendar events over the next few days, across all their calendars, in start order, with dates, times, titles, and locations. The window runs from now over the next `days` days — for just today's events use get_todays_schedule.",
+            description="Get the user's upcoming Google Calendar events over the next few days, across all their calendars, in start order, with dates, times, titles, and locations. The window runs from now over the next `days` days — for just today's events use get_todays_schedule. Pass for_person ONLY when the user asks for another named person's calendar ('show me Priya's calendar') — a cross-profile read is refused, never silently answered from the wrong person's calendar; leave it out for the speaker's own calendar.",
             parameters={
                 "type": "object",
                 "properties": {
                     "days": {"type": "integer", "description": "How many days ahead to look (default 2, max 14)"},
                     "limit": {"type": "integer", "description": "Maximum number of events to return (default 10)"},
+                    "for_person": {"type": "string", "description": "Optional: the named person whose calendar was asked for, e.g. 'Priya' — only when the user asked for someone else's calendar"},
                 },
                 "required": [],
             },
@@ -500,7 +583,7 @@ class MindWorldPacksMixin:
         )
         self.register(
             name="create_calendar_event",
-            description="Create an event on the user's Google Calendar. The user must approve it in VYUK's confirmation popup first. Times are ISO strings like '2026-10-23T17:15:00' (local time unless an offset is included). To see the day it lands on first, get_todays_schedule; what's already coming up is get_upcoming_events.",
+            description="Create an event on the user's Google Calendar. The user must approve it in VYUK's confirmation popup first. Times are ISO strings like '2026-10-23T17:15:00' (local time unless an offset is included). Attendees are guest email addresses — resolve a person's name to their email (via contacts) first, never guess an address; a guest that cannot be invited is warned about, never silently dropped. To see the day it lands on first, get_todays_schedule; what's already coming up is get_upcoming_events.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -510,6 +593,7 @@ class MindWorldPacksMixin:
                     "description": {"type": "string", "description": "Optional event notes/description"},
                     "location": {"type": "string", "description": "Optional event location"},
                     "calendar_id": {"type": "string", "description": "Optional calendar id (default 'primary')"},
+                    "attendees": {"type": "array", "items": {"type": "string"}, "description": "Optional guest email addresses to invite, e.g. ['priya@example.com'] — a name must be resolved to an email first, never passed as-is"},
                 },
                 "required": ["title", "start", "end"],
             },
@@ -574,6 +658,24 @@ class MindWorldPacksMixin:
                 "required": ["new_start"],
             },
             handler=google_services.reschedule_event,
+        )
+        self.register(
+            name="update_calendar_event",
+            description="Change one event's title, description or location on the user's Google Calendar, by its title (and the day, if it could be more than one) or by its event id. Moving it to a new time is reschedule_calendar_event's job — this one edits the details. The user must approve it in VYUK's confirmation popup first. An empty description or location clears that field; an empty title is refused. If the title matches more than one event, nothing is changed and the result lists the matches so the user can pick. Requires Google connected (Settings → Your world); if it isn't, the result explains how to connect.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "event": {"type": "string", "description": "The event title (or part of it) to change"},
+                    "date": {"type": "string", "description": "The day it's on, ISO date like '2026-11-23' (default: search today through the next 7 days)"},
+                    "event_id": {"type": "string", "description": "Optional: the exact event id, when it is known (skips the title search)"},
+                    "title": {"type": "string", "description": "New title for the event"},
+                    "description": {"type": "string", "description": "New description/notes for the event (empty string clears it)"},
+                    "location": {"type": "string", "description": "New location for the event (empty string clears it)"},
+                    "calendar_id": {"type": "string", "description": "Optional calendar id (default 'primary')"},
+                },
+                "required": [],
+            },
+            handler=google_services.update_calendar_event,
         )
         self.register(
             name="download_email_attachment",

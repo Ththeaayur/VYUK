@@ -85,6 +85,20 @@ def _non_clobbering_screenshot(dest):
 def _reap_launched_at_exit() -> None:
     reap_launched_processes()
 
+
+def _asking_screen_capture() -> bytes:
+    """The ask_screen capture: one frame through the voice-read
+    path (NG-2 — a denylisted foreground asks once for a one-task
+    exception instead of refusing outright). screen_qa's default
+    capture stays ask-free: it also serves background evidence
+    (eyes, Phase 21 verification), which must never pop a prompt."""
+    from ..desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
+
+    data, _mime = vision_manager.capture_screen(
+        marks=False, allow_one_task_ask=True)
+    return data
+
+
 class ToolHandlersCaptureLaunchMixin:
     def _tool_take_screenshot(self, save_path: str = "",
                               delay_seconds: float = 0,
@@ -254,7 +268,14 @@ class ToolHandlersCaptureLaunchMixin:
                                 max_dim=GROUNDING_MAX_DIM,
                                 include_cursor=bool(include_cursor),
                                 full_screen=True,
-                                crop_rect=monitor_rect)
+                                crop_rect=monitor_rect,
+                                # NG-2: a voice read of a denylisted
+                                # foreground asks once for a one-task
+                                # exception instead of refusing. The
+                                # save path is already guard-gated
+                                # above, so this only fires if the
+                                # foreground moved after the guard.
+                                allow_one_task_ask=True)
                         except Exception as e:  # noqa: BLE001
                             return (
                                 f"Could not capture a screenshot: {e}. "
@@ -303,7 +324,8 @@ class ToolHandlersCaptureLaunchMixin:
                 data, mime = vision_manager.capture_screen(
                     max_dim=GROUNDING_MAX_DIM,
                     include_cursor=bool(include_cursor), marks=True,
-                    full_screen=whole, crop_rect=monitor_rect)
+                    full_screen=whole, crop_rect=monitor_rect,
+                    allow_one_task_ask=True)
             except Exception as e:  # noqa: BLE001
                 return (
                     f"Could not capture a screenshot: {e}. "
@@ -354,7 +376,7 @@ class ToolHandlersCaptureLaunchMixin:
                 max_dim=GROUNDING_MAX_DIM,
                 include_cursor=bool(include_cursor), mark=(mx, my),
                 marks=not bool(save_path), full_screen=whole,
-                crop_rect=monitor_rect)
+                crop_rect=monitor_rect, allow_one_task_ask=True)
         except Exception as e:  # noqa: BLE001
             return _finish(
                 f"Could not capture a screenshot: {e}. "
@@ -426,7 +448,7 @@ class ToolHandlersCaptureLaunchMixin:
             from ..desktop.vision import vision_manager  # Phase 3 D4c: vision hub moved to core/desktop/ (Phase 3 F3: file now in core/funnel/; import climbs one more level)
 
             data, mime = vision_manager.capture_screen(
-                marks=True, full_screen=whole)
+                marks=True, full_screen=whole, allow_one_task_ask=True)
         except Exception as e:  # noqa: BLE001
             return (f"screen_look could not capture the screen: {e}. "
                     "Screen capture needs a display — it is "
@@ -544,10 +566,13 @@ class ToolHandlersCaptureLaunchMixin:
         Gemini invents is refused, never read out. Read-only and
         free by design (the cloud rung is the free-tier Gemini
         call). Capture-gated by the same guard as screen_look:
-        the engine's default capture runs through
+        the engine's capture runs through
         vision_manager.capture_screen, so a denylisted
         (sensitive) window is refused before any frame is taken
-        and sensitive text (Aadhaar/OTP) is refused verbatim. The
+        — unless the owner grants a one-task exception by voice
+        (NG-2: this tool's capture asks once through the confirm
+        gate, and a yes reads exactly once) — and sensitive text
+        (Aadhaar/OTP) is refused verbatim. The
         answer is wrapped as untrusted screen text at this seam
         (the screen_look precedent), so it is taint-screened like
         every other screen read. Never raises.
@@ -556,7 +581,8 @@ class ToolHandlersCaptureLaunchMixin:
         from ..click_anywhere_tool import gemini_understand_call
 
         answer = screen_qa.answer_screen_question(
-            question or "", cloud_describe=gemini_understand_call)
+            question or "", capture=_asking_screen_capture,
+            cloud_describe=gemini_understand_call)
         try:
             # Screen text is untrusted content (v5.3 H2) — the
             # same envelope screen_look puts around its output.
@@ -571,6 +597,151 @@ class ToolHandlersCaptureLaunchMixin:
     # an app name must never become a command line (audit_core MAJOR:
     # the old `start {target}` interpolation executed injected text).
     _SHELL_METACHARS = frozenset('&|;<>^%"\'\n\r')
+
+    # --- macOS launch (Wave 4d, W-65) -------------------------
+    # Common name -> .app bundle name. `open -a` is the CLI
+    # front for NSWorkspace's launch — Launch Services resolves
+    # the name, so a direct pyobjc NSWorkspace call would add a
+    # framework dependency for no extra reach; /Applications is
+    # checked first so a bundle VYUK can see by path opens by
+    # path (and a missing one falls through to `open -a`, which
+    # also finds apps outside /Applications).
+    _MAC_APP_ALIASES = {
+        "chrome": "Google Chrome",
+        "edge": "Microsoft Edge",
+        "firefox": "Firefox",
+        "safari": "Safari",
+        "spotify": "Spotify",
+        "code": "Visual Studio Code",
+        "vscode": "Visual Studio Code",
+        "visual studio code": "Visual Studio Code",
+        "word": "Microsoft Word",
+        "excel": "Microsoft Excel",
+        "powerpoint": "Microsoft PowerPoint",
+        "vlc": "VLC",
+        "discord": "Discord",
+        "telegram": "Telegram",
+        "terminal": "Terminal",
+        "calculator": "Calculator",
+        "settings": "System Settings",
+        "system settings": "System Settings",
+        "notes": "Notes",
+        "mail": "Mail",
+        "calendar": "Calendar",
+        "photos": "Photos",
+        "music": "Music",
+        "facetime": "FaceTime",
+        "messages": "Messages",
+        "preview": "Preview",
+        "textedit": "TextEdit",
+        "notepad": "TextEdit",
+    }
+
+    @staticmethod
+    def _mac_app_dirs():
+        """Where macOS apps live — a seam (not an inline
+        constant) so tests can point it at a tmp dir, the way
+        _darwin_homebrew_prefixes is patchable."""
+        from pathlib import Path
+
+        return [Path("/Applications"), Path.home() / "Applications"]
+
+    def _mac_launch_verify(self, process_name: str,
+                           timeout_s: float = 3.0) -> bool:
+        """True when a process with this exact name appears
+        (``pgrep -x``), polled like _verify_launch — a spawn
+        is not a launch until something is running under the
+        name. Never raises. UNVERIFIED on a real Mac (U-MAC-1):
+        pgrep names are the bundle names here, and an app whose
+        process name differs from its bundle name verifies
+        unconfirmed instead of confirmed."""
+        deadline = time.time() + timeout_s
+        while True:
+            try:
+                proc = subprocess.run(
+                    ["pgrep", "-x", process_name],
+                    capture_output=True, timeout=10)
+                if proc.returncode == 0:
+                    return True
+            except Exception:  # noqa: BLE001 — a broken probe
+                pass  # is no evidence, never a crash
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.2)
+
+    def _mac_open_app(self, target, process_name: str, raw: str,
+                      arg_list) -> str:
+        """``open`` one target — a .app path, or an ``-a`` name —
+        with the arguments attached via ``--args`` (they reach
+        the app, so there is no dropped-arguments note on this
+        leg), then verify by process name."""
+        if hasattr(target, "__fspath__"):
+            cmd = ["open", os.fspath(target)]
+        else:
+            cmd = ["open", "-a", str(target)]
+        if arg_list:
+            cmd += ["--args"] + list(arg_list)
+        try:
+            proc = subprocess.run(cmd, capture_output=True,
+                                  text=True, timeout=30)
+        except Exception as e:  # noqa: BLE001
+            return f"Could not open {raw}: {e}"
+        if proc.returncode != 0:
+            err = (proc.stderr or "").strip()
+            return (f"Could not open {raw}"
+                    + (f": {err}" if err else
+                       " — 'open' refused it."))
+        if self._mac_launch_verify(process_name):
+            return f"Opened {raw}."
+        return (f"Opened {raw}. It was launched, but no process "
+                "could be confirmed yet — it may still be loading.")
+
+    def _tool_launch_app_mac(self, raw: str, arg_list) -> str:
+        """The darwin leg of _tool_launch_app (Wave 4d, W-65):
+        /Applications bundle → ``open -a`` name → PATH command,
+        each verified by process name. The Windows-only rungs
+        (App Paths, Start-apps AppsFolder, ms- links) never run
+        here. UNVERIFIED on a real Mac (U-MAC-1)."""
+        from pathlib import Path
+
+        display = self._MAC_APP_ALIASES.get(raw.lower(), raw)
+        # 1. A path (or an .app bundle) opens directly.
+        if "/" in raw or raw.lower().endswith(".app"):
+            candidate = Path(raw).expanduser()
+            if candidate.is_dir() or candidate.is_file():
+                return self._mac_open_app(
+                    candidate, candidate.stem, raw, arg_list)
+            return (f"Could not find an application named '{raw}' "
+                    "on this Mac — nothing was launched. Check the "
+                    "name, or give the full path to the program.")
+        # 2. A bundle in /Applications (or ~/Applications).
+        for app_dir in self._mac_app_dirs():
+            bundle = app_dir / f"{display}.app"
+            if bundle.is_dir():
+                return self._mac_open_app(
+                    bundle, display, raw, arg_list)
+        # 3. Let Launch Services resolve the name (finds apps
+        # outside /Applications too).
+        opened = self._mac_open_app(display, display, raw, arg_list)
+        if not opened.startswith("Could not open"):
+            return opened
+        # 4. PATH fallback: a command by the name the user said
+        # (the Windows leg's shutil.which rung, same honesty).
+        resolved = shutil.which(raw)
+        if resolved:
+            try:
+                _track_launched_process(subprocess.Popen(
+                    [resolved] + list(arg_list)))
+            except Exception as e:  # noqa: BLE001
+                return f"Could not launch {raw}: {e}"
+            if self._mac_launch_verify(Path(resolved).name):
+                return f"Launched {raw} successfully."
+            return (f"Launched {raw}: it started, but no process "
+                    "could be confirmed yet — it may still be "
+                    "loading, so give it a moment.")
+        return (f"Could not find an application named '{raw}' on "
+                "this Mac — nothing was launched. Check the name, "
+                "or give the full path to the program.")
 
     def _tool_launch_app(self, app_name: str, arguments: str = "") -> str:
         raw = (app_name or "").strip()
@@ -615,6 +786,10 @@ class ToolHandlersCaptureLaunchMixin:
                         f"argument ('{_arg}'), so nothing was "
                         f"launched. Pass plain arguments only."
                     )
+        # Wave 4d (W-65): macOS launches through `open -a` /
+        # /Applications, not the .exe aliases below.
+        if sys.platform == "darwin":
+            return self._tool_launch_app_mac(raw, arg_list)
         name_lower = raw.lower()
         common_aliases = {
             "notepad": "notepad.exe",

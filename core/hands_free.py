@@ -7,9 +7,16 @@ loop for every effectful action.
 
 Deliberate limits (see ~/workspace/VYUK-build-plan.md §3 Phase 7):
 
-- ENTER BY GUI SWITCH ONLY. Voice can never arm this mode —
-  the same rule as Watch-my-screen. ``enter_mode`` refuses any
-  source other than ``"gui-switch"``. Voice *can* always disarm
+- ENTER BY GUI SWITCH OR CONFIRMED VOICE (Wave 4e, W-04,
+  owner decision D-04). Voice CAN arm this mode — but never
+  silently: the arm runs through the funnel tool
+  ``enter_hands_free``, which is confirm-gated, so the owner
+  hears the proposal and says an explicit yes first, and the
+  tool's result is spoken aloud as the announcement that the
+  mode is on. ``enter_mode`` accepts ``"gui-switch"`` and
+  ``"voice-confirmed"`` — the latter only ever passed by that
+  tool after the gate approved. Any other source (notably a
+  bare ``"voice"``) refuses whole. Voice *can* always disarm
   it ("exit hands-free mode" / "stop hands-free"), and exiting
   restores normal Home.
 - WAKE WORD DEFAULTS. Outside the mode the wake default stays
@@ -98,6 +105,7 @@ __all__ = [
     "mode_file_path",
     "save_mode",
     "load_mode",
+    "try_live_hands_free_turn",
 ]
 
 #: The wake default OUTSIDE this mode — OFF, mirroring
@@ -177,6 +185,11 @@ _ENTER_PHRASES = (
     "turn on hands-free",
     "hands-free on",
     "hands-free mode on",
+    # Wave 4e (W-04, D-04): the owner's own arming phrase —
+    # "go hands-free" — routes to the confirm-gated voice
+    # arming, never to a silent arm.
+    "go hands-free",
+    "go hands free",
 )
 
 #: Explicit yes — the ONLY replies that approve a pending
@@ -223,11 +236,19 @@ UNPROVEN_VOICE_REFUSAL = (
     "voice PIN, then ask again."
 )
 
-#: Spoken when voice tries to arm the mode.
-ENTER_BY_VOICE_REFUSAL = (
-    "Hands-free mode can only be switched on from the screen — "
-    "tap the Hands-free switch on Home. I can't switch it on "
-    "by voice, so nothing changes until you tap it."
+#: Spoken when the mode is armed by voice (Wave 4e, W-04,
+#: D-04): the audible announcement, never silent. The funnel
+#: tool returns this line and the live loop speaks it.
+HANDS_FREE_ARMED_LINE = (
+    "Hands-free mode is on. Just talk — I'll listen for your "
+    "commands, and say \"exit hands-free mode\" any time to "
+    "switch it off."
+)
+
+#: Spoken when an arming phrase arrives while the mode is
+#: already on.
+HANDS_FREE_ALREADY_ON_LINE = (
+    "Hands-free mode is already on — just talk."
 )
 
 #: Spoken when the wake model is missing inside the mode.
@@ -275,13 +296,19 @@ class HandsFreeState:
     setting (see ``save_mode`` / ``load_mode``).
 
     ``active`` is True only while the mode is on. ``entered_via``
-    records how it was entered — always ``"gui-switch"``; voice
-    can never set it. ``last_answer`` is the last answer spoken
-    in the mode, kept in memory only so "say that again" /
-    "say it slowly" can re-speak it. ``pending_confirm`` is the
-    action currently awaiting an explicit spoken yes, or None.
-    ``wake_available`` is None until probed (wake model on
-    disk?), then True/False.
+    records how it was entered — ``"gui-switch"`` or
+    ``"voice-confirmed"`` (Wave 4e, W-04, D-04: voice arming is
+    allowed only after the confirm gate approved it).
+    ``last_answer`` is the last answer spoken in the mode, so "say
+    that again" / "say it slowly" can re-speak it. It persists in
+    the mode file (Wave 4e, W-05): the live voice loop is
+    stateless across turns — each turn loads the mode from disk —
+    so a memory-only last answer could never survive to the next
+    turn there. It is already-spoken text in the mode's own local
+    file, never a new recording or a new store.
+    ``pending_confirm`` is the action currently awaiting an
+    explicit spoken yes, or None. ``wake_available`` is None until
+    probed (wake model on disk?), then True/False.
     """
 
     active: bool = False
@@ -297,17 +324,24 @@ def new_state() -> HandsFreeState:
 
 
 def enter_mode(state: HandsFreeState, source: str) -> HandsFreeState:
-    """Enter the mode — GUI switch ONLY.
+    """Enter the mode — GUI switch, or confirmed voice.
 
-    ``source`` must be exactly ``"gui-switch"``. Any other
-    source (notably ``"voice"``) refuses whole: the state is
-    returned unchanged and ``active`` stays False. Voice can
-    never arm this mode silently.
+    ``source`` must be exactly ``"gui-switch"`` or
+    ``"voice-confirmed"``. ``"voice-confirmed"`` is only ever
+    passed by the ``enter_hands_free`` funnel tool after the
+    confirm gate approved the arm (Wave 4e, W-04, D-04: the
+    owner hears the proposal and says an explicit yes, and the
+    arm is announced aloud — never silent). Any other source
+    (notably a bare ``"voice"``) refuses whole: the state is
+    returned unchanged and ``active`` stays False.
     """
-    if source != "gui-switch":
+    if source not in ("gui-switch", "voice-confirmed"):
         return state
     state.active = True
-    state.entered_via = "gui-switch"
+    state.entered_via = source
+    # A new session starts fresh: the last answer belongs to the
+    # previous session, and "say that again" must not repeat it.
+    state.last_answer = ""
     state.pending_confirm = None
     return state
 
@@ -389,8 +423,9 @@ def matches_repeat_command(text: str):
 def matches_enter_command(text: str) -> bool:
     """A phrase that sounds like arming the mode by voice.
 
-    Recognised only so the refusal can be spoken in plain
-    words — matching here never arms anything.
+    Recognised so the live voice loop (``try_live_hands_free_turn``)
+    can route it to the confirm-gated ``enter_hands_free`` funnel
+    tool — matching here never arms anything by itself.
     """
     norm = _normalise(text)
     return norm in _ENTER_NORM
@@ -414,8 +449,11 @@ def is_unclear_speech(text: str) -> bool:
 
 
 def record_answer(state: HandsFreeState, text: str) -> None:
-    """Remember the last answer spoken in the mode (memory
-    only — never written to disk) so it can be repeated."""
+    """Remember the last answer spoken in the mode so it can be
+    repeated. The answer persists with the mode file (see
+    ``save_mode``) so the stateless live loop can repeat it on
+    the next turn — it is already-spoken text, never a new
+    recording."""
     if isinstance(text, str) and text.strip():
         state.last_answer = text.strip()
 
@@ -600,8 +638,10 @@ def handle_spoken_turn(state: HandsFreeState, transcript: str):
     the kind, the engine never executes anything itself:
 
     - ("exit", line): an exit phrase — disarm, restore Home.
-    - ("enter_refused", line): a phrase that sounds like arming
-      by voice — refused in plain words, mode unchanged.
+    - ("already_on", line): an arming phrase while the mode is
+      already on — nothing changes; the arm itself is handled
+      by the ``enter_hands_free`` funnel tool when the mode is
+      off (Wave 4e, W-04, D-04: confirm-gated, announced aloud).
     - ("repeat", {"text", "rate"}): re-speak the last answer.
     - ("confirm", (decision, line)): a reply to a pending
       confirm — "approved" is the ONLY decision that lets the
@@ -622,7 +662,7 @@ def handle_spoken_turn(state: HandsFreeState, transcript: str):
             "Hands-free mode is off. Back to the normal Home screen."
         )
     if matches_enter_command(transcript):
-        return "enter_refused", ENTER_BY_VOICE_REFUSAL
+        return "already_on", HANDS_FREE_ALREADY_ON_LINE
     if state.pending_confirm is not None:
         decision, line = resolve_voice_confirm(state, transcript)
         return "confirm", (decision, line)
@@ -696,7 +736,16 @@ def save_mode(state: HandsFreeState, path=None) -> bool:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "w", encoding="utf-8") as fh:
-            json.dump({"hands_free": bool(state.active)}, fh)
+            # Wave 4e (W-04): entered_via is persisted too, so a
+            # restore never misreports a voice-confirmed arm as
+            # a GUI-switch arm. Old files lack the key and read
+            # back as "gui-switch" (see load_mode).
+            # Wave 4e (W-05): last_answer is persisted too — the
+            # live voice loop loads the mode fresh every turn, so
+            # a memory-only last answer could never be repeated.
+            json.dump({"hands_free": bool(state.active),
+                       "entered_via": state.entered_via,
+                       "last_answer": state.last_answer}, fh)
         return True
     except Exception:  # noqa: BLE001 — persistence never breaks the mode
         return False
@@ -714,8 +763,80 @@ def load_mode(path=None) -> HandsFreeState:
     except Exception:  # noqa: BLE001 — unreadable setting = mode off
         return state
     if isinstance(data, dict) and data.get("hands_free") is True:
-        # Restoring a setting the user chose earlier via the
-        # GUI switch — not arming by voice.
+        # Restoring a setting the user chose earlier. Old files
+        # carry no entered_via key and read back as "gui-switch"
+        # (the only arming path that existed when they were
+        # written); a voice-confirmed arm persists its own key.
         state.active = True
-        state.entered_via = "gui-switch"
+        entered = data.get("entered_via")
+        state.entered_via = (
+            entered if entered in ("gui-switch", "voice-confirmed")
+            else "gui-switch")
+        state.last_answer = str(data.get("last_answer") or "")
     return state
+
+
+def try_live_hands_free_turn(text: str):
+    """The live voice-turn matcher (Wave 4e, W-04/W-05).
+
+    Returns ``(consumed, message)``. Voice-only: it requires an
+    active voice turn (``voice_origin.voice_turn_active``), so a
+    typed "go hands-free" falls through to the model unchanged.
+    Inside a voice turn:
+
+    * mode off + an arming phrase ("go hands-free", ...) executes
+      the funnel tool ``enter_hands_free`` — confirm-gated, so
+      the owner hears the proposal and says an explicit yes
+      first, and the tool's result is the audible announcement
+      that the mode is on (D-04: never silent);
+    * mode on: exit / repeat / confirm-reply / unclear turns are
+      handled by :func:`handle_spoken_turn` against the persisted
+      state and consumed with its line (the exit also persists
+      the disarm); anything else falls through to the normal turn.
+      Every consumed line is recorded as the last answer and the
+      state is persisted, so the next turn's "say that again"
+      can repeat it — the loop is stateless across turns, so the
+      file is the only memory it has.
+
+    Anything else returns ``(False, None)`` and the caller sends
+    the turn normally. Never raises: a failure here falls through
+    to the normal turn, never breaks it.
+    """
+    try:
+        from .voice_origin import voice_turn_active
+        if not voice_turn_active():
+            return False, None
+    except Exception:  # noqa: BLE001 — no voice context, no match
+        return False, None
+    try:
+        state = load_mode()
+        if not state.active:
+            if not matches_enter_command(text):
+                return False, None
+            from .funnel.tools_registry import tools as _tools
+            result = _tools.execute("enter_hands_free", {})
+            message = str(result.get("result")
+                          or result.get("message") or "")
+            # The announcement becomes the last answer, so "say
+            # that again" right after arming repeats it — but
+            # only when the arm actually landed (a refused
+            # confirmation records nothing).
+            armed = load_mode()
+            if armed.active:
+                record_answer(armed, message)
+                save_mode(armed)
+            return True, message
+        kind, payload = handle_spoken_turn(state, text)
+        if kind == "fall_through":
+            return False, None
+        if kind == "repeat":
+            line = str(payload.get("text") or "")
+        elif kind == "confirm":
+            line = str(payload[1])
+        else:
+            line = str(payload)
+        record_answer(state, line)
+        save_mode(state)
+        return True, line
+    except Exception:  # noqa: BLE001 — fall through to the turn
+        return False, None

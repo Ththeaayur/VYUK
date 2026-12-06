@@ -246,8 +246,30 @@ def todays_schedule_data() -> dict:
     return {"ok": True, "events": items, "report": report}
 
 
-def todays_schedule() -> str:
+def _guard_person_read(for_person):
+    """The W-31 cross-profile guard for calendar reads.
+
+    ``for_person`` names the person whose calendar was asked
+    for; None (the usual call — "what's on today?") reads the
+    active profile's own calendar. Returns a refusal string, or
+    None when the read may proceed.
+    """
+    if not str(for_person or "").strip():
+        return None
+    from . import profiles
+    from .config import DATA_DIR
+
+    guard = profiles.guard_person_read(DATA_DIR, for_person)
+    if guard["allowed"]:
+        return None
+    return guard["reason"]
+
+
+def todays_schedule(for_person=None) -> str:
     """Everything on the user's calendars today, in start order."""
+    refusal = _guard_person_read(for_person)
+    if refusal is not None:
+        return refusal
     svc, failure = _service_or_failure("calendar", "your calendar")
     if svc is None:
         return failure
@@ -270,8 +292,12 @@ def todays_schedule() -> str:
     return body + _calendar_trailer(report)
 
 
-def upcoming_events(days: int = 2, limit: int = 10) -> str:
+def upcoming_events(days: int = 2, limit: int = 10,
+                    for_person=None) -> str:
     """What's coming up over the next ``days`` days (now → +days)."""
+    refusal = _guard_person_read(for_person)
+    if refusal is not None:
+        return refusal
     svc, failure = _service_or_failure("calendar", "your calendar")
     if svc is None:
         return failure
@@ -509,9 +535,37 @@ def todays_timed_events() -> list[dict]:
     return events
 
 
+def _parse_attendees(value):
+    """An attendees arg -> (emails, error). Accepts a list of
+    email strings or one comma-separated string. A name without
+    an @ is an error, never silently dropped — the caller must
+    resolve names to email addresses (via contacts) first, so a
+    "meeting with Priya" never becomes a silent solo event
+    (W-45)."""
+    if value is None:
+        return [], None
+    if isinstance(value, str):
+        raw = [part.strip() for part in value.split(",")]
+    elif isinstance(value, (list, tuple)):
+        raw = [str(part).strip() for part in value]
+    else:
+        return [], ("attendees must be email addresses, not %s"
+                    % type(value).__name__)
+    emails = [email for email in raw if email]
+    for email in emails:
+        local, sep, domain = email.partition("@")
+        if (not sep or not local or not domain or " " in email
+                or "." not in domain):
+            return [], ("'%s' isn't an email address — I need an "
+                        "email for each guest, so resolve the name "
+                        "in contacts first." % email)
+    return emails, None
+
+
 def create_event(title: str = "", start: str = "", end: str = "",
                  description: str = "", location: str = "",
-                 calendar_id: str = "primary") -> str:
+                 calendar_id: str = "primary",
+                 attendees=None) -> str:
     """Creates a calendar event (v5.2 — one of the two write tools).
 
     Gated twice, by design: the executor's human confirm gate
@@ -519,7 +573,11 @@ def create_event(title: str = "", start: str = "", end: str = "",
     must carry the calendar.events scope — a read-only sign-in gets
     the scope sentence, never a false "not connected". Times are
     ISO strings ("2026-10-23T17:15:00"); a timezone offset in the
-    string is honoured, a naive time is read as local."""
+    string is honoured, a naive time is read as local. ``attendees``
+    (W-45) is a list of guest email addresses (or one
+    comma-separated string) — names must be resolved to emails
+    first, never guessed; a guest that cannot be invited is
+    warned about, never silently dropped from the event."""
     title = (title or "").strip()
     if not title:
         return "The event needs a title — what should I call it?"
@@ -535,6 +593,14 @@ def create_event(title: str = "", start: str = "", end: str = "",
             "That event would end before it starts — check the "
             "start and end times."
         )
+    emails, attendees_error = _parse_attendees(attendees)
+    if attendees_error is not None:
+        # F-F501: no event was created — the invite list cannot
+        # be honoured — so the verdict is failed, not a plain
+        # string the receipts would read "succeeded", and never
+        # a silent solo event in place of the invited one.
+        from . import tool_outcome as _outcome  # R1b: seam wiring
+        return _outcome.failed(attendees_error, "bad attendees")
     svc, failure = _write_service_or_failure(
         "calendar", "your calendar", CALENDAR_EVENTS_SCOPE,
         "adding events")
@@ -555,6 +621,8 @@ def create_event(title: str = "", start: str = "", end: str = "",
         event["description"] = description
     if location:
         event["location"] = location
+    if emails:
+        event["attendees"] = [{"email": email} for email in emails]
     try:
         created = svc.events().insert(
             calendarId=calendar_id or "primary", body=event).execute()
@@ -587,6 +655,24 @@ def create_event(title: str = "", start: str = "", end: str = "",
     result = f"Event created — {line}"
     if eid:
         result += f" (event id {eid})"
+    if emails:
+        # W-45: the invite is verified against the created
+        # event — a guest the API dropped is warned about, never
+        # a silent solo event. A response that carries no
+        # attendees list at all cannot verify either way, so it
+        # stays silent (a partial/fake response is not proof the
+        # invite failed).
+        returned = (created or {}).get("attendees")
+        if isinstance(returned, list):
+            have = {str(a.get("email") or "").strip().lower()
+                    for a in returned if isinstance(a, dict)}
+            missing = [e for e in emails if e.lower() not in have]
+            if missing:
+                result += (
+                    " But %s %s not on the invite — check it in "
+                    "the calendar."
+                    % (", ".join(missing),
+                       "is" if len(missing) == 1 else "are"))
     return result + "."
 
 
@@ -1001,3 +1087,119 @@ def reschedule_event(event: str = "", date: str = "", event_id: str = "",
                      if check[2] is not None
                      else f"{check[1]:%d %b %H:%M}")
     return f"Moved — {old} to {new_label}."
+
+def update_calendar_event(event: str = "", date: str = "",
+                          event_id: str = "", title: str | None = None,
+                          description: str | None = None,
+                          location: str | None = None,
+                          calendar_id: str = "primary") -> str:
+    """Edits one calendar event's title, description or location,
+    by id or by title (+ date). Moving it to a new time is
+    reschedule_calendar_event's job — this one edits the details
+    (W-46). Confirm-gated at the funnel (like create_calendar_event)
+    and never in a plan's never-ask set. Every failure is an
+    _outcome.failed — a plain string would be read as success by
+    the receipts while nothing changed (F-F501). The edit is
+    verified by re-read: a GET after the patch must show the new
+    values before the success line names them (A5-sysreadback).
+    A field passed as None is left alone; an empty string clears
+    that field (description/location only — an empty title is
+    refused, an event needs a title)."""
+    from . import tool_outcome as _outcome  # R1b: seam wiring
+    if not (event or "").strip() and not (event_id or "").strip():
+        return _outcome.failed(
+            "Which event should I change? Give me its title "
+            "(and the day, if it could be more than one).",
+            "no event named")
+    body: dict = {}
+    if title is not None:
+        new_title = (title or "").strip()
+        if not new_title:
+            return _outcome.failed(
+                "The event needs a title — an empty title would "
+                "leave it untitled.",
+                "empty title")
+        body["summary"] = new_title
+    if description is not None:
+        body["description"] = description or ""
+    if location is not None:
+        body["location"] = location or ""
+    if not body:
+        return _outcome.failed(
+            "What should I change — a new title, description or "
+            "location? Nothing to change was given.",
+            "nothing to change")
+    svc, failure = _write_service_or_failure(
+        "calendar", "your calendar", CALENDAR_EVENTS_SCOPE,
+        "editing events")
+    if svc is None:
+        return _outcome.failed(failure, "calendar service unavailable")
+    cid = calendar_id or "primary"
+    if (event_id or "").strip():
+        found = _get_event(svc, cid, event_id.strip())
+        if found is None:
+            return _outcome.failed(
+                "That event is already gone — nothing to change.",
+                "event not found")
+        if isinstance(found, dict) and found.get("__fetch_error__"):
+            return _outcome.failed(
+                f"Couldn't check that event just now "
+                f"({found['__fetch_error__']}).",
+                "event fetch failed")
+        target = found
+    else:
+        matches, walk_failure = _resolve_event(svc, event, date, cid)
+        if walk_failure:
+            return _outcome.failed(walk_failure, "calendar read failed")
+        if not matches:
+            when = f" on {date}" if date else ""
+            return _outcome.failed(
+                f"I couldn't find \"{event}\"{when} on your calendar.",
+                "event not found")
+        if len(matches) > 1:
+            lines = "\n".join(
+                f"• {_describe_raw_event(ev)}" for ev in matches[:5])
+            return _outcome.failed(
+                f"That matches {len(matches)} events — which one?\n{lines}",
+                "ambiguous event")
+        target = matches[0]
+    eid = str(target.get("id") or "")
+    if not eid:
+        return _outcome.failed(
+            "That event has no id I can change by — try it from "
+            "the calendar itself.",
+            "event has no id")
+    try:
+        svc.events().patch(
+            calendarId=cid, eventId=eid, body=body).execute()
+    except Exception as e:  # noqa: BLE001
+        if _is_scope_error(e):
+            return _outcome.failed(
+                _scope_missing_message("editing events"),
+                "scope missing")
+        return _outcome.failed(
+            f"Couldn't change that event just now ({_short(e)}).",
+            "edit failed")
+    changed = _get_event(svc, cid, eid)
+    if changed is None:
+        return _outcome.failed(
+            "The edit went through but the event is gone now — "
+            "check the calendar.",
+            "edit unverified")
+    if isinstance(changed, dict) and changed.get("__fetch_error__"):
+        return _outcome.failed(
+            f"The edit went through but I couldn't verify it "
+            f"({changed['__fetch_error__']}) — check the calendar.",
+            "edit unverified")
+    for key, want in (("summary", body.get("summary")),
+                      ("description", body.get("description")),
+                      ("location", body.get("location"))):
+        if want is None:
+            continue
+        got = (changed.get(key) or "")
+        if str(got) != str(want):
+            return _outcome.failed(
+                "The edit didn't take — the event still reads the "
+                "old details.",
+                "edit unverified")
+    return f"Changed — {_describe_raw_event(changed)}."

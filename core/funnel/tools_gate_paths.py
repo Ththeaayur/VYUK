@@ -105,6 +105,7 @@ _WRITE_DESTINATION_ARGS: dict[str, tuple[str, ...]] = {
     # file; the subtitle/vCard export tools write caller-chosen
     # files to output_path.
     "creative_rights_add": ("ledger_path",),
+    "creative_rights_update": ("ledger_path",),
     "creative_subtitle_export": ("output_path",),
     "vcard_export": ("output_path",),
     # Triage Wire Build 3: the marking tool writes a caller-chosen
@@ -907,6 +908,8 @@ _FOLDER_SCOPE_PATH_ARGS: dict[str, tuple[str, ...]] = {
     # and lands in the internal data/rights_ledger.db default.
     "creative_rights_add": ("ledger_path",),
     "creative_rights_check": ("ledger_path",),
+    "creative_rights_list": ("ledger_path",),
+    "creative_rights_update": ("ledger_path",),
     # PF-18 batch 8: study workspace tools — workspace_dir is
     # the folder the handler writes its JSON record into, so
     # judging the folder itself is judging the write.

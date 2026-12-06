@@ -271,7 +271,7 @@ _NEVER_PLAN_KINDS = frozenset({
     "teach_replay_sequence", "extension_register",
     "extension_approve", "extension_enable", "extension_revoke",
     "mission_run_job", "sandbox_run", "undo_last_change",
-    "creative_rights_add",
+    "creative_rights_add", "creative_rights_update",
     # Real-world irreversible cost (paper / ink).
     "print_file",
     # Paste family: the consequence depends on the focused

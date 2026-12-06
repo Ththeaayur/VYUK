@@ -412,6 +412,85 @@ def _transcribe_wav_segments(path: Path) -> dict[str, Any]:
             "engine": "faster-whisper", "error": None}
 
 
+# The video-transcribe seam (W-80): the engine override for
+# tests and the field-check runner. None in production (the
+# real path is asr.transcribe_file_with_words); tests set a
+# fake that returns engine segments without faster-whisper.
+_VIDEO_TRANSCRIBE_FN = None
+
+_VIDEO_EXTS = frozenset(
+    {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"})
+
+
+def transcribe_video_segments(path, *, transcribe_fn=None) -> dict:
+    """Transcribe a video file's audio into timestamped segments
+    (W-80, D-80 path (1)).
+
+    The precondition silence-cut and captions were missing: a
+    transcript VYUK made itself from the video file. The engine
+    is faster-whisper decoding the file's own audio stream
+    (asr.transcribe_file_with_words — no ffmpeg binary, no new
+    dependency). ``transcribe_fn`` is the injectable seam
+    (tests supply segments); the real path is the asr call.
+    Returns {"ok", "segments": [{start, end, text}], "text",
+    "engine", "error", "source_path"}. A missing file, a
+    non-video file, or an unavailable engine is an honest
+    refusal, never a fabricated transcript.
+    """
+    src = Path(str(path or "").strip())
+    if not src.is_file():
+        return {"ok": False, "segments": [], "text": "",
+                "engine": "unavailable",
+                "error": f"no file at {path!r}",
+                "source_path": str(path or "")}
+    if src.suffix.lower() not in _VIDEO_EXTS:
+        return {"ok": False, "segments": [], "text": "",
+                "engine": "unavailable",
+                "error": (f"{src.name} is not a video file — "
+                          "transcribe_video takes .mp4, .mkv, .mov, "
+                          ".webm, .avi or .m4v"),
+                "source_path": str(src)}
+    try:
+        fn = transcribe_fn if transcribe_fn is not None \
+            else _VIDEO_TRANSCRIBE_FN
+        if fn is None:
+            from .voice import asr as _asr
+
+            fn = _asr.transcribe_file_with_words
+        transcribed = fn(src)
+    except Exception as exc:  # noqa: BLE001 — a bad file is an honest refusal
+        return {"ok": False, "segments": [], "text": "",
+                "engine": "unavailable",
+                "error": f"Could not transcribe {src.name}: {exc}",
+                "source_path": str(src)}
+    if transcribed.get("engine") == "unavailable":
+        return {"ok": False, "segments": [], "text": "",
+                "engine": "unavailable",
+                "error": transcribed.get("error") or "engine unavailable",
+                "source_path": str(src)}
+    segments = []
+    for seg in transcribed.get("segments") or []:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            segments.append({
+                "start": float(seg.get("start") or 0.0),
+                "end": float(seg.get("end") or 0.0),
+                "text": str(seg.get("text") or "").strip(),
+            })
+        except (TypeError, ValueError):
+            continue
+    if not segments:
+        return {"ok": False, "segments": [], "text": "",
+                "engine": str(transcribed.get("engine") or ""),
+                "error": f"No speech was detected in {src.name}",
+                "source_path": str(src)}
+    return {"ok": True, "segments": segments,
+            "text": " ".join(s["text"] for s in segments).strip(),
+            "engine": str(transcribed.get("engine") or ""),
+            "error": None, "source_path": str(src)}
+
+
 def summarise_meeting_recording(filename: str = "", *,
                                 polish_fn=None,
                                 transcribe_fn=None) -> dict:
@@ -1770,6 +1849,54 @@ def _tool_transcribe_audio(filename: str = "") -> str:
 
 
 @_funnel_only_fn
+def _tool_transcribe_video(video_path: str = "") -> str:
+    """Transcribe a video file's audio, by voice (W-80).
+
+    The voice path to a transcript VYUK made itself — the
+    input silence-cut and captions were missing. The file is
+    named by path (videos live anywhere, not just the
+    recordings folder); the transcript is the local
+    faster-whisper engine decoding the file's own audio
+    stream. Returns JSON with ok / message / segments /
+    segments_json / engine / source_path, so the video-edit
+    chain can read the segments straight out of the result.
+    A missing file, a non-video file, or an unavailable
+    engine is an honest refusal, never a fabricated
+    transcript. Read-only, local-only. Never raises.
+    """
+    src = str(video_path or "").strip()
+    if not src:
+        return json.dumps({
+            "ok": False,
+            "message": ("Give the video file to transcribe — its "
+                        "path, e.g. 'C:\\\\Videos\\\\demo.mp4'."),
+            "segments": [], "segments_json": "[]",
+            "engine": "unavailable", "source_path": "",
+        })
+    result = transcribe_video_segments(src)
+    if not result.get("ok"):
+        return json.dumps({
+            "ok": False,
+            "message": result.get("error") or "Could not transcribe it.",
+            "segments": [], "segments_json": "[]",
+            "engine": result.get("engine") or "unavailable",
+            "source_path": result.get("source_path") or src,
+        })
+    segments = result["segments"]
+    first = segments[0]["text"][:80] if segments else ""
+    return json.dumps({
+        "ok": True,
+        "message": (f"Transcribed {Path(src).name}: "
+                    f"{len(segments)} segments"
+                    + (f" — it starts '{first}'." if first else ".")),
+        "segments": segments,
+        "segments_json": json.dumps(segments),
+        "engine": result.get("engine") or "faster-whisper",
+        "source_path": result.get("source_path") or src,
+    })
+
+
+@_funnel_only_fn
 def _tool_summarise_meeting_recording(filename: str = "") -> str:
     """Summarise one meeting recording (Phase 15, 15.3 — the voice
     path for Proof A: \"what happened in that meeting recording?\").
@@ -1792,7 +1919,7 @@ def _tool_summarise_meeting_recording(filename: str = "") -> str:
 
 
 def register_all(registry) -> None:
-    """Register the five meeting tools (R7-4, meetily pattern)."""
+    """Register the six meeting tools (R7-4, meetily pattern)."""
     registry.register(
         name="start_meeting",
         description="Start recording a live meeting from the microphone and save it as a dated .wav file in VYUK's recordings folder. This is the ONLY way a meeting recording starts — it never starts on its own or in the background; the recording indicator shows while it runs. Use when the user asks to record a meeting. System audio (the other side of the call) is captured ONLY when system_audio names a device — the mic only, otherwise.",
@@ -1854,6 +1981,18 @@ def register_all(registry) -> None:
             "required": ["filename"],
         },
         handler=_tool_transcribe_audio,
+    )
+    registry.register(
+        name="transcribe_video",
+        description="Transcribe a video file's audio into timestamped segments, using the local speech engine on this machine — the transcript VYUK makes itself from the video. Use when the user asks to transcribe a video, or to cut out the pauses in one (silence-cut and captions build from this transcript). The video is named by its path. A missing file, a non-video file, or an unavailable transcription engine is an honest refusal, never a fabricated transcript.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "video_path": {"type": "string", "description": "Path to the video file, e.g. 'C:\\\\Videos\\\\demo.mp4' (required)"},
+            },
+            "required": ["video_path"],
+        },
+        handler=_tool_transcribe_video,
     )
     registry.register(
         name="summarise_meeting_recording",

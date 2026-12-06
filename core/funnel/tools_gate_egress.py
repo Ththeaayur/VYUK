@@ -191,6 +191,18 @@ _LOCAL_ONLY_READS = frozenset({
     # capture_route + eyes_fusion are provably local reads
     # (see _READ_ONLY_TOOLS) — no network, no writes.
     "capture_route", "eyes_fusion",
+    # Wave 4f (wiring fix, 2026-12-06): six provably local reads —
+    # the milestone log, the memory store, the people-graph file,
+    # the relational store, the photo-caption index and the folder
+    # watcher's settled queue (local files / sqlite only, no
+    # network, no fetcher on any path) — they MUST sit here, or
+    # _is_egress_read would misclassify them as egress and a
+    # soft-tainted turn (any browser tool ran first) would gate a
+    # purely local read. my_itinerary stays OUT on purpose: it
+    # searches Gmail, so it gates under taint like search_email.
+    "on_this_day", "review_learned", "how_do_i_know",
+    "what_changed_about_me", "find_photo_by_caption",
+    "check_watched_folders",
 })
 
 # Plugin gate classes (v5.45, H19b): name -> "read" / "egress" /

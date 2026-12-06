@@ -40,9 +40,18 @@ CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 # radius), so the scope is requested only when the owner explicitly
 # enables YouTube upload (google_signin.connect_youtube_upload),
 # never in the default sign-in. videos.insert is the only call it
-# authorises; edits/deletes need youtube.force-ssl, which VYUK does
-# not request — those stay Studio-driven.
+# authorises; edits/deletes need youtube.force-ssl below.
 YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+
+
+# W-82 (Wave 3d): the YouTube Studio scope — videos.update /
+# videos.delete / channel list. SENSITIVE, not Restricted (same
+# family as the upload scope). Also NOT in VYUK_SCOPES, same
+# R20-YT-2 opt-in second consent: requested only when the owner
+# explicitly enables YouTube Studio management
+# (youtube_upload.connect_youtube_studio), never in the default
+# sign-in. Quota: update 50 units, delete 50, list 1-3.
+YOUTUBE_STUDIO_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 
 
 # Commercial Phase 1 (2026-12-03): the narrower calendar-read

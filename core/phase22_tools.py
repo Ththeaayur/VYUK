@@ -22,7 +22,10 @@ summary dict), "guard" (no-arg -> refusal string or None),
 "preflight" (title -> (refusal, notes)), "capture_fns"
 ((start, latest, stop) triple), "clock" (monotonic callable),
 "frame_source" (no-arg -> latest_frame-style dict, practice
-watcher only).
+watcher only; W-85: production builds one from the Phase 12
+capture loop — _production_frame_source() — when the key is
+absent, and start() refuses honestly when no frame at all
+can be produced, instead of claiming to watch).
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ import re
 import threading
 import time
 
+from .config import DATA_DIR as _DATA_DIR
 from .memory.playbook_store import (
     load_playbook,
     table_reliability,
@@ -51,10 +55,73 @@ _PHASE22_INJECT: dict = {}
 # Module state across voice turns (in-memory only, like the
 # reflex run in skills_games): the live practice session, the
 # ledger + timings of the last reflex run, and the last review.
+# W-86 limb (b): the ledger + timings are ALSO persisted to
+# disk (data/phase22-last-ledger.json) so a review survives a
+# restart — the in-memory copies are the live ones, the file is
+# the reload source when memory is empty.
 _PRACTICE_SESSION = None
 _LAST_LEDGER: AttemptLedger | None = None
 _LAST_TIMINGS: dict | None = None
 _LAST_REVIEW: dict | None = None
+_LAST_LEDGER_PATH = "phase22-last-ledger.json"
+
+# W-86 (D-86): the proof opponents — the games the mastery
+# round can run beyond dino/clicker. Sekiro is the proof game
+# (boss fights are the proof opponents); the anti-cheat
+# boundary stands — no online game, no anti-cheat game, no
+# FPS-level promise. An opponent names its app; the table for
+# (app, opponent) must exist in the playbook store first
+# (practise the opponent to build its moveset table).
+MASTERY_OPPONENTS = {
+    "sekiro": {"app": "sekiro.exe",
+               "opponents": ("Genichiro", "Isshin")},
+}
+
+
+def _last_ledger_path():
+    """The persisted last-ledger file under the shared DATA_DIR."""
+    from pathlib import Path
+
+    return Path(_DATA_DIR) / _LAST_LEDGER_PATH
+
+
+def _save_last_ledger(game, ledger, timings) -> None:
+    """Persist the last ledger + timings to disk (W-86 limb
+    (b)). Best effort, off the hot path — a failed write never
+    breaks the run's own reporting."""
+    try:
+        path = _last_ledger_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "game": str(game or ""),
+            "ledger": ledger.to_dict() if ledger is not None else None,
+            "timings": timings or {},
+        }, indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001 — persistence never breaks a run
+        pass
+
+
+def _load_last_ledger():
+    """Reload the persisted last ledger + timings (W-86 limb
+    (b)): (ledger, timings) or (None, None) when nothing was
+    persisted or the file is unreadable. Never raises."""
+    global _LAST_LEDGER, _LAST_TIMINGS
+    try:
+        data = json.loads(_last_ledger_path().read_text(
+            encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — no file, no reload
+        return None, None
+    if not isinstance(data, dict) or not data.get("ledger"):
+        return None, None
+    try:
+        ledger = AttemptLedger.from_dict(data.get("ledger"))
+    except Exception:  # noqa: BLE001 — an unreadable ledger is no ledger
+        return None, None
+    if len(ledger) == 0:
+        return None, None
+    _LAST_LEDGER = ledger
+    _LAST_TIMINGS = data.get("timings") or {}
+    return _LAST_LEDGER, _LAST_TIMINGS
 
 #: The reliability bar (D-M3): a run starts only when every
 #: tell the run needs is proven and the table's reliability
@@ -96,6 +163,100 @@ def _clock():
     if "clock" in _PHASE22_INJECT:
         return _PHASE22_INJECT["clock"]
     return time.monotonic
+
+
+# ---------------------------------------------------------------------------
+# Production frame source (W-85 / D-22-1)
+# ---------------------------------------------------------------------------
+# The Phase 12 fast-vision seam, reused: the screen_capture
+# loop is the frame pump the reflex loop itself observes
+# through (core/desktop/reflex_loop.py ReflexSession._capture
+# passes screen_capture.start_capture / latest_frame /
+# stop_capture). Practice mode observes through the same pump
+# and never acts — it takes no actuator at all.
+#
+# _ProductionFrameSource is lazy: nothing captures until the
+# first call, so constructing one never starts a loop. If a
+# loop is already running (a reflex run owns it), the source
+# reuses it and never stops it; only a loop this source
+# started is stopped, by close(). A start failure is
+# remembered and returned on every call, so the watcher can
+# refuse honestly instead of spinning on nothing.
+
+class _ProductionFrameSource:
+    """A latest_frame-style callable over the Phase 12 capture loop."""
+
+    def __init__(self):
+        self._started = False
+        self._owns_loop = False
+        self._failure = None
+
+    def __call__(self):
+        if self._failure is not None:
+            return {"ok": False, "reason": self._failure}
+        try:
+            from .desktop import screen_capture
+        except Exception as exc:  # noqa: BLE001 — no capture, no watch
+            self._failure = ("the screen capture engine is "
+                             "unavailable (%s)" % exc)
+            return {"ok": False, "reason": self._failure}
+        if not self._started:
+            self._started = True
+            try:
+                started = screen_capture.start_capture(
+                    monitor=1, target_fps=30)
+            except Exception as exc:  # noqa: BLE001 — refuse, never guess
+                self._failure = ("could not start screen capture "
+                                 "(%s)" % exc)
+                return {"ok": False, "reason": self._failure}
+            if started.get("ok"):
+                self._owns_loop = True
+            elif "already running" in str(started.get("reason") or ""):
+                # A reflex run owns the loop — reuse its frames.
+                self._owns_loop = False
+            else:
+                self._failure = str(started.get("reason")
+                                    or "screen capture would not start")
+                return {"ok": False, "reason": self._failure}
+        try:
+            return screen_capture.latest_frame()
+        except Exception as exc:  # noqa: BLE001 — a bad read refuses
+            return {"ok": False, "reason": str(exc)}
+
+    def close(self) -> None:
+        """Stop the capture loop, but only one this source started."""
+        if not self._owns_loop:
+            return
+        self._owns_loop = False
+        try:
+            from .desktop import screen_capture
+
+            screen_capture.stop_capture()
+        except Exception:  # noqa: BLE001 — stopping never breaks stop()
+            pass
+
+
+def _production_frame_source():
+    """The production frame source for practice mode (W-85)."""
+    return _ProductionFrameSource()
+
+
+def _frame_usable(got) -> bool:
+    """True when one frame-source call produced a real frame."""
+    if got is None:
+        return False
+    if isinstance(got, dict):
+        if got.get("ok") is False:
+            return False
+        return got.get("frame") is not None
+    return True  # a bare frame array
+
+
+def _frame_failure(got):
+    """The refusal reason one failed frame-source call carries."""
+    if isinstance(got, dict):
+        return str(got.get("reason") or "no frame")
+    return "no frame"
 
 
 # ---------------------------------------------------------------------------
@@ -331,14 +492,47 @@ class PracticeSession:
             refusal = "Pre-flight failed: %s" % exc
         if refusal:
             return {"ok": False, "reason": str(refusal)}
+        # W-85 / D-22-1: no frame source, no claim of watching.
+        # A false "I'm watching" is worse than a refusal — before
+        # this fix start() returned ok with no thread at all
+        # whenever frame_source was None, and every mark then
+        # failed "I saw no change on screen".
+        if self._frame_source is None:
+            return {"ok": False,
+                    "reason": ("no frame source is available — I "
+                               "can't watch the screen, so I won't "
+                               "claim to")}
+        # Prove the source produces a frame before claiming to
+        # watch: a source that only ever fails (no capture loop,
+        # no engine) refuses here, with its own reason. The
+        # loop needs a moment to warm (the first latest_frame
+        # calls report "no frame buffered yet"), so the probe
+        # retries briefly instead of failing on the first call.
+        failure = None
+        usable = False
+        for _ in range(60):
+            try:
+                got = self._frame_source()
+            except Exception as exc:  # noqa: BLE001 — a bad call is a miss
+                failure = str(exc)
+                got = None
+            if _frame_usable(got):
+                usable = True
+                break
+            failure = _frame_failure(got)
+            time.sleep(0.05)
+        if not usable:
+            return {"ok": False,
+                    "reason": ("the frame source produced no usable "
+                               "frame (%s) — I can't watch the screen"
+                               % (failure or "no frame"))}
         self.started = True
         self.start_info = {"app": self.app,
                            "opponent": self.opponent,
                            "at": self._clock()}
-        if self._frame_source is not None:
-            self._thread = threading.Thread(
-                target=self._watch_loop, daemon=True)
-            self._thread.start()
+        self._thread = threading.Thread(
+            target=self._watch_loop, daemon=True)
+        self._thread.start()
         return {"ok": True, "reason": "",
                 "message": ("Practising %s — I'm watching only, "
                             "not playing. Say \"that was the "
@@ -433,6 +627,15 @@ class PracticeSession:
         unproven (D-P3)."""
         self._stop.set()
         self.started = False
+        # Release a capture loop this session's frame source
+        # started (a loop another session owns is never stopped
+        # here — the source's close() knows which it is).
+        close = getattr(self._frame_source, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 — stopping never breaks stop()
+                pass
         table = new_moveset_table(self.app, self.opponent)
         recorded = []
         thin = []
@@ -513,6 +716,10 @@ def note_reflex_run(game: str, report: dict, entries=None) -> dict:
         _LAST_LEDGER = ledger
         _LAST_TIMINGS = copy.deepcopy(
             (report or {}).get("timings") or {})
+        # W-86 limb (b): persist, so the review survives a
+        # restart — the file is reloaded lazily by last_ledger()
+        # when memory is empty.
+        _save_last_ledger(game, ledger, _LAST_TIMINGS)
         return {"ok": True, "attempts": len(ledger),
                 "game": str(game or "")}
     except Exception as exc:  # noqa: BLE001 — noting never breaks
@@ -522,12 +729,19 @@ def note_reflex_run(game: str, report: dict, entries=None) -> dict:
 def last_ledger() -> AttemptLedger | None:
     if "ledger" in _PHASE22_INJECT:
         return _PHASE22_INJECT["ledger"]
+    if _LAST_LEDGER is None:
+        # W-86 limb (b): reload the persisted ledger when
+        # memory is empty (a restart) instead of reporting
+        # no_data for a round that really happened.
+        _load_last_ledger()
     return _LAST_LEDGER
 
 
 def last_timings() -> dict | None:
     if "timings" in _PHASE22_INJECT:
         return _PHASE22_INJECT["timings"]
+    if _LAST_TIMINGS is None:
+        _load_last_ledger()
     return _LAST_TIMINGS
 
 
@@ -1117,7 +1331,8 @@ def mastery_practice_handler(action: str = "status",
                           "(e.g. Genichiro).")
         session = PracticeSession(
             app or "unknown", opponent, store=_store(),
-            frame_source=_PHASE22_INJECT.get("frame_source"),
+            frame_source=_PHASE22_INJECT.get("frame_source")
+            or _production_frame_source(),
             guard=_PHASE22_INJECT.get("guard"),
             preflight=_PHASE22_INJECT.get("preflight"),
             clock=_PHASE22_INJECT.get("clock"))
@@ -1163,6 +1378,44 @@ def mastery_practice_handler(action: str = "status",
                    tells=sorted(session._onsets))
     return _error("Unknown practice action %r — start, mark, stop "
                   "or status." % verb)
+
+
+def mastery_round_handler(opponent: str = "", app: str = "",
+                          max_seconds: int = 300) -> str:
+    """Fight one mastery round (W-86): the voice path to a
+    boss-fight table. The opponent resolves to its app through
+    MASTERY_OPPONENTS (Sekiro's Genichiro / Isshin are the
+    proof opponents); an explicit app overrides the registry.
+    The round runs in skills_games (start_mastery_round) and
+    the ledger it leaves behind carries the table's tell ids,
+    so the review after it has per-tell data. T2: starting a
+    round asks first."""
+    name = str(opponent or "").strip()
+    if not name:
+        return _error("Name the opponent to fight — Genichiro or "
+                      "Isshin.")
+    resolved_app = str(app or "").strip()
+    if not resolved_app:
+        for _game, spec in MASTERY_OPPONENTS.items():
+            if name.lower() in [o.lower()
+                                for o in spec.get("opponents") or ()]:
+                resolved_app = spec.get("app") or ""
+                break
+    if not resolved_app:
+        known = ", ".join(
+            o for spec in MASTERY_OPPONENTS.values()
+            for o in spec.get("opponents") or ())
+        return _error(f"I don't know an opponent called {name!r} — "
+                      f"the proof opponents are {known}.")
+    try:
+        seconds = int(max_seconds or 300)
+    except (TypeError, ValueError):
+        seconds = 300
+    from . import skills_games as _games
+
+    message = _games.start_mastery_round(
+        resolved_app, name, max_seconds=seconds)
+    return _ok(message, opponent=name, app=resolved_app)
 
 
 def mastery_review_handler(action: str = "status",
@@ -1378,6 +1631,19 @@ def register_all(registry) -> None:
                     "description": "The app the opponent is in (default: unknown)"},
         }, "required": ["action"]},
         handler=mastery_review_handler,
+    )
+    registry.register(
+        name="mastery_round",
+        description="Fight one mastery round against a proof opponent — Sekiro's Genichiro or Isshin. The round runs the opponent's moveset table through the reflex loop (one rule per tell, rule id = tell id), so the attempt ledger carries the table's tell ids and the review after it has per-tell data. A round needs the opponent's moveset table first (practise the opponent to build it). This asks first.",
+        parameters={"type": "object", "properties": {
+            "opponent": {"type": "string",
+                         "description": "The opponent to fight, e.g. Genichiro or Isshin (required)"},
+            "app": {"type": "string",
+                    "description": "The app the opponent is in (default: the proof game's app)"},
+            "max_seconds": {"type": "integer",
+                            "description": "How long the round runs at most, in seconds (default 300)"},
+        }, "required": ["opponent"]},
+        handler=mastery_round_handler,
     )
     registry.register(
         name="mastery_ledger",

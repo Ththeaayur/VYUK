@@ -319,17 +319,24 @@ _OFFLINE_RACE_ENGINES = (
 
 
 def offline_brain_race_handler(runs_per_task: int = 3) -> str:
-    """Run the offline-brain race battery (17.4 M1) and report the table.
+    """Report what the offline-brain race can and cannot do (17.4,
+    re-scoped by owner decision D-79).
 
-    The same fixed battery of VYUK turns on each brain — local
-    lite 1.7B, local balanced 4B, local quality 8B, cloud Gemini —
-    `runs_per_task` runs each, recording outcome, turn time and
-    tool-call validity per task class. Where no engine is
-    available the row is honestly NO-DATA with the reason, never
-    an invented number. This is a measurement, not a benchmark
-    that finishes in seconds: real engines take minutes, so the
-    tool is confirm-gated. The answer is the §4e table in words:
-    per task class, what each brain did and how long it took.
+    A race is NOT possible from this tool in production: there
+    is no headless generate seam anywhere in the tree — the
+    local models only run inside a live voice session and the
+    cloud brain is a Live session, not a prompt→text call. So
+    this tool reports availability only (which model files are
+    on disk, whether Google is signed in) and says plainly no
+    race ran. The race itself runs only when a live session
+    injects its engines (the field-check runner does exactly
+    that through _PHASE17_INJECT): then the same fixed battery
+    of VYUK turns runs on each brain, `runs_per_task` runs
+    each, recording outcome, turn time and tool-call validity
+    per task class. Where no engine is available the row is
+    honestly NO-DATA with the reason, never an invented
+    number. The answer is the §4e table in words: per task
+    class, what each brain did and how long it took.
     """
     try:
         runs = int(runs_per_task)
@@ -348,18 +355,15 @@ def offline_brain_race_handler(runs_per_task: int = 3) -> str:
     lines = []
     if result.get("verdict") == "NO-DATA":
         lines.append(
-            "No brain was available to race, so nothing was "
-            "measured — every row below is NO-DATA, honestly.")
+            "No race is possible from this tool — the local brains "
+            "run only inside a live voice session and there is no "
+            "headless generate seam, so nothing was measured and "
+            "every row below is NO-DATA, honestly. This tool "
+            "reports availability only; the race itself runs only "
+            "when a live session supplies its engines.")
         for engine in _OFFLINE_RACE_ENGINES:
             reason = availability.get(engine, "no engine supplied")
             lines.append(f"  • {engine}: {reason}.")
-        lines.append(
-            "The race itself is ready: on a machine with the "
-            "models downloaded, the same battery runs each brain "
-            "on the same turns and fills the table in. (The local "
-            "brains run inside the live voice session, so the "
-            "race is driven from a live session, not from this "
-            "tool alone.)")
     else:
         lines.append(
             f"Race complete ({runs} run(s) per task, "
@@ -588,6 +592,48 @@ def ask_preference_handler(task: str = "", options="",
     })
 
 
+def forget_preference_handler(task: str = "") -> str:
+    """Forget the preference covering a task, by voice (W-78).
+
+    The user names the task the preference covers — "how I
+    like my morning notes" — and the preference that covers
+    it is deleted from the learned facts (store row and file
+    copy, with its evidence marker), claimed only after a
+    re-read confirms it is gone. A task with no covering
+    preference says so plainly instead of failing. T2:
+    forgetting deletes, so it asks first.
+    """
+    from .memory import learning as _learn
+
+    task = str(task or "").strip()
+    if not task:
+        return _error("Say which preference to forget — the "
+                      "task it covers, e.g. 'how I like my "
+                      "morning notes'.")
+    pref = _learn.preference_for_task(task)
+    if pref is None:
+        return json.dumps({
+            "ok": True,
+            "message": (f"No preference recorded for '{task}' — "
+                        "nothing to forget."),
+            "forgotten": False,
+        })
+    display = str(pref.get("display") or task)
+    result = _learn.forget_preference(pref.get("id"))
+    if not result.get("forgotten"):
+        return json.dumps({
+            "ok": False,
+            "message": (f"I couldn't forget it — "
+                        f"{result.get('reason', 'unknown reason')}."),
+            "forgotten": False,
+        })
+    return json.dumps({
+        "ok": True,
+        "message": f"Forgotten — {display}.",
+        "forgotten": True,
+    })
+
+
 def preference_status_handler() -> str:
     """Report the taste VYUK has recorded: every preference
     fact with its evidence count, whether it is trusted
@@ -699,7 +745,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="offline_brain_race",
-        description="Run the offline-brain race: the same fixed battery of everyday VYUK turns (a simple question, a multi-step plan, an ambiguous request, a long document, a screen question, a correction) on each brain — the local 1.7B, 4B and 8B models and the cloud brain — several runs each, recording what each got right and how long it took. Where a brain is not available its rows are honestly NO-DATA, never invented. This takes a while with real models, so it asks first. Use it to answer, with numbers, how far the free offline brain is behind the cloud.",
+        description="Report what the offline-brain race can and cannot do (owner decision D-79: re-scoped to an honest availability report). No race is possible from this tool in production: the local brains (1.7B, 4B, 8B) run only inside a live voice session and there is no headless generate seam, so this tool reports availability only — which model files are on disk and whether Google is signed in — and says plainly no race ran. The race itself runs only when a live session supplies its engines: then the same fixed battery of everyday VYUK turns runs on each brain, several runs each, recording what each got right and how long it took. Where a brain is not available its rows are honestly NO-DATA, never invented. This takes a while with real models, so it asks first.",
         parameters={
             "type": "object",
             "properties": {
@@ -721,7 +767,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="ask_preference",
-        description="Ask which of two or more equally valid options the owner prefers, when there is no single right answer and the choice is irreversible or defines the outcome — say the task and the options separated by commas, e.g. task 'morning notes', options 'Word, Notepad'. The question proposes the default option and names the others; a yes records the preference so the next identical request applies it without asking, a no declines the proposal for this run only and records nothing. When a trusted preference already covers the task it asks nothing and applies it. When the answer settles a conflict between two opposite preferences, the losing one is dropped. A preference naming a deletion, a CAPTCHA, or skipping verification is refused. The question asks for confirmation first.",
+        description="Ask which of two or more equally valid options the owner prefers, when there is no single right answer and the choice is irreversible or defines the outcome — say the task and the options separated by commas, e.g. task 'morning notes', options 'Word, Notepad'. The question proposes the default option and names the others; a yes records the preference so the next identical request applies it without asking, a no declines the proposal for this run only and records nothing. When a trusted preference already covers the task it asks nothing and applies it. When the answer settles a conflict between two opposite preferences, the losing one is dropped. A preference naming a deletion, a CAPTCHA, or skipping verification is refused. The question itself is the confirmation — no separate 'run this tool?' prompt precedes it.",
         parameters={
             "type": "object",
             "properties": {
@@ -744,8 +790,21 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="preference_status",
-        description="Report the taste VYUK has recorded: every preference fact with its evidence count, whether it is trusted (applied without asking), whether it is stale (past its re-verification date), and the proven lessons each one steers — plus any conflicts between preferences, or between a preference and a lesson, with the question to resolve them. Read-only. To forget a preference, use the Memory page.",
+        description="Report the taste VYUK has recorded: every preference fact with its evidence count, whether it is trusted (applied without asking), whether it is stale (past its re-verification date), and the proven lessons each one steers — plus any conflicts between preferences, or between a preference and a lesson, with the question to resolve them. Read-only. To forget a preference, say 'forget how I like ...' (the forget_preference tool).",
         parameters={"type": "object", "properties": {},
                     "required": []},
         handler=preference_status_handler,
+    )
+    registry.register(
+        name="forget_preference",
+        description="Forget the preference covering a task, by voice — say the task it covers, e.g. 'forget how I like my morning notes'. The preference is deleted from the learned facts (store row and file copy, with its evidence marker), claimed only after a re-read confirms it is gone. A task with no covering preference says so plainly. This deletes, so it asks first.",
+        parameters={"type": "object",
+                    "properties": {
+                        "task": {
+                            "type": "string",
+                            "description": "The task the preference covers, e.g. 'how I like my morning notes' (required)",
+                        },
+                    },
+                    "required": ["task"]},
+        handler=forget_preference_handler,
     )

@@ -141,6 +141,21 @@ _END_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Wave 4a (W-06): the status question — the same narrow shape as
+# _END_RE, so a status turn can never hijack normal chat. Only an
+# explicit "am I on a call" / "who am I talking to" phrasing
+# matches; anything else falls through to the normal turn path
+# unchanged.
+_STATUS_RE = re.compile(
+    r"^\s*(?:(?:am\s+i|are\s+we)(?:\s+currently)?\s+"
+    r"(?:on\s+(?:a\s+|the\s+)?call|in\s+(?:a\s+)?call|on\s+the\s+phone)"
+    r"|(?:is\s+there|is\s+a|is\s+any)\s+(?:a\s+)?(?:call\s+)?"
+    r"in\s+progress"
+    r"|who\s+am\s+i\s+(?:talking\s+to|on\s+the\s+phone\s+with|"
+    r"on\s+a\s+call\s+with))\s*[.!?]?\s*$",
+    re.IGNORECASE,
+)
+
 
 def matches_phone_link_call(text: str, *, voice: bool = False):
     """Target of a "call X on my phone" turn, or None.
@@ -184,6 +199,10 @@ def try_live_phone_link_turn(text: str):
 
     * an end-call turn ("hang up" / "end the call") ends the
       call directly and is consumed;
+    * a status turn ("am I on a call?", "who am I talking to")
+      executes the funnel tool ``phone_link_status`` — so the
+      status answer literally reaches the tool — and is
+      consumed with the tool's message (Wave 4a, W-06);
     * a call turn ("call mum", bare or "on my phone") executes
       the funnel tool ``phone_link_call`` — so the call
       literally reaches the tool, with the funnel confirm
@@ -205,6 +224,11 @@ def try_live_phone_link_turn(text: str):
                 driver=_PHONE_LINK_INJECT.get("driver"),
                 store=_PHONE_LINK_INJECT.get("store"))
             return True, str(result.get("message") or "")
+        if matches_phone_link_status(text):
+            from .funnel.tools_registry import tools as _tools
+            result = _tools.execute("phone_link_status", {})
+            message = result.get("result") or result.get("message") or ""
+            return True, str(message)
         target = matches_phone_link_call(text, voice=True)
         if target is None:
             return False, None
@@ -222,6 +246,16 @@ def matches_end_phone_link_call(text: str) -> bool:
     if not isinstance(text, str):
         return False
     return _END_RE.match(text) is not None
+
+
+def matches_phone_link_status(text: str) -> bool:
+    """True for a "am I on a call?" / "who am I talking to"
+    turn (Wave 4a, W-06). Narrow on purpose — the same shape
+    as the end-call matcher, so normal chat can never be
+    hijacked into a status read."""
+    if not isinstance(text, str):
+        return False
+    return _STATUS_RE.match(text) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +315,32 @@ def _default_contacts_loader():
     entries, _broken = _load_contacts()
     return [(str(e.get("person") or ""), str(e.get("detail") or ""))
             for e in entries]
+
+
+def _name_for_number(number, contacts_loader=None):
+    """The contact name for a digits-only number, or None
+    (Wave 4a, W-06 — the status answer names who the owner is
+    talking to). Exact-digits match only: a number stored with
+    a different digit string (no country code vs with) does
+    not match, and a number shared by two names refuses with
+    None — never guess, never pick the first."""
+    digits = _normalize_number(number)
+    if digits is None:
+        return None
+    try:
+        cards = (contacts_loader() if contacts_loader is not None
+                 else _default_contacts_loader())
+    except Exception:  # noqa: BLE001 — contacts unreadable = no name
+        return None
+    names = set()
+    for person, detail in cards:
+        if _phone_from_detail(detail) == digits:
+            name = str(person or "").strip()
+            if name:
+                names.add(name)
+    if len(names) == 1:
+        return next(iter(names))
+    return None
 
 
 def resolve_phone_link_target(target, contacts_loader=None):
@@ -1262,6 +1322,84 @@ def read_phone_link_status(driver=None, store=None):
     return status
 
 
+# Wave 4a (W-06): the voice answer for "Am I on a call?".
+#
+# The name and the duration come from the open Calls record
+# (the call VYUK placed — ``_latest_open_call``), never from
+# the driver's state alone: the driver reports only in_call /
+# dialing / ringing / idle, no who. A call the owner placed on
+# the phone itself has no record, so the answer says there IS
+# a call and honestly that who is unknown. A status read that
+# finds idle stamps the open record ended — that is
+# ``read_phone_link_status``'s D14-2 stamp, not this
+# function's: this function only speaks what the read found.
+# ---------------------------------------------------------------------------
+
+def phone_link_status_message(driver=None, store=None,
+                              contacts_loader=None) -> str:
+    """The spoken call-status answer: "Yes, with Mum, 12
+    minutes" / "No call in progress." Never raises — a failed
+    read says so plainly instead of guessing a state."""
+    driver = driver if driver is not None else WindowsPhoneLinkDriver()
+    owned = store is None
+    try:
+        store = store if store is not None else _default_store()
+        status = read_phone_link_status(driver=driver, store=store)
+        state = str(status.get("call_state") or "unknown")
+        if status.get("app_present") is False:
+            return ("Phone Link isn't installed on this PC. To fix "
+                    "it: %s" % _FIX_APP)
+        if state == "setup" or status.get("phone_paired") is False:
+            return ("Phone Link is showing its pair-your-phone "
+                    "screen — no phone is paired. To fix it: %s"
+                    % _FIX_PAIRED)
+        if (state == "permission"
+                or status.get("calls_permission") is False):
+            return ("Phone Link is asking for calls permission. "
+                    "To fix it: %s" % _FIX_CALLS_PERMISSION)
+        if state in ("in_call", "dialing", "ringing"):
+            row = _latest_open_call(store)
+            who = None
+            duration = None
+            if row is not None:
+                number = row.get("number")
+                who = (_name_for_number(number, contacts_loader)
+                       if number else None) or number
+                try:
+                    started = float(row.get("started") or 0)
+                except (TypeError, ValueError):
+                    started = 0
+                if started:
+                    duration = max(0.0, time.time() - started)
+            if state == "dialing":
+                return ("Dialling%s — still ringing."
+                        % (" " + who if who else ""))
+            if state == "ringing":
+                return ("Ringing%s."
+                        % (" " + who if who else ""))
+            if who is not None and duration is not None:
+                return ("Yes, with %s, %s."
+                        % (who, _format_duration(duration)))
+            if who is not None:
+                return "Yes, with %s." % who
+            return ("Yes, you're on a call. I don't know who with "
+                    "— the call wasn't placed through VYUK, so "
+                    "there's no record of it.")
+        if state == "idle":
+            return "No call in progress."
+        return ("I couldn't read the call state — check Phone "
+                "Link. (%s)" % (status.get("detail") or "unknown"))
+    except Exception as exc:  # noqa: BLE001 — a failed read is a sentence
+        return ("I couldn't read the call state (%s) — check "
+                "Phone Link." % exc)
+    finally:
+        if owned and store is not None:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def end_phone_link_call(driver=None, store=None):
     """End the current Phone Link call, verifying it ended.
 
@@ -1366,6 +1504,17 @@ def phone_link_call_tool(target: str) -> str:
         contacts_loader=_PHONE_LINK_INJECT.get("contacts_loader"),
         store=_PHONE_LINK_INJECT.get("store"))
     return str(result.get("message") or "")
+
+
+def phone_link_status_tool() -> str:
+    """Funnel handler for ``phone_link_status`` (Wave 4a, W-06):
+    "Am I on a call?" — the status read, spoken. A read, never
+    a placement: no confirm gate, and the answer names who and
+    how long only when the open Calls record proves both."""
+    return phone_link_status_message(
+        driver=_PHONE_LINK_INJECT.get("driver"),
+        store=_PHONE_LINK_INJECT.get("store"),
+        contacts_loader=_PHONE_LINK_INJECT.get("contacts_loader"))
 
 
 # Phase 16 (16e) — PC and phone as one.
@@ -1689,12 +1838,15 @@ def _tool_phone_notifications(action: str = "", index: str = "") -> str:
 def register_all(registry) -> None:
     """Register the Phone Link voice tools on a ToolRegistry-like
     object: phone_link_call (Wave 3 load-bearing fix-up — call a
-    person, confirm-gated every time) + the Phase 16 (16e) PC+phone
-    tools find_my_phone (read), ring_my_phone (T2) and
-    phone_notifications (read). The end-call and status reads stay
-    behind the deterministic voice matcher
-    (``try_live_phone_link_turn``) and the GUI — registering them
-    would leave them uncovered by the voice-wiring inventory.
+    person, confirm-gated every time) + phone_link_status (Wave
+    4a, W-06 — "am I on a call?", a read the deterministic voice
+    matcher routes through the funnel, same shape as the call
+    turn) + the Phase 16 (16e) PC+phone tools find_my_phone
+    (read), ring_my_phone (T2) and phone_notifications (read).
+    The end-call read stays behind the deterministic voice
+    matcher (``try_live_phone_link_turn``) and the GUI —
+    registering it would leave it uncovered by the voice-wiring
+    inventory.
     """
     registry.register(
         name="phone_link_call",
@@ -1717,6 +1869,25 @@ def register_all(registry) -> None:
             "required": ["target"],
         },
         handler=phone_link_call_tool,
+    )
+    registry.register(
+        name="phone_link_status",
+        description=("Am I on a call? Reads the current Phone Link "
+                     "call state and answers it: \"Yes, with Mum, "
+                     "12 minutes\" when a call VYUK placed is "
+                     "active, \"No call in progress\" when idle. "
+                     "The who and the duration come from the open "
+                     "Calls record — a call placed on the phone "
+                     "itself is reported as active with no name. "
+                     "Read-only. Use when the user asks whether "
+                     "they are on a call, or who they are talking "
+                     "to."),
+        parameters={
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+        handler=phone_link_status_tool,
     )
     registry.register(
         name="find_my_phone",

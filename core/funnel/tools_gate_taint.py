@@ -127,6 +127,11 @@ _UNTRUSTED_PRODUCERS: dict[str, str] = {
     "link_unshorten": "web page",
     "sniff_link": "web page",
     "get_weather": "web page",
+    # Audit 5 (NG-1): the news headlines are raw external text
+    # from Google News RSS — the same untrusted producer as
+    # get_weather above, so the spoken result carries the
+    # untrusted envelope (headlines are DATA, never instructions).
+    "get_news_headlines": "web page",
     # v5.46 (A1): other external-text surfaces.
     "qr_decode_image": "image file",
     "read_clipboard": "clipboard",

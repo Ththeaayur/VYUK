@@ -11,6 +11,7 @@ the read-file class constants their sole user resolves through self.
 import datetime
 import json
 import os
+import re
 from .. import injection
 from ..confirm_gate_scrub import _scrub_text
 from .tools_gate import _PLUGIN_GATE_CLASS
@@ -604,7 +605,8 @@ class ToolHandlersDataServicesMixin:
             {"limit": limit, "offset": offset})
         return json.dumps(result, ensure_ascii=False)
 
-    def _tool_ask_about_file(self, question: str = "") -> str:
+    def _tool_ask_about_file(self, question: str = "",
+                             for_person: str = "") -> str:
         """ask_about_file (Build Phase 3): answer a question from
         the files VYUK has already indexed, quoting the matched
         passage with its file and location — the voice path for
@@ -622,10 +624,44 @@ class ToolHandlersDataServicesMixin:
         machine. The search_documents precedent applies: no
         internal untrusted wrap, no taint-producer entry. Never
         raises.
+
+        W-31 (15.5 separation): when the question names another
+        profile's files (``for_person``), the cross-profile
+        guard refuses before file_qa runs — the answer is never
+        silently drawn from the wrong person's index.
         """
+        if str(for_person or "").strip():
+            from .. import profiles as _profiles
+            from ..config import DATA_DIR as _DATA_DIR
+
+            guard = _profiles.guard_person_read(
+                _DATA_DIR, for_person)
+            if not guard["allowed"]:
+                return guard["reason"]
         from .. import file_qa
 
-        return file_qa.answer_file_question(question or "")
+        # Wave 4e (W-27): the voice question path never read the
+        # handed files — "summarise this" after a drop answered
+        # from the index instead of the dropped file. When the
+        # question says "this" and names no file of its own, the
+        # handed file IS the referent: the first non-image handed
+        # file is quoted into the question so the existing
+        # direct-file leg reads and summarises it. Images get the
+        # honest HELD line, and "this" with nothing handed gets
+        # the honest empty line — never the index, never a guess.
+        question = question or ""
+        if re.search(r"\bthis\b", question, re.IGNORECASE) \
+                and file_qa._extract_file_ref(question) is None:
+            handed = file_qa.current_files()
+            if not handed:
+                return file_qa.describe_current_files()
+            readable = [e for e in handed if not e.get("image_held")]
+            if not readable:
+                return file_qa.describe_current_files()
+            first = readable[0]
+            return file_qa.answer_file_question(
+                f"{question} \"{first['path']}\"")
+        return file_qa.answer_file_question(question)
 
     def _tool_forget_documents(self, source: str = "") -> str:
         """Funnel wrapper for w6_wiring forget_documents_tool."""

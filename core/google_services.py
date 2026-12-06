@@ -91,6 +91,7 @@ from .google_services_token import (
     _save_credentials,
     has_client_codes,
     is_connected,
+    is_connected_live,
     _run_flow,
     connect,
     disconnect,
@@ -139,6 +140,7 @@ from .google_services_calendar import (
     find_free_slots,
     cancel_event,
     reschedule_event,
+    update_calendar_event,
 )
 
 from .google_services_gmail import (
@@ -178,6 +180,8 @@ __all__ = [
     "NOT_CONNECTED",
     "has_client_codes",
     "is_connected",
+    "is_connected_live",  # Wave 4c (W-68): the live probe, for the
+    # voice status tool — the local check stays the hot-path answer
     "connect",
     "disconnect",
     "todays_schedule",
@@ -199,5 +203,6 @@ __all__ = [
     "find_free_slots",
     "cancel_event",
     "reschedule_event",
+    "update_calendar_event",
     "sync_updates",
 ]

@@ -415,8 +415,15 @@ class ToolHandlersCommandUrlMixin:
             routed = _sv.route_voice_settings_request(setting, value)
             return routed["message"]
         if act == "set":
-            pid = _sv.permission_named(setting) \
-                or _sv.permission_named(value)
+            # Wave 4e (W-89): a known setting name wins over the
+            # permission-word guard — "boot screen" contains the
+            # word "screen" but it is a setting, not the screen
+            # permission. A bare permission word still routes to
+            # the Permissions screen.
+            pid = None
+            if not _app_settings._canonical_key(setting):
+                pid = (_sv.permission_named(setting)
+                       or _sv.permission_named(value))
             if pid is not None:
                 return (f"The {pid} switch lives in Settings → "
                         "Permissions — chat can't flip it, and "
@@ -428,7 +435,58 @@ class ToolHandlersCommandUrlMixin:
         now = datetime.datetime.now()
         return now.strftime("Current date and time: %A, %B %d, %Y at %I:%M %p")
 
+    # Wave 4d (W-59): one volume step on macOS, in percent. The
+    # macOS media keys step 1/16 (~6%); the spoken step is 5% —
+    # clean numbers for "turn it up a bit" (3 steps = 15%), and
+    # the level is always read back, so the exact step size is
+    # visible in the answer either way.
+    _MAC_VOLUME_STEP_PCT = 5
+
+    def _tool_adjust_volume_mac(self, action: str, steps: int) -> str:
+        """The darwin leg of _tool_adjust_volume (Wave 4d, W-59):
+        steps / mute through the CoreAudio master volume
+        (core/desktop/volume_control.py — the same backend
+        set_volume_level uses, so the read-back comparison and
+        the CoreAudio-unavailable refusal are shared, not
+        re-implemented). UNVERIFIED on a real Mac (U-MAC-1)."""
+        from ..desktop import volume_control as _vc
+
+        steps = max(1, min(steps or 3, 10))
+        if action == "mute":
+            current = _vc.master_volume()
+            if not current["ok"]:
+                return (f"Couldn't read the volume to mute it: "
+                        f"{current['reason']}")
+            result = _vc.master_mute(not current["muted"])
+            if not result["ok"]:
+                return (f"Couldn't change the mute: "
+                        f"{result['reason']}")
+            state = "MUTED" if result["muted"] else "live (unmuted)"
+            return (f"Toggled master audio mute. The volume is now "
+                    f"at {result['volume']}% ({state}).")
+        if action not in ("up", "down"):
+            return f"Unknown volume action: {action}"
+        current = _vc.master_volume()
+        if not current["ok"]:
+            return (f"Couldn't read the volume: {current['reason']}")
+        delta = steps * self._MAC_VOLUME_STEP_PCT
+        if action == "down":
+            delta = -delta
+        wanted = max(0, min(100, current["volume"] + delta))
+        result = _vc.set_master_volume(wanted)
+        if not result["ok"]:
+            return (f"Couldn't change the volume: {result['reason']}")
+        verb = "Increased" if action == "up" else "Decreased"
+        msg = (f"{verb} volume by {steps} steps. The volume is now "
+               f"at {result['volume']}%")
+        msg += " (muted)." if result["muted"] else "."
+        return msg
+
     def _tool_adjust_volume(self, action: str, steps: int = 3) -> str:
+        # Wave 4d (W-59): macOS has a real volume path now —
+        # CoreAudio master volume, not the Windows media keys.
+        if sys.platform == "darwin":
+            return self._tool_adjust_volume_mac(action, steps)
         # Volume steps go through the Windows media keys
         # (_send_key_event is ctypes.windll, unguarded), so on
         # any non-Windows system this used to raise instead of

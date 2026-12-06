@@ -8,8 +8,10 @@ and token file (data/gemini_token.json). Every parameter defaults to the
 Calendar/Gmail behaviour, so the existing call sites are unchanged."""
 
 import datetime
+import hashlib
 import json
 import os
+import time
 from functools import partial
 from pathlib import Path
 from .google_services_helpers import _auth_detail  # Phase 0: full auth errors, not 120-char cuts
@@ -67,6 +69,14 @@ BYOK_SCOPES = [
 _KNOWN_SCOPES = frozenset(SCOPES) | frozenset(BYOK_SCOPES)
 
 GOOGLE_AUTH_REFRESH_TIMEOUT_S = 30
+
+# Wave 4c (W-69, 2026-12-06): the revoke call's timeout. Was 3 s
+# — short enough that a slow connection timed out the revoke and
+# the disconnect reported "Google could not be reached" when the
+# revoke would have completed a few seconds later. 10 s: a revoke
+# is one small POST; ten seconds is ample for it on a bad link,
+# and a disconnect that hangs is still bounded.
+GOOGLE_REVOKE_TIMEOUT_S = 10
 
 
 # L-32 (loophole batch 8): _CONNECTED_OK is imported above
@@ -381,11 +391,25 @@ def _save_credentials(creds, token_name="google_token.json") -> None:
     _save_token_text(creds.to_json(), token_name)
 
 
-def is_connected(token_name="google_token.json") -> bool:
+def is_connected(token_name="google_token.json", *, probe=False,
+                 force_probe=False) -> bool:
     """True when a usable token file exists: it parses, and it either
     carries a refresh token (the normal case — access can always be
     renewed) or its access token hasn't expired yet. Pure stdlib: this
     must answer correctly even when the google libs aren't installed.
+
+    That is the LOCAL answer — "a usable token is stored here".
+    A token revoked at Google still answers True until its access
+    token expires and a refresh fails, so a caller that needs the
+    truth at Google passes probe=True (Wave 4c, W-68): the live
+    probe asks Google and caches the answer (see
+    _probe_connected_live). probe=False stays the default because
+    the local check is what the hot paths need — _resolve_service
+    calls this on every Gmail/Calendar tool call, and a network
+    round-trip there would tax every mail read. force_probe
+    bypasses the probe cache: the voice status tool passes it,
+    because when the owner ASKS "is Google connected?" the answer
+    must be true now, not true five minutes ago.
     """
     text = _read_token_text(token_name)
     if text is None:
@@ -396,20 +420,136 @@ def is_connected(token_name="google_token.json") -> bool:
         return False
     if not isinstance(data, dict):
         return False
+    local = False
     if data.get("refresh_token"):
+        local = True
+    else:
+        expiry = data.get("expiry")
+        if expiry:
+            try:
+                when = datetime.datetime.fromisoformat(
+                    str(expiry).replace("Z", "+00:00")
+                )
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=datetime.timezone.utc)
+                local = when > datetime.datetime.now(
+                    datetime.timezone.utc)
+            except Exception:  # noqa: BLE001
+                local = False
+    if not local:
+        return False
+    if not probe:
         return True
-    expiry = data.get("expiry")
-    if expiry:
-        try:
-            when = datetime.datetime.fromisoformat(
-                str(expiry).replace("Z", "+00:00")
-            )
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=datetime.timezone.utc)
-            return when > datetime.datetime.now(datetime.timezone.utc)
-        except Exception:  # noqa: BLE001
-            return False
-    return False
+    return _probe_connected_live(token_name, force=force_probe)
+
+
+def is_connected_live(token_name="google_token.json", *,
+                      force=False) -> bool:
+    """The LIVE answer to "is Google connected?": the local token
+    check plus a real probe at Google (Wave 4c, W-68). True only
+    when a token is stored AND Google still honours it. False when
+    there is no token, or when Google says the token is dead
+    (revoked, or a Testing token past its 7 days). The voice
+    status tool (google_connection_status) calls this with
+    force=True; anything else that needs the live answer and can
+    tolerate a cached one within _LIVE_PROBE_TTL_S passes
+    force=False. Never raises; a probe that cannot tell (network
+    down, timeout) falls back to the local answer — a network
+    failure is not evidence of revocation."""
+    return is_connected(token_name, probe=True, force_probe=force)
+
+
+# ---------------------------------------------------------------------------
+# Wave 4c (W-68): the live connectivity probe
+#
+# Caching shape (the plan's open question, decided here): the probe
+# is cached per token file for _LIVE_PROBE_TTL_S (300 s), keyed by
+# a fingerprint of the token text — a local disconnect or reconnect
+# changes the fingerprint and invalidates the cache at once, so a
+# cached answer can never outlive the token it probed. The cache
+# serves the frequent status reads (GUI pages, the briefing) that
+# must not pay a network round-trip each time. A probe that cannot
+# tell (network error, timeout, an unexpected HTTP status) is NOT
+# cached and falls back to the local answer: an unknown is not a
+# "no", and a network blip must not pin "connected" or "not
+# connected" for five minutes.
+# ---------------------------------------------------------------------------
+
+# The probe call: Gmail users/me/profile — the smallest
+# authenticated GET every scope set we issue carries
+# (gmail.readonly in SCOPES/BYOK_SCOPES; gmail.send alone would
+# not reach it, but no token we issue carries send without
+# readonly). The access token travels in the Authorization
+# header, never in the URL.
+_GOOGLE_PROFILE_PROBE_URL = (
+    "https://gmail.googleapis.com/gmail/v1/users/me/profile")
+_GOOGLE_LIVE_PROBE_TIMEOUT_S = 10
+_LIVE_PROBE_TTL_S = 300
+# token_name -> (token-text fingerprint, live?, probed_at monotonic)
+_LIVE_PROBE_CACHE: dict[str, tuple[str, bool, float]] = {}
+
+
+def _probe_google_live(token_name="google_token.json"):
+    """The probe itself: True when Google still honours the stored
+    token, False when Google says it is dead, None when the probe
+    could not tell. Loads the credentials (refreshing when expired
+    — an unrecoverable refresh already deletes the dead file in
+    _load_credentials_detailed, so that case reads False here
+    without a probe call), then one light GET. 200 = live. 401 =
+    dead at Google. 403 = Google knows the token but a scope is
+    missing — the sign-in is live, the permission is the problem,
+    so that still reads live. Any other HTTP status, a network
+    error, or a timeout reads None (unknown), never False."""
+    creds, _state, _detail = _load_credentials_detailed(token_name)
+    if creds is None:
+        return False
+    access = getattr(creds, "token", "") or ""
+    if not access:
+        return False
+    try:
+        import urllib.error
+        import urllib.request
+
+        req = urllib.request.Request(
+            _GOOGLE_PROFILE_PROBE_URL,
+            headers={"Authorization": f"Bearer {access}"})
+        with urllib.request.urlopen(
+                req, timeout=_GOOGLE_LIVE_PROBE_TIMEOUT_S):
+            pass  # any 2xx is "live" — the body is never read
+        return True
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return False  # dead at Google: revoked / expired
+        if exc.code == 403:
+            # Live token, missing scope — the sign-in is live,
+            # the permission is the problem, so still "connected".
+            return True
+        return None  # any other status: unknown, never a verdict
+    except Exception:  # noqa: BLE001 — network/timeout: unknown
+        return None
+
+
+def _probe_connected_live(token_name="google_token.json", *,
+                          force=False) -> bool:
+    """The cached live probe: False fast when no token is stored,
+    the cached verdict when fresh (same token text, within TTL),
+    else a fresh probe. An unknown probe falls back to the local
+    answer and is never cached."""
+    text = _read_token_text(token_name)
+    if text is None:
+        return False
+    fingerprint = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    now = time.monotonic()
+    if not force:
+        cached = _LIVE_PROBE_CACHE.get(token_name)
+        if (cached is not None and cached[0] == fingerprint
+                and now - cached[2] <= _LIVE_PROBE_TTL_S):
+            return cached[1]
+    live = _probe_google_live(token_name)
+    if live is None:
+        return is_connected(token_name)
+    _LIVE_PROBE_CACHE[token_name] = (fingerprint, live, now)
+    return live
 
 
 # 10b #10 (Tier 3 A9): the consent wait is bounded — after this
@@ -654,7 +794,8 @@ def disconnect(token_name="google_token.json") -> str:
             req = urllib.request.Request(
                 "https://oauth2.googleapis.com/revoke", data=body
             )
-            urllib.request.urlopen(req, timeout=3).close()
+            urllib.request.urlopen(
+                req, timeout=GOOGLE_REVOKE_TIMEOUT_S).close()
             revoked = True
         except Exception:  # noqa: BLE001 — revocation is a nice-to-have
             pass

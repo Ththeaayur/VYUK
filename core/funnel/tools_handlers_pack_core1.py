@@ -14,7 +14,7 @@ class CorePacksMixin:
         # 1. Launch Application
         self.register(
             name="launch_application",
-            description="Launch or open a desktop application by common name (e.g., notepad, calculator, chrome, spotify, explorer). Pass arguments to hand the app command-line arguments (e.g. a file path to open); Windows app links (Settings, WhatsApp) can't take arguments and will say so.",
+            description="Launch or open a desktop application by common name (e.g., notepad, calculator, chrome, spotify, explorer). Pass arguments to hand the app command-line arguments (e.g. a file path to open); Windows app links (Settings, WhatsApp) can't take arguments and will say so. On macOS it opens the .app by name (Google Chrome for 'chrome', TextEdit for 'notepad') via 'open -a', or a bundle path, and verifies the app is running.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -65,7 +65,7 @@ class CorePacksMixin:
         # 4. Volume Adjustment
         self.register(
             name="adjust_volume",
-            description="Adjust or change master system audio volume up, down, or mute. Steps up/down or mutes, and the result reads back the final level when Windows audio is reachable; for an exact percentage use set_volume_level, for one app only use app_volume, for play/pause and track keys use media_control.",
+            description="Adjust or change master system audio volume up, down, or mute. Steps up/down or mutes, and the result reads back the final level (pycaw on Windows, CoreAudio master volume on macOS — one step is 5% there); for an exact percentage use set_volume_level, for one app only use app_volume, for play/pause and track keys use media_control.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -200,6 +200,35 @@ class CorePacksMixin:
             print(f"[Tools] phase22_tools module failed to register: {e}")
             _record_pack_failure("_register_default_tools",
                                  'phase22_tools', e)
+
+        # 15.5 (Wave 3b wiring fix, W-30–W-34): the second person
+        # in the house — enrol, switch discipline, sharing,
+        # removal, audit. The module owns its catalogue via
+        # register_all (the phase17 coordinator pattern); this
+        # method only wires it in.
+        try:
+            from .. import profiles as _profiles
+
+            _profiles.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] profiles module failed to register: {e}")
+            _record_pack_failure("_register_default_tools",
+                                 'profiles', e)
+
+        # Wave 3a (wiring fix pass): proof-chain voice entries —
+        # research_writeup / write_spreadsheet / fix_failing_test /
+        # booking_trail / run_proof_chain over the proof_chains
+        # glue (the phase17 coordinator pattern); this method only
+        # wires it in.
+        try:
+            from .. import proof_chain_tools as _proof_chains
+
+            _proof_chains.register_all(self)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Tools] proof_chain_tools module failed to "
+                  f"register: {e}")
+            _record_pack_failure("_register_default_tools",
+                                 'proof_chain_tools', e)
 
     def _register_extended_tools(self):
         """Registers the extended commercial feature tool set."""
@@ -509,13 +538,13 @@ class CorePacksMixin:
         # (core/app_settings.py owns the stores + semantics).
         self.register(
             name="app_settings",
-            description="Get or change VYUK's OWN settings from chat — her theme and color, orb style, live_voice (the cloud brain's Google voice), local_voice (her on-device Kokoro voice), language (reply language), and the toggles earcons, suggestions, tts_loudness, voice_auto_switch. 'Color' here means her theme colours. action 'get' with no setting lists them all. Writes go through the same stores Settings uses. Security-shaped settings (confirmation policy, failsafe, protected paths, keys) are NOT settable here — Settings-page-only by design. VOICE protocol (live sessions only): action 'set' PROPOSES instead of applying — the result names a proposal id; action 'confirm' with that id in value applies it, 'deny' declines it, 'undo' restores the last voice-applied change within a minute. Permission grants are NEVER by voice (loophole batch 4, L-28): action 'grant' with a permission id (microphone, camera, screen, files, browser, home_devices) in setting is refused and names Settings → Permissions, 'revoke' clears it, 'revoke_all' clears every session grant; a permission name in 'set' opens Settings instead. 'set' from chat applies directly.",
+            description="Get or change VYUK's OWN settings from chat — her theme and color, orb style, live_voice (the cloud brain's Google voice), local_voice (her on-device Kokoro voice), language (reply language), the toggles earcons, suggestions, tts_loudness, voice_auto_switch, calendar_quiet, briefing_enabled (the morning briefing on/off) and briefing_time (a time like 8 am or 07:30), show_boot (the boot screen — 'don't show the boot screen again'), private_mode (turns private mode on/off — she writes nothing down while it is on), and the per-provider monthly spending caps groq_cap, openai_cap, claude_cap, xai_cap, mistral_cap, deepseek_cap (a dollar amount like $10, or 'no cap' to remove one). 'Color' here means her theme colours. action 'get' with no setting lists them all. Writes go through the same stores Settings uses. Security-shaped settings (confirmation policy, failsafe, protected paths, keys) are NOT settable here — Settings-page-only by design. VOICE protocol (live sessions only): action 'set' PROPOSES instead of applying — the result names a proposal id; action 'confirm' with that id in value applies it, 'deny' declines it, 'undo' restores the last voice-applied change within a minute. Permission grants are NEVER by voice (loophole batch 4, L-28): action 'grant' with a permission id (microphone, camera, screen, files, browser, home_devices) in setting is refused and names Settings → Permissions, 'revoke' clears it, 'revoke_all' clears every session grant; a permission name in 'set' opens Settings instead. 'set' from chat applies directly.",
             parameters={
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["get", "set", "confirm", "deny", "undo", "grant", "revoke", "revoke_all"], "description": "get reads (one setting, or all), set changes one (live voice: proposes first), confirm/deny answer a proposal (proposal id in value), undo restores the last voice change, grant is refused (permissions are granted on screen only), revoke/revoke_all clear session grants"},
-                    "setting": {"type": "string", "description": "theme, orb, live_voice, local_voice, language, earcons, suggestions, tts_loudness or voice_auto_switch ('color' works for theme); for grant/revoke, a permission id (microphone, camera, screen, files, browser, home_devices)"},
-                    "value": {"type": "string", "description": "For set: the new value (a theme/orb/voice/language name, or on/off for a toggle). For confirm/deny: the proposal id from the propose result."}
+                    "setting": {"type": "string", "description": "theme, orb, live_voice, local_voice, language, earcons, suggestions, tts_loudness, voice_auto_switch, calendar_quiet, briefing_enabled, private_mode, briefing_time, show_boot (the boot screen), or a monthly spending cap (groq_cap, openai_cap, claude_cap, xai_cap, mistral_cap, deepseek_cap — 'openai cap' works too); for grant/revoke, a permission id (microphone, camera, screen, files, browser, home_devices)"},
+                    "value": {"type": "string", "description": "For set: the new value (a theme/orb/voice/language name, on/off for a toggle, a time like 8 am for briefing_time, or a dollar amount like $10 for a cap). For confirm/deny: the proposal id from the propose result."}
                 },
                 "required": ["action"],
             },

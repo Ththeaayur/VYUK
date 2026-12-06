@@ -307,6 +307,13 @@ _OWNER_ONLY_READS = frozenset({
     "habit_summary", "mood_trend", "social_balances",
     "list_snippets", "teach_list_sequences",
     "saved_wifi_networks",
+    # Wave 4a (W-47, W-06): contacts and call status are the
+    # owner's private material — L-24 names contacts explicitly,
+    # and call status names who the owner is talking to.
+    "list_contacts", "phone_link_status",
+    # Wave 4e (W-88): the Missed list names the owner's expired
+    # approvals — owner-only like whats_pending.
+    "missed_approvals",
 })
 
 # Action-dispatched tools whose READ actions return the owner's
@@ -707,6 +714,16 @@ def _needs_confirmation(name: str, args: dict[str, Any] | None) -> bool:
         _tier, _reason = tool_tier(name, args)
         if _tier == "T1":
             return True
+    # B-17-8 (wiring fix, Wave 3d): collapse to ONE prompt for
+    # ask_preference. The question itself IS the confirmation —
+    # the generic "run this tool?" confirm on top of it is a
+    # second prompt asking the same thing. This sits AFTER the
+    # taint / provenance / money overlays above have had their
+    # say, so a hard-tainted session still gates it; only the
+    # ordinary T2 confirm is skipped. The handler still asks
+    # through the gate for the answer itself.
+    if name == "ask_preference":
+        return False
     return classify_call(name, args).needs_confirmation
 
 

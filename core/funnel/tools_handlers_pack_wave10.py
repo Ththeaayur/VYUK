@@ -401,11 +401,12 @@ class Wave10PacksMixin:
         )
         self.register(
             name="ask_about_file",
-            description="Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) — matched passages quoted with their file and location. Say \"ask my files: what's the invoice total?\" or \"search my documents for X\". An unindexed folder is named with how to index it, a scanned image gets the held reason, and no match says so honestly — never an invented answer. Read-only, local-only, free by design: no network, no sign-in, no model call.",
+            description="Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) — matched passages quoted with their file and location. Say \"ask my files: what's the invoice total?\" or \"search my documents for X\". An unindexed folder is named with how to index it, a scanned image gets the held reason, and no match says so honestly — never an invented answer. Read-only, local-only, free by design: no network, no sign-in, no model call. Pass for_person ONLY when the user asks about another named person's files or photos ('find Priya's invoice') — a cross-profile read is refused, never silently answered from the wrong person's files; leave it out for the speaker's own files.",
             parameters={
                 "type": "object",
                 "properties": {
                     "question": {"type": "string", "description": "The question about the indexed files"},
+                    "for_person": {"type": "string", "description": "Optional: the named person whose files were asked about, e.g. 'Priya' — only when the user asked about someone else's files"},
                 },
                 "required": ["question"],
             },

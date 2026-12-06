@@ -1575,6 +1575,144 @@ class MacNative:
         return (f"Maximized window: {title} — sized to the display "
                 "(macOS has no true maximise).")
 
+    def move_window_to_display(self, title_substring, monitor_index):
+        """Move a window (by title) onto a display, by number →
+        the receipt string. Wave 4d (W-61).
+
+        CHOSEN API (recorded — the plan's open question):
+        Accessibility, not Quartz positioning and not a synthetic
+        drag. Quartz can LIST windows and read display bounds
+        (``list_displays``) but has no public call to move one —
+        ``CGWindowList`` is read-only. A synthetic drag would
+        place the window by guesswork, which the old refusal
+        rightly rejected. So the move is
+        ``AXUIElementSetAttributeValue(kAXPositionAttribute)``
+        on the window resolved by title — the same attribute
+        ``maximize_window`` already sets, through the same
+        ``_ax_set`` seam — with the position read back and the
+        window's centre checked against the target display, the
+        way the Windows ``SetWindowPos`` leg verifies its move.
+        The position is computed in top-left pixels (the
+        display list's frame) and converted to Quartz points
+        with the 3a helpers; the +40/+40 placement mirrors the
+        Windows leg exactly, so the same tool behaves the same
+        on both platforms.
+
+        Display numbering is primary-first, then left-to-right
+        (the Windows ``_monitor_rects`` convention) — the order
+        ``list`` reports on macOS in the common case (the main
+        display first). Whether system_profiler's order and this
+        order agree on every arrangement is a field check
+        (U-MAC-1): on a real multi-display Mac, 'list' and a
+        move to each number must be compared.
+
+        Requires the Accessibility grant (the trust gate); a
+        window that cannot be resolved by title is refused, never
+        guessed. Never raises. UNVERIFIED on a real Mac (U-MAC-1):
+        the AX position-set shape is the same one
+        ``maximize_window`` uses, but no live move has ever run
+        from this code.
+        """
+        undeliverable = self._ax_undeliverable()
+        if undeliverable is not None:
+            return undeliverable
+        needle = (title_substring or "").strip().lower()
+        if not needle:
+            return ("Moving a window needs part of its title, "
+                    "e.g. 'Chrome'.")
+        displays = self.list_displays()
+        if not displays:
+            return ("Could not move the window — the display list "
+                    "could not be read, so nothing was changed.")
+        ordered = sorted(displays, key=lambda d: (
+            not d["primary"], d["left"], d["top"]))
+        try:
+            target_index = int(monitor_index)
+        except (TypeError, ValueError):
+            target_index = 0
+        if target_index < 1 or target_index > len(ordered):
+            return (f"There is no monitor {monitor_index} — this "
+                    f"Mac has {len(ordered)} monitor(s). Use "
+                    f"monitor_control 'list' to see them.")
+        target = ordered[target_index - 1]
+        windows = self.list_windows()
+        exact = [(h, t) for h, t in windows
+                 if str(t).strip().lower() == needle]
+        matches = [(h, t) for h, t in windows
+                   if needle in str(t).lower()]
+        pool = exact or matches
+        if not pool:
+            return (f"No window found with title containing "
+                    f"'{title_substring}'.")
+        if len(pool) > 1:
+            titles = "; ".join(f"'{t}'" for _h, t in pool[:8])
+            extra = (f" (and {len(pool) - 8} more)"
+                     if len(pool) > 8 else "")
+            return (f"'{title_substring}' matches {len(pool)} "
+                    f"windows: {titles}{extra}. Say the exact title "
+                    f"so the wrong window is never moved.")
+        hwnd, title = pool[0]
+        ax_window, _entry, _t = self._resolve_ax_window(hwnd)
+        if ax_window is None:
+            if _entry is None:
+                return self._dead_window_sentence(hwnd, title, "moved")
+            return self._unreachable_sentence(hwnd, title, "moved")
+        scale = self._main_scale() or 1.0
+        main = self._main_bounds_points()
+        if main is None:
+            return (f"Could not move '{title}' — the display bounds "
+                    "could not be read, so nothing was changed.")
+        err_s, size = self._ax_copy(
+            ax_window, self._ax_const("kAXSizeAttribute"))
+        extent = self._ax_point(size) if err_s == 0 else None
+        if extent is None:
+            return (f"Could not move '{title}' — its size could not "
+                    "be read, so nothing was changed.")
+        width_px = points_to_pixels(extent[0], scale)
+        height_px = points_to_pixels(extent[1], scale)
+        x = target["left"] + 40
+        y = target["top"] + 40
+        if width_px >= target["width"]:
+            x = target["left"]
+        if height_px >= target["height"]:
+            y = target["top"]
+        point = pixels_point_to_quartz(x, y, main[3], scale)
+        if point is None:
+            return (f"Could not move '{title}' — the target position "
+                    "could not be converted, so nothing was changed.")
+        # A minimised window will not take a new position until
+        # restored (same as maximize_window).
+        self._ax_set(ax_window,
+                     self._ax_const("kAXMinimizedAttribute"), False)
+        err_p = self._ax_set(
+            ax_window, self._ax_const("kAXPositionAttribute"), point)
+        if err_p not in (0, None):
+            return (f"Could not move '{title}' — Accessibility "
+                    "reported an error, so the window was left "
+                    "unchanged.")
+        err_rp, pos = self._ax_copy(
+            ax_window, self._ax_const("kAXPositionAttribute"))
+        read_back = self._ax_point(pos) if err_rp == 0 else None
+        if read_back is None:
+            return (f"Sent move to '{title}' (monitor "
+                    f"{target_index}), but its position could not be "
+                    "read back — the move is unconfirmed.")
+        left_px = int(round(read_back[0] * scale))
+        top_px = int(round((float(main[3]) - read_back[1]) * scale))
+        cx = left_px + width_px // 2
+        cy = top_px + height_px // 2
+        if not (target["left"] <= cx
+                < target["left"] + target["width"]
+                and target["top"] <= cy
+                < target["top"] + target["height"]):
+            return (f"I asked macOS to move '{title}' to monitor "
+                    f"{target_index}, but it actually sits at "
+                    f"({left_px}, {top_px}), which is not on that "
+                    f"screen — the move did not take.")
+        return (f"Moved '{title}' to monitor {target_index} "
+                f"({target['width']}×{target['height']}) — "
+                "confirmed by reading its position back.")
+
     def _window_still_listed(self, hwnd):
         """True when a CG window number is still in the live list."""
         try:
@@ -1671,7 +1809,10 @@ class MacNative:
         ``foreground`` →
         the foreground dict or None; ``screen_size`` → ``(w, h)``
         pixels; ``displays`` → the Phase 4a display list (true
-        pixels, top-left origin); ``focus``/``minimize``/``maximize``/``close`` take
+        pixels, top-left origin); ``move_window`` takes a title
+        substring + 1-based display number and returns the
+        receipt string (Wave 4d, W-61 — Accessibility position
+        set, verified by read-back); ``focus``/``minimize``/``maximize``/``close`` take
         the hwnd and return the receipt string; ``terminate``
         takes the app name and returns the count closed. Unknown
         methods are unhandled (``(False, None)``) so the caller
@@ -1692,6 +1833,13 @@ class MacNative:
         if method == "terminate":
             name = args[0] if args else kw.get("name", "")
             return True, self.terminate_application(name)
+        if method == "move_window":
+            # Wave 4d (W-61): title substring + 1-based display
+            # number — unlike the hwnd actions above.
+            title = args[0] if args else kw.get("title_substring", "")
+            index = (args[1] if len(args) > 1
+                     else kw.get("monitor_index", 0))
+            return True, self.move_window_to_display(title, index)
         actions = {
             "focus": self.focus_window,
             "minimize": self.minimize_window,

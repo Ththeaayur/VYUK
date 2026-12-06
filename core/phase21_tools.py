@@ -1816,10 +1816,23 @@ def read_signin_code_handler(sender: str = "", service: str = "",
             "message": ("Code read from %s. I'll type it into the "
                         "sign-in field now — the code itself isn't "
                         "spoken or stored." % sender_name)})
-    senders = ", ".join(
-        f"{code} from {name}" for name, code in distinct[:4])
+    # SAFETY (W-83 / D-21-1): the message field is the field
+    # brains speak, so it names SENDERS ONLY — the digits must
+    # never reach it, nor any log or journal. The codes stay in
+    # the local `distinct` list, which is never logged; only the
+    # sender names leave this branch.
+    names: list[str] = []
+    for name, _code in distinct:
+        if name not in names:
+            names.append(name)
+    if len(names) == 1:
+        return _error(
+            "Two codes arrived from %s — I can't tell them apart "
+            "by sender. Say the code aloud and I'll type it."
+            % names[0])
+    senders = ", ".join("one from %s" % name for name in names[:4])
     return _error(
-        "More than one code arrived — which one? " + senders
+        "Two codes arrived — " + senders
         + ". Say the sender and I'll use that one.")
 
 
@@ -1960,6 +1973,52 @@ def _pc2pc_session():
     return client, _PC2PC.get("target") or "the other PC"
 
 
+def _describe_remote_screen(image_bytes, question):
+    """The Phase 17 meaning layer on remote-screen bytes
+    (describe_image) — injected in tests, production otherwise.
+    The phase20 _describe_photo pattern, for the remote screen:
+    screen bytes and file bytes are the same input to the seam.
+    Never raises."""
+    if "describe" in _PHASE21_INJECT:
+        try:
+            return _PHASE21_INJECT["describe"](image_bytes, question)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "reason": "vision error: %s" % e,
+                    "rung": "cannot-tell"}
+    try:
+        from .vision_backend import describe_image
+
+        return describe_image(image_bytes, question, kind="screen")
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": "vision error: %s" % e,
+                "rung": "cannot-tell"}
+
+
+def describe_remote_screen_handler(question: str = "") -> str:
+    """Describe the other PC's saved screen (W-84): the voice
+    path to the phase21-remote-screen.jpg the screen action
+    saves. Read-only — it reads the saved frame, never fetches
+    a new one (say 'show me the other PC's screen' for a fresh
+    capture). A missing save says so plainly."""
+    shot_path = _data_file("phase21-remote-screen.jpg")
+    try:
+        image_bytes = shot_path.read_bytes()
+    except OSError:
+        return _error("No remote screen saved yet — say 'show me "
+                      "the other PC's screen' first and I'll save it, "
+                      "then describe it.")
+    seen = _describe_remote_screen(
+        image_bytes,
+        str(question or "What's on this screen?").strip()
+        or "What's on this screen?")
+    if not seen.get("ok"):
+        return _error("I could not read the saved remote screen (%s)."
+                      % (seen.get("reason") or "no vision"))
+    return _ok((seen.get("text") or "").strip(),
+               screen_path=str(shot_path),
+               rung=seen.get("rung") or "")
+
+
 def remote_control_handler(action: str = "", text: str = "",
                            keys: str = "", fx: float = None,
                            fy: float = None, dx: int = None,
@@ -2031,8 +2090,24 @@ def remote_control_handler(action: str = "", text: str = "",
         except OSError as exc:
             return _error("Got %s's screen but couldn't save it: %s"
                           % (target, exc))
-        return _ok("%s's screen saved (%d bytes) — I'll read it and "
-                   "tell you what's on it." % (target, len(frame)),
+        # W-84 (D-21-8): the promise kept in the same turn. The
+        # old text said "I'll read it" and nothing ever read it
+        # (ask_about_file gives images the HELD reason). The
+        # saved screen is described right here through the Phase
+        # 17 vision seam — screen bytes and file bytes are the
+        # same input to describe_image. When vision cannot
+        # answer, the turn says so honestly instead of promising.
+        seen = _describe_remote_screen(bytes(frame),
+                                       "What's on this screen?")
+        if not seen.get("ok"):
+            return _ok("%s's screen saved (%d bytes), but I could "
+                       "not read it (%s). Say 'describe the remote "
+                       "screen' to try again."
+                       % (target, len(frame),
+                          seen.get("reason") or "no vision"),
+                       screen_path=str(shot_path), size=len(frame))
+        return _ok("%s's screen: %s"
+                   % (target, (seen.get("text") or "").strip()),
                    screen_path=str(shot_path), size=len(frame))
     if act == "clipboard":
         if str(text or ""):
@@ -2957,7 +3032,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="remote_control",
-        description="Do one thing on the connected PC: click, double-click, right-click, scroll, or move (fractions of its screen, or relative moves), type text, press keys, fetch its screen (saved for reading back, about one frame per second), read or set its clipboard, list or download its files (download-only), media, power, or status. Power shutdown and restart need a second confirmation, and the other PC still asks its owner on its own screen. This asks first.",
+        description="Do one thing on the connected PC: click, double-click, right-click, scroll, or move (fractions of its screen, or relative moves), type text, press keys, fetch its screen (saved and read back in the same turn, about one frame per second), read or set its clipboard, list or download its files (download-only), media, power, or status. Power shutdown and restart need a second confirmation, and the other PC still asks its owner on its own screen. This asks first.",
         parameters={"type": "object", "properties": {
             "action": {"type": "string",
                        "description": "What to do: click, double_click, right_click, scroll, move, type, key, screen, clipboard, files, download, media, power, or status (required)"},
@@ -2993,6 +3068,15 @@ def register_all(registry) -> None:
         description="Disconnect from the other PC: revokes its session token and forgets it here. Always succeeds locally, even when the other PC is already gone. This asks first.",
         parameters={"type": "object", "properties": {}},
         handler=disconnect_other_pc_handler,
+    )
+    registry.register(
+        name="describe_remote_screen",
+        description="Describe what's on the other PC's saved screen: the voice path to the phase21-remote-screen.jpg the screen action saves. Read-only — it reads the saved frame, never fetches a new one (say 'show me the other PC's screen' for a fresh capture). Say what to look for, or leave it out for a general description.",
+        parameters={"type": "object", "properties": {
+            "question": {"type": "string",
+                         "description": "What to look for on the other PC's screen (optional)"},
+        }, "required": []},
+        handler=describe_remote_screen_handler,
     )
     registry.register(
         name="eyes_on",
