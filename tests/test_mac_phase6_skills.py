@@ -15,7 +15,7 @@ tmp); psutil is faked where a tool needs it. The real
 never touched.
 
 The census test at the bottom is the enforcement: every one of
-the 69 tools registered by the eight in-scope facades must have
+the 70 tools registered by the eight in-scope facades must have
 a disposition in DISPOSITIONS (works / partial / refuses), and
 under darwin + failing Mac commands no handler may raise, claim
 Windows behaviour, or (for a refused tool) fail to name macOS.
@@ -937,6 +937,23 @@ def test_monitor_control_list_only(darwin, mac_fake):
     assert "main" in out
 
 
+def test_monitor_control_move_window_mac_backend_unavailable(
+        darwin, mac_fake):
+    """M1 (F-4): move_window is no longer a refusal — W-61
+    implemented it via MacNative.move_window_to_display, so the
+    disposition is "works" (partial tool: list + move). Under
+    this Linux fixture the Mac platform backend cannot be
+    reached (its Quartz/Accessibility frameworks are absent
+    here), so the move degrades to the honest backend-
+    unavailable refusal naming macOS — never a crash, never a
+    fake success. The move itself working is U-MAC-1: only a
+    real Mac proves it."""
+    out = monitor_control("move_window", "Color LCD", 2)
+    assert "macOS" in out, out
+    assert "could not be reached" in out, out
+    assert "Listing the displays works" in out, out
+
+
 def test_safe_eject_all_and_eject_drive(darwin, mac_fake):
     # confirm=True: ejecting is confirm-gated in-handler (Tier 1).
     out = safe_eject_all(confirm=True)
@@ -1107,7 +1124,6 @@ def test_read_pdf_text(darwin, tmp_path):
     (lambda: winget_upgrade_all(confirm=True), "winget"),
     (lambda: list_installed_apps(), "winget"),
     (lambda: uninstall_app("VLC", confirm=True), "winget"),
-    (lambda: monitor_control("move_window", "Color LCD", 2), "no move-a-window-to-a-display action"),
     (lambda: firewall_control("enable", confirm=True), "needs administrator"),
     (lambda: hibernate_setting("on", confirm=True), "needs administrator"),
 ])
@@ -1182,12 +1198,17 @@ DISPOSITIONS = {
     "hardware_info": ("works", "system_profiler (no motherboard/BIOS)"),
     "hibernate_setting": ("partial", "status via pmset; on/off need sudo"),
     "index_files": ("works", "portable sqlite FTS5"),
+    # M1 (F-5): index_photos is a Phase 15 fix-up tool whose
+    # handler (core/disk_index.py) walks plain folders with
+    # Pillow EXIF + local SQLite — no OS calls at all, so it
+    # works on macOS unchanged (folders are plain paths).
+    "index_photos": ("works", "portable Pillow EXIF + sqlite; ~/Pictures or any folder"),
     "list_drivers": ("refuses", "no signed-driver inventory; kextstat is deprecated"),
     "list_fonts": ("works", "font dirs"),
     "list_printers": ("works", "lpstat"),
     "list_restore_points": ("refuses", "no System Restore; Time Machine is file backup"),
     "list_users": ("works", "dscl, uid>=500"),
-    "monitor_control": ("partial", "list via system_profiler; move_window has no backend action"),
+    "monitor_control": ("partial", "list via system_profiler; move_window works via MacNative.move_window_to_display (W-61), backend-unavailable refuses honestly"),
     "peripheral_roll_call": ("works", "system_profiler USB/BT"),
     "power_requests": ("works", "pmset -g assertions"),
     "restore_point_before_changes": ("refuses", "no System Restore"),
@@ -1259,6 +1280,7 @@ CENSUS_ARGS = {
     "hardware_info": (),
     "hibernate_setting": ("status",),
     "index_files": (),
+    "index_photos": (),
     "list_drivers": (),
     "list_fonts": (),
     "list_printers": (),
@@ -1367,7 +1389,7 @@ def _census_kwargs(name, tmp_path):
 
 def test_census_every_tool_has_a_disposition(darwin, tmp_path):
     registry = _register_all_tools()
-    assert len(registry) == 69, sorted(registry)
+    assert len(registry) == 70, sorted(registry)
     assert set(registry) == set(DISPOSITIONS), (
         set(registry) ^ set(DISPOSITIONS))
     assert set(DISPOSITIONS) == set(CENSUS_ARGS)
@@ -1383,7 +1405,7 @@ def test_census_no_tool_claims_windows_on_mac(
     monkeypatch.setattr(disk_index, "DATA_DIR", tmp_path)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     registry = _register_all_tools()
-    assert len(registry) == 69
+    assert len(registry) == 70
     failures = []
     for name, (handler, _desc) in sorted(registry.items()):
         disposition, _story = DISPOSITIONS[name]

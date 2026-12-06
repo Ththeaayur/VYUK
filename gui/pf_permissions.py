@@ -9,6 +9,7 @@ half-checked switch — visibly neither on nor off.
 from __future__ import annotations
 
 import math
+import sys
 import time
 from dataclasses import dataclass
 from PySide6.QtCore import Qt
@@ -110,6 +111,29 @@ OS_SETTINGS_PAGES = {
     "microphone": "ms-settings:privacy-microphone",
     "camera": "ms-settings:privacy-webcam",
 }
+
+# Mac catch-up M4/M7: the same jump on macOS goes through
+# core/macos_permissions.open_settings_pane — the microphone and
+# camera panes both have deep links there (camera added in M7);
+# when the seam has no pane for a capability, the camera jump
+# falls back to the Privacy & Security root pane instead of a
+# dead link.
+_MAC_SETTINGS_PANE_ROOT = (
+    "x-apple.systempreferences:com.apple.preference.security")
+
+
+def _load_macos_permissions():
+    """The macOS permissions module (System Settings panes),
+    same dual-import convention as _load_grants. None when the
+    module cannot be imported (never on a Mac install)."""
+    try:
+        from voice_assistant.core import macos_permissions as _mp
+    except Exception:  # noqa: BLE001 — tree import below
+        try:
+            from core import macos_permissions as _mp
+        except Exception:  # noqa: BLE001 — no Mac module, no jump
+            return None
+    return _mp
 
 
 def _os_field(result, name, default="unknown"):
@@ -270,20 +294,24 @@ class PermissionEntry:
                 "use comes up.")
 
     def os_state_line(self):
-        """The Windows side, rendered separately from the
-        VYUK-side state_line — the two are never merged into
-        one claim. None (no Windows switch for this id) renders
-        as nothing; the widget only adds the label for mic /
-        camera, so this is a second guard, not the only one."""
+        """The OS side, rendered separately from the VYUK-side
+        state_line — the two are never merged into one claim.
+        None (no OS switch for this id) renders as nothing; the
+        widget only adds the label for mic / camera, so this is
+        a second guard, not the only one. Mac catch-up M4: the
+        OS name is platform-aware — on darwin the line says
+        macOS, never Windows (the probe reads "unknown" there,
+        which renders as the couldn't-be-read line)."""
         if self.os_state is None:
             return ""
+        _os_name = "macOS" if sys.platform == "darwin" else "Windows"
         if self.os_state == "allowed":
-            return ("Windows: on — Windows allows desktop apps "
+            return (f"{_os_name}: on — {_os_name} allows desktop apps "
                     "to use this.")
         if self.os_state == "denied":
-            return "Windows: off — " + (self.os_reason or
-                                         "Windows has it off.")
-        return ("Windows: couldn't be read — unknown, not a "
+            return f"{_os_name}: off — " + (self.os_reason or
+                                         f"{_os_name} has it off.")
+        return (f"{_os_name}: couldn't be read — unknown, not a "
                 "denial.")
 
 
@@ -654,19 +682,35 @@ class PermissionsWidget(QWidget):
                 os_label = _muted(entry.os_state_line())
                 self._os_labels[entry.permission_id] = os_label
                 card_layout.addWidget(os_label)
-                card_layout.addWidget(_muted(
-                    "Switching this off stops VYUK using it. To "
-                    "change what Windows itself allows, open "
-                    "Windows privacy settings."))
+                # Mac catch-up M4: the D2 copy and the jump
+                # button name the OS in front of the user — on
+                # darwin "macOS", never "Windows" (the old copy
+                # showed a Windows button on a Mac, opening an
+                # ms-settings: URI that resolves nowhere).
+                if sys.platform == "darwin":
+                    _os_copy = (
+                        "Switching this off stops VYUK using it. To "
+                        "change what macOS itself allows, open "
+                        "macOS privacy settings.")
+                    _os_btn_label = (
+                        "Open macOS "
+                        f"{entry.title.lower()} settings")
+                else:
+                    _os_copy = (
+                        "Switching this off stops VYUK using it. To "
+                        "change what Windows itself allows, open "
+                        "Windows privacy settings.")
+                    _os_btn_label = (
+                        "Open Windows "
+                        f"{entry.title.lower()} settings")
+                card_layout.addWidget(_muted(_os_copy))
                 if entry.permission_id == "microphone":
                     diag_label = _muted(entry.diagnosis)
                     diag_label.setVisible(bool(entry.diagnosis))
                     self._diagnosis_labels["microphone"] = \
                         diag_label
                     card_layout.addWidget(diag_label)
-                os_btn = QPushButton(
-                    "Open Windows "
-                    f"{entry.title.lower()} settings")
+                os_btn = QPushButton(_os_btn_label)
                 os_btn.clicked.connect(
                     lambda _checked=False,
                     pid=entry.permission_id:
@@ -840,10 +884,31 @@ class PermissionsWidget(QWidget):
         self._refresh_folders()
 
     def _on_open_os_settings(self, pid):
-        """D2 jump link (user-pressed only): open the Windows
-        privacy page for this capability. Never raises; off
-        Windows the URI simply does not resolve, and the probe
-        never opens Settings on its own."""
+        """D2 jump link (user-pressed only): open the OS privacy
+        page for this capability. Never raises; off Windows the
+        URI simply does not resolve, and the probe never opens
+        Settings on its own. Mac catch-up M4/M7: on darwin the jump
+        goes through core/macos_permissions.open_settings_pane —
+        the microphone and camera panes both have deep links there
+        (camera added in M7); when the seam has no pane, the jump
+        falls back to the Privacy & Security root pane instead of
+        a dead link."""
+        if sys.platform == "darwin":
+            _mp = _load_macos_permissions()
+            if _mp is not None:
+                try:
+                    if _mp.settings_pane_url(pid) is not None:
+                        _mp.open_settings_pane(pid)
+                        return
+                except Exception:  # noqa: BLE001 — root pane below
+                    pass
+            try:
+                from PySide6.QtCore import QUrl
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(QUrl(_MAC_SETTINGS_PANE_ROOT))
+            except Exception:  # noqa: BLE001 — never crash Settings
+                pass
+            return
         uri = OS_SETTINGS_PAGES.get(pid)
         if not uri:
             return

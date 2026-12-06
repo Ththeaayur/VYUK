@@ -213,9 +213,15 @@ class PerceptionAdapterTests(unittest.TestCase):
         tree = ast.parse(open(path, encoding="utf-8").read())
         # Phase 10a D9: "time" is stdlib (per-stage timings) —
         # same class as the existing stdlib imports, not a new
-        # external dependency.
+        # external dependency. M1: "sys" likewise (the explicit
+        # win32 platform guard for the COM-init call), and
+        # "concurrent" likewise — the Phase 17.5 P1
+        # ThreadPoolExecutor import — and "ctypes" likewise —
+        # the same phase's lazy COM-init import, both of which
+        # the pin predates (the test was already failing on the
+        # M0 base for these).
         stdlib = {"hashlib", "itertools", "threading", "datetime",
-                  "time"}
+                  "time", "sys", "concurrent", "ctypes"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:

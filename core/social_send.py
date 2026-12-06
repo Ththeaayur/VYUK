@@ -606,12 +606,18 @@ def voice_access_status(reader=None) -> dict:
     Microsoft-documented, so anything else (absent key, another
     value, a non-Windows host) answers "unknown" with the reason,
     never a guessed on/off. The guidance always names the one-time
-    setup: Settings → Accessibility → Speech → Voice Access.
+    setup: Settings → Accessibility → Speech → Voice Access —
+    except on a non-Windows host, where there is no Voice Access
+    to set up: the guidance there names VYUK's own Enter press
+    (the send action presses Enter through the platform backend)
+    instead of Windows setup steps.
     """
     guidance = ("Turn Voice Access on once: Settings → Accessibility "
                 "→ Speech → Voice Access. It downloads an on-device "
                 "speech model on first run; its commands are English "
                 "— say \"press Enter\" in English.")
+    mac_guidance = ("On this Mac, say 'send it' and VYUK will press "
+                    "Enter for you instead — or tap send yourself.")
     read = reader if reader is not None else registry_reader
     try:
         value = read(_VA_TEMP_KEY, _VA_TEMP_VALUE) \
@@ -627,7 +633,7 @@ def voice_access_status(reader=None) -> dict:
                 "reason": "not Windows — Voice Access is a Windows "
                           "11 feature, so its state cannot be "
                           "checked here",
-                "guidance": guidance}
+                "guidance": mac_guidance}
     if value == _VA_ON:
         return {"state": "on",
                 "reason": "Voice Access is on",

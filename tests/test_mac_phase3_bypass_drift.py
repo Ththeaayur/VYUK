@@ -7,9 +7,18 @@ census so it can only change deliberately:
 1. CENSUS: the set of files outside core/platform/ that really
    import a win32-family module or use ctypes.windll/WinDLL
    (AST-verified — grep alone inflates the count with comments,
-   docstrings and "win32" string literals: grep says 93 files,
-   AST says 69). Any file added to or removed from this set fails
+   docstrings and "win32" string literals: grep says 105 files,
+   AST says 78). Any file added to or removed from this set fails
    the test until the census below is updated on purpose.
+   M1 reconciliation (2026-12-06): grep's 105 = the 78 AST files
+   + 27 grep-only phantoms (comments/docstrings/string literals,
+   e.g. core/skills_games_classic.py and
+   core/funnel/tools_handlers_pack_core1.py mention pywinauto /
+   pycaw only in a comment / description string — no win32 import,
+   no windll use — so the scan correctly does NOT catch them and
+   needs NO pattern change: a real win32 import added to either
+   file later lands in the live set at once). The denominator
+   for the disposition table is the AST 78, not grep's 105.
 2. IMPORT SAFETY: no win32-family import and no windll/WinDLL use
    may execute at import time anywhere in the tree (module-level
    statements, recursing into module-level if/try — function and
@@ -48,9 +57,11 @@ def _is_win32_module(name: str) -> bool:
     return first in WIN32_FAMILY or first.startswith("win32")
 
 
-# The 74-file census (Mac Phase 3, base de7e6c0; +5 from the build branches merged to main 2026-12-04). Paths are relative
+# The 78-file census (Mac Phase 3, base de7e6c0; +5 from the build branches merged to main 2026-12-04; +4 in Mac catch-up M1:
+# core/backup.py, core/desktop/perception_adapter.py, core/screen_qa.py, gui/theme.py). Paths are relative
 # to the repo root, forward slashes, sorted.
 CENSUS = frozenset({
+    "core/backup.py",
     "core/browser/bridge_host.py",
     "core/browser/browser_host_channel.py",
     "core/browser/extension_route.py",
@@ -73,6 +84,7 @@ CENSUS = frozenset({
     "core/desktop/hotkeys.py",
     "core/desktop/keyring_store.py",
     "core/desktop/monitors.py",
+    "core/desktop/perception_adapter.py",
     "core/desktop/uia_base.py",
     "core/desktop/uia_discover.py",
     "core/desktop/uia_engine.py",
@@ -88,6 +100,7 @@ CENSUS = frozenset({
     "core/platform_permission_probe.py",
     "core/presence.py",
     "core/resilience/resilience_power.py",
+    "core/screen_qa.py",
     "core/secrets_store.py",
     "core/skills_desktop_layouts.py",
     "core/skills_desktop_prefs.py",
@@ -123,6 +136,7 @@ CENSUS = frozenset({
     "core/watchers_foreground_mic_camera.py",
     "gui/agent_overlay.py",
     "gui/dwm_backdrops.py",
+    "gui/theme.py",
     "gui/window_widgets_helpers.py",
     "main.py",
 })
@@ -152,7 +166,7 @@ DISPOSITIONS = {
     "core/browser/bridge_host.py": ("mac-impl", 5, "Mac native host (Mach-O launcher)"),
     "core/browser/install_register.py": ("mac-impl", 5, "darwin manifest under ~/Library/Application Support"),
     "core/browser/viewport_convert.py": ("mac-impl", 5, "Mac native host"),
-    "core/browser/browser_host_channel.py": ("mac-impl", 5, "Mac native host — registry check has a darwin equivalent"),
+    "core/browser/browser_host_channel.py": ("mac-impl", 5, "Mac native host — registry check has a darwin equivalent; M1: DACL path guarded by os.name != 'nt', darwin app-data dir under ~/Library/Application Support"),
     "core/browser/extension_route.py": ("mac-impl", 5, "Mac native host routing"),
     "core/platform_permission_probe.py": ("mac-impl", 1, "Mac probe already exists: core/macos_permissions.py (TCC inventory)"),
     "core/desktop/keyring_store.py": ("mac-impl", 6, "Keychain"),
@@ -160,12 +174,15 @@ DISPOSITIONS = {
     "core/presence.py": ("mac-impl", 6, "Login Items"),
     "core/daily_presence.py": ("mac-impl", 6, "Login Items"),
     "core/desktop/clipboard_monitor.py": ("mac-impl", 6, "pyperclip/Qt clipboard"),
+    "core/desktop/perception_adapter.py": ("mac-impl", 3, "M1: observe() runs through the injected backend protocol; the default backend's sections route via MacNative in M3; the only windll use is COM init, now explicitly win32-guarded"),
     "core/desktop/desktop_clipboard.py": ("mac-impl", 6, "pyperclip/Qt clipboard"),
     "core/desktop/hotkeys.py": ("mac-impl", 6, "CGEventTap via pyobjc (Phase 6 Group B: no new dependency)"),
     "core/desktop/volume_control.py": ("mac-impl", 6, "CoreAudio master via core/platform/_macos_audio.py (Phase 6 Group A; D-MAC-9 master-only)"),
     "core/desktop/control_plus_volume_network.py": ("mac-impl", 6, "CoreAudio master via volume_control.set_master_volume (Phase 6 Group A)"),
     "core/skills_media_audio.py": ("mac-impl", 6, "CoreAudio master via _app_volume_darwin (Phase 6 Group A; D-MAC-9 master-only)"),
     # (c) honest refusal / per-tool mapping in the phase.
+    "core/backup.py": ("refusal", 6, "M1: the Recycle Bin is Windows-only — _default_recycle_shell refuses honestly off win32 (explicit platform guard, lazy win32com import never fires on darwin); the rest of backup is portable"),
+    "core/screen_qa.py": ("mac-impl", 3, "M1: evidence providers are injectable and run through the platform capture backend in M3; the only windll use is COM init, now explicitly win32-guarded — never a crash at import on darwin"),
     "core/desktop/control_plus.py": ("refusal", 3, "plan §3 route-or-refuse; win32 code is function-level, import-safe"),
     "core/desktop/control_plus_desktop.py": ("refusal", 3, "plan §3 route-or-refuse; function-level, import-safe"),
     "core/desktop/control_plus_files.py": ("refusal", 3, "plan §3 route-or-refuse; function-level, import-safe"),
@@ -202,12 +219,13 @@ DISPOSITIONS = {
     "core/skills_system_env_disk.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
     "core/skills_system_tuning.py": ("refusal", 6, "per-tool Mac mapping/refusal"),
     "core/funnel/tools_handlers_command_url.py": ("refusal", 6, "shell-launch needs Mac equivalents (open, no cmd.exe)"),
-    "core/phone_link.py": ("refusal", 6, "Phone Link is a Windows app — driver refuses honestly off Windows"),
-    "core/skills_games.py": ("refusal", 6, "per-tool Mac mapping/refusal — game window focus via win32"),
-    "core/teach_observer.py": ("refusal", 6, "per-tool Mac mapping/refusal — observation via win32 window messages"),
+    "core/phone_link.py": ("refusal", 6, "Phone Link is a Windows app — driver refuses honestly off Windows; M1: every Windows call site is sys.platform-guarded (winreg probe, powershell, launch, and now the UIA methods too); the Mac story (companion vs refusal) is the catch-up M2 decision"),
+    "core/skills_games.py": ("refusal", 6, "per-tool Mac mapping/refusal — game window focus via win32; M1: _pid_for_hwnd is explicitly win32-guarded, psutil/tasklist fallback is the portable path"),
+    "core/teach_observer.py": ("refusal", 6, "per-tool Mac mapping/refusal — observation via win32 window messages; M1: start() refuses off Windows with OBSERVER_UNAVAILABLE_TEXT, stop() teardown is win32-guarded; the Mac observation leg (via MacNative) is M3"),
     "core/voice/audio_helpers.py": ("refusal", 6, "MMDevice probe degrades honestly"),
     "gui/agent_overlay.py": ("refusal", 6, "Mac variant or refusal"),
     "gui/dwm_backdrops.py": ("refusal", 1, "DWM already no-ops off Windows"),
+    "gui/theme.py": ("mac-impl", 1, "M1: the grep hit is a real win32 import — winreg AppsUseLightTheme inside detect_system_mode() — but Qt styleHints().colorScheme() runs first and is the Mac path; the winreg fallback only fires when Qt gives no answer and degrades to Dark, never raises"),
     "gui/window_widgets_helpers.py": ("refusal", 6, "Mac variant or refusal"),
     "main.py": ("refusal", 1, "DPI call already no-ops off Windows"),
 }
@@ -315,7 +333,7 @@ def test_census_matches_live_tree():
         "Files left the win32 census — if the removal is deliberate, "
         "update CENSUS and drop their DISPOSITIONS entry: "
         + ", ".join(removed))
-    assert len(CENSUS) == 74, f"census drifted to {len(CENSUS)} files"
+    assert len(CENSUS) == 78, f"census drifted to {len(CENSUS)} files"
 
 
 def test_no_import_time_win32():
