@@ -251,5 +251,97 @@ class PackagingDriftTests(unittest.TestCase):
                          "regenerate with gen_catalogue_snapshot.py")
 
 
+def spec_datas_paths(spec_path) -> list[str]:
+    """Every source path the spec's datas list can bundle, as
+    '/'-joined path components. Collected from the spec AST:
+    every os.path.join() call's string-constant arguments, plus
+    every string constant inside the Analysis(datas=...)
+    expression. Both shapes matter: the literal datas list
+    uses joins (os.path.join(TREE_DIR, "gui", "assets")), and
+    _slim_assets_datas() builds its entries from joins too
+    (os.path.join(assets_dir, "whisper")). A variable first
+    argument (TREE_DIR, assets_dir) contributes no component —
+    only the literal components are checked, which is exactly
+    the part a spec edit can change. `a.scripts` (the
+    PyInstaller Analysis attribute, not a datas source) is an
+    Attribute node, not a join call, so it is never collected.
+    """
+    parsed = ast.parse(Path(spec_path).read_text(encoding="utf-8"))
+    paths: list[str] = []
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if (isinstance(func, ast.Attribute)
+                    and func.attr == "join"
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "os"):
+                parts = [a.value for a in node.args
+                         if isinstance(a, ast.Constant)
+                         and isinstance(a.value, str)]
+                if parts:
+                    paths.append("/".join(parts))
+        if isinstance(node, ast.Call) and isinstance(
+                node.func, ast.Name) and node.func.id == "Analysis":
+            for kw in node.keywords:
+                if kw.arg == "datas":
+                    for sub in ast.walk(kw.value):
+                        if isinstance(sub, ast.Constant) and \
+                                isinstance(sub.value, str):
+                            paths.append(sub.value)
+    return paths
+
+
+def spec_datas_bundles_scripts(paths) -> list[str]:
+    """The datas paths (per spec_datas_paths) that would bundle
+    scripts/ into the frozen app — i.e. ship
+    scripts/mark_internal_install.py, breaking the internal
+    cohort's owner-only-by-distribution property (Phase 2
+    internal note, Limits)."""
+    bad = []
+    for path in paths:
+        first = path.replace("\\", "/").split("/")[0]
+        if first == "scripts":
+            bad.append(path)
+    return bad
+
+
+class SpecDatasScriptsTests(unittest.TestCase):
+    """Updates Phase 3 (5c): the installer spec's datas list
+    must never bundle scripts/ — scripts/mark_internal_install.py
+    is owner-only by distribution, and a spec change adding it
+    would silently promote any install to the internal cohort
+    path. This is the guard the Phase 2 internal note named as
+    missing."""
+
+    def test_datas_excludes_scripts(self):
+        paths = spec_datas_paths(SPEC)
+        self.assertTrue(paths, "no datas paths parsed from the spec")
+        self.assertEqual(
+            spec_datas_bundles_scripts(paths), [],
+            "installer/vyuk.spec datas must not bundle scripts/ "
+            "(mark_internal_install.py is owner-only by "
+            "distribution)")
+
+    def test_guard_fires_when_scripts_is_added(self):
+        # Prove the guard is live, not vacuous: a spec with a
+        # scripts/ datas entry must be caught.
+        import os
+        import tempfile
+        text = SPEC.read_text(encoding="utf-8")
+        mutated = text.replace(
+            '(os.path.join(TREE_DIR, "browser_extension"),',
+            '(os.path.join(TREE_DIR, "scripts"),', 1)
+        self.assertNotEqual(mutated, text,
+                            "mutation anchor not found in the spec")
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "vyuk.spec"
+            probe.write_text(mutated, encoding="utf-8")
+            bad = spec_datas_bundles_scripts(
+                spec_datas_paths(probe))
+            self.assertEqual(bad, ["scripts"],
+                             "the guard must flag a scripts/ datas "
+                             "entry")
+
+
 if __name__ == "__main__":
     unittest.main()

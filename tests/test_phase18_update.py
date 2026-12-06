@@ -30,6 +30,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from core import power_policy as power_policy_mod  # noqa: E402
 from core import skill_signing  # noqa: E402
 from core.health import integrity  # noqa: E402
 from core.health import updater as updater_mod  # noqa: E402
@@ -81,6 +82,22 @@ def _build_zip(*, sign: bool = True, seed: bytes | None = None,
     return buf.getvalue()
 
 
+def _unmetered_policy() -> dict:
+    """A positively-unmetered policy (the test_gateC shape).
+    Updates Phase 3: download_and_stage() refuses on an UNKNOWN
+    metered state unless acknowledged, and this Linux cell has
+    no metered detector (always unknown) — these tests declare
+    an unmetered connection instead of relying on the old
+    fails-open."""
+    return {"power_source": "ac", "battery_pct": None,
+            "charging": None, "metered": False,
+            "throttle_watchers": False,
+            "throttle_local_inference": False, "watcher_multiplier": 1,
+            "local_inference_factor": 1.0, "pause_downloads": False,
+            "pause_updates": False,
+            "reason": "unmetered connection — downloads allowed"}
+
+
 class UpdateSafetyTests(unittest.TestCase):
     """The full loop over loopback, against a fake app root."""
 
@@ -102,6 +119,11 @@ class UpdateSafetyTests(unittest.TestCase):
                 mod, "PINNED_UPDATE_PUBLIC_KEY", self.pub)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(
+            power_policy_mod, "current_policy",
+            lambda: _unmetered_policy())
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _restore_env(self, old):
         if old is None:

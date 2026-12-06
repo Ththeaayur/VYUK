@@ -999,6 +999,36 @@ class HomeHudMixin:
                _rgba(AMBER, 0.55)))
         clay.addWidget(banner)
         self.home_degradation_banner = banner
+        # Update line (updates Phase 2, D-UPD-01): the Home
+        # one-liner. Its own label, directly under the
+        # degradation banner — the banner's slot precedent, not
+        # its widget (see gui/room_home.update_line_for for the
+        # full surface decision: the vitals strip would
+        # overwrite it, the banner is owned elsewhere, and this
+        # slot costs nothing while hidden). Hidden whenever
+        # there is nothing to say; the text is a link that opens
+        # Settings → About, where Download / Discard / Roll back
+        # already live. Set only by _refresh_home_update_line
+        # during Home's own refresh — never by the background
+        # check thread, which writes the offer file instead.
+        update_line = QLabel("")
+        update_line.setObjectName("homeUpdateLine")
+        update_line.setWordWrap(True)
+        update_line.setVisible(False)
+        update_line.setTextFormat(Qt.TextFormat.RichText)
+        update_line.setOpenExternalLinks(False)
+        update_line.setStyleSheet(
+            "color: %s; background: %s; border: 1px solid %s;"
+            " border-radius: 8px; padding: 6px 10px; font-size: 12px;"
+            % (th["text"], _rgba(th["surface_2"], 0.85),
+               _rgba(th["accent"], 0.45)))
+        try:
+            update_line.linkActivated.connect(
+                self._on_home_update_line_activated)
+        except Exception:  # noqa: BLE001 — a label without the link still shows the line
+            pass
+        clay.addWidget(update_line)
+        self.home_update_line = update_line
         # Top stretch (3) / bottom stretch (1): the orb centre lands
         # ~43% of the column height (leg 72 band is 35–55%). The
         # 2:1 ratio left the centre at 34.6% (3.4 px under the 35%
@@ -1661,6 +1691,7 @@ class HomeHudMixin:
                 self._refresh_home_now,
                 self._refresh_home_vitals,
                 self._refresh_home_banner,
+                self._refresh_home_update_line,
                 self._refresh_home_capability_tiles,
                 self._refresh_home_previews,
                 self._refresh_home_pills,
@@ -2867,6 +2898,140 @@ class HomeHudMixin:
             from PySide6.QtCore import QTimer as _QTimer
             _QTimer.singleShot(0, self._reelide_banner)
         except Exception:  # noqa: BLE001 — cosmetic
+            pass
+
+    def _whats_new_entries(self):
+        """Pending changelog entries for the Home line (updates
+        Phase 5, U-10): the startup decision from
+        core/w10_wiring.changelog_action — "show" exactly the
+        entries newer than the last-seen version, nothing when
+        up to date, nothing for a fresh install (onboarding
+        baselines the key at completion). Never raises: an
+        unreadable record means no line, not a broken Home."""
+        try:
+            from core.config_spec import qsettings_get
+            from core.version import VERSION
+            from core.w10_wiring import changelog_action
+
+            settings = getattr(self, "settings", None)
+            onboarded = bool(qsettings_get("onboarded",
+                                           settings=settings))
+            last_seen = qsettings_get("changelog/last_seen_version",
+                                      settings=settings)
+            decision = changelog_action(onboarded, last_seen, VERSION)
+            if decision.get("action") == "show":
+                return list(decision.get("entries") or [])
+        except Exception:  # noqa: BLE001 — no line, not a crash
+            pass
+        return []
+
+    def _mark_whats_new_seen(self):
+        """Mark every changelog entry seen (updates Phase 5,
+        U-10): the record mark_changelog_seen builds, persisted
+        to the changelog/last_seen_version QSettings key — the
+        same key onboarding baselines. A persist failure is
+        noted by qsettings_set_noted, never swallowed: a mark
+        that never persists re-shows the line at next launch."""
+        try:
+            from core.config_spec import qsettings_set_noted
+            from core.w10_wiring import mark_changelog_seen
+
+            record = mark_changelog_seen()
+            qsettings_set_noted(
+                "changelog/last_seen_version",
+                record["last_seen_version"],
+                settings=getattr(self, "settings", None))
+        except Exception:  # noqa: BLE001 — noted above, else silent
+            pass
+
+    def _refresh_home_update_line(self):
+        """Update line (updates Phase 2, D-UPD-01): the offered
+        update as one Home line, or the staged-until-restart
+        line, or the what's-new line (Phase 5, U-10: first
+        launch on a new version shows the newest pending
+        changelog entry once), or nothing. Reads the offer file
+        the quiet / manual check wrote plus the staged marker —
+        never the feed, never the network — so this refresh is
+        cheap enough to run on every Home refresh. The line text
+        itself is the pure function in gui/room_home
+        (update_line_for); this method only owns the widget.
+        A missing widget (a window built before this line
+        existed) is a silent no-op."""
+        line = getattr(self, "home_update_line", None)
+        if line is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                updater as _updater)
+            from voice_assistant.core.gui_facade import (
+                updater_quiet_check as _uqc)
+
+            offer = _uqc.read_offer()
+            pending = _updater.pending_update()
+        except Exception:  # noqa: BLE001 — unreadable: no line
+            offer, pending = None, None
+        try:
+            from . import room_home as _rh
+        except ImportError:
+            from voice_assistant.gui import room_home as _rh
+        shown = _rh.update_line_for(
+            offer, pending, whats_new=self._whats_new_entries())
+        text = shown.get("text") or ""
+        if not shown.get("visible") or not text:
+            line.setVisible(False)
+            line.setText("")
+            line.setToolTip("")
+            return
+        accent = ACCENT
+        try:
+            vis = getattr(self, "visualizer", None)
+            if vis is not None and hasattr(vis, "accent_color"):
+                accent = vis.accent_color().name()
+        except Exception:  # noqa: BLE001 — fallback accent
+            pass
+        line.setToolTip(text)
+        if shown.get("action") == "whats_new":
+            # Two links: the headline opens Settings → Advanced
+            # "What's new" (and marks seen); "dismiss" marks
+            # seen without opening it.
+            line.setText(
+                f'<a href="whatsnew" style="color: {accent};">'
+                f"{text}</a>"
+                f' · <a href="dismiss" style="color: {accent};">'
+                "dismiss</a>")
+        else:
+            line.setText(
+                f'<a href="about" style="color: {accent};">'
+                f"{text}</a>")
+        line.setVisible(True)
+
+    def _on_home_update_line_activated(self, link: str):
+        """The update line was tapped: open Settings → About,
+        where Download / Discard / Roll back live; the
+        what's-new line opens Settings → Advanced "What's new"
+        and marks the entries seen (Phase 5, U-10), or "dismiss"
+        marks them seen without opening it. Unknown links and
+        a window without the Settings jump are no-ops — a stale
+        deeplink must not crash Home."""
+        if str(link or "") == "whatsnew":
+            self._mark_whats_new_seen()
+            try:
+                self.show_settings_card("What's new")
+            except Exception:  # noqa: BLE001 — no jump: stay
+                pass
+            return
+        if str(link or "") == "dismiss":
+            self._mark_whats_new_seen()
+            try:
+                self._refresh_home_update_line()
+            except Exception:  # noqa: BLE001 — line hides on refresh
+                pass
+            return
+        if str(link or "") != "about":
+            return
+        try:
+            self.show_settings_card("About")
+        except Exception:  # noqa: BLE001 — no Settings jump: stay
             pass
 
     def _banner_display_text(self):

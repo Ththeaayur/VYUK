@@ -94,9 +94,14 @@ def check(feed_url: str | None = None) -> dict:
     # (b) the feed names a NEWER version — eligibility decides
     #     whether this install is offered it yet (proof A/B).
     from .updater_policy import (install_id as _install_id,
+                                 is_internal_install as _is_internal,
                                  opted_in_cohorts as _opted_in,
                                  rollout_eligible as _eligible)
-    _decision = _eligible(manifest, _install_id(), _opted_in())
+    # U-17 (updates Phase 2): the internal cohort is a LOCAL fact
+    # — the marker in data/, read here and nowhere else. No field
+    # of the manifest can set it; the feed only names the group.
+    _decision = _eligible(manifest, _install_id(), _opted_in(),
+                          is_internal=_is_internal())
     if _decision.get("malformed"):
         return {"state": "error", "message": _decision["reason"],
                 "current_version": VERSION}
@@ -117,6 +122,27 @@ def check(feed_url: str | None = None) -> dict:
     if not version_newer(remote, VERSION):
         return {"state": "up_to_date", "version": VERSION,
                 "remote_version": remote}
+    # Updates Phase 4 (U-07): a version this install already
+    # tried and failed to start is never re-offered from the
+    # same feed state (same version + same zip sha256 — the
+    # feed state that produced the bad build). A newer version,
+    # or the same version published again with different bytes,
+    # is offered normally. The state is "not_offered" — the
+    # existing honest "not yet for this install" state, which
+    # the GUI and voice already render with no Download button
+    # — with "bad_version" marking it so the GUI can say why.
+    _feed_sha = manifest.get("sha256")
+    if isinstance(_feed_sha, str):
+        from .updater_records import is_version_bad as _is_bad
+        if _is_bad(remote, _feed_sha.strip().lower()):
+            return {"state": "not_offered",
+                    "message": f"VYUK {remote} was tried on this "
+                               f"install and wouldn't start, so it "
+                               f"isn't offered again. A newer "
+                               f"version will be offered when one "
+                               f"is published.",
+                    "version": remote, "bad_version": True,
+                    "current_version": VERSION}
     if not _decision["eligible"]:
         return {"state": "not_offered",
                 "message": _decision["reason"],

@@ -45,7 +45,24 @@ from core.health import updater
 from core.health import updater_mac
 from core.health import updater_stage
 from core.health import uninstaller_mac
+from core import power_policy as power_policy_mod
 from core import presence
+
+
+def _unmetered_policy() -> dict:
+    """A positively-unmetered policy (the test_gateC shape).
+    Updates Phase 3: download_and_stage() refuses on an UNKNOWN
+    metered state unless acknowledged, and this Linux cell has
+    no metered detector (always unknown) — these tests declare
+    an unmetered connection instead of relying on the old
+    fails-open."""
+    return {"power_source": "ac", "battery_pct": None,
+            "charging": None, "metered": False,
+            "throttle_watchers": False,
+            "throttle_local_inference": False, "watcher_multiplier": 1,
+            "local_inference_factor": 1.0, "pause_downloads": False,
+            "pause_updates": False,
+            "reason": "unmetered connection — downloads allowed"}
 
 
 def _sha(text: str) -> str:
@@ -196,6 +213,11 @@ class MacUpdaterCase(unittest.TestCase):
         self.old_bundle = self.apps / "VYUK.app"
         self.test_pub = _write_bundle(self.old_bundle, OLD_VERSION)
         self._patch_test_key(self.test_pub)
+        patcher = mock.patch.object(
+            power_policy_mod, "current_policy",
+            lambda: _unmetered_policy())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # A new bundle + its release zip, for stage tests.
         self.new_bundle_src = self.root / "new-src" / "VYUK.app"
         self.new_bundle_src.parent.mkdir(parents=True)
@@ -232,9 +254,11 @@ class MacUpdaterCase(unittest.TestCase):
                                encoding="utf-8")
         return marker
 
-    def _fake_download(self, url, dest):
+    def _fake_download(self, url, dest, **_kwargs):
         # Mirrors _download_resumable's contract: the dest dir
-        # exists, the file lands, None means success.
+        # exists, the file lands, None means success. **_kwargs
+        # absorbs the Phase 3 optional params (on_progress,
+        # version) that the real downloader accepts.
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(self.zip_path, dest)
         return None
@@ -242,8 +266,9 @@ class MacUpdaterCase(unittest.TestCase):
     def _copy_zip(self, zip_path):
         """A _download_resumable stand-in that "downloads"
         `zip_path` (mkdirs the dest dir first, like the real
-        downloader)."""
-        def _fake(url, dest):
+        downloader). **_kwargs absorbs the Phase 3 optional
+        params (on_progress, version)."""
+        def _fake(url, dest, **_kwargs):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(zip_path, dest)
             return None

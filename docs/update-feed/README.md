@@ -82,31 +82,163 @@ in `core/health/updater_verify.py` BEFORE parsing any field —
 an unsigned, missing or wrong signature means "untrusted" and
 nothing in the manifest is acted on. HTTPS only.
 
-## Publishing a new release (release machine only)
+## The release checklist (the single checklist — follow in order)
 
-1. Build the update zip for the new version and attach it to
-   the GitHub Release. Record its URL and SHA-256.
-2. Write the new manifest with
-   `core/install_polish.py: build_update_manifest()` — or edit
-   this file and re-canonicalise it (sorted keys, tight
-   separators, no trailing newline drift: the signature covers
-   the exact bytes).
-3. Sign it with the offline release seed:
+Every release — including every rollout step — goes through
+these steps, in this order, by hand, on the release machine.
+Nothing here is automated, and no step is skipped because the
+previous release went smoothly.
 
-   ```bat
-   python packaging/sign_manifest.py docs/update-feed/updates.json --seed-file C:\path\outside\the\repo\vyuk-update-seed.hex
-   ```
+**Step 0 — go-live, first publish only (D-UPD-06).** The very
+first live feed is a signed 6.3.0 manifest with NO newer
+version in it: the current build, up to date. Publish that
+first and verify an install on 6.3.0 reports "up to date"
+before any newer version is ever offered. This proves the
+signing and serving pipe with nothing at stake. Only then
+does a newer version enter the feed.
 
-   The script refuses unless the seed's public key matches the
-   pinned release key. The seed is never committed, never in CI,
-   never in a GitHub secret.
-4. Copy `updates.json` AND `updates.json.sig` to the root of the
-   `gh-pages` branch (https://ththeaayur.github.io/VYUK/
-   updates.json). Nothing else on that branch changes.
-5. Verify from a machine running the OLD build: the update check
-   must report the new version as "available" with the right
-   URL and SHA-256 — and an install on the new version must
-   report "up to date".
+**Step 1 — build the installer.** Run the installer workflow
+(`.github/workflows/build-installer.yml`); it freezes the app
+and builds the installer. The frozen app tree it produces is
+`dist\vyuk` — that tree IS the update source. Do not build
+the update zip from a source checkout: the frozen tree is
+what is installed, and the zip must match it byte for byte
+in the files it covers.
+
+**Step 2 — build the update zip.** From the repo root, on the
+release machine:
+
+```bat
+python scripts\build_update_zip.py --tree dist\vyuk --out releases\ --verify
+```
+
+`--verify` runs the pre-publish verifier
+(`scripts/verify_update_zip.py`) on the built zip before
+printing the manifest fields, and **refuses to emit them
+when verification fails** — zip-slip, credential paths,
+`data/` contents, version mismatch, or a missing/unsigned/
+wrong-key install manifest. A zip that fails verification
+cannot reach the signing step: there are no manifest fields
+to sign without it. The verifier also writes a record next
+to the zip (`vyuk-update-<version>.zip.verify.json`); keep
+it — Step 5 checks it. Record the printed `url` and `sha256`.
+
+The zip shape is a bare tree (`core/version.py` at the zip
+root, no wrapper folder) — that is what the extractor
+expects. The builder writes the manifest fields for its
+output; the URL is a feed field, not baked into the zip, so
+re-running the builder with the real asset URL (Step 3)
+does not change the zip bytes or its SHA-256.
+
+**Step 3 — attach the zip to the GitHub Release.** Upload
+`vyuk-update-<version>.zip` as a Release asset (D-UPD-05:
+the update zip travels as a GitHub Release asset, never
+from anywhere else). Copy the asset's HTTPS URL. If the URL
+was not known at Step 2, re-run the builder with
+`--url <asset URL> --verify` to get the final fields — the
+zip itself is unchanged, so its SHA-256 stays the one from
+Step 2.
+
+**Step 4 — write the manifest.** Build it with
+`core/install_polish.py: build_update_manifest()` — never
+hand-edit the JSON and hope the bytes are canonical:
+
+```bat
+python -c "import json; from core.install_polish import build_update_manifest, update_manifest_bytes; m = build_update_manifest('6.4.0', url='<asset URL>', sha256='<sha256 from Step 2>', notes='One plain-language line about this release.', cohorts=['internal']); open('docs/update-feed/updates.json','wb').write(update_manifest_bytes(m))"
+```
+
+`update_manifest_bytes()` is the only canonicaliser (sorted
+keys, tight separators) — the signature covers exactly the
+bytes it writes. Rollout fields are validated, never
+silently defaulted: a malformed `rollout_pct`, an unknown
+cohort, or a non-bool `revoked` raises instead of becoming
+a broken feed. The first publish of a version carries
+`cohorts=['internal']` only — the owner first, nobody else.
+Each later step re-runs this step with the next rollout
+fields (`cohorts=['early']`, then `rollout_pct=25`, `50`,
+`100`) and re-signs (Step 6).
+
+**Step 5 — check the verification record.** Open
+`vyuk-update-<version>.zip.verify.json` and confirm every
+check passed, including `manifest_signed`. Do not sign a
+manifest for a zip whose record is missing or failing —
+the gate is this checklist plus the builder's refusal in
+Step 2, not the signer: `packaging/sign_manifest.py` signs
+whatever file it is given, so the record check here is
+what stops a bad zip from reaching it.
+
+**Step 6 — sign on the release machine (offline seed).** The
+seed lives OFFLINE with the owner and is used by path only:
+
+```bat
+python packaging\sign_manifest.py docs\update-feed\updates.json --seed-file C:\path\outside\the\repo\vyuk-update-seed.hex
+```
+
+The script refuses unless the seed's public key matches the
+pinned release key. The seed is never committed, never in CI,
+never in a GitHub secret. This writes
+`docs/update-feed/updates.json.sig` next to the manifest.
+
+**Step 7 — publish to `gh-pages`.** Copy `updates.json` AND
+`updates.json.sig` to the root of the `gh-pages` branch
+(https://ththeaayur.github.io/VYUK/updates.json). Nothing
+else on that branch changes. Publishing is an owner step —
+no workflow, script, or agent ever publishes the feed.
+
+**Step 8 — verify from an old build.** From a machine running
+the OLD build: the update check must report the new version
+as "available" with the right URL and SHA-256. From a
+machine on the NEW version: the check must report "up to
+date". If either is wrong, the feed is wrong — fix it by
+re-publishing a corrected signed manifest, not by touching
+the app. After a rollout step, also confirm the Home line
+shows the offer (or stays silent for installs outside the
+step) and that the "What's new" line appears once after the
+update is applied.
+
+**Step 9 — roll out, one signed publish per step.** Repeat
+Steps 4–8 for each rollout step (`internal` → `early` →
+25% → 50% → 100%, at least 48 hours per step, owner looks
+before each step). No auto-promotion, ever.
+
+## After a bad rollout — the bad-version-store constraint
+
+If a version turns out bad in the field, pulling it back is a
+feed publish (`revoked: true`, Step 4–8). But re-publishing
+the SAME bytes afterwards buys nothing: the bad-version
+store is keyed by (version, zip SHA-256), so a client that
+already marked that version bad refuses the identical zip
+again, and `apply_staged()` refuses a same-version rebuild.
+**A fixed build ships as a NEW version** (6.4.0 → 6.4.1),
+never as a re-published 6.4.0. The new version's zip has a
+different SHA-256, so it is offered and applies normally.
+
+## Key-rotation drill (loopback only — U-16)
+
+The drill proves the rotation path works WITHOUT touching
+the real key. It runs on loopback with a throwaway dev
+keypair, and it is automated as part of the Phase 5 proof
+(`tests/test_updates_phase5_e2e.py::test_key_rotation_drill`):
+
+```bat
+python packaging\sign_manifest.py --generate-keypair
+```
+
+That prints a dev seed and its public key and writes nothing.
+Then, on loopback only: sign a test feed with the dev key
+(`packaging/sign_manifest.py <manifest> --allow-dev-key`),
+serve it, and check with the OLD pin (the feed must report
+"untrusted") and with the NEW pin (it must report "up to
+date"). A tampered feed under the new pin must still report
+"untrusted". The signer refuses any key but the pinned one
+unless `--allow-dev-key` is passed, and `--allow-dev-key`
+prints DEV-ONLY — a release feed is never signed that way.
+
+The real rotation, when it is ever needed, is a two-release
+job: ship the new public pin inside an app update first, and
+sign feeds with the new key only after that build is the
+oldest in the field. Builds in the field distrust every feed
+signed with the new key until the pin ships inside them.
 
 ## Key custody
 

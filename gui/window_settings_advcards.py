@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QAbstractScrollArea,
     QAbstractSpinBox,
+    QCheckBox,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -764,6 +765,76 @@ class SettingsAdvCardsMixin:
         self.update_label.setObjectName("cardHint")
         self.update_label.setWordWrap(True)
         about.addWidget(self.update_label)
+        # Updates Phase 3 (U-12): live download progress — a
+        # label plus Pause/Cancel, all hidden until a download
+        # is actually staging. The label is filled by the
+        # 500 ms poll in BrainServicesMixin
+        # (_refresh_update_progress); the buttons call
+        # _on_pause_update_clicked / _on_cancel_update_clicked
+        # there. Nothing here starts a download.
+        self.update_progress_label = QLabel("")
+        self.update_progress_label.setObjectName("cardHint")
+        self.update_progress_label.setWordWrap(True)
+        self.update_progress_label.setVisible(False)
+        about.addWidget(self.update_progress_label)
+        update_progress_row = QHBoxLayout()
+        self.btn_pause_update = QPushButton("Pause")
+        self.btn_pause_update.clicked.connect(
+            self._on_pause_update_clicked)
+        self.btn_pause_update.setVisible(False)
+        update_progress_row.addWidget(self.btn_pause_update)
+        self.btn_cancel_update = QPushButton("Cancel download")
+        self.btn_cancel_update.clicked.connect(
+            self._on_cancel_update_clicked)
+        self.btn_cancel_update.setVisible(False)
+        update_progress_row.addWidget(self.btn_cancel_update)
+        update_progress_row.addStretch()
+        about.addLayout(update_progress_row)
+        # Updates Phase 3 (U-11): the metered-unknown choice —
+        # "Download anyway" (the only path that sets
+        # allow_on_unknown_metered, after this explicit tap)
+        # and "Not now" (back to the pre-download state). Both
+        # hidden until _on_update_stage_completed shows them
+        # for a "metered_unknown" result.
+        metered_row = QHBoxLayout()
+        self.btn_download_anyway = QPushButton("Download anyway")
+        self.btn_download_anyway.clicked.connect(
+            self._on_metered_download_anyway_clicked)
+        self.btn_download_anyway.setVisible(False)
+        metered_row.addWidget(self.btn_download_anyway)
+        self.btn_metered_not_now = QPushButton("Not now")
+        self.btn_metered_not_now.clicked.connect(
+            self._on_metered_not_now_clicked)
+        self.btn_metered_not_now.setVisible(False)
+        metered_row.addWidget(self.btn_metered_not_now)
+        metered_row.addStretch()
+        about.addLayout(metered_row)
+        # Updates Phase 2 (D-UPD-07): "Join early updates" —
+        # the Settings surface for the early cohort. Writes via
+        # set_cohort_opt_in("early", ...) through
+        # _on_early_updates_toggled (BrainServicesMixin); the
+        # voice tool join_early_updates writes the same seam.
+        # "internal" is never offered here — the toggle only
+        # ever writes "early". The initial state is read from
+        # the cohorts file at build; a voice join/leave while
+        # Settings is already open shows on the next card
+        # refresh (Phase 3: _refresh_early_updates_checkbox
+        # re-reads the file after every check/stage completes).
+        self.chk_early_updates = QCheckBox("Join early updates")
+        self.chk_early_updates.setToolTip(
+            "Get new VYUK versions before the general rollout. "
+            "Turn it off any time to go back to the general "
+            "rollout.")
+        try:
+            from voice_assistant.core.gui_facade import (
+                updater_policy as _pol)
+            self.chk_early_updates.setChecked(
+                "early" in _pol.opted_in_cohorts())
+        except Exception:  # noqa: BLE001 — unknown reads as off
+            self.chk_early_updates.setChecked(False)
+        self.chk_early_updates.toggled.connect(
+            self._on_early_updates_toggled)
+        about.addWidget(self.chk_early_updates)
         # S12 (S1+S2): reach the files behind the app — her
         # data folder, and what she has been doing lately.
         about_row = QHBoxLayout()
@@ -777,6 +848,11 @@ class SettingsAdvCardsMixin:
         about.addLayout(about_row)
         self._update_info: dict | None = None
         self._update_busy = False
+        # Updates Phase 3 (U-11): set ONLY by the explicit
+        # "Download anyway" tap, consumed (and cleared) by the
+        # one _on_updates_clicked stage it triggers.
+        self._update_allow_unknown_metered = False
+        self._update_progress_timer = None
         try:
             from voice_assistant.core.gui_facade import updater as _updater  # Phase 3 H1: moved to core/health/
             _pending = _updater.pending_update()
@@ -805,6 +881,16 @@ class SettingsAdvCardsMixin:
         update_actions.addWidget(self.btn_discard_update)
         update_actions.addStretch()
         about.addLayout(update_actions)
+        # Updates Phase 4: why the last rollback happened, in
+        # plain words ("VYUK 6.4.0 wouldn't start, so you're
+        # back on 6.3.0."). Hidden unless a rollback was ever
+        # recorded for the build now running; the text is set by
+        # _refresh_update_buttons(), which runs at build time
+        # (below) and after every update action.
+        self.update_rollback_reason_label = QLabel("")
+        self.update_rollback_reason_label.setWordWrap(True)
+        self.update_rollback_reason_label.setVisible(False)
+        about.addWidget(self.update_rollback_reason_label)
         # Mac Phase 7 (Group C): Uninstall VYUK… — darwin only.
         # The button shows the delete-my-data choice (default
         # keep, PF-24) and moves the .app to the Trash via Finder;

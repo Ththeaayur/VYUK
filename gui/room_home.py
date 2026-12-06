@@ -397,6 +397,97 @@ def briefing_summary_for(schedule_text):
 
 
 # ------------------------------------------------------------------
+# Update line — the Home one-liner (updates Phase 2, D-UPD-01)
+# ------------------------------------------------------------------
+# THE SURFACE DECISION. Phase 1 deferred this line because no
+# existing surface fits, and that is still true of the three
+# candidates it named:
+#   * the old home strip is removed (DEMOTIONS above — the date
+#     already reads in the vitals line);
+#   * the vitals strip refreshes ~1 Hz from telemetry and would
+#     overwrite any line written into it;
+#   * the degradation banner is owned by the degradation module
+#     (its text, its fix route, its narrow-tier behaviour).
+# So the line gets its OWN label, in the centre column, directly
+# under the degradation banner — the banner's precedent, not its
+# widget. Why there, and not above the vitals strip: the banner
+# slot is the one place in the centre column whose show/hide
+# costs nothing when hidden (a hidden QLabel takes no space),
+# whose visible cost is measured (the banner's own history: a
+# one-line notice costs ~20 px, absorbed by the top stretch —
+# the orb's 35–55% band has the slack), and which the user sees
+# without scrolling, at every width. Above the vitals it would
+# sit under the bottom stretch, shrinking the stretch that
+# holds the orb's centre, and it would read as telemetry.
+# The label is hidden whenever there is nothing to say (up to
+# date, not offered, revoked, untrusted, no feed, error) — the
+# quiet check is silent when up to date, and this label is the
+# whole of its voice. It never shows a modal, never plays a
+# sound, never steals focus, and never appears mid-task: the
+# text is set only by _refresh_home_update_line during Home's
+# own refresh, never by the background check thread (the check
+# writes the offer file; Home reads it). Tapping the line opens
+# Settings → About, where the Download / Discard / Roll back
+# buttons live — the line itself carries no action, because the
+# Settings card is the one place those buttons already exist.
+# A staged update outranks an offer: once downloaded, the line
+# that matters is "restart to install it", until the restart
+# happens. The stepping-stone case (applies False) gets its own
+# sentence — the voice/GUI canonical words — and no Download
+# anywhere.
+# ------------------------------------------------------------------
+
+def update_line_for(offer, pending, whats_new=None):
+    """The Home update line for an offer and a staged update.
+
+    ``offer`` is the dict from data/update_offer.json (or None);
+    ``pending`` is updater.pending_update() (or None);
+    ``whats_new`` is the list of pending changelog entries from
+    core/w10_wiring.changelog_action (or None/empty). Returns
+    {"text": str | None, "visible": bool, "action": str | None} —
+    action is "settings_about" when the line is shown (tap it to
+    open Settings → About), "whats_new" when the line is the
+    what's-new line (tap it to open Settings → Advanced
+    "What's new"), else None. Pure: no Qt, no reads.
+
+    Priority is staged first (restart to install is the
+    actionable thing), then the offer (a newer version waiting
+    is more actionable than news about the one just
+    installed), then what's-new. Pending entries survive
+    unmarked while an offer is showing and surface once it
+    clears; the full list is always in Settings → Advanced
+    "What's new".
+    """
+    if isinstance(pending, dict) and pending.get("version"):
+        version = str(pending.get("version") or "").strip()
+        return {"text": (f"VYUK {version} is downloaded — restart "
+                         "VYUK to install it."),
+                "visible": True, "action": "settings_about"}
+    if isinstance(offer, dict) and offer.get("version"):
+        version = str(offer.get("version") or "").strip()
+        if not version:
+            return {"text": None, "visible": False, "action": None}
+        if offer.get("applies") is False:
+            minimum = str(offer.get("min_version") or "").strip()
+            return {"text": (f"VYUK {version} is available, but it "
+                             f"needs VYUK {minimum} first — install "
+                             "that one, then this one."),
+                    "visible": True, "action": "settings_about"}
+        return {"text": (f"VYUK {version} is ready — what's new, "
+                         "download"),
+                "visible": True, "action": "settings_about"}
+    entries = [e for e in (whats_new or []) if isinstance(e, dict)]
+    if entries:
+        newest = entries[-1]
+        version = str(newest.get("version") or "").strip()
+        text = str(newest.get("text") or "").strip()
+        if version and text:
+            return {"text": (f"New in VYUK {version}: {text}"),
+                    "visible": True, "action": "whats_new"}
+    return {"text": None, "visible": False, "action": None}
+
+
+# ------------------------------------------------------------------
 # Contrast — WCAG, local so this module stays dependency-free.
 # Colours arrive as hex strings from the token source (the caller
 # passes them in); no colour literal lives in this file.

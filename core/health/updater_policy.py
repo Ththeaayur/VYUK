@@ -25,10 +25,20 @@ from .updater_paths import _data_dir
 # version that is revoked. The install id is a random value created
 # once and stored in the data dir — it is never derived from the
 # user's identity, and it must not identify the user.
+#
+# The "internal" cohort (U-17, updates Phase 2) is the one exception
+# to opt-in: it is NEVER granted by the feed and NEVER opt-in-able.
+# It is a local fact only — a marker file in data/ (see
+# is_internal_install / set_internal_install), created by the
+# owner-only repo script scripts/mark_internal_install.py on the
+# owner's own machine. The feed can name "internal" in its cohorts
+# list, but that names the group; it cannot place any install in it.
+# A revoked version still beats internal, exactly like every cohort.
 # ---------------------------------------------------------------------------
 
 _INSTALL_ID_NAME = "update_install_id"
 _COHORTS_NAME = "update_cohorts.json"
+_INTERNAL_NAME = "update_internal.json"
 COHORTS = ("internal", "early", "general")
 
 
@@ -56,17 +66,78 @@ def install_id(data_dir: Path | None = None) -> str:
 
 def opted_in_cohorts(data_dir: Path | None = None) -> list[str]:
     """Cohorts this install opted into (Settings / voice "join the
-    early updates"). Never raises; an unreadable file means none."""
+    early updates"). Never raises; an unreadable file means none.
+
+    "internal" is never returned here, even if somebody hand-edits
+    update_cohorts.json to list it: the only path into the internal
+    cohort is the local marker (is_internal_install), never the
+    opt-in file, never the feed. A hand-edited opt-in file is the
+    same trust boundary as the marker itself (local write access
+    to data/), but the two paths are kept separate on purpose so a
+    mistake in one cannot silently grant the other."""
     root = Path(data_dir) if data_dir is not None else _data_dir()
     try:
         data = json.loads((root / _COHORTS_NAME).read_text(
             encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("cohorts"),
                                                  list):
-            return [c for c in data["cohorts"] if c in COHORTS]
+            return [c for c in data["cohorts"]
+                    if c in COHORTS and c != "internal"]
     except Exception:  # noqa: BLE001 — no opt-ins recorded
         pass
     return []
+
+
+def is_internal_install(data_dir: Path | None = None) -> bool:
+    """Is this the owner's internal install? True only when the
+    local marker data/update_internal.json exists and says
+    {"internal": true}. Never raises; anything unreadable,
+    malformed, or saying otherwise means NOT internal (fail
+    closed — a broken marker grants nothing).
+
+    The marker holds no identity: no install id, no account, no
+    machine fingerprint — just the boolean plus a marked_at
+    timestamp for audit. It lives in data/, which the updater's
+    apply step never touches (updater_apply skips data/ on
+    backup/restore), so it survives updates. The feed cannot set
+    it: rollout_eligible() never reads the manifest for this, and
+    check() passes only this local read."""
+    root = Path(data_dir) if data_dir is not None else _data_dir()
+    try:
+        data = json.loads((root / _INTERNAL_NAME).read_text(
+            encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — no marker: not internal
+        return False
+    return isinstance(data, dict) and data.get("internal") is True
+
+
+def set_internal_install(on: bool,
+                         data_dir: Path | None = None) -> dict:
+    """Create (or remove) the internal-install marker. This is the
+    ONLY writer of the marker, and its only caller is the
+    owner-only repo script scripts/mark_internal_install.py — it
+    must never be called from a voice tool, a Settings handler,
+    or any code path the feed can reach. Returns
+    {"ok": True, "internal": bool}. Never raises."""
+    root = Path(data_dir) if data_dir is not None else _data_dir()
+    path = root / _INTERNAL_NAME
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        if on:
+            from datetime import datetime, timezone
+            path.write_text(json.dumps(
+                {"internal": True,
+                 "marked_at": datetime.now(timezone.utc).isoformat(
+                     timespec="seconds")},
+                sort_keys=True), encoding="utf-8")
+        else:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+    except Exception as exc:  # noqa: BLE001 — unwritable: say so
+        return {"ok": False, "reason": f"could not save: {exc}"}
+    return {"ok": True, "internal": bool(on)}
 
 
 def set_cohort_opt_in(cohort: str, on: bool,
@@ -97,7 +168,8 @@ def set_cohort_opt_in(cohort: str, on: bool,
 
 
 def rollout_eligible(manifest: dict, install_id_value: str,
-                     opted_in: list[str] | None = None) -> dict:
+                     opted_in: list[str] | None = None,
+                     is_internal: bool = False) -> dict:
     """Pure eligibility decision for one feed manifest.
 
     Returns {"eligible": bool, "revoked": bool, "reason": str,
@@ -105,6 +177,17 @@ def rollout_eligible(manifest: dict, install_id_value: str,
     field (a rollout_pct outside 0-100, a non-list cohorts) makes
     the manifest an error, not a guess — the caller reports it as a
     broken feed.
+
+    `is_internal` is a LOCAL fact (is_internal_install(), read
+    from data/ by the caller) — never anything from the manifest.
+    When it is True and the feed names "internal" in its cohorts,
+    this install is offered the version at rollout_pct 0, exactly
+    like an opted-in cohort beats the percentage. The feed naming
+    "internal" grants nothing to an install whose local marker
+    says otherwise, and no manifest field can set is_internal:
+    check() is the only caller that supplies it, from the local
+    marker. Revocation is decided before any of this, so a pulled
+    version is never offered — internal included.
     """
     version = str(manifest.get("version") or "")
     revoked_versions = manifest.get("revoked_versions") or []
@@ -127,6 +210,11 @@ def rollout_eligible(manifest: dict, install_id_value: str,
                           f"({cohorts!r})",
                 "cohort": None, "rollout_pct": pct}
     opted = opted_in if opted_in is not None else []
+    if is_internal and "internal" in cohorts:
+        return {"eligible": True, "revoked": False,
+                "reason": f"you're on the internal build, so you "
+                          f"got {version} first",
+                "cohort": "internal", "rollout_pct": pct}
     for cohort in opted:
         if cohort in cohorts:
             return {"eligible": True, "revoked": False,
@@ -155,6 +243,33 @@ def _rollout_pct(manifest: dict) -> int:
 # ---------------------------------------------------------------------------
 # check()
 # ---------------------------------------------------------------------------
+
+
+def metered_state() -> str:
+    """The connection's metered state: "metered" / "unmetered" /
+    "unknown" — read from the SAME power_policy.current_policy()
+    call _policy_refusal() uses, so the two can never disagree
+    about what the sensor said. Never raises; an unreadable
+    policy (or a policy with no metered reading) is "unknown" —
+    never guessed from SSID or interface type.
+
+    Updates Phase 3 (U-11), route (ii): no detector ships, so on
+    real Windows today this is "unknown" (the WinRT binding the
+    sensor needs is not a dependency — Phase 0 A3). The honest
+    surface for that is the "metered_unknown" refusal in
+    download_and_stage(), not a silent download."""
+    try:
+        policy = power_policy.current_policy()
+    except Exception:  # noqa: BLE001 — unreadable policy: unknown
+        return "unknown"
+    if not isinstance(policy, dict):
+        return "unknown"
+    metered = policy.get("metered")
+    if metered is True:
+        return "metered"
+    if metered is False:
+        return "unmetered"
+    return "unknown"
 
 
 def _policy_refusal(kind: str) -> str | None:

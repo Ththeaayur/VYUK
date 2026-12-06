@@ -20,17 +20,147 @@ this tool offers nothing and installs nothing.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 
-def check_for_updates() -> str:
+
+def _human_bytes(n) -> str:
+    """Plain-words byte count, mirroring
+    core/health/updater_stage._human_bytes (kept local so this
+    voice module stays Qt-free and import-light). Never raises."""
+    try:
+        value = float(int(n))
+    except (TypeError, ValueError):
+        return "unknown"
+    if value < 0:
+        value = 0.0
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            if unit == "bytes":
+                return f"{int(value)} bytes"
+            text = f"{value:.1f}"
+            if text.endswith(".0"):
+                text = text[:-2]
+            return f"{text} {unit}"
+        value /= 1024
+    return f"{int(value)} bytes"
+
+
+def _progress_numbers(snap: dict):
+    """(downloaded_str, total_str|None, pct|None, speed_str|None,
+    eta_str|None) for a download_progress() snapshot. Speed and
+    ETA are computed ONLY from started_at + downloaded, honestly:
+    no speed before 1 s has elapsed or 0 bytes have landed, no
+    ETA without a known total or a positive speed."""
+    downloaded = 0
+    try:
+        downloaded = max(0, int(snap.get("downloaded") or 0))
+    except (TypeError, ValueError):
+        downloaded = 0
+    total = snap.get("total")
+    try:
+        total = None if total is None else max(0, int(total))
+    except (TypeError, ValueError):
+        total = None
+    pct = (100.0 * downloaded / total) if total else None
+    speed = eta = None
+    started_at = snap.get("started_at")
+    if started_at and downloaded > 0:
+        try:
+            start = datetime.fromisoformat(
+                str(started_at).replace("Z", "+00:00"))
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            elapsed = (datetime.now(timezone.utc) - start
+                       ).total_seconds()
+        except (ValueError, TypeError):
+            elapsed = 0.0
+        if elapsed >= 1.0:
+            rate = downloaded / elapsed
+            if rate > 0:
+                speed = f"{_human_bytes(rate)}/s"
+                if total and total > downloaded:
+                    remaining = (total - downloaded) / rate
+                    if remaining < 60:
+                        eta = f"about {int(remaining)} seconds"
+                    elif remaining < 3600:
+                        eta = (f"about {int(remaining // 60)} "
+                               f"minutes")
+                    else:
+                        eta = (f"about {remaining / 3600:.1f} "
+                               "hours")
+    return (_human_bytes(downloaded),
+            _human_bytes(total) if total is not None else None,
+            pct, speed, eta)
+
+
+def check_update_download_progress() -> str:
+    """\"How's the update download going?\" (updates Phase 3,
+    U-12) — a thin voice read over updater.download_progress(),
+    following the check_for_updates pattern (T0 read: it changes
+    nothing). Speaks real bytes/total (or \"size unknown\") and
+    the state; speed/ETA only when _progress_numbers can compute
+    them honestly. Never raises."""
+    try:
+        from .health import updater as _updater
+        snap = _updater.download_progress()
+    except Exception as exc:  # noqa: BLE001
+        return ("I couldn't read the update download progress "
+                f"just now ({exc}).")
+    if not isinstance(snap, dict):
+        return "No update download is running."
+    state = str(snap.get("state") or "idle")
+    version = str(snap.get("version") or "").strip()
+    dl, total, pct, speed, eta = _progress_numbers(snap)
+    if state == "idle":
+        return ("No update download is running — nothing has "
+                "been downloaded in this session.")
+    what = f"VYUK {version}" if version else "The update"
+    if total is None:
+        amounts = f"{dl} downloaded, size unknown"
+    else:
+        amounts = f"{dl} of {total}"
+        if pct is not None:
+            amounts += f" ({pct:.0f}%)"
+    extra = ""
+    if speed:
+        extra += f", {speed}"
+        if eta:
+            extra += f", {eta} left"
+    if state == "downloading":
+        return f"{what} is downloading — {amounts}{extra}."
+    if state == "paused":
+        return (f"{what} download is paused at {amounts} — "
+                "the partial file is kept, so it can resume "
+                "where it left off.")
+    if state == "cancelled":
+        return (f"{what} download was cancelled at {amounts} — "
+                "the partial file is kept so you can resume it "
+                "later.")
+    if state == "done":
+        return (f"{what} finished downloading — {amounts}. "
+                "Restart VYUK to install it.")
+    return (f"{what} download ran into an error at {amounts} — "
+            "nothing was staged.")
+
+
+def check_for_updates(result: dict | None = None) -> str:
     """\"Is there a new version of VYUK?\" — the update check,
     spoken. Runs the same check() the Settings Updates card runs:
     the feed is fetched, its detached Ed25519 signature is
     verified against the pinned release key BEFORE anything in it
     is parsed, and only then is the state reported. An untrusted
-    feed is a refusal, never a version."""
+    feed is a refusal, never a version.
+
+    ``result`` is an already-fetched check() result (the
+    download_update path passes the one it already has, so the
+    stepping-stone line is spoken from it instead of fetching
+    the feed a second time). When None, check() runs here."""
     from .health import updater as _updater
 
-    result = _updater.check()
+    if result is None:
+        result = _updater.check()
+    if not isinstance(result, dict):
+        result = {"state": "error"}
     state = str(result.get("state") or "error")
     current = str(result.get("current_version") or "").strip()
     if state == "available":
@@ -96,4 +226,18 @@ def register_all(registry) -> None:
             "checks; it never downloads or installs anything."),
         parameters={"type": "object", "properties": {}},
         handler=check_for_updates,
+    )
+    registry.register(
+        name="check_update_download_progress",
+        description=(
+            "How is the update download going? Reads the live "
+            "update-download progress — bytes downloaded of the "
+            "total (or size unknown), and whether it is "
+            "downloading, paused, cancelled, done or idle — with "
+            "speed and ETA when they can be computed from the "
+            "download so far. Use for 'how is the update download "
+            "going?', 'is the update still downloading?'. A read "
+            "only; it never starts, pauses or cancels anything."),
+        parameters={"type": "object", "properties": {}},
+        handler=check_update_download_progress,
     )

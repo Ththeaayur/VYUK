@@ -225,6 +225,8 @@ TOOL_FRIENDLY_NAMES = {
     "grant_site": "Grant site",
     "download_update": "Download update",
     "rollback_update": "Roll back update",
+    # Updates Phase 3 (U-12): the live download-progress read.
+    "check_update_download_progress": "Update download progress",
     "run_doctor": "Run the doctor",
     "calibrate_microphone": "Calibrate microphone",
     "my_itinerary": "My itinerary",

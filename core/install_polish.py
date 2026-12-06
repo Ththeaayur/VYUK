@@ -286,13 +286,60 @@ def describe_pack_progress(progress: dict, *, bundled_tier: str | None = None,
 # --- Update feed manifest ----------------------------------------------
 def build_update_manifest(version: str, *, url: str | None = None,
                           sha256: str | None = None, notes: str = "",
-                          min_version: str | None = None) -> dict:
+                          min_version: str | None = None,
+                          rollout_pct: int | None = None,
+                          cohorts: list[str] | None = None,
+                          revoked: bool | None = None,
+                          revoked_versions: list[str] | None = None
+                          ) -> dict:
     """The manifest shape core/health/updater.check() expects.
     `url`/`sha256` name the update zip for a NEWER version and are
     omitted while the feed's version is the current one (check()
     reports "up_to_date" before requiring them). `min_version` is
     the oldest build the update can be applied from, when one
-    applies."""
+    applies.
+
+    Rollout fields (updates Phase 5, U-04) — all validated, never
+    silently defaulted: a malformed value raises ValueError, so a
+    typo can never become a broken feed. `rollout_pct` is an int
+    0-100 (a bool is not an int here); `cohorts` is a list of
+    cohort names from core/health/updater_policy.COHORTS
+    ("internal" / "early" / "general"); `revoked` is a bool;
+    `revoked_versions` is a list of version strings. A field is
+    omitted from the manifest unless it was passed — the existing
+    callers, which pass none of these, are unchanged. The cohort
+    set is imported lazily: this module must not import core at
+    module level (config_spec imports UPDATE_FEED_URL from here)."""
+    if rollout_pct is not None:
+        if isinstance(rollout_pct, bool) or \
+                not isinstance(rollout_pct, int) or \
+                not 0 <= rollout_pct <= 100:
+            raise ValueError(
+                "rollout_pct must be an int 0-100, got "
+                f"{rollout_pct!r}")
+    if cohorts is not None:
+        if not isinstance(cohorts, list):
+            raise ValueError(
+                f"cohorts must be a list of cohort names, got "
+                f"{cohorts!r}")
+        from .health.updater_policy import COHORTS
+        for cohort in cohorts:
+            if not isinstance(cohort, str) or cohort not in COHORTS:
+                raise ValueError(
+                    "cohorts must name known cohorts "
+                    f"{list(COHORTS)}, got {cohort!r}")
+    if revoked is not None and not isinstance(revoked, bool):
+        raise ValueError(f"revoked must be a bool, got {revoked!r}")
+    if revoked_versions is not None:
+        if not isinstance(revoked_versions, list):
+            raise ValueError(
+                "revoked_versions must be a list of version "
+                f"strings, got {revoked_versions!r}")
+        for item in revoked_versions:
+            if not isinstance(item, str) or not item:
+                raise ValueError(
+                    "revoked_versions must be non-empty version "
+                    f"strings, got {item!r}")
     manifest = {"version": version}
     if url is not None:
         manifest["url"] = url
@@ -301,6 +348,14 @@ def build_update_manifest(version: str, *, url: str | None = None,
     manifest["notes"] = notes or ""
     if min_version is not None:
         manifest["min_version"] = min_version
+    if rollout_pct is not None:
+        manifest["rollout_pct"] = rollout_pct
+    if cohorts is not None:
+        manifest["cohorts"] = list(cohorts)
+    if revoked is not None:
+        manifest["revoked"] = revoked
+    if revoked_versions is not None:
+        manifest["revoked_versions"] = list(revoked_versions)
     return manifest
 
 
