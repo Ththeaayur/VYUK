@@ -114,7 +114,17 @@
     "free": null,
     "read": true
   },
+  "ask_preference": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "ask_screen": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "ask_timeline": {
     "confirm": false,
     "free": null,
     "read": true
@@ -158,6 +168,16 @@
     "confirm": true,
     "free": null,
     "read": false
+  },
+  "backup_loss_check": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "backup_run_status": {
+    "confirm": false,
+    "free": null,
+    "read": true
   },
   "backup_status": {
     "confirm": false,
@@ -310,6 +330,11 @@
     "read": true
   },
   "cancel_calendar_event": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "cancel_timer": {
     "confirm": true,
     "free": null,
     "read": false
@@ -484,6 +509,11 @@
     "free": null,
     "read": false
   },
+  "connect_other_pc": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "connect_wifi": {
     "confirm": true,
     "free": null,
@@ -604,6 +634,11 @@
     "free": null,
     "read": false
   },
+  "crop_to_subject": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "csv_column_stats": {
     "confirm": false,
     "free": null,
@@ -709,6 +744,11 @@
     "free": null,
     "read": true
   },
+  "dev_workflow": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "diagnostics_preview": {
     "confirm": false,
     "free": null,
@@ -718,6 +758,11 @@
     "confirm": false,
     "free": null,
     "read": true
+  },
+  "disconnect_other_pc": {
+    "confirm": true,
+    "free": null,
+    "read": false
   },
   "discord_presence": {
     "confirm": false,
@@ -748,6 +793,11 @@
     "confirm": false,
     "free": null,
     "read": true
+  },
+  "dismiss_alarm": {
+    "confirm": true,
+    "free": null,
+    "read": false
   },
   "display_control": {
     "confirm": false,
@@ -869,6 +919,16 @@
     "free": "wake",
     "read": false
   },
+  "end_focus": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "enhance_photo": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "ent_shelf_list": {
     "confirm": false,
     "free": null,
@@ -939,6 +999,11 @@
     "free": null,
     "read": true
   },
+  "explore_app": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "extension_approve": {
     "confirm": true,
     "free": null,
@@ -990,6 +1055,36 @@
     "read": false
   },
   "eyes_fusion": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "eyes_kinds": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "eyes_off": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "eyes_on": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "eyes_pause": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "eyes_set_verbosity": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "eyes_status": {
     "confirm": false,
     "free": null,
     "read": true
@@ -1099,6 +1194,11 @@
     "free": null,
     "read": true
   },
+  "find_my_phone": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "find_process_on_port": {
     "confirm": false,
     "free": null,
@@ -1115,6 +1215,11 @@
     "read": true
   },
   "firstrun_record": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "fix_pc": {
     "confirm": true,
     "free": null,
     "read": false
@@ -1148,6 +1253,11 @@
     "confirm": false,
     "free": "app-state",
     "read": false
+  },
+  "focus_status": {
+    "confirm": false,
+    "free": null,
+    "read": true
   },
   "focus_timer_report": {
     "confirm": false,
@@ -1185,6 +1295,16 @@
     "read": false
   },
   "forget_documents": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "forget_lesson": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "forget_timeline_day": {
     "confirm": true,
     "free": null,
     "read": false
@@ -1290,6 +1410,11 @@
     "read": true
   },
   "get_current_time_date": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "get_email_triage": {
     "confirm": false,
     "free": null,
     "read": true
@@ -1454,10 +1579,30 @@
     "free": null,
     "read": false
   },
+  "hold_key": {
+    "confirm": false,
+    "free": "hands",
+    "read": false
+  },
+  "home_control": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "home_inventory": {
     "confirm": false,
     "free": "app-state",
     "read": false
+  },
+  "home_list": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "home_state": {
+    "confirm": false,
+    "free": null,
+    "read": true
   },
   "hosts_view": {
     "confirm": false,
@@ -1514,9 +1659,19 @@
     "free": "app-state",
     "read": false
   },
+  "index_photos": {
+    "confirm": false,
+    "free": "app-state",
+    "read": false
+  },
   "init_backup_repo": {
     "confirm": true,
     "free": null,
+    "read": false
+  },
+  "input_attempt": {
+    "confirm": false,
+    "free": "hands",
     "read": false
   },
   "installer_validate": {
@@ -1649,6 +1804,16 @@
     "free": null,
     "read": true
   },
+  "legacy_record": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "legacy_status": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "lifeadmin": {
     "confirm": false,
     "free": null,
@@ -1709,6 +1874,16 @@
     "free": null,
     "read": true
   },
+  "list_interrupted": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "list_lessons": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "list_local_devices": {
     "confirm": false,
     "free": null,
@@ -1755,6 +1930,11 @@
     "read": true
   },
   "list_startup_programs": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "list_timers": {
     "confirm": false,
     "free": null,
     "read": true
@@ -1834,6 +2014,31 @@
     "free": "window/display session state",
     "read": false
   },
+  "mastery_ledger": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "mastery_practice": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "mastery_report": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "mastery_review": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "mastery_table": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "mcp_registry": {
     "confirm": true,
     "free": null,
@@ -1860,6 +2065,11 @@
     "read": true
   },
   "meeting_prep_card": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "meeting_question": {
     "confirm": false,
     "free": null,
     "read": true
@@ -1949,6 +2159,11 @@
     "free": null,
     "read": true
   },
+  "modifier_drag": {
+    "confirm": false,
+    "free": "hands",
+    "read": false
+  },
   "monitor_action": {
     "confirm": false,
     "free": null,
@@ -2019,6 +2234,11 @@
     "free": null,
     "read": true
   },
+  "my_data": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "name_generator": {
     "confirm": false,
     "free": null,
@@ -2064,6 +2284,11 @@
     "free": null,
     "read": true
   },
+  "next_slide": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "note_frequency": {
     "confirm": false,
     "free": null,
@@ -2072,6 +2297,11 @@
   "notes": {
     "confirm": false,
     "free": "app-state",
+    "read": false
+  },
+  "notify_my_phone": {
+    "confirm": false,
+    "free": "companion",
     "read": false
   },
   "notify_user": {
@@ -2099,6 +2329,11 @@
     "free": null,
     "read": true
   },
+  "offline_brain_race": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "ollama_delete": {
     "confirm": true,
     "free": null,
@@ -2122,6 +2357,11 @@
   "open_settings_page": {
     "confirm": false,
     "free": "launch/nav args-gated",
+    "read": false
+  },
+  "open_shared_doc": {
+    "confirm": true,
+    "free": null,
     "read": false
   },
   "open_url": {
@@ -2249,6 +2489,16 @@
     "free": null,
     "read": false
   },
+  "phone_link_call": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "phone_notifications": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "photo_face_blur": {
     "confirm": true,
     "free": null,
@@ -2354,10 +2604,20 @@
     "free": "app-state",
     "read": false
   },
+  "preference_status": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "presence_report": {
     "confirm": false,
     "free": null,
     "read": true
+  },
+  "present_file": {
+    "confirm": true,
+    "free": null,
+    "read": false
   },
   "press_hotkey": {
     "confirm": false,
@@ -2383,6 +2643,16 @@
     "confirm": true,
     "free": null,
     "read": false
+  },
+  "print_this": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "printer_status": {
+    "confirm": false,
+    "free": null,
+    "read": true
   },
   "privacy_usage": {
     "confirm": false,
@@ -2469,6 +2739,11 @@
     "free": "output to user",
     "read": false
   },
+  "read_signin_code": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "reading_level": {
     "confirm": false,
     "free": null,
@@ -2509,6 +2784,16 @@
     "free": "capture",
     "read": false
   },
+  "red_eye_fix": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "reflex_game": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "regex_test": {
     "confirm": false,
     "free": null,
@@ -2534,6 +2819,11 @@
     "free": null,
     "read": true
   },
+  "release_key": {
+    "confirm": false,
+    "free": "hands",
+    "read": false
+  },
   "release_record": {
     "confirm": true,
     "free": null,
@@ -2557,6 +2847,16 @@
   "remember_user_fact": {
     "confirm": false,
     "free": "app-state",
+    "read": false
+  },
+  "remote_control": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "remove_object": {
+    "confirm": true,
+    "free": null,
     "read": false
   },
   "rent_split": {
@@ -2594,6 +2894,11 @@
     "free": null,
     "read": false
   },
+  "restore_deleted_file": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "restore_point_before_changes": {
     "confirm": true,
     "free": null,
@@ -2604,6 +2909,16 @@
     "free": "window/display session state",
     "read": false
   },
+  "resume_goal": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "resume_task": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "rhythm_subdivide": {
     "confirm": false,
     "free": null,
@@ -2612,6 +2927,11 @@
   "riddle_time": {
     "confirm": false,
     "free": "app-state",
+    "read": false
+  },
+  "ring_my_phone": {
+    "confirm": true,
+    "free": null,
     "read": false
   },
   "rock_paper_scissors": {
@@ -2699,6 +3019,11 @@
     "free": null,
     "read": false
   },
+  "save_email_draft": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "save_routine": {
     "confirm": true,
     "free": null,
@@ -2728,6 +3053,11 @@
     "confirm": false,
     "free": null,
     "read": true
+  },
+  "scan_page": {
+    "confirm": true,
+    "free": null,
+    "read": false
   },
   "scan_wifi_networks": {
     "confirm": false,
@@ -2869,6 +3199,11 @@
     "free": "app-state",
     "read": false
   },
+  "set_distractions": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "set_focus_assist": {
     "confirm": false,
     "free": "window/display session state",
@@ -2914,6 +3249,11 @@
     "free": null,
     "read": false
   },
+  "set_timer": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "set_volume_level": {
     "confirm": false,
     "free": "window/display session state",
@@ -2922,6 +3262,11 @@
   "set_wallpaper": {
     "confirm": false,
     "free": "window/display session state",
+    "read": false
+  },
+  "share_screen": {
+    "confirm": true,
+    "free": null,
     "read": false
   },
   "shopping_list": {
@@ -2983,6 +3328,11 @@
     "confirm": false,
     "free": null,
     "read": true
+  },
+  "snooze_alarm": {
+    "confirm": true,
+    "free": null,
+    "read": false
   },
   "snooze_email": {
     "confirm": false,
@@ -3139,6 +3489,11 @@
     "free": "companion",
     "read": false
   },
+  "start_focus": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "start_meeting": {
     "confirm": false,
     "free": "capture",
@@ -3174,6 +3529,11 @@
     "free": "capture",
     "read": false
   },
+  "stop_sharing": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "stopwatch": {
     "confirm": false,
     "free": "app-state",
@@ -3193,6 +3553,11 @@
     "confirm": false,
     "free": null,
     "read": true
+  },
+  "straighten_photo": {
+    "confirm": true,
+    "free": null,
+    "read": false
   },
   "strip_image_metadata": {
     "confirm": true,
@@ -3239,7 +3604,17 @@
     "free": "app-state",
     "read": false
   },
+  "summarise_meeting_recording": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "summarise_text": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "summarise_youtube_video": {
     "confirm": false,
     "free": null,
     "read": true
@@ -3354,6 +3729,11 @@
     "free": null,
     "read": true
   },
+  "timeline_recording": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "timezone_convert": {
     "confirm": false,
     "free": null,
@@ -3393,6 +3773,11 @@
     "confirm": false,
     "free": null,
     "read": true
+  },
+  "translate_meeting": {
+    "confirm": true,
+    "free": null,
+    "read": false
   },
   "translations": {
     "confirm": true,
@@ -3470,6 +3855,11 @@
     "read": false
   },
   "tuning_cents": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "turn_timings": {
     "confirm": false,
     "free": null,
     "read": true
@@ -3554,6 +3944,11 @@
     "free": null,
     "read": true
   },
+  "upload_youtube_video": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "url_encode_decode": {
     "confirm": false,
     "free": null,
@@ -3589,10 +3984,40 @@
     "free": "app-state",
     "read": false
   },
+  "video_captions": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "video_cut_timeline": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "video_probe": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "video_silence_cut": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
   "virtual_desktop": {
     "confirm": false,
     "free": "window/display session state",
     "read": false
+  },
+  "vision_download": {
+    "confirm": true,
+    "free": null,
+    "read": false
+  },
+  "vision_status": {
+    "confirm": false,
+    "free": null,
+    "read": true
   },
   "vocab_word": {
     "confirm": false,
@@ -3657,6 +4082,11 @@
   "warranty_log": {
     "confirm": false,
     "free": "app-state",
+    "read": false
+  },
+  "watch": {
+    "confirm": true,
+    "free": null,
     "read": false
   },
   "watch_gestures": {
@@ -3865,6 +4295,11 @@
     "read": false
   },
   "writing_prompt": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
+  "youtube_upload_status": {
     "confirm": false,
     "free": null,
     "read": true

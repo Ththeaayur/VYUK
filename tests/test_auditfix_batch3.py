@@ -751,13 +751,18 @@ class TestCap01Kind(unittest.TestCase):
 
 class TestCov02Five(unittest.TestCase):
     def setUp(self):
-        # Tier 8 (P1): the five tools are free by design in a
-        # user-started session — without this the provenance lock
-        # gates them and the assertFalse verdicts fail. The taint
-        # legs below are unaffected: taint gates before the lock.
+        # 10b ruling #25a: the lock defaults ON (v5.48) and an
+        # unproven session gates every non-read tool — including
+        # these five. These tests pin the TAINT/classification
+        # behaviour (free untainted, gate under taint), so the
+        # session must be user-started first, exactly as
+        # tests/_journey_base.py does; otherwise the lock
+        # drowns the taint assertions. Restored in tearDown.
         self._orig_prov = gate.session_provenance()
         gate.set_session_provenance("user")
-        self.addCleanup(gate.set_session_provenance, self._orig_prov)
+
+    def tearDown(self):
+        gate.set_session_provenance(self._orig_prov)
 
     def test_five_are_out_of_read_only(self):
         for name in COV02_FIVE:

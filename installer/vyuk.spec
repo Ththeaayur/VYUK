@@ -192,6 +192,8 @@ a = Analysis(
     # reachable statically are harmless duplicates. Spec-only:
     # no frozen build exists to verify against yet.
     hiddenimports=[
+        "aiohappyeyeballs",
+        "keyring",  # Wave 2 Track A (Phase 11, 11-7; Q-01): core/desktop/keyring_store.py imports it lazily, so PyInstaller static analysis never sees it — a frozen build would silently lack keyring and every BYOK key save would fall back to the envelope
         "diskcache",
         "pymonctl",  # B-D1 (2026-11-09): PyWinCtl's monitor dependency — core/desktop/pywinctl_wrapper.py imports it dynamically; must be in the frozen build
         "pywinctl",  # B-D1 (2026-11-09): window control — core/desktop/pywinctl_wrapper.py imports it dynamically; must be in the frozen build
@@ -207,6 +209,8 @@ a = Analysis(
         "voice_assistant.core.config",
         "voice_assistant.core.desktop.control",  # Phase 3 D4a INTENTIONAL: control hub moved to core/desktop/
         "voice_assistant.core.google_services",
+        "voice_assistant.core.google_services_token",  # Phase 21 neighbour catch (pre-existing drift since the Wave 3 load-bearing fix-up): doctor.py dynamically imports it (import_module, token-clause check) — must be in the frozen build
+        "voice_assistant.core.phone_link",  # Phase 21 neighbour catch (pre-existing drift since the Wave 3 load-bearing fix-up): the tools_handlers pack loop dynamically imports it (__import__ over the wave-3 tuple) — must be in the frozen build; Phase 21 §2 reads 2FA codes through it
         "voice_assistant.core.packaged_oauth",  # Commercial Phase 0: doctor.py dynamically imports it (import_module) — must be in the frozen build
         "voice_assistant.core.desktop.hotkeys",  # Phase 3 D3 INTENTIONAL: moved to core/desktop/
         "voice_assistant.core.health.integrity",  # Phase 3 H1: moved to core/health/

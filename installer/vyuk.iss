@@ -70,6 +70,13 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName=VYUK
 
+[Messages]
+; Phase 19 item 3 (D6): the installer finish page carries the one
+; line, and the [Run] postinstall entry auto-launches straight into
+; voice setup mode — the app speaks the same line on first launch
+; (core/setup_voice.py INSTALLER_FINISH_LINE).
+FinishedLabel=Setup has finished installing VYUK on your computer. VYUK is installed — it will talk you through setup when it opens.
+
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
@@ -130,6 +137,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.vyuk.brows
 Name: "{group}\VYUK"; Filename: "{app}\vyuk.exe"
 Name: "{group}\Uninstall VYUK"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\VYUK"; Filename: "{app}\vyuk.exe"; Tasks: desktopicon
+; Phase 19 item 11 (D2): right-click "Send to VYUK". A shortcut in
+; the user's SendTo folder makes Explorer offer VYUK for any file;
+; the path arrives as a command-line argument (see main.py) and
+; becomes the current-file context. Inno removes [Icons] entries
+; on uninstall, so the shortcut leaves with the app.
+Name: "{usersendto}\VYUK"; Filename: "{app}\vyuk.exe"
 
 [Run]
 Filename: "{app}\vyuk.exe"; Description: "{cm:LaunchProgram,VYUK}"; Flags: nowait postinstall skipifsilent
@@ -209,7 +222,12 @@ begin
     frozen layout resolves the app's data dir under _internal
     (core/config.py builds DATA_DIR from the frozen module's
     location), while a source-style install keeps data/ beside
-    the exe. Both are user data; neither is a program file. }
+    the exe. Both are user data; neither is a program file.
+    The third location is forward-looking (10b #9): the Tier 3
+    DATA_DIR frozen fix moves the data dir to
+    %LOCALAPPDATA%\VYUK\data — until that fix lands the
+    directory does not exist and this DelTree is a no-op. }
   DelTree(ExpandConstant('{app}\data'), True, True, True);
   DelTree(ExpandConstant('{app}\_internal\data'), True, True, True);
+  DelTree(ExpandConstant('{localappdata}\VYUK'), True, True, True);
 end;

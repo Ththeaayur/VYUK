@@ -19,6 +19,12 @@ from voice_assistant.core.gui_facade import audio_manager
 from voice_assistant.core.gui_facade import live_session  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 import threading
 from .style import ACCENT, BG, LINE_STRONG, TYPE_CARD_TITLE
+from .style_tokens import (
+    HOME_AMBIENT_FILL,
+    HOME_AMBIENT_FILL_LIGHT,
+    HOME_AMBIENT_VIGNETTE,
+    HOME_AMBIENT_VIGNETTE_LIGHT,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -145,6 +151,9 @@ class BridgeSignals(QObject):
     key_test_completed = Signal(str, str)
     # v5.15: the Groq "Test key" verdict lands here the same way.
     groq_key_test_completed = Signal(str, str)
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK "Test key"
+    # verdict lands here as (provider, kind, raw message).
+    byok_key_test_completed = Signal(str, str, str)
     # Round-3 OAuth build: the Settings "Continue with Google" /
     # "Test sign-in" verdict lands here the same way.
     gemini_signin_completed = Signal(str, str)
@@ -336,8 +345,8 @@ class AppShell(QWidget):
         # edges; the orb's own teal glow (set_glow, centred on the
         # orb) is the radial gradient. Off on every other page.
         self._home_bg = False
-        self._home_fill = QColor("#0D161B")
-        self._home_vignette = QColor("#0F2027")
+        self._home_fill = QColor(HOME_AMBIENT_FILL)
+        self._home_vignette = QColor(HOME_AMBIENT_VIGNETTE)
 
     @staticmethod
     def _make_noise() -> QPixmap:
@@ -404,14 +413,15 @@ class AppShell(QWidget):
         reference's ambient background and the paint pass adds
         the subtle vignette; the orb's teal glow is the radial
         gradient (set_glow, centred on the orb). The fill is
-        theme-aware — teal-black (#0D161B) on a dark theme, a
-        light teal tint (#E9F3F3) on a light theme (base_hex
-        luminance decides). Disabled: the fill returns to the
-        theme base (base_hex, or the house BG) and the vignette
-        goes away. No grid, no scanlines on Home."""
+        theme-aware — teal-black (HOME_AMBIENT_FILL) on a dark
+        theme, a light teal tint (HOME_AMBIENT_FILL_LIGHT) on a
+        light theme (base_hex luminance decides). Disabled: the
+        fill returns to the theme base (base_hex, or the house
+        BG) and the vignette goes away. No grid, no scanlines
+        on Home."""
         self._home_bg = bool(enabled)
         if enabled:
-            base = base_hex or "#04090E"
+            base = base_hex or BG
             try:
                 c = QColor(base)
                 lum = (0.299 * c.red() + 0.587 * c.green()
@@ -419,11 +429,11 @@ class AppShell(QWidget):
             except Exception:  # noqa: BLE001
                 lum = 0.0
             if lum > 0.5:
-                self._fill = QColor("#E9F3F3")
-                self._home_vignette = QColor("#C9DCDC")
+                self._fill = QColor(HOME_AMBIENT_FILL_LIGHT)
+                self._home_vignette = QColor(HOME_AMBIENT_VIGNETTE_LIGHT)
             else:
-                self._fill = QColor("#0D161B")
-                self._home_vignette = QColor("#0F2027")
+                self._fill = QColor(HOME_AMBIENT_FILL)
+                self._home_vignette = QColor(HOME_AMBIENT_VIGNETTE)
         elif base_hex:
             try:
                 self._fill = QColor(base_hex)

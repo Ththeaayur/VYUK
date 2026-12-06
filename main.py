@@ -212,6 +212,22 @@ def main():
               f"by hand.")
         return 1
 
+    # Second person (Phase 15, 15.5): point the stores at the
+    # active profile's data root BEFORE anything constructs one.
+    # apply_active_profile reads profiles/active.json, sets the
+    # disk index's data dir, and clears the in-run switch record;
+    # the other stores consult the same resolver at call time.
+    # Guarded end to end — a profiles failure must never stop
+    # VYUK from starting, and the resolver falls back to the
+    # single data dir on its own.
+    try:
+        from voice_assistant.core import profiles as _profiles
+
+        _profile_root = _profiles.apply_active_profile()
+        print(f"[profiles] data root: {_profile_root}")
+    except Exception as exc:  # noqa: BLE001 — startup survives profiles
+        print(f"[profiles] apply_active_profile failed, starting normally: {exc}")
+
     # Install-tree integrity (v5.47, programme item 10): verify the
     # program files on disk against the signed install manifest
     # (core/health/integrity.py) and log any problem loudly. It
@@ -377,6 +393,12 @@ def main():
     # the microphone and the local-brain port — point at the running
     # one and exit quietly instead. The lock object must stay
     # referenced for the life of the process, hence storing it on app.
+    # Phase 19 item 11 (D2): "Send to VYUK" — a file path on the
+    # command line is a handover, not a second launch. When VYUK is
+    # already running, the paths go to the send-to inbox and this
+    # launch exits; the running instance polls the inbox and picks
+    # them up as current-file context.
+    sent_files = [a for a in sys.argv[1:] if os.path.isfile(a)]
     # Guarded: a lock failure (temp-dir / QLockFile error) must never
     # kill startup — fail open and proceed without the lock, using
     # the same fail-open dummy acquire_single_instance itself
@@ -389,16 +411,64 @@ def main():
               f"continuing without it: {exc}")
         instance_lock = presence._FailOpenLock()
     if instance_lock is None:
-        HudDialog.information(
-            None,
-            "VYUK",
-            "VYUK is already running — check your tray/mini orb.",
-        )
+        if sent_files:
+            try:
+                from voice_assistant.core.file_qa import (
+                    deliver_to_running_instance)
+                deliver_to_running_instance(sent_files)
+            except Exception:  # noqa: BLE001 — handoff never raises
+                pass
+            HudDialog.information(
+                None,
+                "VYUK",
+                "VYUK is already running — your file was handed to "
+                "it. Ask it about the file by voice.",
+            )
+        else:
+            HudDialog.information(
+                None,
+                "VYUK",
+                "VYUK is already running — check your tray/mini orb.",
+            )
         return
     app.nova_instance_lock = instance_lock
 
+    if sent_files:
+        try:
+            from voice_assistant.core.file_qa import set_current_files
+            set_current_files(sent_files)
+        except Exception:  # noqa: BLE001 — a failed handover never
+            pass  # blocks startup; the user can hand the file again.
+
     window = MainWindow(service_host=ServiceHost())
     window.show()
+
+    # 10g (F8): warm the Whisper model on its own daemon thread,
+    # right after first paint — the first voice turn then starts
+    # warm instead of paying the model load mid-turn. A separate
+    # thread (not the deferred-startup-checks thread below): a
+    # model load there would delay the integrity check behind it.
+    # Guarded end to end; never breaks launch. On a first launch
+    # without the model this triggers the same bounded download
+    # first use would have triggered, just earlier.
+    try:
+        import threading as _threading
+
+        def _warm_whisper_model():
+            try:
+                from voice_assistant.core.voice import asr as _asr
+
+                _status = _asr.warm_whisper_model()
+                print(f"[STT] Whisper warm-up: {_status['status']} "
+                      f"({_status.get('model') or 'default'})")
+            except Exception as exc:  # noqa: BLE001 — never breaks launch
+                print(f"[STT] Whisper warm-up failed: {exc}")
+
+        _threading.Thread(target=_warm_whisper_model,
+                          name="vyuk-whisper-warmup",
+                          daemon=True).start()
+    except Exception:  # noqa: BLE001 — startup survives
+        pass
 
     # Corrupt memory DB (round-3 C3-F2): if the memory store found
     # data/assistant.db damaged at import, it quarantined the file
