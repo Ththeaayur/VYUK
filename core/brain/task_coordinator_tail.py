@@ -217,9 +217,203 @@ def _fill_second_opinion_brains(coord) -> bool:
         return False
 
 
+# -- live-coordinator holder (10e, Wave 3 load-bearing fix-up) ----------
+# One reference, behind a lock: the coordinator currently running
+# (or paused at a step boundary on) a task. run_task notes itself
+# on entry and clears itself on every exit; a voice turn consults
+# it through live_coordinator() because voice brain turns hold no
+# reference to the GUI session's stashed coordinator — and a
+# routine's coordinator is a per-call local (run_routine_as_task
+# builds one via _default_coordinator and keeps it nowhere), so
+# without this holder a spoken mid-task correction would have no
+# running task to consult at all. One live coordinator at a time
+# (the app runs one task at a time); a newer run replaces an
+# older one, and a clear only clears the coordinator that set it.
+# A pause does NOT clear: a paused task is still the task the
+# user is in, and its remaining steps are still re-plannable.
+# This is a holder, not a subsystem: no thread, no queue, no
+# scheduling — the coordinator itself is the owner.
+import threading as _threading
+
+_LIVE_LOCK = _threading.Lock()
+_LIVE_COORDINATOR = None
+
+
+def note_live_coordinator(coord) -> None:
+    """Mark this coordinator live (called on run_task entry)."""
+    global _LIVE_COORDINATOR
+    with _LIVE_LOCK:
+        _LIVE_COORDINATOR = coord
+
+
+def clear_live_coordinator(coord) -> None:
+    """Clear the live mark, but only for the coordinator that set
+    it — a stale clear never wipes a newer live run."""
+    global _LIVE_COORDINATOR
+    with _LIVE_LOCK:
+        if _LIVE_COORDINATOR is coord:
+            _LIVE_COORDINATOR = None
+
+
+def live_coordinator():
+    """The coordinator currently running (or paused on) a task,
+    or None when no task is live."""
+    with _LIVE_LOCK:
+        return _LIVE_COORDINATOR
+
+
+def _substitute_in_step(step, rejected, preferred):
+    """A StepDef with `rejected` replaced by `preferred` in its
+    string args and label, or None when the step never names the
+    rejected text. Verbatim only (case-insensitive match, the
+    rest of the string preserved) — never a guess. The step is
+    rebuilt (dataclasses.replace), never mutated in place: the
+    executor already holds the in-flight step's object, and
+    run_task reads the list entry fresh on its next iteration,
+    so a replaced entry is visible to the next step and invisible
+    to the one already running."""
+    from dataclasses import replace as _replace
+    changed = False
+    new_args = {}
+    for key, value in dict(step.args or {}).items():
+        if isinstance(value, str) and rejected.lower() in value.lower():
+            new_value = value
+            start = 0
+            lowered = value.lower()
+            needle = rejected.lower()
+            while True:
+                at = lowered.find(needle, start)
+                if at < 0:
+                    break
+                new_value = (new_value[:at] + preferred
+                             + new_value[at + len(rejected):])
+                lowered = new_value.lower()
+                start = at + len(preferred)
+            new_args[key] = new_value
+            changed = True
+        else:
+            new_args[key] = value
+    new_label = step.label
+    if isinstance(new_label, str) and rejected.lower() in new_label.lower():
+        lowered = new_label.lower()
+        needle = rejected.lower()
+        start = 0
+        while True:
+            at = lowered.find(needle, start)
+            if at < 0:
+                break
+            new_label = (new_label[:at] + preferred
+                         + new_label[at + len(rejected):])
+            lowered = new_label.lower()
+            start = at + len(preferred)
+        changed = True
+    if not changed:
+        return None
+    return _replace(step, args=new_args, label=new_label)
+
+
+def check_mid_task_correction(coordinator, text):
+    """(consumed, message): a mid-task utterance against the live run.
+
+    10e (Wave 3 load-bearing fix-up): the correction hook's
+    turn-loop entry. The caller passes the coordinator that owns
+    the live task (the typed path's stashed coordinator, or
+    live_coordinator() for a voice turn) and the user's words.
+    No live task -> (False, None): the turn is not a correction,
+    it flows on unchanged. A "stop" -> (False, None) too: the
+    running task's own stop path owns it. A correction or a
+    retraction -> (True, message): the correction is captured
+    through handle_mid_task_utterance (durable half: playbook
+    note + preference fact), and when it parses a replacement
+    the remaining steps are re-planned by verbatim substitution
+    — only steps AFTER the one currently running (a running
+    task's step at the index is in-flight; a paused task's step
+    at the index is still pending, so it IS re-plannable). A
+    correction that names no remaining step is recorded only,
+    and the message says so — never a claimed re-plan. Never
+    raises; a hook failure is (False, None), never a broken turn.
+    """
+    try:
+        if coordinator is None:
+            return False, None
+        task = coordinator.live_task()
+        if task is None:
+            return False, None
+        playbook = getattr(coordinator, "_playbook", None)
+        if playbook is None:
+            try:
+                from ..memory.playbook_store import load_playbook
+                _notes, playbook = load_playbook()
+            except Exception:  # noqa: BLE001 — no playbook, no record
+                playbook = None
+        from .task_correction import handle_mid_task_utterance
+        outcome = handle_mid_task_utterance(
+            playbook, task_name=task.title, text=text)
+        kind = outcome.get("kind")
+        if kind not in ("correction", "retract"):
+            return False, None
+        if kind == "retract":
+            # A retraction records the retraction and writes no
+            # preference fact — the caller does nothing but the
+            # record (10e §3.3); no step is un-substituted (the
+            # original text lives in the preference fact, and
+            # guessing the reverse substitution would be a lie).
+            if outcome.get("retracted"):
+                return True, ("Noted — the correction on '%s' is "
+                              "retracted; the original steps stand."
+                              % task.title)
+            return True, ("I couldn't record that retraction (%s)."
+                          % (outcome.get("reason") or "no reason given"))
+        # Correction: the durable half is recorded (or refused
+        # with a reason); the re-plan is the verbatim
+        # substitution below, and only what it actually changed.
+        if not outcome.get("recorded"):
+            return True, ("I couldn't record that correction (%s)."
+                          % (outcome.get("reason") or "no reason given"))
+        replacement = outcome.get("replacement")
+        replanned = 0
+        if replacement:
+            preferred, rejected = replacement
+            start = task._index + 1 if task.state == "running" \
+                else task._index
+            for i in range(start, len(task.steps)):
+                new_step = _substitute_in_step(
+                    task.steps[i], rejected, preferred)
+                if new_step is not None:
+                    task.steps[i] = new_step
+                    replanned += 1
+            if replanned:
+                # Persist the re-plan to the ledger NOW: a
+                # funnel resume rebuilds from the record, not
+                # from this in-memory task, so an un-written
+                # substitution would be lost on resume. Best
+                # effort — the recorded preference fact still
+                # steers the next run even if the write fails.
+                try:
+                    coordinator._ledger_write(task)
+                except Exception:  # noqa: BLE001 — write failure is not fatal
+                    pass
+        if replanned:
+            return True, ("Noted — from here on '%s' uses '%s' "
+                          "instead of '%s' (%d remaining step%s "
+                          "updated)."
+                          % (task.title, replacement[0], replacement[1],
+                             replanned, "" if replanned == 1 else "s"))
+        if replacement:
+            return True, ("Noted — '%s' now prefers '%s' over '%s', "
+                          "but no remaining step names '%s', so "
+                          "nothing was re-planned; the preference "
+                          "applies to the next run."
+                          % (task.title, replacement[0], replacement[1],
+                             replacement[1]))
+        return True, ("Noted the correction on '%s' — it will steer "
+                      "the next run." % task.title)
+    except Exception:  # noqa: BLE001 — the hook never breaks a turn
+        return False, None
+
+
 def handle_typed_turn(session, text: str, *, coordinator=None,
-                      plan_names=None, routine_names=None,
-                      plan_steps_for=None, routine_steps_for=None,
+                      plan_names=None, routine_names=None,                      plan_steps_for=None, routine_steps_for=None,
                       ledger=None, plan_hook=None) -> bool:
     """Session-handler-level entry: True when the coordinator handled the turn.
 
@@ -256,6 +450,29 @@ def handle_typed_turn(session, text: str, *, coordinator=None,
             # never overwrite brains it already has, and never
             # touch an explicitly passed coordinator.
             _fill_second_opinion_brains(coord)
+    # 10e (Wave 3 load-bearing fix-up): a mid-task correction
+    # ("no, open it in Word, not Notepad") is captured before
+    # the turn is classified — the live run's remaining steps
+    # are re-planned by verbatim substitution, and the turn is
+    # consumed. Anything that is not a correction (including a
+    # stop, which the running task's own stop path owns) flows
+    # on to handle_turn unchanged.
+    consumed, correction_message = check_mid_task_correction(
+        coord, text)
+    if consumed:
+        post = getattr(session, "_add_system", None)
+        if post is not None and correction_message:
+            try:
+                post(correction_message)
+            except Exception:  # noqa: BLE001 — posting never breaks a turn
+                pass
+        try:
+            from ..audit_chain import flush as _audit_flush
+
+            _audit_flush(force=True)
+        except Exception:  # noqa: BLE001 — flush never breaks a turn
+            pass
+        return True
     if plan_names is None:
         plan_names = default_plan_names()
     if routine_names is None:
@@ -281,4 +498,14 @@ def handle_typed_turn(session, text: str, *, coordinator=None,
                      f"{result['classification'].name!r}: {result['error']}")
         except Exception:  # noqa: BLE001 — posting never breaks the turn
             pass
+    # 10g (F1): turn-end durability point — a coordinator-handled
+    # typed turn is a complete turn, so the audit chain lands on
+    # disk now (write-through + the 5 s background thread cover
+    # the rest). Best-effort: a flush failure never breaks a turn.
+    try:
+        from ..audit_chain import flush as _audit_flush
+
+        _audit_flush(force=True)
+    except Exception:  # noqa: BLE001 — flush never breaks a turn
+        pass
     return True

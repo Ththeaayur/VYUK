@@ -146,6 +146,30 @@ class TurnCoordinatorLifecycleMixin:
     def get_task(self, task_id: str) -> Task | None:
         return self._tasks.get(task_id)
 
+    def live_task(self):
+        """The task this coordinator is mid-run on, or None.
+
+        10e (Wave 3 load-bearing fix-up): the mid-task
+        correction hook's handle on the live run. A task counts
+        as live while it is running or paused at a step
+        boundary — a paused task is still the task the user is
+        in, and its remaining steps are still re-plannable.
+        Terminal tasks (completed / failed / cancelled) are
+        history, never live. When several tasks are live (a
+        resume racing a run), the running one wins over a
+        paused one — the correction belongs to the run that is
+        moving.
+        """
+        running = None
+        paused = None
+        for task in self._tasks.values():
+            if task.state == "running":
+                running = task
+                break
+            if task.state == "paused" and paused is None:
+                paused = task
+        return running if running is not None else paused
+
     # -- lifecycle ---------------------------------------------------------
     def pause_task(self, task_id: str) -> bool:
         task = self._tasks.get(task_id)
@@ -441,6 +465,21 @@ class TurnCoordinatorLifecycleMixin:
             "step_index": index,
             "confirm_arg": pending.get("confirm_arg", ""),
         }
+        # 10b ruling #23 (M11 double-ask): the approval carries
+        # a token so the funnel popup is skipped for the
+        # re-issued step — the same Fix 8 token the plan dialog
+        # uses, recorded here as a one-step pending-source
+        # approval. The funnel still runs every other gate and
+        # re-verifies the token at dispatch (digest, epoch,
+        # taint, money, provenance, eligibility); a step that
+        # is not plan-approvable is refused by approve_reissue
+        # and the funnel pops as before. Best-effort: a failed
+        # record asks per step, never breaks the re-issue.
+        try:
+            from .. import plan_approval as _pa
+            _pa.approve_reissue(task.id, step, index)
+        except Exception:  # noqa: BLE001 — a failed record asks per step
+            pass
         task._pending_approval = None
         task._paused = False
         return self.run_task(task, on_step=on_step)
@@ -637,6 +676,41 @@ class TurnCoordinatorLifecycleMixin:
             self._ledger = ledger
         task = TaskLedger().rebuild_task(record)
         task.state = "paused"
+        # 10c: a halt-on-denial resumed, not re-offered. The
+        # walk advanced past a human denial (refused /
+        # approval_denied) at the resume point — the crash
+        # window between resolve_pending's outcome write and
+        # its terminal write, which leaves a paused record
+        # carrying the denial. The live resolve_pending rule
+        # for that denial is FAIL when the step's on_fail is
+        # not "skip", so the rebuilt task settles failed here:
+        # continuing past it would silently convert a halt
+        # into a skip. The denial outcome names the reason in
+        # the receipt; the denied step never dispatches; the
+        # record is terminal. Only the outcome the walk just
+        # advanced past is judged (outcomes[_index - 1]) — a
+        # denial followed by later successes means the task
+        # already continued past it in an earlier pass, and
+        # failing it now would be wrong. A denial with
+        # on_fail=skip already reads "skipped" and advances
+        # normally through run_task below.
+        if task._index > 0 and task._index <= len(task.outcomes):
+            _last = task.outcomes[task._index - 1]
+            _denied_step = task.steps[task._index - 1]
+            if str(getattr(_last, "status", "")) == "refused" \
+                    and str(getattr(_last, "kind", "")) \
+                    == "approval_denied" \
+                    and str(getattr(_denied_step, "on_fail", "halt")
+                            or "halt") != "skip":
+                task.state = "failed"
+                self._ledger_write(task)
+                return task.receipt()
+        # 10c: arm the resume preflight for the first resumed
+        # dispatch (in-memory only — never serialized, so a
+        # crash before the first step re-arms it on the next
+        # resume). In-process resumes (resume_task,
+        # resolve_pending) do not set it.
+        task._resume_preflight = True
         self._tasks[task.id] = task
         return self.resume_task(task.id, on_step=on_step)
 
@@ -716,6 +790,14 @@ class TurnCoordinatorLifecycleMixin:
                 load_error = f"could not load {cls.kind} {cls.name!r}: {exc}"
         task = self.new_task(text, cls.kind, [], turn_text=text,
                              brain_id=brain_id)
+        # 10e (R5): the receipt path needs to know this task IS a
+        # routine replay (and which routine), so its lesson write
+        # can go through the 2-transfer graduation bar instead of
+        # the general "first verified completion writes a proven
+        # lesson" path. The name rides on the task, never parsed
+        # back out of the title.
+        if cls.kind == "routine":
+            task._routine_name = cls.name
         # Fix 9: per-run task flags from the caller. The only
         # flag today is "honor_stop_signals" (the voice-
         # routine handler marks its tasks so the coordinator

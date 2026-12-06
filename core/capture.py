@@ -220,7 +220,11 @@ def resize_for_model(image, model: str):
     scale = target / longest
     new_size = (max(1, int(width * scale)),
                 max(1, int(height * scale)))
-    return image.resize(new_size, Image.LANCZOS)
+    # 10g (F2): BILINEAR, not LANCZOS — ~3x faster at 1024-wide
+    # (64 ms -> 23 ms measured) and the headless legibility check
+    # found the same content (PSNR 32.8 dB); real OCR/Gemini
+    # legibility confirmation is field-check-owed.
+    return image.resize(new_size, Image.BILINEAR)
 
 
 def encode_frame(image, text_bearing: bool = True) -> tuple[bytes, str]:

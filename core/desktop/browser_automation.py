@@ -713,7 +713,17 @@ class BrowserAutomation:
                          "URLs are navigated to", page)
         # Settle BEFORE navigating away: the current page may still
         # be loading, and navigating off a half-loaded page would
-        # silently abandon its in-flight load.
+        # silently abandon its in-flight load. 10b ruling #28g:
+        # this pre-settle refusal STAYS as the module's contract
+        # (pinned by
+        # test_action_during_load_refuses_never_silently_acts,
+        # which pins all four actions refusing with still_loading
+        # during load). Dropping it for navigate alone would make
+        # navigate the one action that silently abandons state.
+        # The wait is bounded (LOAD_WAIT_S) and the refusal names
+        # the remedy ('ask again once it settles'), so a hung load
+        # never traps the user — it refuses promptly and the user
+        # retries or opens a new tab.
         failure = self._settle_or_fail(handle, page)
         if failure is not None:
             return failure

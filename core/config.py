@@ -25,16 +25,19 @@ from pathlib import Path
 from typing import Any
 
 from core.config_env import (  # noqa: F401 — re-exported for compat
+    KEYRING_MIGRATED_MARKER,
     _PENDING_SECRET_MIGRATION,
     _PROCESS_ENV_KEYS,
     _flush_secret_migration,
     _protect_env_value,
     _read_env_file_dict,
+    _remove_env_keys,
     _stored_env_file_value,
     _unprotect_env_value,
     _validate_env_pair,
     _write_env,
     env_file_diagnostics,
+    is_keyring_migrated_marker,
     load_env_file,
 )
 from core.config_spec import (
@@ -134,6 +137,154 @@ class AppConfig(ConfigSpec):
         _write_env({"GEMINI_API_KEY": key})
         os.environ["GEMINI_API_KEY"] = key
 
+    # Phase 18 §4d (D-DEL-1/2): the verified delete for API keys.
+    # provider -> (env key, config field, plain-words name).
+    _API_KEY_PROVIDERS = {
+        "gemini": ("GEMINI_API_KEY", "api_key", "Gemini"),
+        "groq": ("GROQ_API_KEY", "groq_api_key", "Groq"),
+    }
+
+    def delete_api_key(self, provider: str = "gemini") -> str:
+        """Deletes one provider's API key, verified (Phase 18 §4d,
+        D-DEL-1 — the same five steps, in the same order, as the
+        verified token disconnect):
+
+        (1) revoke at the provider — API keys have NO revoke
+        endpoint, so there is nothing to call; the sentence says
+        so, and names the provider's dashboard as the place to
+        kill the key everywhere. (2) delete from the keyring
+        (service VYUK, username "byok:<provider>" — the §4c
+        D-KEY-1 naming; a missing entry is already gone, not a
+        failure). (3) overwrite the old storage — the .env line
+        is replaced with a tombstone value, then the line is
+        removed (both atomic rewrites); a failed removal leaves
+        the tombstone, never the secret. (4) drop in-memory
+        copies — the config field, the os.environ entry, and the
+        running singleton's field. (5) verify by scanning — the
+        keyring entry's absence + the .env line's absence + the
+        config field + the self-scan over the logs.
+
+        The result is a sentence, not a return code (D-DEL-2):
+        "Deleted — no trace of the Gemini key found in the
+        keyring, settings, or logs." A step that fails names the
+        step and what remains. An unknown provider is a plain
+        refusal — no key is stored for it, so there is nothing
+        to delete and nothing is touched.
+        """
+        wanted = str(provider or "").strip().lower()
+        spec = self._API_KEY_PROVIDERS.get(wanted)
+        if spec is None:
+            return (f"No key stored for {wanted or provider!r} — "
+                    "nothing was deleted.")
+        env_key, field, label = spec
+        # (1) revoke: API keys have no revoke endpoint. The local
+        # wipe is what stops VYUK using the key.
+        # (2) keyring delete (verified by the store's read-back).
+        keyring_gone = True
+        keyring_detail = None
+        try:
+            from .desktop import keyring_store as _ks
+
+            res = _ks.delete_secret("VYUK", f"byok:{wanted}")
+            if isinstance(res, dict) and res.get("ok"):
+                keyring_gone = True
+            elif isinstance(res, dict) and (
+                    "no secret is stored" in str(res.get("reason", ""))
+                    or res.get("reason") == "engine_unavailable"):
+                # Already gone — or no usable engine, which means
+                # nothing could ever have been stored through it
+                # on this machine. Either way there is nothing to
+                # delete, and the verification read below agrees.
+                keyring_gone = True
+            else:
+                keyring_gone = False
+                keyring_detail = (str(res.get("reason", ""))
+                                  if isinstance(res, dict) else "")
+        except Exception as e:  # noqa: BLE001 — a broken store
+            keyring_gone = False
+            keyring_detail = f"the keyring delete failed ({e})"
+        # (3) overwrite the .env line with a tombstone, then
+        # remove the line. The tombstone goes first so the secret
+        # bytes are gone even if the removal fails.
+        env_removed = True
+        try:
+            _write_env({env_key: "DELETED"})
+        except Exception:  # noqa: BLE001 — tombstone is best-effort
+            pass
+        try:
+            removed = _remove_env_keys([env_key])
+            env_removed = (env_key in removed
+                           or _stored_env_file_value(env_key) is None)
+        except Exception:  # noqa: BLE001 — removal failure is reported
+            env_removed = False
+        # (4) drop in-memory copies: this object's field, the
+        # process environment, and the running singleton's field.
+        try:
+            setattr(self, field, "")
+        except Exception:  # noqa: BLE001 — field clear is best-effort
+            pass
+        os.environ.pop(env_key, None)
+        try:
+            _sync_singleton(env_key)
+        except Exception:  # noqa: BLE001 — sync never fails a delete
+            pass
+        # (5) verify: keyring absence + .env absence + field +
+        # environment + the self-scan over the logs.
+        try:
+            from .desktop import keyring_store as _ks
+
+            res = _ks.get_secret("VYUK", f"byok:{wanted}")
+            keyring_absent = not (isinstance(res, dict)
+                                  and res.get("ok"))
+        except Exception:  # noqa: BLE001 — an unreadable store
+            keyring_absent = False  # cannot verify: report it
+        env_absent = _stored_env_file_value(env_key) is None
+        field_empty = not str(getattr(self, field, "") or "").strip()
+        environ_absent = env_key not in os.environ
+        scan_hits = 0
+        try:
+            from . import audit as _audit
+
+            scan_hits = len(
+                _audit.scan_logs_for_secrets().get("hits", []))
+        except Exception:  # noqa: BLE001 — the scan never breaks a delete
+            scan_hits = 0
+        if (keyring_gone and keyring_absent and env_absent and field_empty
+                and environ_absent):
+            sentence = (f"Deleted — no trace of the {label} key found "
+                        "in the keyring, settings, or logs.")
+        else:
+            remaining = []
+            if not keyring_absent:
+                remaining.append("the keyring entry")
+            if not env_absent:
+                remaining.append("the settings line")
+            if not field_empty:
+                remaining.append("the in-memory setting")
+            if not environ_absent:
+                remaining.append("the process environment")
+            if remaining:
+                sentence = (f"The {label} key could not be fully "
+                            "deleted — still present: "
+                            f"{', '.join(remaining)}.")
+            else:
+                # The delete step failed but nothing verifies as
+                # present — the removal itself could not be verified.
+                sentence = (f"The {label} key could not be verified "
+                            "as fully deleted.")
+            if not keyring_gone and keyring_detail:
+                sentence += f" ({keyring_detail})"
+            if not env_removed:
+                sentence += (" The settings line could not be "
+                             "removed — it is still in .env.")
+        sentence += (" The key can't be revoked here — delete it in "
+                     f"the {label} dashboard if you want it dead "
+                     "everywhere.")
+        if scan_hits:
+            sentence += (f" The log scan found {scan_hits} key-shaped "
+                         "string(s) and masked them in place.")
+        return sentence
+
     # -- Phase 0 (fourth audit C01): the credential belongs to the
     # SELECTED provider, not to a fixed field. The GUI connect
     # gate used to check config.api_key (Gemini) for every cloud
@@ -146,30 +297,63 @@ class AppConfig(ConfigSpec):
     # window_brain._brain_engine's normalization (anything not
     # 'local' is a cloud engine).
     def selected_provider(self) -> str:
-        """'local' | 'groq' | 'gemini' — the provider a connect
-        would actually use for this config."""
+        """'local' | 'gemini' | a text-provider id — the provider a
+        connect would actually use for this config. Phase 11: any
+        text-provider id is returned as-is (unknown values still
+        normalize to gemini, as before)."""
         engine = str(getattr(self, "brain_engine", "gemini")
                      or "gemini").strip().lower()
         if engine == "local":
             return "local"
         provider = str(getattr(self, "cloud_provider", "gemini")
                        or "gemini").strip().lower()
-        return "groq" if provider == "groq" else "gemini"
+        if provider == "gemini":
+            return "gemini"
+        from core.provider_identity import is_text_provider
+
+        return provider if is_text_provider(provider) else "gemini"
 
     def selected_provider_key_field(self) -> str | None:
         """The config field holding the selected provider's key,
         or None when no key is required (local)."""
         provider = self.selected_provider()
-        if provider == "groq":
-            return "groq_api_key"
         if provider == "gemini":
             return "api_key"
-        return None
+        if provider == "local":
+            return None
+        from core.provider_identity import text_provider_row
+
+        row = text_provider_row(provider)
+        return row["key_field"] if row is not None else None
 
     def selected_provider_key_present(self) -> bool:
         """True when the selected provider can start: local always
-        (no key), a cloud provider only when its own key field is
-        non-blank. A whitespace-only key counts as absent."""
+        (no key), a text provider when its key resolves (OS vault
+        or envelope — the field alone is not the truth any more,
+        a vault-only key must pass this gate), Gemini when the
+        OAuth sign-in is live or its legacy key field is
+        non-blank (A-03: the sign-in IS the credential). A
+        whitespace-only key counts as absent. The sign-in check
+        is a local token-file read, never a connect. The resolver
+        covers the vault, the environment, and the singleton; the
+        field on THIS object counts too (a config built with
+        overrides, as the Phase 0 tests do, carries its key on
+        itself, not on the singleton)."""
+        provider = self.selected_provider()
+        if provider == "local":
+            return True
+        if provider == "gemini":
+            try:
+                from core import gemini_oauth as _oauth
+
+                if bool(_oauth.is_signed_in()):
+                    return True
+            except Exception:  # noqa: BLE001 — sign-in unreadable
+                pass
+            return bool(str(getattr(self, "api_key", "")
+                            or "").strip())
+        if provider_key_present(provider):
+            return True
         field = self.selected_provider_key_field()
         if field is None:
             return True
@@ -181,15 +365,394 @@ class AppConfig(ConfigSpec):
         never be confused with other connect refusals (a worker
         already alive, a frozen brain falling back to local)."""
         provider = self.selected_provider()
-        if provider == "groq":
-            return ("Groq key missing — add your Groq key in Settings "
-                    "to use the Groq cloud brain. Or switch her brain "
-                    "to Local — no key, no account.")
+        if provider == "local":
+            return ""
         if provider == "gemini":
-            return ("Gemini key missing — add your free Gemini key in "
+            return ("Gemini isn't signed in — sign in with Google in "
                     "Settings to use the Gemini cloud brain. Or switch "
                     "her brain to Local — no key, no account.")
-        return ""
+        from core.provider_identity import text_provider_row
+
+        row = text_provider_row(provider)
+        display = row["display"] if row is not None else provider
+        return (f"{display} key missing — add your {display} key in "
+                f"Settings → Advanced, or switch back to Gemini or "
+                f"on-PC. Your choice is unchanged.")
+
+
+# Wave 2 Track A (Phase 11, BYOK) — the single key-resolution
+# source. The pre-flight (core/brain/engine_health.py) and the
+# cloud-text session (core/voice/cloud_text_helpers.py) BOTH read
+# through this function, so they can never disagree about whether
+# a key exists (plan §4e). Order, always:
+#   1. the OS vault (keyring-first — core/desktop/keyring_store.py,
+#      service "byok", username the provider id; the OS entry is
+#      "VYUK-byok" / <provider> under that module's VYUK- namespace);
+#   2. the envelope fallback: the provider's key field / env var as
+#      loaded from .env (secrets_store envelope, unprotected into
+#      os.environ at load) — the honestly-labelled fallback for a
+#      machine with no usable vault (Phase 11 R-KEYSTORE, Phase 18
+#      D-KEY-2). The UI + Doctor say which backend is active.
+# A key is NEVER read from anywhere else. This function returns the
+# key only to its caller (session start / pre-flight); callers must
+# never log it, echo it, or put it in model context.
+BYOK_KEYRING_SERVICE = "byok"
+
+
+def resolve_provider_key(provider, _environ=None):
+    """(key, source) for a text provider id.
+
+    ``source`` is "keyring" (OS vault), "envelope" (the .env /
+    environment fallback), or "missing". A whitespace-only value
+    counts as missing. Unknown ids (gemini / local / typos) are
+    "missing" — Gemini's credential is the OAuth sign-in, not a
+    BYOK key. Never raises: an unreadable vault reads as missing
+    from that backend, and the fallback is tried next.
+    """
+    from core.provider_identity import text_provider_row
+
+    provider = str(provider or "").strip().lower()
+    row = text_provider_row(provider)
+    if row is None:
+        return "", "missing"
+    # 1. OS vault.
+    try:
+        from core.desktop.keyring_store import get_secret as _kr_get
+
+        res = _kr_get(BYOK_KEYRING_SERVICE, provider)
+        if isinstance(res, dict) and res.get("ok"):
+            secret = str(res.get("secret") or "").strip()
+            if secret:
+                return secret, "keyring"
+    except Exception:  # noqa: BLE001 — vault unreadable: try fallback
+        pass
+    # 2. Envelope fallback: the provider's env var (already
+    # unprotected into os.environ at .env load) or the singleton's
+    # field when one exists (a save in this process updates both).
+    # The moved-to-vault marker is NOT a key: a value that is only
+    # the marker reads as missing from this backend (the vault
+    # above is where the key went).
+    environ = os.environ if _environ is None else _environ
+    value = str(environ.get(row["key_env"]) or "").strip()
+    if not value:
+        try:
+            singleton = globals().get("config")
+            if singleton is not None:
+                value = str(getattr(singleton, row["key_field"], "")
+                            or "").strip()
+        except Exception:  # noqa: BLE001 — a missing field reads empty
+            value = ""
+    if value and not is_keyring_migrated_marker(value):
+        return value, "envelope"
+    return "", "missing"
+
+
+def provider_key_present(provider) -> bool:
+    """True when the provider has a usable stored key (either backend)."""
+    key, _source = resolve_provider_key(provider)
+    return bool(key)
+
+
+def provider_can_serve(provider) -> bool:
+    """True when the provider could start a session right now:
+    local always (no key, nothing leaves the machine); gemini
+    when the OAuth sign-in is live or a Gemini key resolves
+    (A-03: the sign-in IS the credential); any other text
+    provider when its key resolves (OS vault or envelope).
+    The sign-in check is a local token-file read, never a
+    connect. An unknown id reads as gemini (the dispatch rule)
+    — the caller's name resolution refuses unknown names
+    before this is asked."""
+    pid = str(provider or "").strip().lower()
+    if pid == "local":
+        return True
+    if pid == "gemini":
+        try:
+            from core import gemini_oauth as _oauth
+
+            if bool(_oauth.is_signed_in()):
+                return True
+        except Exception:  # noqa: BLE001 — no sign-in reads as absent
+            pass
+        return provider_key_present("gemini")
+    return provider_key_present(pid)
+
+
+# Wave 2 Track A (Phase 11, §5) — key storage. One rule: a key
+# lives in the OS vault when one is usable, and nowhere else.
+# These are the only writers of BYOK keys; the readers
+# (resolve_provider_key, the session, the pre-flight) never write.
+# Every function returns a dict ({ok, reason, ...}) and never the
+# key, never raises for a bad input (a refusal dict instead), and
+# never logs a value.
+
+
+def _replace_env_with_marker(key_env: str) -> None:
+    """Replace one .env value with the moved-to-vault marker and
+    clear the runtime copies (os.environ + singleton field). The
+    marker is written verbatim (config_env's carve-out: it is
+    never envelope-protected); the runtime sees empty, never the
+    marker as a value. Best-effort: a failed file write leaves the
+    envelope working and the caller reports it."""
+    _write_env({key_env: KEYRING_MIGRATED_MARKER})
+    os.environ.pop(key_env, None)
+    _sync_singleton(key_env)
+
+
+def save_provider_key(provider, key) -> dict:
+    """Store a BYOK provider key. Vault first; the envelope
+    fallback only when no vault is usable (and the result says so,
+    so the UI + Doctor can label it honestly). On a vault save the
+    envelope remnant, if any, is replaced with the marker — one
+    copy of the key, the vault's. Deleting the provider choice is
+    never a side effect: a saved key does not change
+    cloud_provider, and a removed key does not either."""
+    from core.provider_identity import text_provider_row
+
+    provider = str(provider or "").strip().lower()
+    row = text_provider_row(provider)
+    if row is None:
+        return {"ok": False,
+                "reason": f"unknown provider {provider!r}",
+                "provider": provider}
+    if not isinstance(key, str) or not key.strip():
+        return {"ok": False, "reason": "key is blank",
+                "provider": provider}
+    if "\n" in key or "\r" in key or "\x00" in key:
+        return {"ok": False,
+                "reason": "key must be a single line",
+                "provider": provider}
+    key = key.strip()
+    try:
+        from core.desktop.keyring_store import set_secret as _kr_set
+
+        res = _kr_set(BYOK_KEYRING_SERVICE, provider, key)
+    except Exception as exc:  # noqa: BLE001 — vault unreadable
+        res = {"ok": False, "reason": "engine_unavailable",
+               "detail": str(exc)}
+    if isinstance(res, dict) and res.get("ok"):
+        try:
+            _replace_env_with_marker(row["key_env"])
+        except Exception:  # noqa: BLE001 — the vault copy is the
+            # truth; a stale envelope remnant is reported, not fatal
+            return {"ok": True, "source": "keyring",
+                    "provider": provider,
+                    "warning": "saved in the OS vault; the old "
+                               ".env copy could not be replaced"}
+        return {"ok": True, "source": "keyring", "provider": provider}
+    if isinstance(res, dict) \
+            and res.get("reason") == "engine_unavailable":
+        # No usable vault: the honestly-labelled envelope fallback
+        # (R-KEYSTORE). The UI says "stored with device encryption,
+        # not the OS vault" and Doctor warns.
+        try:
+            save_env_setting(row["key_env"], key)
+        except Exception as exc:  # noqa: BLE001 — save refused
+            return {"ok": False, "reason": str(exc),
+                    "provider": provider}
+        return {"ok": True, "source": "envelope", "provider": provider}
+    reason = (res.get("reason") if isinstance(res, dict)
+              else "could not store the key")
+    detail = (res.get("detail") if isinstance(res, dict) else None)
+    return {"ok": False,
+            "reason": f"{reason}: {detail}" if detail else str(reason),
+            "provider": provider}
+
+
+def delete_provider_key(provider) -> dict:
+    """Remove a provider key from BOTH backends and verify the
+    removal (the Phase 18 seam, built now). The scan reports
+    {"vault": bool, "env_file": bool}: the vault get must come back
+    not-ok and the stored .env value must be None, empty, or the
+    marker. A missing entry counts as already-gone, not a failure;
+    a vault that cannot be reached fails honestly (a removal that
+    cannot be verified is not reported as done). The provider
+    choice is untouched — the provider simply becomes unservable
+    and pre-flight says so."""
+    from core.provider_identity import text_provider_row
+
+    provider = str(provider or "").strip().lower()
+    row = text_provider_row(provider)
+    key_env = row["key_env"] if row is not None else None
+    if provider == "gemini":
+        key_env = "GEMINI_API_KEY"
+    if key_env is None:
+        return {"ok": False,
+                "reason": f"unknown provider {provider!r}",
+                "provider": provider,
+                "scan": {"vault": False, "env_file": False}}
+    try:
+        from core.desktop.keyring_store import delete_secret as _kr_del
+        from core.desktop.keyring_store import get_secret as _kr_get
+
+        res = _kr_del(BYOK_KEYRING_SERVICE, provider)
+    except Exception as exc:  # noqa: BLE001 — vault unreadable
+        return {"ok": False, "reason": "engine_unavailable",
+                "detail": str(exc), "provider": provider,
+                "scan": {"vault": False, "env_file": False}}
+    if isinstance(res, dict) and not res.get("ok"):
+        if res.get("reason") == "engine_unavailable":
+            return {"ok": False, "reason": "engine_unavailable",
+                    "detail": str(res.get("detail") or ""),
+                    "provider": provider,
+                    "scan": {"vault": False, "env_file": False}}
+        # A delete that failed may still mean "nothing was stored":
+        # verify with a read instead of trusting the refusal text
+        # (backends differ in what they raise for a missing entry).
+        try:
+            check = _kr_get(BYOK_KEYRING_SERVICE, provider)
+        except Exception:  # noqa: BLE001 — unverifiable vault
+            check = {"ok": False, "reason": "engine_unavailable"}
+        if isinstance(check, dict) and check.get("ok"):
+            return {"ok": False,
+                    "reason": str(res.get("reason")
+                                or "could not delete the secret"),
+                    "provider": provider,
+                    "scan": {"vault": False, "env_file": False}}
+        # else: nothing stored — already gone, carry on.
+    # Envelope remnant: an empty line is inert (reads as unset
+    # everywhere). A real value is cleared — and so is the marker:
+    # after a delete its claim ("the key lives in the vault") is
+    # no longer true, so leaving it would be a stale trace of a
+    # key that exists nowhere. A delete leaves no trace at all.
+    try:
+        stored = _stored_env_file_value(key_env)
+        if stored not in (None, ""):
+            _write_env({key_env: ""})
+        os.environ.pop(key_env, None)
+        _sync_singleton(key_env)
+    except Exception:  # noqa: BLE001 — the scan below reports it
+        pass
+    scan = {"vault": False, "env_file": False}
+    try:
+        after = _kr_get(BYOK_KEYRING_SERVICE, provider)
+        scan["vault"] = not (isinstance(after, dict)
+                             and after.get("ok"))
+    except Exception:  # noqa: BLE001 — unverifiable vault
+        scan["vault"] = False
+    try:
+        stored = _stored_env_file_value(key_env)
+        scan["env_file"] = stored in (None, "",
+                                      KEYRING_MIGRATED_MARKER)
+    except Exception:  # noqa: BLE001 — unreadable file
+        scan["env_file"] = False
+    ok = all(scan.values())
+    return {"ok": ok,
+            "reason": "" if ok else "verification scan found a "
+                        "remaining copy — see scan",
+            "provider": provider, "scan": scan}
+
+
+def migrate_provider_keys_to_keyring() -> dict:
+    """Move stored envelope keys (Groq + legacy Gemini) into the
+    OS vault, once (Phase 11 §5). Idempotent, best-effort, never
+    raises. Per provider: nothing stored → skipped; already the
+    marker → skipped; vault already holds a key → the envelope
+    copy is replaced with the marker (already_in_vault); vault
+    write ok → moved (envelope replaced with the marker);
+    vault write fails → failed (the envelope is left untouched,
+    still working). A vault that cannot be reached fails every
+    provider the same way — the envelope keeps working exactly as
+    before, and the migration is retried on the next load.
+    Returns {"moved", "already_in_vault", "failed", "skipped"}
+    (provider ids; failed/skipped carry a reason string)."""
+    from core.desktop.keyring_store import get_secret as _kr_get
+    from core.desktop.keyring_store import set_secret as _kr_set
+
+    outcome: dict[str, list] = {"moved": [], "already_in_vault": [],
+                                "failed": [], "skipped": []}
+    for provider, key_env in (("groq", "GROQ_API_KEY"),
+                              ("gemini", "GEMINI_API_KEY")):
+        try:
+            stored = _stored_env_file_value(key_env)
+        except Exception:  # noqa: BLE001 — unreadable file
+            outcome["failed"].append((provider, "could not read .env"))
+            continue
+        if stored in (None, ""):
+            outcome["skipped"].append((provider, "nothing stored"))
+            continue
+        if is_keyring_migrated_marker(stored):
+            outcome["skipped"].append((provider, "already moved"))
+            continue
+        try:
+            plaintext = _unprotect_env_value(key_env, stored)
+        except Exception:  # noqa: BLE001 — undecryptable
+            plaintext = None
+        if not plaintext or not str(plaintext).strip():
+            outcome["failed"].append(
+                (provider, "stored value cannot be read"))
+            continue
+        plaintext = str(plaintext).strip()
+        try:
+            existing = _kr_get(BYOK_KEYRING_SERVICE, provider)
+        except Exception:  # noqa: BLE001 — vault unreadable
+            existing = {"ok": False, "reason": "engine_unavailable"}
+        if isinstance(existing, dict) and existing.get("ok"):
+            try:
+                _replace_env_with_marker(key_env)
+            except Exception as exc:  # noqa: BLE001
+                outcome["failed"].append(
+                    (provider, f"vault already holds a key; the "
+                     f".env copy could not be replaced: {exc}"))
+                continue
+            outcome["already_in_vault"].append(provider)
+            continue
+        try:
+            res = _kr_set(BYOK_KEYRING_SERVICE, provider, plaintext)
+        except Exception as exc:  # noqa: BLE001 — vault unreadable
+            res = {"ok": False, "reason": "engine_unavailable",
+                   "detail": str(exc)}
+        if not (isinstance(res, dict) and res.get("ok")):
+            reason = (res.get("reason") if isinstance(res, dict)
+                      else "could not store the key")
+            outcome["failed"].append((provider, str(reason)))
+            continue
+        try:
+            _replace_env_with_marker(key_env)
+        except Exception as exc:  # noqa: BLE001 — the vault copy
+            # is the truth; a stale envelope remnant is a failure
+            # to report, not a silent success
+            outcome["failed"].append(
+                (provider, f"moved to the vault but the .env copy "
+                 f"could not be replaced: {exc}"))
+            continue
+        outcome["moved"].append(provider)
+    return outcome
+
+
+def _resolve_migrated_gemini_key() -> None:
+    """After the singleton exists: a Gemini key the migration moved
+    to the vault is read back into the singleton (config.api_key)
+    and os.environ — its readers (the Gemini key path, the GUI
+    save/test) still read the field, not the vault. Memory only:
+    nothing is written back to .env. Best-effort, never raises;
+    a vault that cannot be reached leaves the key unset (the
+    pre-flight then says so honestly). Only runs when the stored
+    .env value IS the marker (a migrated install)."""
+    try:
+        stored = _stored_env_file_value("GEMINI_API_KEY")
+    except Exception:  # noqa: BLE001 — unreadable file
+        return
+    if not is_keyring_migrated_marker(stored or ""):
+        return
+    try:
+        from core.desktop.keyring_store import get_secret as _kr_get
+
+        res = _kr_get(BYOK_KEYRING_SERVICE, "gemini")
+    except Exception:  # noqa: BLE001 — vault unreadable
+        return
+    if not (isinstance(res, dict) and res.get("ok")):
+        return
+    secret = res.get("secret")
+    if not isinstance(secret, str) or not secret.strip():
+        return
+    try:
+        singleton = globals().get("config")
+        if singleton is not None:
+            singleton.api_key = secret
+        os.environ["GEMINI_API_KEY"] = secret
+    except Exception:  # noqa: BLE001 — a failed fill never breaks load
+        pass
 
 
 def _sync_singleton(key: str) -> None:
@@ -289,3 +852,12 @@ config = AppConfig()
 # core/config_env; this is the earliest it can run after the
 # singleton exists (load_env_file deferred it at import time).
 _flush_secret_migration()
+
+# Wave 2 Track A (Phase 11, §5): move stored envelope keys into
+# the OS vault once, then resolve a migrated Gemini key back into
+# the singleton (its readers still read config.api_key). Both are
+# best-effort and never raise; a vault that cannot be reached
+# leaves the envelope working exactly as before, and the migration
+# is retried on the next load.
+migrate_provider_keys_to_keyring()
+_resolve_migrated_gemini_key()

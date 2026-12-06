@@ -611,6 +611,62 @@ def request_confirmation(tool_name: str, args: dict | None = None,
             f"money guard refused: {_mg_refusal.message}",
             request_id=request_id, authority="money-guard")
         return False
+    # Phase 18 section 3 (D-RISK-2): the ask scales — a T2/T3
+    # ask names what is at stake, and a T3 ask that cannot name
+    # its destination is refused, not asked vaguely. Placed
+    # here, mirroring the money guard above: before the
+    # allowlist shortcut, before any batched-decision replay,
+    # before the handler is ever invoked — no remembered kind
+    # or replayed decision can approve a destination-less T3
+    # ask. The tier, the destination and the reversibility
+    # sentence come from the one tier column (tool_tier /
+    # tier_destination / risk_compensation). The destination
+    # check runs on the args AS PASSED here — in production
+    # those are the _confirmation_args view (the send_email
+    # view carries `to`; the calendar views carry the event,
+    # and the calendar's inherent destination covers them),
+    # so the check works on the view too. A T1 ask gets no
+    # tier prefix (the plan names consequences only for
+    # T2/T3); the hearing note applies to every ask in an
+    # uncertain turn (D-RISK-3). A tier module that cannot be
+    # consulted asks plainly — the tier prefix is wording,
+    # not the gate — but a T3 ask whose destination cannot
+    # be established is refused, never asked vaguely.
+    try:
+        from .funnel import tool_classification as _tc
+        from .hearing import hearing as _hearing
+    except Exception:  # noqa: BLE001 — tier machinery unreadable
+        _tc = None
+        _hearing = None
+    if _tc is not None:
+        try:
+            _tier, _reason = _tc.tool_tier(
+                tool_name, args if isinstance(args, dict) else {})
+        except Exception:  # noqa: BLE001 — un-tierable: plain ask
+            _tier = None
+        if _tier in ("T2", "T3"):
+            _comps, _manual = _tc.risk_compensation(
+                tool_name, args if isinstance(args, dict) else {},
+                _tier)
+            if _manual:
+                summary = (f"Tier {_tier[-1]} — {_manual[0]} "
+                           f"Action: {tool_name}. {summary}")
+            if _tier == "T3" and _tc.tier_destination(
+                    tool_name, args if isinstance(args, dict)
+                    else {}) is None:
+                _log_decision(
+                    tool_name, False,
+                    "risk ladder refused: a T3 ask that cannot "
+                    "name its destination is refused, not asked "
+                    "vaguely",
+                    request_id=request_id, authority="risk-ladder")
+                return False
+    if _hearing is not None:
+        try:
+            if _hearing() == "uncertain":
+                summary = f"I didn't hear that clearly — {summary}"
+        except Exception:  # noqa: BLE001 — unreadable: no note
+            pass
     tainted_now, (tsource, tsources) = _taint_context()
     with _lock:
         handler = _handler

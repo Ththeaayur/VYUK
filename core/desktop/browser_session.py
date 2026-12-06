@@ -6,7 +6,6 @@ import queue
 import sys
 import threading
 import time
-from pathlib import Path
 from .browser_cdp import (_real_chrome_attach_allowed, _cdp_port, _cdp_url_for, _REAL_ATTACH_REFUSAL, _chrome_running, _cdp_port_answers, _default_chrome_profile_dir, _read_devtools_active_port, _CHROME_136_WALL, _CHROME_136_SHORT)  # GAPS-18: trimmed to the 10 used names
 from .browser_engine import browsers_dir, start_playwright  # GAPS-18: the one engine interface
 
@@ -32,12 +31,9 @@ _ELEMENT_TIMEOUT_MS = 8_000
 _SETTLE_TIMEOUT_MS = 4_000
 
 
-_ACTIVITY_LOG_PATH = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "activity.log"  # Phase 3 D2a: one level deeper in core/desktop/
-)
+from ..config import DATA_DIR as _DATA_DIR  # Phase 10 item 10b (#19): the shared seam, not a tree-relative derivation
 
-
-_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"  # Phase 3 D2a: one level deeper in core/desktop/
+_ACTIVITY_LOG_PATH = _DATA_DIR / "activity.log"
 
 
 def _is_windows() -> bool:

@@ -193,27 +193,65 @@ def _app_version() -> str:
 
 
 def default_ledger_path() -> Path:
-    """Production ledger path: the app data directory, never a caller path."""
-    from ..config import DATA_DIR
-    return Path(DATA_DIR) / _DEFAULT_FILENAME
+    """Production ledger path: the active profile's data dir (the
+    resolver), never a caller path. With no profiles registry
+    this is exactly DATA_DIR/task_ledger.json — the single data
+    dir, unchanged."""
+    from core.profiles import effective_data_dir
+    return Path(effective_data_dir()) / _DEFAULT_FILENAME
+
+
+def outcome_advances_walk(outcome) -> bool:
+    """True when a recorded outcome lets the resume walk move past its step.
+
+    Accepts a stored record dict (``outcome.get``) or a live
+    ``StepOutcome`` (``outcome.status`` / ``.kind``) — the one
+    predicate for both the ledger walk and the run loop's
+    skip-past, so the two can never disagree about what remains.
+
+    10c: a HUMAN denial is a decided step. An outcome of
+    ``refused`` / ``approval_denied`` (``resolve_pending``
+    with approved=False) advances exactly like a skip: the
+    human already refused it, and a resume must never
+    re-offer it. A FUNNEL refusal (``refused`` /
+    ``not_confirmed`` — no handler, no approval ever given)
+    is undecided and stops the walk, so the step re-asks on
+    resume. The distinction lives in the kind, not the
+    status: both are ``refused``. The window this closes is
+    the crash between ``resolve_pending``'s outcome write
+    and its terminal write, which leaves a paused record
+    carrying the denial — without this rule the resume would
+    re-dispatch a step the human already refused.
+    """
+    if isinstance(outcome, dict):
+        status = str(outcome.get("status", "") or "")
+        kind = str(outcome.get("kind", "") or "")
+    else:
+        status = str(getattr(outcome, "status", "") or "")
+        kind = str(getattr(outcome, "kind", "") or "")
+    if status in ("success", "skipped"):
+        return True
+    return status == "refused" and kind == "approval_denied"
 
 
 def _advance_index(outcomes, n_steps: int) -> int:
     """Steps completed before a resume point.
 
     Walks outcomes in order, advancing past success/skipped
-    only. Any other recorded outcome (failure, refused, timeout,
-    unknown, …) stops the walk: that step and everything after
-    it is remaining. A step with no outcome (crash mid-step)
-    likewise never advances. This is the single walk shared by
-    rebuild and by the interrupted-task summary, so the two can
-    never disagree about what remains.
+    and past human-denied steps (``refused`` /
+    ``approval_denied`` — see ``outcome_advances_walk``).
+    Any other recorded outcome (failure, funnel refusal,
+    timeout, unknown, …) stops the walk: that step and
+    everything after it is remaining. A step with no outcome
+    (crash mid-step) likewise never advances. This is the
+    single walk shared by rebuild and by the interrupted-task
+    summary, so the two can never disagree about what remains.
     """
     index = 0
     for outcome in outcomes or []:
         if index >= n_steps:
             break
-        if str(outcome.get("status", "")) in ("success", "skipped"):
+        if outcome_advances_walk(outcome):
             index += 1
         else:
             break
@@ -987,7 +1025,20 @@ class TaskLedger:
             drop_ids = {r["task_id"] for r in terminal[:overflow]}
             keep = [r for r in records if r["task_id"] not in drop_ids]
             if len(keep) > _MAX_RECORDS:
-                keep = keep[-_MAX_RECORDS:]
+                # 10c (Tier 1 B-B2): the terminal drop above could
+                # not cover the overflow (too few terminal
+                # records). Never drop a running/paused record to
+                # fit the cap — keep every non-terminal record
+                # and fill the rest of the cap with the newest
+                # terminal records. Dropping an interrupted
+                # record would silently lose a resumable task.
+                non_terminal = [r for r in keep if str(
+                    r.get("state", "")) not in _TERMINAL_STATES]
+                terminal = [r for r in keep if str(
+                    r.get("state", "")) in _TERMINAL_STATES]
+                terminal.sort(key=lambda r: str(r.get("updated_at", "")))
+                room = _MAX_RECORDS - len(non_terminal)
+                keep = non_terminal + (terminal[-room:] if room > 0 else [])
             records = keep
             self._records = {r["task_id"]: r for r in records}
         payload = {"version": SCHEMA_VERSION, "tasks": records}
@@ -1764,8 +1815,19 @@ def remaining_all_reads(remaining_steps) -> bool:
         tool = str(tool or "")
         if not tool:
             return False
+        # 10c (Tier 1 B-B3): the read classification is
+        # arg-dependent (e.g. the read action of an
+        # action-dispatched tool): pass the step's stored args,
+        # never an empty dict, or an effectful step could be
+        # misjudged as a pure read and auto-resumed.
+        if isinstance(step, dict):
+            args = step.get("args") or {}
+        else:
+            args = getattr(step, "args", None) or {}
+        if not isinstance(args, dict):
+            args = {}
         try:
-            if not _is_read_class(tool, {}):
+            if not _is_read_class(tool, args):
                 return False
             if _is_egress_read(tool):
                 return False

@@ -204,6 +204,25 @@ def chrome_adapter_record():
         "confirm_actions": [
             "action:close tab",
         ],
+        # Phase 17.2 (D-SPEED-4): the standard Chrome hotkeys for
+        # the vocabulary actions that have one. Keys are the
+        # gate-stack action strings (_entry_action); values are
+        # press_hotkey-format combos, one press per element.
+        # "open settings" has no Chrome hotkey, so it has no
+        # shortcut — the menu path is the way there.
+        "shortcuts": {
+            "menu:New tab": ["ctrl+t"],
+            "menu:New window": ["ctrl+n"],
+            "menu:Bookmarks and lists → Bookmark this tab": ["ctrl+d"],
+            "menu:History → History": ["ctrl+h"],
+            "menu:Downloads": ["ctrl+j"],
+            "action:go to address": ["ctrl+l"],
+            "action:reload": ["ctrl+r"],
+            "action:go back": ["alt+left"],
+            "action:go forward": ["alt+right"],
+            "action:find in page": ["ctrl+f"],
+            "action:close tab": ["ctrl+w"],
+        },
         "adapter_version": ADAPTER_VERSION,
         # Deliberately empty: no real Chrome version is verified
         # from lab evidence (Chromium is not Chrome). A field

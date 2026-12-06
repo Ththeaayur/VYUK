@@ -168,8 +168,22 @@ def record_task_lesson(playbook, *, name, steps, outcome, goal_verdict,
             if not result.get("added"):
                 return {"written": False,
                         "reason": result.get("reason", "")}
+            # 17.3 (D1): the verified-run transfer — a proven
+            # lesson that used a preference's preferred option
+            # grows that preference's evidence by one. Best
+            # effort only: a confirm failure never changes the
+            # lesson write, and an unverified outcome never
+            # reaches this path (evidence never grows on a
+            # guess).
+            confirmed = []
+            try:
+                confirmed = confirm_preference_for_lesson(
+                    name, tried).get("confirmed") or []
+            except Exception:  # noqa: BLE001 — confirm never
+                confirmed = []  # breaks a lesson write
             return {"written": True, "proven": bool(result.get("proven")),
-                    "reason": result.get("reason", "")}
+                    "reason": result.get("reason", ""),
+                    "preference_confirmed": confirmed}
         if outcome == "failed":
             reason = str(failure_reason or "task failed").strip()
             # A proven lesson already stands for this goal: the
@@ -226,3 +240,411 @@ def strike_lesson(playbook, *, name, reason="") -> dict:
         return dict(playbook.strike(str(name or ""), str(reason or "")))
     except Exception as exc:  # noqa: BLE001 — a strike failure never breaks a task
         return {"struck": False, "reason": f"strike failed: {exc}"}
+
+
+def forget_lesson(playbook, *, name) -> dict:
+    """10e (R7): forget ONE lesson by name. Never raises.
+
+    Delegates to the store's forget_lesson(): the entry is
+    deleted and the store atomic-saved, struck pairs for the
+    name dropped with it. Forgetting a lesson never deletes a
+    learned fact and vice versa — the namespaces stay separate
+    (Q10). Returns {"forgotten": bool, "reason": str}."""
+    try:
+        if playbook is None:
+            return {"forgotten": False, "reason": "no playbook supplied"}
+        if not hasattr(playbook, "forget_lesson"):
+            return {"forgotten": False,
+                    "reason": "playbook has no forget_lesson"}
+        forgotten = bool(playbook.forget_lesson(str(name or "")))
+        return {"forgotten": forgotten,
+                "reason": ("" if forgotten else
+                           f"no playbook entry {str(name or '')!r}")}
+    except Exception as exc:  # noqa: BLE001 — a forget failure never breaks a task
+        return {"forgotten": False, "reason": f"forget failed: {exc}"}
+
+
+def list_lessons(playbook) -> list:
+    """10e (R7): every goal lesson for inspection — the
+    Memory page's "Learned workflows" section and the voice
+    inspect path read through here. Never raises; a missing
+    playbook (or one without the read path) lists nothing."""
+    try:
+        if playbook is None or not hasattr(playbook, "list_lessons"):
+            return []
+        lessons = playbook.list_lessons()
+        return list(lessons) if isinstance(lessons, list) else []
+    except Exception:  # noqa: BLE001 — a broken read lists nothing
+        return []
+
+
+# ---------------------------------------------------------------------------
+# Taste and judgment (Phase 17, item 17.3 — D1/D2/D3/D5 at the
+# recall point). The preference layer itself lives in
+# core/memory/learning.py; this module is where a preference
+# STEERS a run: at the existing first-pick playbook lookup
+# (run_goal), and at the terminal outcome (record_task_lesson).
+# Nothing here raises; a steering failure leaves the recalled
+# lesson exactly as recall returned it.
+# ---------------------------------------------------------------------------
+
+def _taste():
+    """The taste layer (lazy import — the learning module must
+    never be loaded for a caller that only needs lessons)."""
+    from ..memory import learning as _learning
+
+    return _learning
+
+
+def steer_recall_with_preference(playbook, *, query, lookup,
+                                 preferences=None, today=None) -> dict:
+    """D1/D5 at the recall point: a trusted preference covering
+    the query steers which proven lesson runs.
+
+    * The recalled lesson already uses the preferred option ->
+      it runs, announced ("Using Word, as you prefer for
+      morning notes") — applied, not steered.
+    * It uses the rejected option (and not the preferred one)
+      and another proven lesson for the same query uses the
+      preferred one -> steer to that lesson, announced.
+    * It uses the rejected option and no other lesson uses the
+      preferred one -> the run proceeds with the recalled
+      lesson, but the conflict is surfaced in the announcement
+      ("You prefer Word ... but the lesson I have uses
+      Notepad — say which to keep") — never silently resolved.
+    * No trusted preference covers the query -> the lookup is
+      returned untouched, no announcement.
+
+    The candidate bar is recall's own keyword bar (Jaccard
+    >= 0.5 over stemmed tokens, ties break by name). Returns
+    {"applied", "steered", "lookup", "matched_name",
+    "announcement", "conflict", "reason"}. Never raises."""
+    try:
+        learning = _taste()
+        if not isinstance(lookup, dict) or not lookup.get("ok"):
+            return {"applied": False, "steered": False,
+                    "lookup": lookup, "matched_name": "",
+                    "announcement": "", "conflict": None,
+                    "reason": "no recalled lesson to steer"}
+        prefs = preferences if preferences is not None else \
+            learning.get_preferences(playbook=playbook, today=today)
+        pref = learning.preference_for_task(
+            query, preferences=prefs, trusted_only=True, today=today)
+        if pref is None:
+            return {"applied": False, "steered": False,
+                    "lookup": lookup, "matched_name": "",
+                    "announcement": "", "conflict": None,
+                    "reason": "no trusted preference covers this task"}
+        preferred = str(pref.get("preferred", "") or "")
+        rejected = str(pref.get("rejected", "") or "")
+        task = str(pref.get("task", "") or "") or query
+        steps = lookup.get("steps") or []
+        if preferred and learning._steps_use_option(steps, preferred):
+            return {"applied": True, "steered": False,
+                    "lookup": lookup,
+                    "matched_name": lookup.get("matched_name", ""),
+                    "announcement": (
+                        f"Using {preferred}, as you prefer for "
+                        f"{task}."),
+                    "conflict": None, "reason": ""}
+        if rejected and learning._steps_use_option(steps, rejected) \
+                and not (preferred and
+                         learning._steps_use_option(steps, preferred)):
+            # The recalled lesson contradicts the preference:
+            # look for another proven lesson for the same query
+            # that uses the preferred option.
+            recalled_name = str(lookup.get("matched_name", "") or "")
+            want = learning._taste_tokens(query)
+            best = None  # (jaccard, name, lookup)
+            for name in playbook.names():
+                if name == recalled_name:
+                    continue
+                candidate = playbook.reuse(name)
+                if not candidate.get("ok"):
+                    continue
+                have = learning._taste_tokens(name)
+                if not want or not have:
+                    continue
+                overlap = len(want & have)
+                if not overlap:
+                    continue
+                jaccard = overlap / len(want | have)
+                if jaccard < 0.5:
+                    continue
+                candidate_steps = candidate.get("steps") or []
+                if not learning._steps_use_option(
+                        candidate_steps, preferred):
+                    continue
+                if learning._steps_use_option(
+                        candidate_steps, rejected):
+                    continue
+                key = (jaccard, )
+                if best is None or key > best[0] or (
+                        key == best[0] and name < best[1]):
+                    best = (key, name, candidate)
+            if best is not None:
+                steered = dict(best[2], matched_name=best[1],
+                               tier="taste-steered",
+                               score=best[0][0])
+                return {"applied": True, "steered": True,
+                        "lookup": steered, "matched_name": best[1],
+                        "announcement": (
+                            f"You prefer {preferred} for {task}, "
+                            f"so I'm using the {best[1]!r} lesson "
+                            f"instead of {recalled_name!r}."),
+                        "conflict": None, "reason": ""}
+            conflict = {
+                "kind": "preference-vs-lesson",
+                "task": task,
+                "preference": pref,
+                "lesson": recalled_name,
+                "question": (
+                    f"You prefer {preferred} for {task}, but the "
+                    f"lesson {recalled_name!r} uses {rejected}. "
+                    f"Which should I keep?"),
+            }
+            return {"applied": False, "steered": False,
+                    "lookup": lookup,
+                    "matched_name": recalled_name,
+                    "announcement": (
+                        f"You prefer {preferred} for {task}, but "
+                        f"the lesson I have uses {rejected} — say "
+                        f"which to keep and I'll fix it."),
+                    "conflict": conflict, "reason": ""}
+        return {"applied": False, "steered": False,
+                "lookup": lookup,
+                "matched_name": lookup.get("matched_name", ""),
+                "announcement": "", "conflict": None,
+                "reason": ("the trusted preference does not cover "
+                           "this lesson's steps")}
+    except Exception as exc:  # noqa: BLE001 — steering never
+        return {"applied": False, "steered": False,
+                "lookup": lookup, "matched_name": "",
+                "announcement": "", "conflict": None,
+                "reason": f"taste steering failed: {exc}"}
+
+
+def confirm_preference_for_lesson(task_name, steps,
+                                  preferences=None,
+                                  today=None) -> dict:
+    """D1, the verified-run transfer: a PROVEN lesson (a run
+    that verified) that used a preference's preferred option
+    grows that preference's evidence by one — the second
+    transfer the trust bar needs. Called ONLY from the proven
+    path of record_task_lesson; an unverified success never
+    calls it (evidence never grows on a guess). When the
+    lesson's steps use the REJECTED option instead, nothing is
+    confirmed — the run contradicts the preference, and that
+    is a conflict to surface, not evidence. Returns
+    {"confirmed": [keys], "contradicted": pref-or-None,
+    "reason"}. Never raises."""
+    try:
+        learning = _taste()
+        task_name = str(task_name or "").strip()
+        if not task_name:
+            return {"confirmed": [], "contradicted": None,
+                    "reason": "no task name"}
+        prefs = preferences if preferences is not None else \
+            learning.get_preferences(today=today)
+        pref = learning.preference_for_task(
+            task_name, preferences=prefs, today=today)
+        if pref is None:
+            return {"confirmed": [], "contradicted": None,
+                    "reason": "no preference covers this task"}
+        preferred = str(pref.get("preferred", "") or "")
+        rejected = str(pref.get("rejected", "") or "")
+        steps = steps or []
+        if preferred and learning._steps_use_option(steps, preferred):
+            result = learning.confirm_preference(pref["key"],
+                                                 today=today)
+            if result.get("confirmed"):
+                return {"confirmed": [pref["key"]],
+                        "contradicted": None, "reason": ""}
+            return {"confirmed": [], "contradicted": None,
+                    "reason": result.get("reason", "")}
+        if rejected and learning._steps_use_option(steps, rejected):
+            return {"confirmed": [], "contradicted": pref,
+                    "reason": ("the verified run used the rejected "
+                               "option — the preference is "
+                               "contradicted, not confirmed")}
+        return {"confirmed": [], "contradicted": None,
+                "reason": ("the verified run used neither the "
+                           "preferred nor the rejected option")}
+    except Exception as exc:  # noqa: BLE001
+        return {"confirmed": [], "contradicted": None,
+                "reason": f"confirm failed: {exc}"}
+
+
+def decide_taste_choice(task, options, *, default="",
+                        reversible=True, playbook=None, ask_fn=None,
+                        preferences=None, today=None) -> dict:
+    """The §3c taste loop as one decision function (D1–D5):
+
+    trusted preference covering the task -> apply it,
+    announced (D1); no trusted preference and the choice is
+    reversible/low-stakes -> the default, announced with the
+    override in the same breath (D2); no trusted preference
+    and the choice is irreversible/outcome-defining -> ASK by
+    voice through ask_fn (D3) — the answer is recorded as a
+    preference fact in the same step, so the question is asked
+    once; a stale trusted preference is re-verified before it
+    is trusted again (D5 decay).
+
+    `options` is a list (or a comma-separated string) of at
+    least two options; `default` is the proposed option (the
+    first option when not given); `ask_fn(question, option)
+    -> bool | None` is the confirm-gate ask (injected in tests,
+    request_confirmation in production) — True is a yes, False
+    is a no, None is "could not ask" (no handler); an ask_fn
+    that raises denies. At most ONE question per turn, never a
+    chain. A "no" declines the proposal for this run only: the
+    run proceeds with the other option and NOTHING is recorded
+    (a no is not a stated preference).
+    Correctness choices never reach this function (D4) — the
+    caller decides taste-ness; this function only decides
+    among valid options. Returns {"decision", "choice",
+    "announcement", "recorded", "preference", "question",
+    "reason"}; decision is "preference" | "default" |
+    "asked" | "declined" | "ask_needed" | "error". Never
+    raises."""
+    try:
+        learning = _taste()
+        task = str(task or "").strip()
+        if isinstance(options, str):
+            raw = [o.strip() for o in options.split(",")]
+        elif isinstance(options, (list, tuple)):
+            raw = [str(o or "").strip() for o in options]
+        else:
+            raw = []
+        seen: list[str] = []
+        for option in raw:
+            if option and option not in seen:
+                seen.append(option)
+        options = seen
+        if not task:
+            return {"decision": "error", "choice": None,
+                    "announcement": "", "recorded": False,
+                    "preference": None, "question": "",
+                    "reason": "a taste choice needs a task"}
+        if len(options) < 2:
+            return {"decision": "error", "choice": None,
+                    "announcement": "", "recorded": False,
+                    "preference": None, "question": "",
+                    "reason": ("a taste choice needs at least two "
+                               "options")}
+        default = str(default or "").strip()
+        if default not in options:
+            default = options[0]
+        other = next(o for o in options if o != default)
+        prefs = preferences if preferences is not None else \
+            learning.get_preferences(playbook=playbook, today=today)
+        trusted = learning.preference_for_task(
+            task, preferences=prefs, trusted_only=True, today=today)
+        if trusted is not None:
+            preferred = str(trusted.get("preferred", "") or "")
+            if preferred in options:
+                return {"decision": "preference", "choice": preferred,
+                        "announcement": (
+                            f"Using {preferred}, as you prefer for "
+                            f"{task}."),
+                        "recorded": False, "preference": trusted,
+                        "question": "", "reason": ""}
+        stale = None
+        for pref in prefs:
+            if pref.get("stale") and pref.get("evidence", 0) >= \
+                    learning.TASTE_TRUST_EVIDENCE:
+                if learning.preference_for_task(
+                        task, preferences=[pref], today=today) is not None:
+                    stale = pref
+                    break
+        if reversible:
+            note = ""
+            if stale is not None and str(
+                    stale.get("preferred", "") or "") in options:
+                note = (f" You used to prefer "
+                        f"{stale.get('preferred')} for {task} — say "
+                        f"'use {stale.get('preferred')}' if that's "
+                        f"still true.")
+            return {"decision": "default", "choice": default,
+                    "announcement": (
+                        f"I'll use {default} for {task} — say 'use "
+                        f"{other}' if you'd rather.{note}"),
+                    "recorded": False,
+                    "preference": stale if stale is not None else None,
+                    "question": "", "reason": ""}
+        # Irreversible / outcome-defining: ask (D3). The spoken
+        # question names the options (no single right answer)
+        # and proposes the default — the confirm gate answers
+        # yes/no, so the proposal is the question.
+        if stale is not None and str(
+                stale.get("preferred", "") or "") in options:
+            question = (
+                f"There's no single right answer for {task} — "
+                f"{' or '.join(options)} would all work. You used "
+                f"to prefer {stale.get('preferred')} — still "
+                f"true?")
+            proposed = str(stale.get("preferred", ""))
+        else:
+            question = (
+                f"There's no single right answer for {task} — "
+                f"{' or '.join(options)} would all work. Use "
+                f"{default}?")
+            proposed = default
+        if ask_fn is None:
+            return {"decision": "ask_needed", "choice": None,
+                    "announcement": "", "recorded": False,
+                    "preference": stale if stale is not None else None,
+                    "question": question,
+                    "reason": ("no ask channel — the choice is "
+                               "irreversible and no preference "
+                               "covers it")}
+        try:
+            answer = ask_fn(question, proposed)
+        except Exception:  # noqa: BLE001 — a broken ask denies
+            answer = False
+        if answer is None:
+            return {"decision": "ask_needed", "choice": None,
+                    "announcement": "", "recorded": False,
+                    "preference": stale if stale is not None else None,
+                    "question": question,
+                    "reason": ("no confirmation handler — the "
+                               "question could not be asked")}
+        if answer:
+            if stale is not None and proposed == str(
+                    stale.get("preferred", "") or ""):
+                confirmed = learning.confirm_preference(
+                    stale["key"], today=today)
+                return {"decision": "asked", "choice": proposed,
+                        "announcement": (
+                            f"Noted — still {proposed} for {task}."),
+                        "recorded": bool(confirmed.get("confirmed")),
+                        "preference": stale, "question": question,
+                        "reason": ""}
+            recorded = learning.record_preference(
+                f"I prefer {proposed} over {other} for {task}.",
+                source="learned:voice")
+            return {"decision": "asked", "choice": proposed,
+                    "announcement": (
+                        f"Noted — {proposed} for {task} from now "
+                        f"on."),
+                    "recorded": bool(recorded.get("recorded")),
+                    "preference": None, "question": question,
+                    "reason": "" if recorded.get("recorded") else
+                              str(recorded.get("reason", ""))}
+        return {"decision": "declined",
+                "choice": default if proposed != default else other,
+                "announcement": (
+                    f"OK — using "
+                    f"{default if proposed != default else other} "
+                    f"for {task} this time. Nothing recorded; say "
+                    f"'use {proposed}' next time if that's the one "
+                    f"you want."),
+                "recorded": False, "preference": None,
+                "question": question,
+                "reason": ("the owner declined the proposal; a no "
+                           "is not a stated preference")}
+    except Exception as exc:  # noqa: BLE001 — a decision failure
+        return {"decision": "error", "choice": None,
+                "announcement": "", "recorded": False,
+                "preference": None, "question": "",
+                "reason": f"taste decision failed: {exc}"}

@@ -37,6 +37,10 @@ from .task_coordinator_refusal import (
     _rewrite_s7_refusal,
 )
 from .task_coordinator_steps import StepOutcome, max_jumps, parallel_groups
+# 10c: the resume-walk predicate (task_ledger) — the run loop's
+# skip-past uses the same rule as the ledger walk, so a resumed
+# task and its live loop can never disagree about what remains.
+from .task_ledger import outcome_advances_walk
 
 
 # B19 (parallel steps): fallback for the per-coordinator spend
@@ -282,6 +286,87 @@ class TurnCoordinatorExecutionMixin:
         return StepOutcome(tool=step.tool, label=step.label,
                            status=status, kind=kind, message=message)
 
+    def _resume_preflight(self, task: Task) -> str | None:
+        """Resume preflight (10c, kill (b) — the target app died).
+
+        Before the first resumed step executes, run the
+        verification phase's own snapshot + expectation check
+        for the NEXT step's declared ``expect`` against live
+        state — the same ``_snapshot`` / ``_verifier`` the
+        phase already uses. Returns a pause reason when the
+        target is gone, else None (proceed).
+
+        The one subtlety: a plain "not-met" verdict cannot
+        distinguish "target gone" from "effect not yet
+        achieved" — both read not-met before the step runs.
+        So the preflight pauses ONLY when two independent
+        conditions hold. First, the next step must be a READ
+        (the funnel's own read classifier on the step's tool
+        + args): a read's expectation can only name a
+        precondition — the thing to be read — because a read
+        produces no state. An effectful step's "present"-style
+        expectation names its OWN effect (a sent marker, a
+        written line), whose absence before the step runs is
+        the normal pre-action state; the B21 reconcile already
+        judges that expectation for an interrupted effectful
+        step, and the preflight re-judging it would pause a
+        step the reconcile just told to run. Second, the
+        expectation must be "present"-style (the verifier's
+        own parser: a thing that must ALREADY be there, e.g.
+        ``text 'X' present``). An "appears"-style expectation
+        (``a dialog titled X appears``, or any window
+        expectation) names an effect the step itself must
+        produce — its absence now says nothing about the
+        target, so the preflight passes through and the step
+        runs as today. No expect, a non-read step, no snapshot
+        (no eyes on this platform), an unparseable expect, a
+        "met" verdict, or any callback failure is
+        "unverifiable": proceed, never guess. A step that
+        runs into a dead target then fails honestly in the
+        tool, exactly as before — the preflight only spares
+        the resumed task a misleading failure when the
+        absence is provable from live state before dispatch.
+        """
+        step = task.steps[task._index]
+        expect = getattr(step, "expect", "") or ""
+        if not expect:
+            return None
+        try:
+            from ..funnel.tools_gate import _is_read_class
+            if not _is_read_class(
+                    step.tool, dict(getattr(step, "args", None) or {})):
+                return None
+        except Exception:  # noqa: BLE001 — unclassifiable: no preflight
+            return None
+        try:
+            after = self._snapshot()
+        except Exception:  # noqa: BLE001 — snapshot failure is unobserved
+            after = None
+        if after is None:
+            return None
+        try:
+            from ..desktop.uia_verify import _parse_expectation
+            parsed = _parse_expectation(expect)
+        except Exception:  # noqa: BLE001 — no parser, no preflight verdict
+            return None
+        if parsed is None:
+            return None
+        kind, _target, style = parsed
+        if kind != "text" or style != "present":
+            return None
+        try:
+            verdict, reason = self._verifier(expect, None, after, "")
+        except Exception:  # noqa: BLE001 — verifier failure is unverifiable
+            return None
+        verdict = str(verdict or "").strip().lower()
+        if verdict != "not-met":
+            return None
+        label = getattr(step, "label", "") or step.tool
+        return (f"resume preflight: step {task._index + 1} "
+                f"({label}) cannot run — the target it needs is "
+                f"gone ({reason}); restart the target app and "
+                f"resume the task")
+
     def run_task(self, task: Task, *, on_step=None) -> TaskReceipt:
         """Run a task synchronously to completion, pause, or cancel.
 
@@ -293,6 +378,20 @@ class TurnCoordinatorExecutionMixin:
         """
         if task.state in ("completed", "failed", "cancelled"):
             return task.receipt()
+        # 10e (Wave 3 load-bearing fix-up): this coordinator is
+        # live while the task runs — a voice turn consults it
+        # through live_coordinator() for mid-task corrections.
+        # Cleared in the finally below on every exit, but only
+        # when the task settled terminally: a pause keeps the
+        # coordinator live, so a correction can still reach the
+        # paused task's remaining steps.
+        try:
+            from .task_coordinator_tail import (  # noqa: E402
+                clear_live_coordinator as _clear_live,
+                note_live_coordinator as _note_live)
+            _note_live(self)
+        except Exception:  # noqa: BLE001 — the holder never breaks tasks
+            _clear_live = None
         # §7 consumers batch 3: task-scoped handle/stamp
         # threading — begins here, ends in the finally below
         # (all exits: completed, failed, cancelled, paused,
@@ -414,8 +513,12 @@ class TurnCoordinatorExecutionMixin:
                             and getattr(task, "_retry_resume_step", None) \
                             != task._index:
                         _done = self._recorded_outcome(task, task._index)
-                        if _done is None or _done.status not in (
-                                "success", "skipped"):
+                        # 10c: same rule as the ledger walk
+                        # (outcome_advances_walk) — a human-denied
+                        # step advances past here too, never
+                        # re-dispatches; a funnel refusal stops.
+                        if _done is None \
+                                or not outcome_advances_walk(_done):
                             break
                         try:
                             task._jump_strikes.pop(task._index, None)
@@ -442,6 +545,12 @@ class TurnCoordinatorExecutionMixin:
                                      if self._group_branch_runnable(
                                          task, i)]
                         if len(_runnable) >= 2:
+                            # 10c: a parallel group IS a resumed
+                            # dispatch — the preflight's moment has
+                            # passed for this resume, so the flag
+                            # dies here instead of leaking onto a
+                            # later sequential step.
+                            task._resume_preflight = False
                             if not self._run_parallel_group(
                                     task, _group, _runnable,
                                     callback=callback):
@@ -472,6 +581,29 @@ class TurnCoordinatorExecutionMixin:
                         if _rec_v == "unknown":
                             task._pending_reconcile = _rec_p
                             task._paused = True
+                            task.state = "paused"
+                            self._ledger_write(task)
+                            break
+                    # 10c: resume preflight — once, on the first
+                    # resumed step only (the flag is consumed
+                    # here, whatever the verdict, and is set only
+                    # by resume_ledger_task). The retry-resume
+                    # marker step is exempt: the marker IS the
+                    # instruction to re-run it, and a preflight
+                    # pause would lose the retry. A preflight
+                    # pause names its reason in the receipt
+                    # (via _pause_reason, like the budget pause
+                    # above) and leaves a paused record, so the
+                    # user restores the target and resumes again
+                    # — the preflight re-runs on the next resume.
+                    if getattr(task, "_resume_preflight", False) \
+                            and getattr(task, "_retry_resume_step", None) \
+                            != task._index:
+                        task._resume_preflight = False
+                        _preflight = self._resume_preflight(task)
+                        if _preflight is not None:
+                            task._paused = True
+                            task._pause_reason = _preflight
                             task.state = "paused"
                             self._ledger_write(task)
                             break
@@ -681,6 +813,9 @@ class TurnCoordinatorExecutionMixin:
             # goal verdict). Best-effort, like the ledger write:
             # a lesson failure never breaks a task.
             if task.state in ("completed", "failed"):
+                _tried = []  # 10e: built in the try below; the
+                # graduation block after it reads it, so it must
+                # exist even when the build itself fails.
                 try:
                     from .task_learning import record_task_lesson
                     # B22: a lesson for a re-planned task records
@@ -705,17 +840,74 @@ class TurnCoordinatorExecutionMixin:
                             "args": dict(task.steps[i].args or {}),
                             "description": _desc,
                         })
-                    record_task_lesson(
-                        getattr(self, "_playbook", None),
-                        name=task.title, steps=_tried,
-                        outcome=task.state,
-                        goal_verdict=(dict(task._goal_verdict)
-                                      if isinstance(task._goal_verdict, dict)
-                                      else None),
-                        proof_job_id=f"task:{task.id}",
-                        failure_reason=receipt.reason)
+                    # 10e (R5): routine tasks do NOT take the
+                    # general lesson write — their write goes
+                    # through the 2-transfer graduation bar in the
+                    # block below (a first verified replay must not
+                    # write a proven lesson, D-LEARN-5). _tried is
+                    # built here so both paths share it.
+                    _is_routine_replay = bool(
+                        task.classification == "routine"
+                        and getattr(task, "_routine_name", ""))
+                    if not _is_routine_replay:
+                        record_task_lesson(
+                            getattr(self, "_playbook", None),
+                            name=task.title, steps=_tried,
+                            outcome=task.state,
+                            goal_verdict=(dict(task._goal_verdict)
+                                          if isinstance(task._goal_verdict, dict)
+                                          else None),
+                            proof_job_id=f"task:{task.id}",
+                            failure_reason=receipt.reason)
                 except Exception:  # noqa: BLE001 — a lesson failure never breaks a task
                     pass
+            if task.state in ("completed", "failed"):
+                # 10e (R5): the routine graduation path (see
+                # note_routine_replay). Verified for a routine
+                # means the receipt itself proves it: completed,
+                # zero failed steps, no "not-met" verification
+                # verdict — the B10 goal verdict judges the title
+                # "run routine X", which names no desktop state.
+                _routine_name = getattr(task, "_routine_name", "") or ""
+                if task.classification == "routine" and _routine_name:
+                    try:
+                        from .planner_routines import note_routine_replay
+
+                        _verified = (
+                            task.state == "completed"
+                            and int(getattr(receipt, "failed", 0) or 0) == 0
+                            and all(str(v.get("verdict") or "")
+                                    != "not-met"
+                                    for v in (getattr(
+                                        receipt, "verification", None)
+                                        or [])))
+                        note_routine_replay(
+                            _routine_name, task_id=task.id,
+                            verified=_verified,
+                            playbook=getattr(self, "_playbook", None),
+                            actions=list(_tried))
+                    except Exception:  # noqa: BLE001 — graduation never breaks a task
+                        pass
+                    if task.state == "failed":
+                        # A failed replay breaks the streak (done
+                        # above) and still deserves the failure
+                        # note the general path writes — under the
+                        # task title, unproven, never reused.
+                        try:
+                            from .task_learning import record_task_lesson
+
+                            record_task_lesson(
+                                getattr(self, "_playbook", None),
+                                name=task.title, steps=_tried,
+                                outcome=task.state,
+                                goal_verdict=(dict(task._goal_verdict)
+                                              if isinstance(
+                                                  task._goal_verdict, dict)
+                                              else None),
+                                proof_job_id=f"task:{task.id}",
+                                failure_reason=receipt.reason)
+                        except Exception:  # noqa: BLE001 — never breaks a task
+                            pass
             if self._mission_sink is not None:
                 try:
                     self._mission_sink(self.to_mission_receipt(task))
@@ -750,6 +942,25 @@ class TurnCoordinatorExecutionMixin:
                 _s7t.end_task()
             except Exception:  # noqa: BLE001 — see above
                 pass
+            # 10e (Wave 3 load-bearing fix-up): clear the live
+            # mark when the run settled terminally (completed /
+            # failed / cancelled) or died — an exception leaves
+            # the task "running" in the ledger but the in-memory
+            # run is over, and a correction against it could not
+            # re-plan a run that never continues from memory
+            # (the resume rebuilds from the ledger; the recorded
+            # preference fact still steers it). A pause keeps the
+            # mark: the paused task is still live-consultable.
+            try:
+                import sys as _sys
+
+                _dying = _sys.exc_info()[0] is not None
+                if _clear_live is not None and (
+                        task.state in ("completed", "failed",
+                                       "cancelled") or _dying):
+                    _clear_live(self)
+            except Exception:  # noqa: BLE001 — the holder never breaks tasks
+                pass
             # Fix 8: a terminal task's plan approval dies with
             # it — completed / failed / cancelled never re-run,
             # so the record must not outlive the task. A paused
@@ -767,6 +978,28 @@ class TurnCoordinatorExecutionMixin:
                 task._pending_monitor = None
                 # B15: a terminal task's question pause dies
                 # with it too — same rule, same reason.
+                # 10c: the clear the comment promises was
+                # missing — a terminal record kept its stale
+                # pending question (task_to_record serializes
+                # it whenever it is set), stranding the
+                # question card exactly like 0j strands the
+                # approval card. One line, same block.
+                task._pending_question = None
+                # 10c (Tier 8 0j): a terminal task's step-approval
+                # pause dies with it too — same rule, same reason.
+                # A paused task keeps its approval (resume re-stops
+                # at the pending step); a terminal task never
+                # resumes, so a pending record left on it strands
+                # the approval card forever — the rebuild path
+                # (resolve_pending_answer) resumes the task, the
+                # step re-gates and fails, and the record settles
+                # failed WITH the pending approval still attached.
+                task._pending_approval = None
+                # The receipt-path ledger write above already ran
+                # with the pendings intact — persist the cleared
+                # record, or the card reads the stale pending
+                # approval off disk and never clears.
+                self._ledger_write(task)
 
     # -- B22: sub-goal decomposition + re-planning --------------------
     def _replan_attempt_for_step(self, task: Task, index: int):
@@ -2697,10 +2930,17 @@ class TurnCoordinatorExecutionMixin:
         # that failure is honest, and a later re-issue would
         # need a fresh approval, not a stale one.
         reissue = getattr(task, "_approval_reissue", None)
+        # 10b ruling #23 (M11): the re-issue's confirm-arg is
+        # the dispatch's own injection — the plan-token check
+        # below strips it (begin_step_dispatch extra_strip),
+        # so the re-issued call matches the pending-source
+        # record approve_reissue wrote at resolve time.
+        _reissue_confirm_arg = ""
         if isinstance(reissue, dict) \
                 and reissue.get("step_index") == _idx \
                 and reissue.get("confirm_arg"):
             step_args[reissue["confirm_arg"]] = True
+            _reissue_confirm_arg = str(reissue["confirm_arg"])
             task._approval_reissue = None
         # Fix 8 (plan approval): a step the human approved in
         # the plan dialog carries a contextvar through THIS
@@ -2717,7 +2957,9 @@ class TurnCoordinatorExecutionMixin:
             # is keyed by (task id, step index), and a branch
             # is not the task's current step.
             _plan_token = _pa.begin_step_dispatch(
-                task, step, step_args, index=_idx)
+                task, step, step_args, index=_idx,
+                extra_strip=(_reissue_confirm_arg,)
+                if _reissue_confirm_arg else ())
             # B23 (approve-plan-once coverage): content
             # fallback — a B22 re-plan appends steps at NEW
             # indices, so a re-planned step identical to an

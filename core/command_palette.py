@@ -19,7 +19,7 @@ Entries are plain dicts so the widget can stay the only Qt layer::
     {"label": str, "kind": str, "description": str,
      "action_id": str, "consequential": bool, "index": int}
 
-``kind`` is PAGE, SETTING, TOOL or LOOP. TOOL entries never execute a tool:
+``kind`` is PAGE, SETTING, TOOL, LOOP or CHAT. TOOL entries never execute a tool:
 in the widget they prefill the composer, so the brain's argument
 filling and confirmation still run them. LOOP entries (Wiring
 Build 6) are loop-action rows: they navigate to the existing GUI
@@ -61,9 +61,10 @@ ROW_CAP = 12
 CONSEQUENTIAL_ACTION_IDS = frozenset({"toggle_connection", "toggle_wake"})
 
 # Action ids known to be safe to run from the palette without a second
-# confirmation: page navigation, cosmetic switches, mute, and tool
-# prefills (which never execute the tool).
-SAFE_ACTION_PREFIXES = ("page_", "tool_")
+# confirmation: page navigation, cosmetic switches, mute, tool
+# prefills (which never execute the tool), and conversation-day
+# opens (read-only history windows — UI P6, kind CHAT).
+SAFE_ACTION_PREFIXES = ("page_", "tool_", "chat_")
 SAFE_ACTION_IDS = frozenset({
     "toggle_mute",
     "switch_theme",

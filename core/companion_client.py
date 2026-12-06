@@ -1,0 +1,331 @@
+"""PC-to-PC remote control client (Phase 21 §8).
+
+The other half of the companion protocol (core/companion.py): this
+PC drives ANOTHER PC that runs VYUK's companion server (the same
+server a phone browser drives). Thin, typed, stdlib-only
+(urllib) — no new transport, no new auth shape. Protocol
+constants are imported from companion.py, never duplicated:
+the cookie name, the default port, the session TTL.
+
+Security, same as the companion itself:
+- LAN-only: every request resolves the target host and refuses
+  unless the address is private or loopback — a public address
+  is never contacted, and there is no cloud hop.
+- PIN pairing: the target's fresh 6-digit PIN (shown only on
+  the target's screen, never stored, never logged) is exchanged
+  once for a session token; the token lives in memory only
+  (``self._token``), dies with the client, and is revoked by
+  unpair().
+- Power is two-step by design: shutdown/restart need
+  confirm=True in the request, and the target's funnel still
+  pops its own desktop confirmation — the client cannot shut a
+  PC down silently.
+- Files are download-only through this client (no upload
+  endpoint is called): the target's files_root grant is read,
+  never written to.
+
+Never raises: every method returns (ok, payload-or-reason), so
+a dead target, a refused PIN, or a lost network is a readable
+refusal, never a crash. The one honest limit carried from the
+companion: the screen is ~1 frame per second (the server
+throttles to 2/sec), and there is no acknowledgement that a
+woken PC actually woke — wake_on_lan only sends the packet.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import socket
+import urllib.error
+import urllib.request
+from http.cookies import SimpleCookie
+
+from .companion import _COOKIE_NAME, _DEFAULT_PORT, _SESSION_TTL_S
+
+__all__ = ["CompanionClient", "CompanionError"]
+
+
+class CompanionError(Exception):
+    """A refused or failed companion request (never raised across
+    the client boundary — methods return it as a reason)."""
+
+
+def _urllib_transport(method, url, body, headers):
+    """The real transport: (status, headers-dict, body-bytes).
+    Raises CompanionError on any network failure."""
+    request = urllib.request.Request(url, data=body, method=method)
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as resp:
+            raw_headers = {}
+            for key, value in resp.headers.items():
+                raw_headers.setdefault(key, value)
+            return resp.status, raw_headers, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers.items()), exc.read()
+    except Exception as exc:  # noqa: BLE001 — any network failure
+        raise CompanionError("Could not reach %s (%s)" % (url, exc))
+
+
+class CompanionClient:
+    """A paired session with one companion server."""
+
+    def __init__(self, host, port=None, transport=None):
+        self.host = str(host or "").strip()
+        self.port = int(port) if port else _DEFAULT_PORT
+        self._transport = transport or _urllib_transport
+        self._token = None
+
+    # -- state --------------------------------------------------------
+    @property
+    def paired(self):
+        return self._token is not None
+
+    @property
+    def base_url(self):
+        return "http://%s:%d" % (self.host, self.port)
+
+    # -- internals ----------------------------------------------------
+    def _check_lan(self):
+        """(True, '') when the target is a private/loopback
+        address, else (False, reason). Resolves the host first;
+        a name that does not resolve refuses."""
+        if not self.host:
+            return False, "No target host given."
+        try:
+            infos = socket.getaddrinfo(
+                self.host, self.port, proto=socket.IPPROTO_TCP)
+        except Exception as exc:  # noqa: BLE001
+            return False, ("Could not resolve %r (%s) — is it on "
+                           "this network?" % (self.host, exc))
+        if not infos:
+            return False, "Could not resolve %r." % self.host
+        try:
+            address = ipaddress.ip_address(infos[0][4][0])
+        except ValueError:
+            return False, "%r is not an IP address." % self.host
+        if address.is_private or address.is_loopback:
+            return True, ""
+        return False, ("%s (%s) is not a private LAN address — "
+                       "PC-to-PC control is LAN-only, so I will "
+                       "not contact it." % (self.host, address))
+
+    def _request(self, method, path, body=None, auth=True):
+        """(True, (status, headers, body-bytes)) or (False, reason)."""
+        ok, reason = self._check_lan()
+        if not ok:
+            return False, reason
+        headers = {"Content-Type": "application/json"}
+        if auth and self._token:
+            headers["Cookie"] = "%s=%s" % (_COOKIE_NAME, self._token)
+        payload = None
+        if body is not None:
+            try:
+                payload = json.dumps(body).encode("utf-8")
+            except (TypeError, ValueError) as exc:
+                return False, "Could not encode the request (%s)." % exc
+        try:
+            status, resp_headers, raw = self._transport(
+                method, self.base_url + path, payload, headers)
+        except CompanionError as exc:
+            return False, str(exc)
+        except Exception as exc:  # noqa: BLE001 — a broken transport
+            return False, "Could not reach %s (%s)." % (
+                self.base_url, exc)
+        return True, (status, resp_headers, raw)
+
+    @staticmethod
+    def _json(raw):
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def _call(self, method, path, body=None, auth=True):
+        """(True, payload-dict) or (False, reason) for JSON calls."""
+        ok, result = self._request(method, path, body, auth=auth)
+        if not ok:
+            return False, result
+        status, _headers, raw = result
+        payload = self._json(raw)
+        if payload is None:
+            return False, ("The other PC answered in a way I "
+                           "couldn't read (HTTP %d)." % status)
+        if status >= 400:
+            return False, str(payload.get("error") or
+                              "The other PC refused (HTTP %d)."
+                              % status)
+        return True, payload
+
+    # -- pairing ------------------------------------------------------
+    def pair(self, pin):
+        """Exchange the target's fresh 6-digit PIN for a session
+        token (in memory only). (True, '') or (False, reason)."""
+        pin = str(pin or "").strip()
+        if not pin:
+            return False, ("No PIN given — read the 6-digit PIN off "
+                           "the other PC's companion screen.")
+        ok, result = self._request(
+            "POST", "/api/pair", {"pin": pin}, auth=False)
+        if not ok:
+            return False, result
+        status, headers, raw = result
+        payload = self._json(raw)
+        if status == 429:
+            return False, ("Too many wrong PINs — the other PC "
+                           "locked pairing for a minute.")
+        if status == 401:
+            return False, ("Wrong PIN — check the 6 digits on the "
+                           "other PC's screen and try again.")
+        if status != 200 or not (payload or {}).get("paired"):
+            return False, str((payload or {}).get("error") or
+                              "Pairing failed (HTTP %d)." % status)
+        cookie = SimpleCookie(headers.get("Set-Cookie") or "")
+        morsel = cookie.get(_COOKIE_NAME)
+        if morsel is None or not morsel.value:
+            return False, ("The other PC paired but sent no session "
+                           "token — try again.")
+        self._token = morsel.value
+        return True, ""
+
+    def unpair(self):
+        """Revoke the session token on the target and forget it
+        here. Always succeeds locally — even when the target is
+        already gone, the token is forgotten."""
+        if self._token:
+            self._call("POST", "/api/unpair", {})
+        self._token = None
+        return True, ""
+
+    # -- reads --------------------------------------------------------
+    def status(self):
+        """(True, status-dict) or (False, reason)."""
+        return self._call("GET", "/api/status")
+
+    def screen(self):
+        """(True, jpeg-bytes) or (False, reason). ~1 fps by
+        design — the server throttles frames to 2/sec."""
+        ok, result = self._request("GET", "/screen.jpg")
+        if not ok:
+            return False, result
+        status, _headers, raw = result
+        if status != 200:
+            payload = self._json(raw) or {}
+            return False, str(payload.get("error") or
+                              "Screen unavailable (HTTP %d)." % status)
+        return True, raw
+
+    def clipboard_get(self):
+        """(True, {"text", "note"}) or (False, reason). The text
+        is the funnel's clipboard description (truncated, secret
+        -looking values masked) — the same description VYUK gives
+        in chat, not the raw clipboard."""
+        return self._call("GET", "/api/clipboard")
+
+    def list_files(self, path=""):
+        """(True, {"path", "parent", "entries"}) or (False, reason)."""
+        from urllib.parse import quote
+
+        query = "?path=%s" % quote(str(path or "")) if path else ""
+        return self._call("GET", "/api/files" + query)
+
+    def download_file(self, path):
+        """(True, (filename, bytes)) or (False, reason).
+        Download-only; the 50 MB cap is enforced by the server."""
+        from urllib.parse import quote
+
+        ok, result = self._request(
+            "GET", "/api/files/download?path=%s" % quote(str(path)))
+        if not ok:
+            return False, result
+        status, headers, raw = result
+        if status != 200:
+            payload = self._json(raw) or {}
+            return False, str(payload.get("error") or
+                              "Download failed (HTTP %d)." % status)
+        disposition = headers.get("Content-Disposition") or ""
+        filename = ""
+        if 'filename="' in disposition:
+            filename = disposition.split('filename="', 1)[1].split(
+                '"', 1)[0]
+        return True, (filename or str(path).rsplit("/", 1)[-1], raw)
+
+    # -- actions ------------------------------------------------------
+    def touch(self, action, dx=None, dy=None, fx=None, fy=None,
+              amount=None):
+        """click / double_click / right_click / scroll / move.
+        Absolute taps use fx/fy (fractions of the screen);
+        touchpad moves use dx/dy."""
+        body = {"action": action}
+        if dx is not None:
+            body["dx"] = int(dx)
+        if dy is not None:
+            body["dy"] = int(dy)
+        if fx is not None:
+            body["fx"] = float(fx)
+        if fy is not None:
+            body["fy"] = float(fy)
+        if amount is not None:
+            body["amount"] = int(amount)
+        ok, payload = self._call("POST", "/api/touch", body)
+        if not ok:
+            return False, payload
+        return True, str(payload.get("result") or "Done.")
+
+    def type_text(self, text):
+        ok, payload = self._call(
+            "POST", "/api/type", {"text": str(text or "")})
+        if not ok:
+            return False, payload
+        return True, str(payload.get("result") or "Typed.")
+
+    def press_key(self, keys):
+        ok, payload = self._call(
+            "POST", "/api/key", {"keys": str(keys or "")})
+        if not ok:
+            return False, payload
+        return True, str(payload.get("result") or "Pressed.")
+
+    def media(self, action=None, percent=None):
+        body = {}
+        if percent is not None:
+            body["percent"] = int(percent)
+        elif action is not None:
+            body["action"] = str(action)
+        ok, payload = self._call("POST", "/api/media", body)
+        if not ok:
+            return False, payload
+        return True, str(payload.get("result") or "Done.")
+
+    def clipboard_set(self, text):
+        ok, payload = self._call(
+            "POST", "/api/clipboard", {"text": str(text or "")})
+        if not ok:
+            return False, payload
+        return True, str(payload.get("result") or "Clipboard set.")
+
+    def notify(self, text):
+        """Set the banner the target's companion shows (its status
+        payload / phone page): the target owner can see a remote
+        session is active. (True, '') or (False, reason)."""
+        ok, payload = self._call(
+            "POST", "/api/notify", {"text": str(text or "")})
+        if not ok:
+            return False, payload
+        return True, ""
+
+    def power(self, action, confirm=False):
+        """lock / sleep / shutdown / restart. Shutdown and restart
+        need confirm=True — the first call without it is refused
+        by the server, and the target's funnel still pops its own
+        desktop confirmation."""
+        body = {"action": str(action or "").lower()}
+        if body["action"] in ("shutdown", "restart"):
+            body["confirm"] = bool(confirm)
+        ok, payload = self._call("POST", "/api/power", body)
+        if not ok:
+            return False, payload
+        return True, str(payload.get("result") or "Done.")

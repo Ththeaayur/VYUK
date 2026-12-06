@@ -524,6 +524,69 @@ _LADDER_ORDER = {"dom_box": 0, "uia_name": 1, "mark": 2, "ocr": 3,
                  "raw": 4}
 
 
+def _ladder_tie_question(tied):
+    """The clarification question for a tied top rung: plain
+    words, speakable, no coordinates read aloud. ``tied`` are
+    the tied candidates in ladder order. Identical labels get
+    ordinals ("the first one or the second one"); different
+    labels are named."""
+    _ORDINALS = ("first", "second", "third", "fourth", "fifth",
+                 "sixth", "seventh", "eighth")
+    labels = [str(c.get("label") or c.get("name") or "it")
+              for c in tied]
+    count = len(tied)
+    if len(set(labels)) == 1:
+        ordinals = [_ORDINALS[i] if i < len(_ORDINALS)
+                    else ("number %d" % (i + 1))
+                    for i in range(count)]
+        if count == 2:
+            choices = "the %s one or the %s one" % (
+                ordinals[0], ordinals[1])
+        else:
+            choices = ", ".join("the %s one" % o
+                                for o in ordinals[:-1])
+            choices += ", or the %s one" % ordinals[-1]
+        return ("I found %d things called %r — %s, or tell me "
+                "more about which one you mean"
+                % (count, labels[0], choices))
+    named = "; ".join("'%s'" % lab for lab in labels)
+    return ("I found %d matches — %s — which one did you mean?"
+            % (count, named))
+
+
+def _ladder_tie(usable):
+    """A tie at the top of the ladder: two or more candidates on
+    the SAME rung, equally confident (within _TIE_CONF_EPSILON),
+    at DIFFERENT points. Returns the "ask" dict, or None when
+    there is a clear winner. Different rungs never tie (rung
+    order dominates confidence); the same point found by two
+    rungs is one click, not a tie; a confidence gap wider than
+    the epsilon is a win, not a tie. Guessing between tied
+    candidates would click the wrong thing, so the ladder asks
+    instead — the same ask status the raw rung already uses."""
+    confident = [(cand, conf, rung)
+                 for _key, cand, conf, rung in usable
+                 if rung != "raw" and conf >= 0.5]
+    if len(confident) < 2:
+        return None
+    top_cand, top_conf, top_rung = confident[0]
+    top_point = (top_cand.get("x"), top_cand.get("y"))
+    tied = [top_cand]
+    for cand, conf, rung in confident[1:]:
+        if rung != top_rung:
+            continue  # a lower rung cannot tie the top rung
+        if abs(conf - top_conf) > _TIE_CONF_EPSILON:
+            continue  # a clear confidence gap is a win, not a tie
+        if (cand.get("x"), cand.get("y")) == top_point:
+            continue  # same point twice is one click, not a tie
+        tied.append(cand)
+    if len(tied) < 2:
+        return None
+    return {"status": "ask", "rung": top_rung, "candidate": top_cand,
+            "candidates": tied,
+            "announce": _ladder_tie_question(tied)}
+
+
 def click_ladder_pick(candidates):
     """Pick the highest-rung confident candidate (§1.6).
 
@@ -538,6 +601,10 @@ def click_ladder_pick(candidates):
 
     A candidate is confident at >= 0.5, except the raw rung,
     which is never confident on its own — it always asks first.
+    A TIE at the top rung (same rung, equally confident,
+    different points) asks with a clarification question and the
+    candidate listing instead of silently picking the first —
+    the ladder never guesses between equals.
     """
     usable = []
     for cand in candidates or []:
@@ -552,6 +619,9 @@ def click_ladder_pick(candidates):
             conf = 0.0
         usable.append(((_LADDER_ORDER[rung], -conf), cand, conf, rung))
     usable.sort(key=lambda item: item[0])
+    tied = _ladder_tie(usable)
+    if tied is not None:
+        return tied
     for _key, cand, conf, rung in usable:
         if rung == "raw":
             continue  # raw never picks outright — it asks first
@@ -730,13 +800,18 @@ def browser_observe(*, foreground=None, focus=None, dom_snapshot=None,
     return observation
 
 
-def pick_browser(observation, target, *, by="dom"):
+def pick_browser(observation, target, *, by="dom", vision_fn=None):
     """The browser picker (§2.2): picks from the observation — the
     ranked candidates, with the click ladder's rung named per
     candidate. The local picker renders only fg/focus + a marks
     table. Returns {"status": "pick"/"ask"/"refuse", ...} — the
     "pick" carries the ladder rung, the candidate, and the
-    declared action class."""
+    declared action class. A tie at the top rung asks instead of
+    guessing (the ladder's tie rule). When the ladder refuses
+    (nothing on-device matches), vision grounding runs as the
+    last rung — screenshot -> Gemini -> coordinates, only when
+    signed in; signed out it never runs and the refusal says
+    so (``vision_note``)."""
     if not isinstance(observation, dict) or not observation:
         return {"status": "refuse",
                 "reason": "no observation to pick from — re-observe"}
@@ -797,6 +872,11 @@ def pick_browser(observation, target, *, by="dom"):
                     cand.get("role", "")),
                 "role": cand.get("role", ""),
                 "name": cand.get("name") or cand.get("label", "")}
+    if picked["status"] == "refuse":
+        vision, note = _vision_fallback(target_text, vision_fn)
+        if vision is not None:
+            return vision
+        picked["vision_note"] = note
     return picked
 
 
@@ -960,7 +1040,222 @@ def _normalise_text(text):
     return re.sub(r"[^0-9a-z]+", " ", text.lower()).strip()
 
 
-def pick_desktop(snapshot, target, *, adapter_vocabulary=None):
+def _press_ok(result):
+    """Whether a hotkey press succeeded, across the shapes a
+    press function returns: True, or the control_input success
+    message ("Pressed hotkey ..."), count as sent; anything else
+    (False, None, a refusal message) counts as failed. Returns
+    (ok, detail). Never raises."""
+    try:
+        if result is True:
+            return True, "pressed"
+        if isinstance(result, str):
+            if result.startswith("Pressed"):
+                return True, result
+            return False, result
+        if result:
+            return True, str(result)
+        return False, "press returned no confirmation"
+    except Exception:  # noqa: BLE001
+        return False, "press result unreadable"
+
+
+def _marks_signature(marks):
+    """A comparable signature for a marks table: the sorted
+    (name, rect) pairs. A changed layout is a changed signature;
+    an unchanged layout is the same tuple. Never raises."""
+    try:
+        items = sorted(
+            (str(m.get("name") or ""), str(m.get("rect") or ""))
+            for m in (marks or []) if isinstance(m, dict))
+        return tuple(items)
+    except Exception:  # noqa: BLE001
+        return ()
+
+
+def _default_shortcut_marks():
+    """A fresh marks walk for the shortcut verify — the FRESH
+    walk (enumerate_marks), never the P2 layout cache: a cached
+    table would report \"no change\" by construction. Never
+    raises: an unreadable screen reads as no marks."""
+    try:
+        from .desktop.uia_marks import enumerate_marks as _enum
+
+        marks, _note = _enum("")
+        return marks
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _shortcut_slug(action: str) -> str:
+    """A stable quirk slug for a failed shortcut, e.g.
+    \"shortcut-menu-file-save-failed\"."""
+    slug = re.sub(r"[^0-9a-z]+", "-", str(action or "").lower())
+    slug = slug.strip("-") or "unknown"
+    return ("shortcut-%s-failed" % slug)[:80]
+
+
+def try_adapter_shortcut(snapshot_or_foreground, target, *,
+                         foreground=None, press_fn=None,
+                         marks_fn=None, title_fn=None,
+                         record_quirk_fn=None):
+    """Shortcut-first (Phase 17.5 P3): try the foreground app's
+    adapter shortcut for ``target`` before the click ladder.
+
+    ``snapshot_or_foreground`` is a desktop snapshot (its
+    foreground_identity is used) or a foreground-identity dict;
+    ``foreground`` overrides it, and a missing identity falls
+    back to the live foreground read. Returns None when no
+    shortcut applies — no adapter, no vocabulary match, no
+    shortcut for the action, or a confirm-gated action (a
+    shortcut must never bypass the adapter's confirm list) —
+    and the caller runs the ladder unchanged. Otherwise returns
+    {status, app_id, action, combos, ...}:
+
+    - "shortcut-ok": every combo pressed; "verified" True when
+      the marks signature or the foreground title changed after
+      the press, False when the press went out but no effect was
+      observed (the press still happened — the result says so
+      honestly, it never claims the action worked).
+    - "shortcut-failed": a press raised or refused; a quirk is
+      recorded on the adapter and the caller falls back to the
+      ladder once.
+
+    The press function defaults to control_input.press_hotkey
+    (one SendInput per combo element; a chord is several
+    elements). Never raises."""
+    try:
+        fg = foreground
+        if fg is None and isinstance(snapshot_or_foreground, dict):
+            # A snapshot carries its foreground_identity; a bare
+            # identity dict IS the foreground.
+            fg = (snapshot_or_foreground.get("foreground_identity")
+                  or snapshot_or_foreground)
+        if not isinstance(fg, dict) or not fg:
+            try:
+                from .desktop import control as _control
+
+                fg = _control._foreground_identity()
+            except Exception:  # noqa: BLE001 — no identity: no
+                return None  # shortcut, ladder as today
+        try:
+            from .desktop import app_adapters as _adapters
+        except Exception:  # noqa: BLE001 — no adapters: no shortcut
+            return None
+        identified = _adapters.identify(fg)
+        app_id = identified.get("matched")
+        if not app_id:
+            return None
+        record = _adapters._REGISTRY.get(app_id)
+        if record is None:
+            return None
+        vocabulary = record.get("vocabulary") or {}
+        if not vocabulary:
+            return None
+        needle = _adapters._clean_phrase(target)
+        if not needle:
+            return None
+        entry = vocabulary.get(needle)
+        if entry is None:
+            matches = [phrase for phrase in vocabulary
+                       if needle in phrase or phrase in needle]
+            if not matches:
+                return None
+            entry = vocabulary[max(matches, key=len)]
+        quirk = (entry or {}).get("quirk")
+        if quirk is not None:
+            quirk_record = (record.get("quirks") or {}).get(quirk) or {}
+            if quirk_record.get("working", True) is False:
+                return None  # the adapter says this action is
+                # broken — the ladder proceeds as today
+        action = _adapters._entry_action(entry)
+        if action in (record.get("confirm_actions") or []):
+            return None  # a shortcut must never bypass confirmation
+        combos = _adapters.shortcut_for(app_id, action)
+        if not combos:
+            return None
+        press = press_fn
+        if press is None:
+            try:
+                from .desktop.control_input import (
+                    press_hotkey as _press)
+            except Exception:  # noqa: BLE001 — no press path
+                return None
+            press = _press
+        read_marks = marks_fn or _default_shortcut_marks
+        read_title = title_fn or _foreground_title
+        try:
+            before_marks = _marks_signature(read_marks())
+        except Exception:  # noqa: BLE001 — unreadable baseline
+            before_marks = ()  # reads as "could not tell"
+        try:
+            before_title = read_title()
+        except Exception:  # noqa: BLE001
+            before_title = None
+        pressed: list = []
+        for combo in combos:
+            try:
+                result = press(combo)
+            except Exception as exc:  # noqa: BLE001 — a failed
+                result = None  # press falls back, never raises
+                pressed.append({"combo": combo, "ok": False,
+                                "detail": str(exc)})
+                break
+            ok, detail = _press_ok(result)
+            pressed.append({"combo": combo, "ok": bool(ok),
+                            "detail": detail})
+            if not ok:
+                break
+        failed = [p for p in pressed if not p.get("ok")]
+        if failed:
+            reason = str(failed[0].get("detail") or
+                         "the shortcut did not press")
+            slug = _shortcut_slug(action)
+            try:
+                recorder = record_quirk_fn or _adapters.note_adapter_quirk
+                recorded = recorder(app_id, slug,
+                                    "shortcut %s for '%s' failed: %s"
+                                    % (" + ".join(combos), action, reason))
+                quirk_name = (recorded.get("quirk")
+                              if isinstance(recorded, dict) else None)
+            except Exception:  # noqa: BLE001 — the quirk note
+                quirk_name = None  # never blocks the fallback
+            return {"status": "shortcut-failed", "app_id": app_id,
+                    "action": action, "combos": list(combos),
+                    "pressed": pressed, "reason": reason,
+                    "quirk": quirk_name}
+        try:
+            after_marks = _marks_signature(read_marks())
+        except Exception:  # noqa: BLE001
+            after_marks = before_marks
+        try:
+            after_title = read_title()
+        except Exception:  # noqa: BLE001
+            after_title = before_title
+        title_changed = _titles_differ(before_title, after_title)
+        changed = bool(after_marks != before_marks
+                       or title_changed is True)
+        if title_changed is None and after_marks == before_marks:
+            verification = ("pressed, but the effect could not be "
+                            "observed (screen unreadable)")
+        elif changed:
+            verification = "pressed — the screen changed afterwards"
+        else:
+            verification = ("pressed, but the screen looks unchanged "
+                            "(the action may still have worked — "
+                            "saving, for example, changes nothing "
+                            "visible)")
+        return {"status": "shortcut-ok", "app_id": app_id,
+                "action": action, "combos": list(combos),
+                "pressed": pressed, "verified": changed,
+                "verification": verification}
+    except Exception:  # noqa: BLE001 — the shortcut attempt never
+        return None  # breaks the ladder
+
+
+def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
+                 vision_fn=None, shortcut_fn=None, press_fn=None,
+                 marks_fn=None, title_fn=None):
     """The desktop picker (§1.5/§2.2): picks from the desktop
     observation — UIA control / mark / OCR text candidates, with
     the click ladder's rung named per candidate and the action
@@ -974,7 +1269,14 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None):
     word, case-insensitive, normalised; several boxes -> refuse
     with candidates; one -> its centre. Electron wall
     (kind electron/chrome/chromium-unknown) -> fall back to
-    mark/OCR rungs, never a full tree."""
+    mark/OCR rungs, never a full tree. A tie at the top rung asks
+    instead of guessing (the ladder's tie rule). When the ladder
+    refuses (nothing on-device matches), vision grounding runs
+    as the last rung — screenshot -> Gemini -> coordinates, only
+    when signed in; signed out it never runs and the refusal
+    says so (``vision_note``). Ambiguity refuses above (UIA
+    tier, OCR boxes) stand as they are — vision never overrides
+    a refusal that needs the user to choose."""
     if not isinstance(snapshot, dict) or not snapshot:
         return {"status": "refuse",
                 "reason": "no desktop observation to pick from — "
@@ -984,6 +1286,35 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None):
         return {"status": "refuse",
                 "reason": "no target named — the picker cannot pick "
                           "without one"}
+    # Phase 17.5 (P3): shortcut-first — the adapter shortcut for
+    # this target runs before the ladder. A pressed shortcut
+    # (verified or not) IS the pick: the act already happened, so
+    # the caller must not click again. A failed press falls back
+    # to the ladder once below (the quirk is already recorded on
+    # the adapter); no shortcut at all runs the ladder unchanged.
+    _shortcut_attempt = shortcut_fn or try_adapter_shortcut
+    try:
+        _shortcut = _shortcut_attempt(
+            snapshot, target_text, press_fn=press_fn,
+            marks_fn=marks_fn, title_fn=title_fn)
+    except Exception:  # noqa: BLE001 — the attempt never breaks
+        _shortcut = None  # the pick
+    if isinstance(_shortcut, dict) and \
+            _shortcut.get("status") == "shortcut-ok":
+        return {"status": "pick", "rung": "shortcut",
+                "candidate": {"label": target_text,
+                             "name": target_text,
+                             "action": _shortcut.get("action")},
+                "action_class": classify_desktop_action(
+                    "", target_text,
+                    adapter_vocabulary=adapter_vocabulary),
+                "role": "", "name": target_text,
+                "shortcut": _shortcut.get("combos"),
+                "verified": bool(_shortcut.get("verified")),
+                "verification": _shortcut.get("verification") or "",
+                "note": ("pressed %s — no click needed"
+                         % " then ".join(
+                             _shortcut.get("combos") or []))}
     needle = _normalise_text(target_text)
     wall = (snapshot.get("electron_wall") or snapshot.get("wall")
             or {})
@@ -1078,6 +1409,13 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None):
                 "label": str(word.get("text"))})
     picked = click_ladder_pick(candidates)
     if picked["status"] != "pick":
+        if picked["status"] == "refuse":
+            vision, note = _vision_fallback(target_text, vision_fn)
+            if vision is not None:
+                if skipped:
+                    vision["skipped"] = skipped
+                return vision
+            picked["vision_note"] = note
         if skipped:
             picked["skipped"] = skipped
         return picked
@@ -1213,11 +1551,11 @@ def visible_click(x, y):
 # ---------------------------------------------------------------------------
 
 # Route-availability probes. The browser worker owns core/browser/
-# (conversion, host, channel, extension, CDP bypass, denylist); a
-# probe for the extension route is registered by that worker via
-# register_route_probe when its host lands — until then the
-# extension route honestly reports itself unavailable instead of
-# being guessed at.
+# (conversion, host, channel, extension, CDP bypass, denylist); the
+# extension probe is registered by core/browser/extension_route at
+# startup (register_extension_route) once the channel is up — until
+# then the extension route honestly reports itself unavailable
+# instead of being guessed at.
 _ROUTE_PROBES: dict = {}
 
 
@@ -1236,8 +1574,8 @@ def _extension_available():
         except Exception as exc:  # noqa: BLE001 — probe failed: dead
             return False, "extension probe failed: %s" % exc
     return False, ("the extension route is unavailable — the "
-                   "browser host in core/browser/ has not landed "
-                   "yet (another worker owns it)")
+                   "browser host in core/browser/ has not started "
+                   "yet (start VYUK and connect the browser add-on)")
 
 
 def _cdp_available():
@@ -1604,9 +1942,9 @@ def _cdp_act(action, target, by, role, name, text, confirm):
     confirm_yes = str(confirm).strip().lower() in ("true", "1", "yes", "on")
     if by == "point":
         if action == "click" and confirm_yes:
-            return _cdp_click_outcome(
-                _cdp_click(target, "point", True),
-                action=action, target=target, by=by)
+            return _cdp_click_with_verify(
+                target, "point", action=action, target=target, by=by,
+                confirm=True)
         return _ok({"action": action, "target": target,
                     "route": "cdp", "status": "ask",
                     "announce": RAW_COORDINATE_ANNOUNCE,
@@ -1636,9 +1974,8 @@ def _cdp_act(action, target, by, role, name, text, confirm):
         else:
             return _fail("unknown locator %r for a CDP click" % by,
                          rule="cdp-unknown-by")
-        return _cdp_click_outcome(
-            _cdp_click(element, click_by, False),
-            action=action, target=target, by=by)
+        return _cdp_click_with_verify(
+            element, click_by, action=action, target=target, by=by)
     if action == "type":
         if by in ("dom", "uia_name"):
             type_by = "label"
@@ -1674,6 +2011,1218 @@ def _cdp_act(action, target, by, role, name, text, confirm):
             action=action, target=target, by=by)
     return _fail("unknown action %r for the CDP route" % action,
                  rule="cdp-unknown-action")
+
+
+# ---------------------------------------------------------------------------
+# The extension act (commercial Phase 3, extension-first)
+# ---------------------------------------------------------------------------
+
+def _extension_send(command):
+    """Extension act seam — the real transport via
+    core/browser/extension_route.send_act_command (channel queue
+    + waited-for act-result). Lazy import: the browser stack is
+    only pulled in when an extension act actually runs, so
+    importing this module never drags it in. Tests stub this
+    seam, or the transport function itself."""
+    try:
+        from .browser import extension_route as _route
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core.browser import extension_route as _route
+    return _route.send_act_command(command)
+
+
+def _extension_act_result(result, *, action, target, by):
+    """Translate the extension's act-result dict into the
+    click_anywhere dict. A landed act carries ok True with a
+    status naming what happened (clicked / typed / pressed /
+    navigated / read); anything else fails with the extension's
+    own words. A ``needs_permission`` answer is its own rule:
+    the site has no per-site grant yet, so the act asks — in
+    plain words — instead of failing as a dead route."""
+    if not isinstance(result, dict):
+        return _fail("the browser add-on answered oddly — nothing was done",
+                     rule="extension-act-failed")
+    if result.get("needs_permission"):
+        host = str(result.get("needs_permission") or "").strip()
+        try:
+            from .browser import site_grants as _grants
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core.browser import site_grants as _grants
+        prompt = _grants.site_grant_prompt(host or target)
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "ask",
+                    "announce": prompt,
+                    "report": (prompt + " (say yes and I will ask "
+                               "the browser for that site, then "
+                               "try again)")})
+    if not result.get("ok"):
+        return _fail(str(result.get("error") or
+                         "the browser add-on refused the act"),
+                     rule="extension-act-failed")
+    status = str(result.get("status") or "").strip()
+    report = str(result.get("report") or "").strip()
+    if action == "click" and status == "clicked":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "clicked",
+                    "report": report or "clicked it in your browser"})
+    if action == "type" and status == "typed":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "typed",
+                    "report": report or "typed it in your browser"})
+    if action == "press" and status == "pressed":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "pressed",
+                    "report": report or "pressed it in your browser"})
+    if action == "navigate" and status == "navigated":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "navigated",
+                    "report": report or "opened it in your browser"})
+    if action == "read" and status == "read":
+        return _ok({"action": action, "target": target, "by": by,
+                    "route": "extension", "status": "read",
+                    "report": report})
+    return _fail("the browser add-on answered without a landed "
+                 "status (%s) — nothing was done" % (status or "none"),
+                 rule="extension-act-failed")
+
+
+def _extension_scroll_descriptor(descriptor, by):
+    """The pre-click scroll command for an element descriptor:
+    the same locator, action "scroll". Only locator keys travel
+    (ref / selector / name / role) — never the text to type, and
+    never the act itself. The add-on's doScroll resolves the
+    element and scrolls it into view before anything acts on
+    it."""
+    scroll = {"action": "scroll", "by": by}
+    for key in ("ref", "selector", "name", "role"):
+        if key in descriptor:
+            scroll[key] = descriptor[key]
+    return scroll
+
+
+def _extension_scroll_first(descriptor, by, *, action, target):
+    """Send the pre-act scroll for an element descriptor.
+    Returns None when the element scrolled into view, or the
+    result dict to return instead (a failure, or the
+    needs-permission ask) when it did not. A scroll that fails
+    means the element is not there to act on — the act never
+    runs blind after it."""
+    scroll = _extension_scroll_descriptor(descriptor, by)
+    scrolled = _extension_send(scroll)
+    if isinstance(scrolled, dict) and scrolled.get("needs_permission"):
+        return _extension_act_result(
+            scrolled, action=action, target=target, by=by)
+    if not isinstance(scrolled, dict) or not scrolled.get("ok"):
+        verb = "clicked" if action == "click" else "typed into"
+        return _fail(str((scrolled or {}).get("error")
+                         or "the browser add-on could not scroll to "
+                            "it — nothing was %s" % verb),
+                     rule="extension-scroll-failed")
+    return None
+
+
+def _extension_act(action, target, by, role, name, text, confirm):
+    """The extension act (Phase 3): on a live extension route,
+    click/type/press/navigate/read act at DOM level
+    through the add-on instead of returning 'routed' and doing
+    nothing. The element is named the way the observation named
+    it — a stable ``ref`` from a fresh observation when the
+    caller has one (by="ref"), a CSS selector (by="selector"),
+    or the accessible name / visible text + role (dom /
+    uia_name / ocr). No screen coordinates are ever sent: the
+    DOM *is* the coordinate system; the sight fallback keeps
+    viewport conversion for the pages DOM access cannot reach.
+
+    Mapping (click_anywhere `by` -> act descriptor):
+    - click ref -> ref (the observation's stable element id).
+    - click selector -> selector (1:1).
+    - click dom / uia_name -> name + role (the observation's
+      name/role for that element); ocr -> visible text.
+    - click mark -> NO mapping (a grounding mark is not an
+      observation ref): a clear fail, never a guess.
+    - click/type/press point -> the C4 ask, mirrored from the
+      sight/CDP branch: a raw point asks first; only a click
+      re-issued with confirm=true acts (the add-on resolves
+      the point to the element under it in the page). A
+      type/press at a point keeps asking, exactly as on sight
+      — it has no act of its own.
+    - type dom / uia_name -> label/name; type selector ->
+      selector; type ocr / mark -> a clear fail, never a
+      guessed fill.
+    - press needs no locator: the key in `text` maps straight
+      onto the add-on's key dispatch (any non-point `by`).
+    - navigate -> tabs.update(url=target): the target IS the
+      URL. An empty target is a clear fail, never a call with
+      an empty URL. A navigate to a site with no per-site grant
+      asks first (plain words), it does not silently act.
+    - read -> page text ("text") or a find for that text
+      ("find"). A find with no hits is a completed read, not
+      a failure.
+
+    Confirm: only the raw point rung reads click_anywhere's
+    confirm (C4) — every other rung passes the funnel's
+    confirm gate first and the browser trust gates second.
+    A result that did not land fails with the add-on's own
+    words.
+
+    Reliability (click-anywhere-vision): a click or type first
+    sends a scroll command for the same element (scroll-into-
+    view before acting — a failed scroll fails the act, it
+    never acts blind), and a click then runs the verify loop
+    (page-text signature before and after, one retry with a
+    fresh resolution when nothing changed; the landed click
+    still reports as landed, with ``effect_seen``)."""
+    by = str(by or "dom").strip().lower()
+    confirm_yes = str(confirm).strip().lower() in ("true", "1", "yes", "on")
+    if by == "point":
+        if action == "click" and confirm_yes:
+            try:
+                x_text, y_text = str(target or "").split(",", 1)
+                point = {"x": int(x_text), "y": int(y_text)}
+            except (ValueError, TypeError):
+                return _fail("the raw-coordinates rung needs a "
+                             "target of the form 'x,y'",
+                             rule="raw-point-shape")
+            return _extension_click_with_verify(
+                {"action": "click", "by": "point", "point": point},
+                None, action=action, target=target, by=by)
+        return _ok({"action": action, "target": target,
+                    "route": "extension", "status": "ask",
+                    "announce": RAW_COORDINATE_ANNOUNCE,
+                    "report": (RAW_COORDINATE_ANNOUNCE + ": the "
+                               "only coordinate is a raw screen "
+                               "point — confirm before I click it "
+                               "(re-issue this call with "
+                               "confirm=true to proceed)")})
+    if action == "click":
+        if by == "mark":
+            return _fail("a grounding mark needs a fresh observation "
+                         "first — click by the element's name, by "
+                         "text, or by its ref on the extension route",
+                         rule="extension-mark-needs-observation")
+        element = (str(target or "").strip()
+                   or str(name or "").strip()
+                   or str(text or "").strip())
+        if by == "ref":
+            descriptor = {"ref": element}
+        elif by == "selector":
+            descriptor = {"selector": element}
+        elif by in ("dom", "uia_name", "ocr"):
+            descriptor = {"name": element, "role": role, "text": text}
+        else:
+            return _fail("unknown locator %r for an extension click" % by,
+                         rule="extension-unknown-by")
+        descriptor["action"] = "click"
+        descriptor["by"] = by
+        # Scroll-into-view first: the element is scrolled to the
+        # centre of the viewport before anything clicks it, so a
+        # below-fold target is never clicked blind. A failed
+        # scroll fails the click — it means the element is not
+        # there to act on.
+        scrolled = _extension_scroll_first(
+            descriptor, by, action=action, target=target)
+        if scrolled is not None:
+            return scrolled
+        return _extension_click_with_verify(
+            descriptor, _extension_scroll_descriptor(descriptor, by),
+            action=action, target=target, by=by)
+    if action == "type":
+        if by in ("dom", "uia_name"):
+            descriptor = {"name": (str(target or "").strip()
+                                   or str(name or "").strip()),
+                          "role": role}
+        elif by == "selector":
+            descriptor = {"selector": str(target or "").strip()}
+        elif by == "ref":
+            descriptor = {"ref": str(target or "").strip()}
+        else:
+            return _fail("a %s type has no clean mapping onto "
+                         "the add-on (it types by name or "
+                         "selector) — type by the field's name or "
+                         "selector on the extension route" % by,
+                         rule="extension-type-unmapped-by")
+        descriptor["action"] = "type"
+        descriptor["by"] = by
+        # Scroll-into-view first, same as a click: a below-fold
+        # field is scrolled to the centre before typing into it.
+        scrolled = _extension_scroll_first(
+            descriptor, by, action=action, target=target)
+        if scrolled is not None:
+            return scrolled
+        descriptor["text"] = text
+        return _extension_act_result(
+            _extension_send(descriptor),
+            action=action, target=target, by=by)
+    if action == "press":
+        return _extension_act_result(
+            _extension_send({"action": "press", "key": text, "by": by}),
+            action=action, target=target, by=by)
+    if action == "navigate":
+        url = str(target or "").strip()
+        if not url:
+            return _fail("a navigate needs a URL to go to — "
+                         "refusing without one",
+                         rule="extension-navigate-needs-url")
+        try:
+            from . import browser_scope as _scope
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core import browser_scope as _scope
+        host = _scope.host_of(url)
+        if host and _scope.site_scope(host) is None:
+            try:
+                from .browser import site_grants as _grants
+            except Exception:  # noqa: BLE001 — dual-import trap
+                from core.browser import site_grants as _grants
+            prompt = _grants.site_grant_prompt(host)
+            return _ok({"action": action, "target": target, "by": by,
+                        "route": "extension", "status": "ask",
+                        "announce": prompt,
+                        "report": (prompt + " (say yes and I will "
+                                   "ask the browser for that site, "
+                                   "then open the page)")})
+        return _extension_act_result(
+            _extension_send({"action": "navigate", "url": url, "by": by}),
+            action=action, target=target, by=by)
+    if action == "read":
+        return _extension_act_result(
+            _extension_send({"action": "read", "query": target, "by": by}),
+            action=action, target=target, by=by)
+    return _fail("unknown action %r for the extension route" % action,
+                 rule="extension-unknown-action")
+
+
+# ---------------------------------------------------------------------------
+# Click reliability (2026-12-03, click-anywhere-vision branch)
+#
+# Four pieces, all on the existing seams — nothing here invents a
+# new transport, a new route, or a new tool parameter:
+#
+# 1. Per-monitor DPI (``resolve_click_point``): every visible
+#    click resolves its point to physical pixels through the
+#    CURRENT monitor table (core/desktop/monitors.py) before the
+#    cursor moves. The module's own rules apply: a point outside
+#    every monitor refuses, a monitor whose scale cannot be read
+#    refuses, and a point is never silently moved onto another
+#    monitor. Norm1000 coordinates are virtual-desktop space
+#    (the virtual frame IS physical pixels under per-monitor DPI
+#    awareness), so the norm1000 mapping is not multiplied by
+#    scale — scale enters only as the readability gate and in
+#    logical_to_physical, exactly as monitors.py states.
+# 2. Bring-to-front (``bring_window_at_point_to_front``): the
+#    topmost window containing the click point is activated
+#    before the click lands, so a click never lands on the window
+#    covering the target. Unavailable off Windows — the caller
+#    proceeds and the click fails honestly downstream, as before.
+# 3. Verify-once (``_extension_click_with_verify`` /
+#    ``_cdp_click_with_verify`` / ``_visible_click_with_verify``):
+#    after a click, re-check the result (page text for browser
+#    routes, foreground window for desktop) and retry ONCE with a
+#    fresh resolution when nothing visibly changed. A landed
+#    click is never re-reported as a failure — the result carries
+#    ``effect_seen`` (True / False / None-when-unknown) and the
+#    report says so in plain words.
+# 4. Vision grounding (``vision_ground_pick``): the pickers'
+#    last rung — a screenshot through Gemini, only when signed
+#    in (see the function: the sign-in gate runs BEFORE any
+#    capture, so a signed-out run takes and sends no screenshot
+#    at all). On-device detection always runs first.
+# ---------------------------------------------------------------------------
+
+# A tie at the top of the ladder: candidates this close in
+# confidence have no clear winner, so the ladder asks.
+_TIE_CONF_EPSILON = 0.05
+
+# Vision grounding: the flash-tier model with vision, called over
+# the existing free-tier Gemini OAuth (Bearer token, stdlib
+# urllib) — never an API key, never a paid call.
+_VISION_MODEL = "gemini-2.0-flash"
+_VISION_MAX_DIM = 1024
+_VISION_TIMEOUT_S = 30.0
+_VISION_MAX_BODY_BYTES = 1 * 1024 * 1024
+
+
+def _default_monitor_table():
+    """The current monitor table via core/desktop/monitors.py, or
+    ([], note) when it cannot be read. Never raises — a missing
+    table means the point passes through unvalidated, and the
+    click fails honestly downstream."""
+    try:
+        from .desktop import monitors as _mon
+    except Exception:  # noqa: BLE001 — dual-import trap
+        try:
+            from core.desktop import monitors as _mon
+        except Exception:  # noqa: BLE001 — no engine: empty table
+            return [], "no monitor table"
+    try:
+        return _mon.read_table()
+    except Exception:  # noqa: BLE001 — read_table never raises, but
+        return [], "monitor table unreadable"
+
+
+def _monitor_id(mon):
+    """The identity of a monitor-table entry: device name, never
+    the transient index alone."""
+    if not isinstance(mon, dict):
+        return "?"
+    return str(mon.get("monitor_id") or mon.get("device")
+               or ("monitor %s" % mon.get("index", "?")))
+
+
+def _scale_readable(mon):
+    """True when a monitor's scale can be read (both axes
+    positive numbers). Mirrors monitors._scale_pair's read: a
+    missing scale_x falls back to "scale", an explicit None
+    stays unreadable."""
+    if not isinstance(mon, dict):
+        return False
+    try:
+        sx = mon.get("scale_x", mon.get("scale"))
+        sy = mon.get("scale_y", mon.get("scale"))
+        return (sx is not None and sy is not None
+                and float(sx) > 0 and float(sy) > 0)
+    except (TypeError, ValueError):
+        return False
+
+
+def _validate_physical(px, py, table):
+    """A physical point against the current table: the containing
+    monitor's bounds (monitors.validate_on_monitor) AND its
+    scale readability gate. Returns {"ok", "point", "monitor"}
+    or {"ok": False, "reason"}. A point outside every monitor
+    refuses — it is never moved onto another monitor."""
+    for mon in table:
+        try:
+            from .desktop import monitors as _mon
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core.desktop import monitors as _mon
+        ok, refusal = _mon.validate_on_monitor(px, py, mon)
+        if not ok:
+            continue
+        if not _scale_readable(mon):
+            return {"ok": False,
+                    "reason": ("monitor %s has an unreadable scale, "
+                               "so the click refuses rather than "
+                               "risking a scaled-wrong click"
+                               % _monitor_id(mon))}
+        return {"ok": True, "point": (int(px), int(py)),
+                "monitor": _monitor_id(mon)}
+    return {"ok": False,
+            "reason": ("point (%d, %d) is outside every monitor — "
+                       "refusing rather than clicking blind"
+                       % (int(px), int(py)))}
+
+
+def resolve_click_point(x, y, *, space="physical", table_fn=None):
+    """Resolve a click point to physical screen pixels.
+
+    ``space`` names the frame the point arrives in:
+    - "physical": already physical pixels — validated against
+      the current monitor table (bounds + scale gate).
+    - "logical": the containing monitor's logical frame —
+      converted with that monitor's scale
+      (monitors.logical_to_physical).
+    - "norm1000": 0..1000 over the virtual desktop — mapped
+      through the virtual bounds (the virtual frame IS physical
+      pixels, so no scale multiplication; the containing
+      monitor's scale gate still applies).
+
+    Returns {"ok": True, "point": (px, py), "monitor": id-or-None}
+    or {"ok": False, "reason": ...}. With no readable monitor
+    table (Linux, offscreen runs) the point passes through
+    unvalidated with a note — refusing there would turn every
+    non-Windows run into a DPI refusal instead of the real
+    reason, and the click still fails honestly downstream.
+    """
+    try:
+        x = int(x)
+        y = int(y)
+    except (TypeError, ValueError):
+        return {"ok": False,
+                "reason": "the point is not a coordinate pair"}
+    if table_fn is None:
+        table, _note = _default_monitor_table()
+    else:
+        try:
+            table, _note = table_fn()
+        except Exception:  # noqa: BLE001 — unreadable: unvalidated
+            table = []
+    if not table:
+        return {"ok": True, "point": (x, y), "monitor": None,
+                "note": "no monitor table — point unvalidated"}
+    if space == "norm1000":
+        try:
+            from .desktop import monitors as _mon
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core.desktop import monitors as _mon
+        vbounds = _mon.virtual_bounds(table)
+        if vbounds is None:
+            return {"ok": False,
+                    "reason": ("the virtual desktop bounds could not "
+                               "be read, so a 0–1000 point cannot be "
+                               "placed")}
+        left, top, right, bottom = vbounds
+        w = max(1, right - left + 1)
+        h = max(1, bottom - top + 1)
+        fx = min(max(float(x), 0.0), 1000.0) / 1000.0
+        fy = min(max(float(y), 0.0), 1000.0) / 1000.0
+        px = left + round(fx * (w - 1))
+        py = top + round(fy * (h - 1))
+        return _validate_physical(px, py, table)
+    if space == "logical":
+        try:
+            from .desktop import monitors as _mon
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core.desktop import monitors as _mon
+        for mon in table:
+            if not _scale_readable(mon):
+                continue  # logical points cannot sit on this monitor
+            try:
+                sx = float(mon.get("scale_x", mon.get("scale")))
+                sy = float(mon.get("scale_y", mon.get("scale")))
+                left = int(mon["left"])
+                top = int(mon["top"])
+                right = left + round(int(mon["width"]) / sx)
+                bottom = top + round(int(mon["height"]) / sy)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if left <= x < right and top <= y < bottom:
+                point, refusal = _mon.logical_to_physical(x, y, mon)
+                if point is None:
+                    return {"ok": False, "reason": refusal}
+                return _validate_physical(point[0], point[1], table)
+        return {"ok": False,
+                "reason": ("logical point (%d, %d) is on no monitor "
+                           "— refusing rather than clicking blind"
+                           % (x, y))}
+    return _validate_physical(x, y, table)
+
+
+def bring_window_at_point_to_front(x, y, *, list_fn=None, focus_fn=None):
+    """Bring the topmost window containing (x, y) to the front,
+    before a visible click lands. The window list is
+    topmost-first, so the first containing window is the one the
+    user sees; its handle is activated and the activation is
+    read back (pywinctl_wrapper.focus refuses when Windows
+    refuses the activation).
+
+    Returns (attempted, ok, detail). ``attempted`` is False when
+    no window engine is available (Linux, offscreen) or no
+    window contains the point — the caller proceeds and the
+    click fails honestly downstream, exactly as before. When
+    attempted and not ok, the caller must NOT click: the target
+    is covered and the click would land on the wrong window.
+    """
+    if list_fn is None:
+        try:
+            from .desktop.pywinctl_wrapper import (
+                list_windows as _list)
+        except Exception:  # noqa: BLE001 — dual-import trap
+            try:
+                from core.desktop.pywinctl_wrapper import (
+                    list_windows as _list)
+            except Exception:  # noqa: BLE001 — no engine here
+                return False, False, {
+                    "reason": "no window engine on this machine"}
+        list_fn = _list
+    try:
+        listed = list_fn()
+    except Exception as exc:  # noqa: BLE001 — list failure: skip
+        return False, False, {
+            "reason": "the window list could not be read (%s)" % exc}
+    if not isinstance(listed, dict) or not listed.get("ok"):
+        return False, False, {
+            "reason": str((listed or {}).get("reason")
+                          or "the window list could not be read")}
+    target = None
+    for win in listed.get("windows") or []:
+        if not isinstance(win, dict):
+            continue
+        try:
+            left = int(win["left"])
+            top = int(win["top"])
+            right = left + int(win["width"])
+            bottom = top + int(win["height"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if left <= int(x) < right and top <= int(y) < bottom:
+            target = win
+            break
+    if target is None:
+        return False, True, {
+            "reason": "no window contains the point — nothing to "
+                      "bring forward"}
+    if focus_fn is None:
+        try:
+            from .desktop.pywinctl_wrapper import focus as _focus
+        except Exception:  # noqa: BLE001 — dual-import trap
+            try:
+                from core.desktop.pywinctl_wrapper import (
+                    focus as _focus)
+            except Exception:  # noqa: BLE001 — no engine here
+                return False, False, {
+                    "reason": "no window engine on this machine"}
+        focus_fn = _focus
+    try:
+        focused = focus_fn(target["handle"])
+    except Exception as exc:  # noqa: BLE001 — focus failure: no click
+        return True, False, {
+            "reason": "the window could not be brought forward "
+                      "(%s)" % exc}
+    if not isinstance(focused, dict) or not focused.get("ok"):
+        return True, False, {
+            "reason": str((focused or {}).get("reason")
+                          or "the window did not come forward")}
+    return True, True, {"window": target.get("title"),
+                        "handle": target.get("handle")}
+
+
+def _foreground_title(*, title_fn=None):
+    """The current foreground window title, or None when it
+    cannot be read (off Windows, no probe). Never raises — the
+    verify loop treats None as "unknown", never as a change."""
+    if title_fn is None:
+        try:
+            from .desktop.uia_discover import (
+                foreground_title as _fg)
+        except Exception:  # noqa: BLE001 — dual-import trap
+            try:
+                from core.desktop.uia_discover import (
+                    foreground_title as _fg)
+            except Exception:  # noqa: BLE001 — no probe here
+                return None
+        title_fn = _fg
+    try:
+        return title_fn()
+    except Exception:  # noqa: BLE001 — unreadable: unknown
+        return None
+
+
+def _titles_differ(before, after):
+    """The foreground-title probe, tri-state: True when the
+    window changed, False when it provably did not, None when
+    either side could not be read. A None is "could not tell",
+    never evidence of a change or of none."""
+    if before is None or after is None:
+        return None
+    return str(before) != str(after)
+
+
+def _page_text_signature(read_fn):
+    """sha256 of the page text a zero-arg read function returns,
+    or None when the read fails. The signature is the verify
+    loop's cheap "did the page change" probe — the text itself
+    is hashed and discarded, never stored or reported."""
+    import hashlib
+
+    try:
+        text = read_fn()
+    except Exception:  # noqa: BLE001 — unreadable: unknown
+        return None
+    if not isinstance(text, str):
+        try:
+            text = str(text)
+        except Exception:  # noqa: BLE001 — unreadable: unknown
+            return None
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def _extension_page_signature():
+    """The current page-text signature over the extension route
+    (a plain ``read`` with no query). None when the add-on does
+    not answer."""
+    def _read():
+        result = _extension_send({"action": "read", "query": "",
+                                  "by": "dom"})
+        if not isinstance(result, dict) or not result.get("ok"):
+            raise RuntimeError(str((result or {}).get("error")
+                                   or "the read failed"))
+        return str(result.get("report") or "")
+
+    return _page_text_signature(_read)
+
+
+def _cdp_page_signature():
+    """The current page-text signature over the CDP route
+    (browser_read "text"). None when the read fails — and a
+    read that returns a known failure shape is a failed read,
+    not page text: hashing the no-session diagnostic would
+    make every no-browser run look "unchanged" and retry a
+    landed click for nothing (the same failure shapes
+    ``_cdp_read_outcome`` already recognises). The attach
+    bootstrap note is stripped before hashing, so the first
+    read attaching does not fake a page change."""
+    def _read():
+        text = _strip_bootstrap_note(_cdp_result_text(_cdp_read("")))
+        body = text.strip()
+        if (body.startswith("Browser action failed")
+                or body.startswith(
+                    "No controllable browser session is active.")):
+            raise RuntimeError("the page could not be read")
+        return text
+
+    return _page_text_signature(_read)
+
+
+def _extension_click_with_verify(descriptor, scroll_descriptor, *,
+                                 action, target, by):
+    """An extension click with the verify loop: click, then check
+    the page text changed. When the page provably did not change,
+    retry ONCE with a fresh scroll + fresh live resolution (the
+    add-on re-resolves the element at click time, so a moved
+    element gets its new position — the adjustment is a fresh
+    resolution, never a blind coordinate nudge). A landed click
+    is never re-reported as a failure: the result carries
+    ``effect_seen`` (True / False / None-when-unknown) and the
+    report says so in plain words when nothing visibly changed.
+    """
+    before = _extension_page_signature()
+    result = _extension_act_result(
+        _extension_send(descriptor), action=action, target=target, by=by)
+    if not result.get("ok") or result.get("status") != "clicked":
+        return result
+    after = _extension_page_signature()
+    if before is None or after is None:
+        result["effect_seen"] = None
+        return result
+    if after != before:
+        result["effect_seen"] = True
+        return result
+    if scroll_descriptor is not None:
+        _extension_send(scroll_descriptor)
+    retry = _extension_act_result(
+        _extension_send(descriptor), action=action, target=target, by=by)
+    if not retry.get("ok") or retry.get("status") != "clicked":
+        retry["effect_seen"] = False
+        return retry
+    after2 = _extension_page_signature()
+    if after2 is None:
+        retry["effect_seen"] = None
+        return retry
+    retry["effect_seen"] = after2 != before
+    if not retry["effect_seen"]:
+        retry["report"] = (
+            (retry.get("report") or "clicked it in your browser")
+            + " — but the page looks unchanged after two tries, "
+              "so say the word if that wasn't it")
+    return retry
+
+
+def _cdp_click_with_verify(element, click_by, *, action, target, by,
+                           confirm=False):
+    """A CDP click with the verify loop, same shape as the
+    extension one: page-text signature before and after, one
+    retry with a fresh resolution when nothing changed, and the
+    landed click is never re-reported as a failure (see
+    ``effect_seen``)."""
+    before = _cdp_page_signature()
+    result = _cdp_click_outcome(
+        _cdp_click(element, click_by, bool(confirm)),
+        action=action, target=target, by=by)
+    if not result.get("ok") or result.get("status") != "clicked":
+        return result
+    after = _cdp_page_signature()
+    if before is None or after is None:
+        result["effect_seen"] = None
+        return result
+    if after != before:
+        result["effect_seen"] = True
+        return result
+    retry = _cdp_click_outcome(
+        _cdp_click(element, click_by, bool(confirm)),
+        action=action, target=target, by=by)
+    if not retry.get("ok") or retry.get("status") != "clicked":
+        retry["effect_seen"] = False
+        return retry
+    after2 = _cdp_page_signature()
+    if after2 is None:
+        retry["effect_seen"] = None
+        return retry
+    retry["effect_seen"] = after2 != before
+    if not retry["effect_seen"]:
+        retry["report"] = (
+            (retry.get("report") or "clicked it")
+            + " — but the page looks unchanged after two tries, "
+              "so say the word if that wasn't it")
+    return retry
+
+
+_VERIFY_REGION_HALF_W = 80
+_VERIFY_REGION_HALF_H = 60
+
+
+def _verify_region_hash(x, y):
+    """sha256 of a small region around (x, y), or None when the
+    region cannot be grabbed. Phase 10a (D6): the
+    predicted-changed rect for a visible click — a cheap pixel
+    read of what the click should have changed, not the whole
+    screen. The frame is downsampled 8x before hashing, so the
+    hash answers "did this area change" without retaining
+    pixels. None is never evidence either way — the caller
+    falls back to the title check exactly as before."""
+    try:
+        from .desktop import screen_capture as _sc
+        import hashlib
+
+        frame = _sc.grab_virtual(bbox=(
+            x - _VERIFY_REGION_HALF_W, y - _VERIFY_REGION_HALF_H,
+            x + _VERIFY_REGION_HALF_W, y + _VERIFY_REGION_HALF_H))
+    except Exception:  # noqa: BLE001 — an ungrabbable region
+        return None  # is "unknown", never a failure
+    if not isinstance(frame, dict) or not frame.get("ok", True):
+        return None
+    try:
+        arr = frame.get("frame")
+        if arr is None:
+            return None
+        return hashlib.sha256(arr[::8, ::8].tobytes()).hexdigest()
+    except Exception:  # noqa: BLE001 — an unhashable frame
+        return None
+
+
+def _visible_click_with_verify(x, y, *, route, target):
+    """The sight/desktop visible click with the reliability
+    loop, in order: DPI-resolve the point, bring its window
+    forward, click, check the foreground window changed, retry
+    once on no change (foreground re-asserted, same point).
+    Returns a click_anywhere result dict. A landed click is
+    never re-reported as a failure — when the window provably
+    did not change, the result stays ok with ``effect_seen``
+    False and the report says so. The foreground-title probe
+    detects window/focus changes, not in-window changes: a
+    click that acts inside the same window reads as no change
+    even when it worked, and the report says "looks unchanged",
+    never "did not work".
+
+    Phase 10a (D6): the title check stays as the cheap
+    pre-check, but a title that did not change (or could not
+    be read) no longer ends the story — the predicted-changed
+    rect around the click point is hashed before the click
+    and re-hashed after it. A changed rect is evidence the
+    click had an in-window effect (reported as exactly that —
+    "the area around the click changed", never "the click
+    worked"), and it skips the retry click a successful
+    in-window click must not receive twice."""
+    resolved = resolve_click_point(x, y, space="physical")
+    if not resolved["ok"]:
+        return _fail(resolved["reason"],
+                     rule="point-outside-monitors")
+    px, py = resolved["point"]
+    attempted, brought, detail = bring_window_at_point_to_front(px, py)
+    if attempted and not brought:
+        return _fail(detail.get("reason",
+                                "the window could not be brought "
+                                "forward"),
+                     rule="bring-to-front-failed")
+    before = _foreground_title()
+    before_hash = _verify_region_hash(px, py)
+    ok, click_detail = visible_click(px, py)
+    if not ok:
+        return _fail(click_detail.get("reason",
+                                      "the visible click failed"),
+                     rule="visible-click-failed")
+    report = ("clicked the raw point (%d, %d) visibly via the %s "
+              "route" % (px, py, route))
+    after = _foreground_title()
+    effect = _titles_differ(before, after)
+    if effect is True:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": effect,
+                    "report": report})
+    if effect is None and before_hash is not None:
+        # Title unreadable: the pixel rect is the only evidence.
+        after_hash = _verify_region_hash(px, py)
+        if after_hash is not None and after_hash != before_hash:
+            return _ok({"action": "click", "target": target,
+                        "route": route, "status": "clicked",
+                        "point": (px, py), "effect_seen": True,
+                        "report": (report + " — the area around "
+                                   "the click changed")})
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": effect,
+                    "report": report})
+    if effect is None:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": effect,
+                    "report": report})
+    # Title unchanged: check the predicted rect before
+    # retrying — a changed rect means the click already had
+    # its in-window effect, and a second click would be a
+    # double action, not a verification.
+    if before_hash is not None:
+        after_hash = _verify_region_hash(px, py)
+        if after_hash is not None and after_hash != before_hash:
+            return _ok({"action": "click", "target": target,
+                        "route": route, "status": "clicked",
+                        "point": (px, py), "effect_seen": True,
+                        "report": (report + " — the area around "
+                                   "the click changed")})
+    attempted, brought, detail = bring_window_at_point_to_front(px, py)
+    if attempted and not brought:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": False,
+                    "report": (report + " — but nothing visibly "
+                               "changed, and the window could not "
+                               "be brought forward for a retry")})
+    ok, click_detail = visible_click(px, py)
+    if not ok:
+        return _ok({"action": "click", "target": target,
+                    "route": route, "status": "clicked",
+                    "point": (px, py), "effect_seen": False,
+                    "report": (report + " — but nothing visibly "
+                               "changed and the retry click did not "
+                               "land (%s)"
+                               % click_detail.get("reason", ""))})
+    after2 = _foreground_title()
+    effect2 = _titles_differ(before, after2)
+    if effect2 is False:
+        pixel_changed = False
+        if before_hash is not None:
+            after2_hash = _verify_region_hash(px, py)
+            pixel_changed = (after2_hash is not None
+                             and after2_hash != before_hash)
+        if pixel_changed:
+            return _ok({"action": "click", "target": target,
+                        "route": route, "status": "clicked",
+                        "point": (px, py), "effect_seen": True,
+                        "report": (report + " — the area around "
+                                   "the click changed")})
+        report += (" — but nothing visibly changed after two "
+                   "tries, so say the word if that wasn't it")
+    return _ok({"action": "click", "target": target,
+                "route": route, "status": "clicked",
+                "point": (px, py), "effect_seen": effect2,
+                "report": report})
+
+
+# ---------------------------------------------------------------------------
+# Vision grounding (screenshot -> Gemini -> coordinates)
+#
+# When the screenshot is taken, and where it goes — stated here
+# because it is the privacy contract, not an implementation
+# detail:
+# - A screenshot is captured ONLY inside
+#   :func:`capture_grounding_shot`, which runs ONLY from
+#   :func:`vision_ground_pick`, which runs ONLY as the pickers'
+#   last rung — after on-device detection (DOM box / UIA name /
+#   mark / OCR) found nothing confident. A successful on-device
+#   pick takes no screenshot at all.
+# - The sign-in gate runs BEFORE any capture: when Google
+#   sign-in is not active, ``vision_ground_pick`` returns
+#   "unavailable" without taking a screenshot and without any
+#   network call. Local-only or signed-out runs never send a
+#   screenshot anywhere — there is no continuous screen stream
+#   and no background capture in this module at all.
+# - When signed in, the one screenshot (JPEG, longest side
+#   1024 px) goes to Gemini's generateContent endpoint over
+#   the existing free-tier OAuth (Authorization: Bearer, the
+#   VYUK OAuth client) — the same project and the same free
+#   tier the cloud brain already uses. No API key is involved
+#   and no other service receives it. The image is never
+#   stored, never logged, and never enters any history: only
+#   the returned coordinates survive the call.
+# ---------------------------------------------------------------------------
+
+def capture_grounding_shot(*, max_dim=_VISION_MAX_DIM, capture_fn=None):
+    """One fresh screenshot for vision grounding. Returns
+    (jpeg_bytes, width, height, region) — the region is the
+    virtual-desktop bbox the shot covers — or (None, reason).
+    The production path grabs the whole virtual desktop
+    (screen_capture.grab_virtual, the entry every caller in the
+    tree uses) and encodes it JPEG at quality 80, longest side
+    capped at ``max_dim``. A ``capture_fn`` seam (tests) returns
+    the same tuple directly. Never raises: a failed capture is
+    (None, reason), never pixels."""
+    if capture_fn is not None:
+        try:
+            return capture_fn()
+        except Exception as exc:  # noqa: BLE001 — capture failed
+            return None, "the screenshot could not be taken (%s)" % exc
+    try:
+        from .desktop.screen_capture import (
+            grab_virtual as _grab, frame_to_pil as _to_pil)
+    except Exception:  # noqa: BLE001 — dual-import trap
+        try:
+            from core.desktop.screen_capture import (
+                grab_virtual as _grab, frame_to_pil as _to_pil)
+        except Exception:  # noqa: BLE001 — no capture stack
+            return None, ("no screen capture stack on this machine "
+                          "— the screenshot could not be taken")
+    try:
+        frame = _grab()
+    except Exception as exc:  # noqa: BLE001 — grab failed
+        return None, "the screenshot failed (%s)" % exc
+    if not isinstance(frame, dict) or not frame.get("ok"):
+        reason = (frame.get("reason") if isinstance(frame, dict)
+                  else "no frame")
+        return None, "the screenshot failed (%s)" % reason
+    try:
+        image = _to_pil(frame)
+    except Exception as exc:  # noqa: BLE001 — unreadable frame
+        return None, "the screenshot could not be read (%s)" % exc
+    try:
+        import io
+
+        from PIL import Image as _Image
+
+        if max(image.width, image.height) > max_dim:
+            # 10g (F2): BILINEAR — ~3x faster than LANCZOS at
+            # 1024-wide; legibility checked headless, real
+            # Gemini-pick confirmation field-check-owed.
+            image.thumbnail((max_dim, max_dim),
+                            _Image.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG", quality=80)
+        return (buf.getvalue(), int(image.width), int(image.height),
+                frame.get("region"))
+    except Exception as exc:  # noqa: BLE001 — encode failed
+        return None, "the screenshot could not be encoded (%s)" % exc
+
+
+def _gemini_vision_text(image_bytes, prompt, *, opener=None,
+                        purpose="last vision rung"):
+    """One Gemini generateContent call with an image + text
+    prompt. Returns (text, error-or-None): the model's raw reply
+    text (fences stripped), or (None, error). The shared HTTP
+    shape behind gemini_ground_call and gemini_understand_call —
+    same auth (free-tier OAuth, Bearer header only), same model,
+    same 30 s timeout, same 1 MB answer cap, same privacy-ledger
+    egress record at the call site that sent the JPEG. A
+    transport failure records no egress (the send may never have
+    happened). The opener is injectable so tests never touch the
+    network (the prompt_tune._lm_call shape)."""
+    import base64
+    import json
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    try:
+        from . import gemini_oauth as _oauth
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core import gemini_oauth as _oauth
+    token = _oauth.get_access_token()
+    if not token:
+        return None, ("not signed in with Google — no screenshot "
+                      "was sent")
+    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+           "%s:generateContent"
+           % urllib.parse.quote(_VISION_MODEL, safe=""))
+    body = json.dumps({
+        "contents": [{"parts": [
+            {"text": prompt},
+            {"inline_data": {
+                "mime_type": "image/jpeg",
+                "data": base64.b64encode(image_bytes).decode("ascii")}}]}],
+        "generationConfig": {"temperature": 0.0},
+    }, sort_keys=True).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer %s" % token,
+    }, method="POST")
+    opener = opener or urllib.request.urlopen
+    try:
+        with opener(req, timeout=_VISION_TIMEOUT_S) as resp:
+            raw = resp.read(_VISION_MAX_BODY_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        return None, ("Gemini refused the vision call "
+                      "(HTTP %s)" % exc.code)
+    except Exception as exc:  # noqa: BLE001 — network faults
+        return None, ("Gemini vision call failed (%s)"
+                      % type(exc).__name__)
+    # Phase 18 §1 (D-LED-1): the JPEG left the machine with the
+    # request — one ledger entry at the call site that sent it.
+    # (Recorded on any response, even an over-large one: the
+    # send happened. A transport failure above records nothing
+    # — the send may never have happened, and the ledger must
+    # not claim an egress it cannot prove.)
+    try:
+        from . import privacy_copy as _pc
+        from . import record_family as _rf
+
+        _rf.record_egress(
+            "gemini-vision", "screenshot",
+            purpose=purpose,
+            bytes_band=_pc.egress_bytes_band(len(image_bytes)))
+    except Exception:  # noqa: BLE001 — ledger never breaks vision
+        pass
+    if len(raw) > _VISION_MAX_BODY_BYTES:
+        return None, "refused: the Gemini answer exceeded the 1 MB cap"
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "Gemini returned an unreadable vision answer"
+    text = ""
+    try:
+        text = (parsed["candidates"][0]["content"]["parts"][0]["text"]
+                or "")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        text = ""
+    text = str(text).strip()
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    if not text:
+        return None, "Gemini returned no vision answer"
+    return text, None
+
+
+def gemini_ground_call(image_bytes, target_text, *, opener=None):
+    """One Gemini generateContent call grounding ``target_text``
+    in a screenshot. Returns ({"x": 0..1000, "y": 0..1000} or
+    None, error-or-None). The prompt asks for the element's
+    centre as strict JSON, or {"x": -1, "y": -1} when it is not
+    visible — that answer is (None, None): "not visible", not an
+    error. Auth is the existing free-tier OAuth: the access
+    token from gemini_oauth (refreshing first), sent only as an
+    Authorization: Bearer header — the token never appears in a
+    URL, a body, or any answer, and it is never logged. The
+    opener is injectable so tests never touch the network (the
+    prompt_tune._lm_call shape)."""
+    import json
+
+    prompt = (
+        "Locate the on-screen user-interface element described as "
+        "'%s'. Reply with ONLY a JSON object {\"x\": <0-1000>, "
+        "\"y\": <0-1000>} for the centre of that element in this "
+        "screenshot (x grows left to right, y grows top to "
+        "bottom). If the element is not visible, reply "
+        "{\"x\": -1, \"y\": -1}." % str(target_text or "").strip())
+    text, error = _gemini_vision_text(
+        image_bytes, prompt, opener=opener,
+        purpose="last vision rung — to find what you asked for")
+    if error is not None:
+        return None, error
+    try:
+        point = json.loads(text)
+    except ValueError:
+        return None, ("Gemini returned grounding that is not JSON "
+                      "(%s)" % text[:120])
+    if not isinstance(point, dict):
+        return None, "Gemini returned grounding that is not an object"
+    try:
+        x = int(point["x"])
+        y = int(point["y"])
+    except (KeyError, TypeError, ValueError):
+        return None, ("Gemini returned grounding without x/y "
+                      "(%s)" % text[:120])
+    if x == -1 and y == -1:
+        return None, None  # not visible — an answer, not an error
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        return None, ("Gemini returned grounding outside 0–1000 "
+                      "(%d, %d)" % (x, y))
+    return {"x": x, "y": y}, None
+
+
+def gemini_understand_call(image_bytes, prompt, *, opener=None):
+    """Phase 17.1 — the cloud MEANING rung: one Gemini
+    generateContent call asking what an image MEANS (not where
+    something is). Returns (text, error-or-None): the model's
+    plain-text answer, or (None, error). Same call shape as
+    gemini_ground_call (same auth, model, timeout, 1 MB cap,
+    ledger record) with an understanding prompt instead of a
+    grounding prompt — no new network path, no new model. The
+    caller (the describe_image seam) grounds the answer against
+    the OCR text before it is spoken. The opener is injectable
+    so tests never touch the network."""
+    text, error = _gemini_vision_text(
+        image_bytes,
+        str(prompt or "").strip() or
+        "Describe what this image shows, factually and plainly. "
+        "Quote any visible text exactly; do not invent details.",
+        opener=opener,
+        purpose="last vision rung — to say what this means")
+    if error is not None:
+        return None, error
+    return text, None
+
+
+def vision_ground_pick(target_text, *, capture_fn=None, call_fn=None,
+                       signed_in_fn=None):
+    """Ground a target with cloud vision, the pickers' last rung.
+    Returns {"status": "pick", "rung": "vision", "candidate": ...}
+    or {"status": "unavailable", "reason": ...}.
+
+    Gate order, deliberate: (1) sign-in first — when Google
+    sign-in is not active, this returns "unavailable" BEFORE
+    any screenshot is taken, so a signed-out run captures
+    nothing and sends nothing; (2) one fresh screenshot;
+    (3) one Gemini call; (4) the norm1000 point mapped to
+    physical pixels through the current monitor table
+    (resolve_click_point, space="norm1000" — the virtual frame
+    IS physical pixels, so no scale multiplication). The
+    candidate's action class comes from the same classifier the
+    other rungs use, run on the target words — a vision pick
+    never silently tiers itself read-only."""
+    target = str(target_text or "").strip()
+    if not target:
+        return {"status": "unavailable",
+                "reason": "no target named — vision grounding needs one"}
+    if signed_in_fn is None:
+        try:
+            from . import gemini_oauth as _oauth
+        except Exception:  # noqa: BLE001 — dual-import trap
+            from core import gemini_oauth as _oauth
+        signed_in_fn = _oauth.is_signed_in
+    try:
+        signed_in = bool(signed_in_fn())
+    except Exception:  # noqa: BLE001 — unreadable: treat as signed out
+        signed_in = False
+    if not signed_in:
+        return {"status": "unavailable",
+                "reason": ("not signed in with Google — vision "
+                           "grounding is off, so no screenshot was "
+                           "taken or sent; the on-device pick is all "
+                           "there is")}
+    # capture_grounding_shot returns (jpeg, width, height, region)
+    # on success and (None, reason) on failure — one tuple in
+    # both cases, told apart by its first element.
+    shot = capture_grounding_shot(capture_fn=capture_fn)
+    if shot[0] is None:
+        return {"status": "unavailable", "reason": shot[1]}
+    image_bytes, _width, _height, _region = shot
+    call = call_fn or gemini_ground_call
+    point, error = call(image_bytes, target)
+    if error is not None:
+        return {"status": "unavailable", "reason": error}
+    if point is None:
+        return {"status": "unavailable",
+                "reason": ("Gemini could not see %r on screen"
+                           % target)}
+    resolved = resolve_click_point(point["x"], point["y"],
+                                   space="norm1000")
+    if not resolved["ok"]:
+        return {"status": "unavailable", "reason": resolved["reason"]}
+    px, py = resolved["point"]
+    return {"status": "pick", "rung": "vision",
+            "candidate": {"x": px, "y": py, "confidence": 0.75,
+                          "label": target, "name": target, "role": ""},
+            "action_class": classify_action_class(target, target, ""),
+            "role": "", "name": target}
+
+
+def _vision_fallback(target_text, vision_fn):
+    """The pickers' vision fallback: run ``vision_fn`` (or the
+    real :func:`vision_ground_pick` when None) and return
+    (pick-or-None, note). The note is the disclosure the picker
+    carries on its refusal — it says why vision did not run or
+    did not pick, so a refusal never silently implies a
+    screenshot was taken."""
+    fn = vision_fn or vision_ground_pick
+    try:
+        result = fn(str(target_text or "").strip())
+    except Exception as exc:  # noqa: BLE001 — vision must not sink
+        return None, ("vision grounding failed (%s)"
+                      % type(exc).__name__)
+    if not isinstance(result, dict):
+        return None, "vision grounding answered oddly"
+    if result.get("status") == "pick":
+        return result, ""
+    return None, str(result.get("reason") or "vision grounding unavailable")
 
 
 # ---------------------------------------------------------------------------
@@ -1751,12 +3300,15 @@ def click_anywhere(action, target="", by="dom", action_class="",
     if action in ("navigate", "read"):
         # Hunt fix #2c (2026-11-16): navigate/read ACT on a live
         # CDP route through browser_control("goto") / browser_read
-        # instead of returning "routed" and doing nothing. Any
-        # other live route has no navigate/read act wiring:
-        # refuse honestly rather than returning a "routed" no-op
-        # — sight observes the desktop, it cannot navigate a
-        # browser, and the extension route has no act wiring
-        # until the browser add-on host lands.
+        # instead of returning "routed" and doing nothing. Phase 3
+        # wires the same acts on a live extension route through
+        # the add-on (tabs.update / page read). Any other live
+        # route has no navigate/read act wiring: refuse honestly
+        # rather than returning a "routed" no-op — sight observes
+        # the desktop, it cannot navigate a browser.
+        if live_route == "extension":
+            return _extension_act(action, target, by, role, name, text,
+                                  confirm)
         if live_route == "cdp":
             return _cdp_act(action, target, by, role, name, text,
                             confirm)
@@ -1768,9 +3320,45 @@ def click_anywhere(action, target="", by="dom", action_class="",
     # act (browser routes). The sight and desktop routes click
     # visibly; the CDP route acts at DOM level through
     # browser_click / browser_type / browser_press (hunt fix #2b);
-    # the extension route has no act wiring until the browser
-    # add-on host lands.
+    # the extension route acts at DOM level through the add-on
+    # (Phase 3).
+    if live_route == "extension":
+        return _extension_act(action, target, by, role, name, text,
+                              confirm)
     if live_route in ("sight", "desktop"):
+        if action == "click" and by != "point":
+            # Phase 17.5 (P3): shortcut-first — a named click on
+            # a shortcut-backed control presses the hotkey instead
+            # of observe -> pick -> click-by-point. The guards
+            # above already ran; a pressed shortcut IS the act,
+            # so the result is ok, not needs-observation. A failed
+            # press, or no shortcut at all, falls through to the
+            # pick-first path below — the ladder runs there.
+            _shortcut_target = str(name or text or target or "").strip()
+            if _shortcut_target:
+                try:
+                    _shortcut = try_adapter_shortcut(
+                        None, _shortcut_target)
+                except Exception:  # noqa: BLE001 — the attempt
+                    _shortcut = None  # never breaks the click
+                if isinstance(_shortcut, dict) and \
+                        _shortcut.get("status") == "shortcut-ok":
+                    return _ok({"action": "click", "target": target,
+                                "route": live_route, "status": "ok",
+                                "rung": "shortcut",
+                                "shortcut": _shortcut.get("combos"),
+                                "verified": bool(
+                                    _shortcut.get("verified")),
+                                "verification": _shortcut.get(
+                                    "verification") or "",
+                                "report": (
+                                    "pressed %s for %r — no click "
+                                    "needed (%s)"
+                                    % (" then ".join(
+                                        _shortcut.get("combos") or []),
+                                       _shortcut_target,
+                                       _shortcut.get("verification")
+                                       or ""))})
         if by == "point":
             try:
                 x_text, y_text = str(target or "").split(",", 1)
@@ -1795,18 +3383,13 @@ def click_anywhere(action, target="", by="dom", action_class="",
                 # is the second, raw-point-specific yes. Only
                 # clicks resolve here: a type/press at a raw
                 # point needs its own act wiring, so those keep
-                # asking rather than half-acting.
-                ok, detail = visible_click(int(x_text), int(y_text))
-                if not ok:
-                    return _fail(detail.get("reason", "the visible "
-                            "click failed"), rule="visible-click-failed")
-                return _ok({"action": action, "target": target,
-                            "route": live_route, "status": "clicked",
-                            "point": detail.get("point"),
-                            "report": ("clicked the raw point (%s, %s) "
-                                       "visibly via the %s route"
-                                       % (x_text.strip(), y_text.strip(),
-                                          live_route))})
+                # asking rather than half-acting. Reliability
+                # (click-anywhere-vision): the click runs through
+                # the verify loop — DPI-resolve, bring-to-front,
+                # click, foreground check, one retry on no change.
+                return _visible_click_with_verify(
+                    int(x_text), int(y_text),
+                    route=live_route, target=target)
             return _ok({"action": action, "target": target,
                         "route": live_route, "status": "ask",
                         "announce": RAW_COORDINATE_ANNOUNCE,
@@ -1835,12 +3418,10 @@ def click_anywhere(action, target="", by="dom", action_class="",
                              "picked point visibly" % live_route))
     if live_route == "cdp":
         return _cdp_act(action, target, by, role, name, text, confirm)
-    # Any other live route (today only the extension, if a probe
-    # is ever registered) has no act wiring: refuse honestly
+    # Any other live route has no act wiring: refuse honestly
     # rather than returning a "routed" no-op.
     return _fail("the %s route is live but has no click act wired "
-                 "yet — the browser add-on host has not landed, so "
-                 "nothing was clicked" % live_route,
+                 "yet — nothing was clicked" % live_route,
                  rule="route-act-unwired")
 
 
