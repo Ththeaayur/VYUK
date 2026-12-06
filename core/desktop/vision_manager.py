@@ -512,7 +512,10 @@ class VisionManager:
             except Exception:  # noqa: BLE001 — a marker must
                 pass  # never sink the capture itself
         # Scale down while maintaining aspect ratio
-        screenshot.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        # 10g (F2): BILINEAR — ~3x faster than LANCZOS at
+        # thumbnail scale; legibility checked headless, real
+        # confirmation field-check-owed.
+        screenshot.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
 
         # Convert to RGB (in case screenshot is RGBA)
         if screenshot.mode in ("RGBA", "P"):
@@ -626,7 +629,9 @@ class VisionManager:
             # Convert BGR to RGB
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             img = Image.fromarray(rgb_frame)
-            img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            # 10g (F2): BILINEAR — same reason as the screen
+            # thumbnail above.
+            img.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
 
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=quality)

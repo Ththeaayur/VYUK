@@ -93,11 +93,31 @@ _INDEX_PROBE_BYTES = 4096
 
 
 def _index_db_path() -> Path:
+    # Phase 15 (15.5): a per-profile data dir override. When the
+    # app selects the active profile at startup, the index (and
+    # roots) live under that profile's root — same schema, new
+    # path — so one profile's index never sees another's rows.
+    # None means the single DATA_DIR (the pre-profile behaviour).
+    if _DATA_DIR_OVERRIDE is not None:
+        return Path(_DATA_DIR_OVERRIDE) / _INDEX_FILENAME
     return Path(DATA_DIR) / _INDEX_FILENAME
 
 
 def _roots_path() -> Path:
+    if _DATA_DIR_OVERRIDE is not None:
+        return Path(_DATA_DIR_OVERRIDE) / _ROOTS_FILENAME
     return Path(DATA_DIR) / _ROOTS_FILENAME
+
+
+_DATA_DIR_OVERRIDE = None
+
+
+def set_data_dir(path) -> None:
+    """Point the index (and roots) at a per-profile data dir, or
+    pass None to go back to DATA_DIR. Phase 15 (15.5) seam: the
+    app boot path calls this with the active profile's root."""
+    global _DATA_DIR_OVERRIDE
+    _DATA_DIR_OVERRIDE = None if path is None else str(path)
 
 
 def fts5_available() -> bool:
@@ -134,6 +154,38 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS files_fts
         USING fts5(name, content, content='files', content_rowid='id')
+    """)
+    # Phase 15 (15.4) Tier 1 — photo metadata. One row per photo:
+    # filename, EXIF date/time (+ its source: exif/mtime/none),
+    # coarse GPS location, mtime/size for the incremental skip,
+    # and caption_status — the Tier 2 slot Phase 17 fills
+    # ("none" | "pending" | "done"). The photo_captions table is
+    # the reserved slot itself: created empty here, filled only
+    # by Phase 17's local captioner. No captioner, no image
+    # embedder, no cloud call is built in this phase.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS photos (
+            id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            taken_at REAL,
+            taken_source TEXT NOT NULL DEFAULT 'none',
+            gps_lat REAL,
+            gps_lon REAL,
+            location TEXT NOT NULL DEFAULT '',
+            mtime REAL NOT NULL,
+            size INTEGER NOT NULL,
+            caption_status TEXT NOT NULL DEFAULT 'none',
+            indexed_at REAL NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS photo_captions (
+            photo_path TEXT NOT NULL PRIMARY KEY,
+            caption TEXT NOT NULL DEFAULT '',
+            content_hash TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL
+        )
     """)
     conn.commit()
 
@@ -531,13 +583,36 @@ def index_files(folders: str = "", rebuild: bool = False,
     # breaks indexing.
     embedded = 0
     model_ready = False
+    download_note = ""
     try:
         _kstore = KnowledgeStore(db_path=knowledge_db_path)
-        model_ready = bool(
-            _kstore.vector_index_status().get("model_ready"))
+        _status = _kstore.vector_index_status()
+        model_ready = bool(_status.get("model_ready"))
         if model_ready:
             embedded = int(
                 _kstore.embed_missing(limit=50).get("embedded", 0))
+        elif int(_status.get("total", 0)) > 0:
+            # 10e (R2): first index with documents to embed and no
+            # model — start the one-time free download in the
+            # background (once per process, resumable, never
+            # blocking this call). The user asked to index their
+            # files; semantic embedding is part of indexing, and
+            # the download is disclosed in the summary below —
+            # the same first-use discipline local_assets uses
+            # for Whisper / Kokoro / the GGUF pack. No documents
+            # indexed yet means no download: a fresh install with
+            # nothing to embed does not fetch 90 MB for nothing.
+            try:
+                from .funnel import toolbox_embeddings as _te
+
+                _dl = _te.request_embedding_model_download()
+                if _dl.get("started"):
+                    download_note = (
+                        " The embedding model (~90 MB, free, once) "
+                        "is downloading in the background — semantic "
+                        "search turns on when it lands.")
+            except Exception:  # noqa: BLE001 — the download is optional
+                download_note = ""
     except Exception:  # noqa: BLE001 — embedding never breaks indexing
         pass
     parts = [f"Indexed {new + updated} file(s)"]
@@ -578,8 +653,8 @@ def index_files(folders: str = "", rebuild: bool = False,
                          "semantic search.")
         elif not model_ready:
             doc_line += (" Semantic search is off — the embedding "
-                         "model isn't installed yet "
-                         "(operator-supplied).")
+                         "model isn't installed yet.")
+            doc_line += download_note
     result = (f"{summary}. The index now holds {after_total} file(s) "
               f"across {len(roots)} folder(s).{doc_line}")
     if bad:
@@ -661,6 +736,73 @@ def search_indexed_files(query: str = "", limit: int = 10) -> str:
     )
 
 
+def search_files_by_mtime(start, end, query: str = "", limit: int = 20) \
+        -> list[dict]:
+    """Phase 16 (16c) — the mtime-range wrapper over the disk
+    index, shared with Phase 15 item 4 (one index, one search).
+    Files whose mtime falls in [start, end] (dates), newest
+    first; with ``query`` words, FTS5 ranks the in-range files
+    by content. Returns [{name, path, mtime_date}] — paths and
+    dates only, never content. An empty index or an unreadable
+    database returns []. Never raises."""
+    from datetime import datetime as _dt
+
+    try:
+        cap = max(1, min(int(limit), 50))
+    except (TypeError, ValueError):
+        cap = 20
+    try:
+        lo = _dt(start.year, start.month, start.day).timestamp()
+        hi = _dt(end.year, end.month, end.day).timestamp() + 86400
+    except (AttributeError, TypeError, ValueError, OSError,
+            OverflowError):
+        return []
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return []
+    match = None
+    if (query or "").strip():
+        if not fts5_available():
+            return []
+        match = _fts5_query(query)
+        if match is None:
+            return []
+    try:
+        conn = _connect()
+        try:
+            _ensure_schema(conn)
+            if match is not None:
+                rows = conn.execute(
+                    "SELECT f.path, f.name, f.mtime "
+                    "FROM files_fts JOIN files f "
+                    "ON f.id = files_fts.rowid "
+                    "WHERE files_fts MATCH ? AND f.mtime >= ? "
+                    "AND f.mtime < ? ORDER BY bm25(files_fts) "
+                    "LIMIT ?",
+                    (match, lo, hi, cap),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT path, name, mtime FROM files "
+                    "WHERE mtime >= ? AND mtime < ? "
+                    "ORDER BY mtime DESC LIMIT ?",
+                    (lo, hi, cap),
+                ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    out: list[dict] = []
+    for path, name, mtime in rows:
+        try:
+            stamp = _dt.fromtimestamp(float(mtime))
+        except (TypeError, ValueError, OSError, OverflowError):
+            continue
+        out.append({"name": str(name), "path": str(path),
+                    "mtime_date": stamp.date().isoformat()})
+    return out
+
+
 def disk_index_status() -> str:
     """What the disk index holds: roots, file count, size, last run."""
     if not fts5_available():
@@ -699,3 +841,458 @@ def disk_index_status() -> str:
     return (f"Disk index: {total} file(s) across {len(roots)} folder(s)"
             + (f" ({', '.join(roots)})" if roots else "")
             + f", index file {size} bytes, last indexed {last_text}.")
+
+# ---------------------------------------------------------------------------
+# Photo metadata index (Phase 15, item 15.4) — Tier 1 only.
+#
+# Metadata now, OCR with 17, vision with 17, never the cloud (D1).
+# Tier 1 searches filename, folder, EXIF date/time, EXIF GPS
+# (coarse location) and file type — plus FTS text for documents
+# through the files index. It cannot see who is in a photo or what
+# it shows, and it says so instead of guessing. A photo with no
+# EXIF date is searchable by filename/folder only, and the report
+# says which photos were excluded for lack of a date (count, not a
+# silent drop). The index is incremental (mtime/size skip), local
+# only (the same sqlite file as the text index, in the app data
+# dir), and deletable whole on voice confirm. Deleting a photo
+# removes its row.
+# ---------------------------------------------------------------------------
+
+_PHOTO_EXTS = frozenset({
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp",
+})
+
+
+def _photo_row(path, taken_at, taken_source, gps, location, mtime,
+               size, indexed_at):
+    return {
+        "path": str(path), "name": Path(path).name,
+        "taken_at": taken_at, "taken_source": taken_source,
+        "gps_lat": gps[0] if gps else None,
+        "gps_lon": gps[1] if gps else None,
+        "location": location or "",
+        "mtime": mtime, "size": size,
+        "caption_status": "none", "indexed_at": indexed_at,
+    }
+
+
+@_serialize_index_operation
+def index_photos(folders: str = "", rebuild: bool = False) -> str:
+    """Index photo metadata (EXIF date/GPS + filename) for the given
+    folders, or refresh the remembered roots when no folders are
+    given. Incremental by mtime/size; rebuild=true re-reads every
+    photo. Photos are never uploaded anywhere — the index is local.
+    Returns a one-line report (counts + what was skipped)."""
+    from .photo_organise import _coarse_location, _read_gps, _read_photo_date
+    from .skills_files5_helpers import _load_pil
+
+    wanted = _parse_folders(folders)
+    remembered = _load_roots()
+    roots = sorted(set(remembered) | set(wanted))
+    if not roots:
+        return ("Tell me which folder holds your photos, e.g. "
+                "index_photos with folders='C:\\\\Users\\\\you\\\\Pictures'. "
+                "Nothing is indexed until you choose the folders.")
+    good = []
+    bad = []
+    for root in roots:
+        base = Path(root).expanduser()
+        if base.is_dir():
+            good.append(base)
+        else:
+            bad.append(root)
+    if not good:
+        return ("Couldn't index photos — these don't exist as folders "
+                "here: " + ", ".join(bad))
+    Image, pil_err = _load_pil()
+    if Image is None:
+        return ("I can't read photo metadata right now: %s"
+                % (pil_err or "Pillow is not available"))
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        if _coerce_bool(rebuild):
+            conn.execute("DELETE FROM photos")
+            conn.commit()
+        new = updated = unchanged = no_date = unreadable = 0
+        seen: set[str] = set()
+        for base in good:
+            for path in sorted(base.rglob("*")):
+                if not path.is_file():
+                    continue
+                if path.suffix.lower() not in _PHOTO_EXTS:
+                    continue
+                seen.add(str(path))
+                try:
+                    stat = path.stat()
+                except OSError:
+                    unreadable += 1
+                    continue
+                row = conn.execute(
+                    "SELECT mtime, size FROM photos WHERE path = ?",
+                    (str(path),)).fetchone()
+                if row is not None and not _coerce_bool(rebuild):
+                    if row[0] == stat.st_mtime and row[1] == stat.st_size:
+                        unchanged += 1
+                        continue
+                try:
+                    with Image.open(path) as image:
+                        taken, source = _read_photo_date(image, path)
+                        gps = _read_gps(image)
+                except Exception:  # noqa: BLE001 — an unreadable photo is skipped, counted
+                    unreadable += 1
+                    continue
+                if taken is None:
+                    no_date += 1
+                location = ""
+                if gps:
+                    try:
+                        location = _coarse_location(gps[0], gps[1])
+                    except Exception:  # noqa: BLE001
+                        location = ""
+                record = _photo_row(
+                    path,
+                    taken.timestamp() if taken is not None else None,
+                    source, gps, location, stat.st_mtime, stat.st_size,
+                    time.time())
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO photos (path, name, taken_at, "
+                        "taken_source, gps_lat, gps_lon, location, "
+                        "mtime, size, caption_status, indexed_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (record["path"], record["name"], record["taken_at"],
+                         record["taken_source"], record["gps_lat"],
+                         record["gps_lon"], record["location"],
+                         record["mtime"], record["size"],
+                         record["caption_status"], record["indexed_at"]))
+                    new += 1
+                else:
+                    conn.execute(
+                        "UPDATE photos SET name=?, taken_at=?, "
+                        "taken_source=?, gps_lat=?, gps_lon=?, "
+                        "location=?, mtime=?, size=?, indexed_at=? "
+                        "WHERE path=?",
+                        (record["name"], record["taken_at"],
+                         record["taken_source"], record["gps_lat"],
+                         record["gps_lon"], record["location"],
+                         record["mtime"], record["size"],
+                         record["indexed_at"], record["path"]))
+                    updated += 1
+        # Deleting a photo removes its row (purge_vanished shape).
+        removed = 0
+        for (old_path,) in conn.execute("SELECT path FROM photos").fetchall():
+            if old_path not in seen and any(
+                    old_path == str(b) or old_path.startswith(str(b) + os.sep)
+                    for b in good):
+                conn.execute("DELETE FROM photos WHERE path = ?",
+                             (old_path,))
+                conn.execute("DELETE FROM photo_captions WHERE photo_path = ?",
+                             (old_path,))
+                removed += 1
+        conn.commit()
+        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+    finally:
+        conn.close()
+    # The indexed folders ARE the remembered roots (one shared roots
+    # store with the text index — see index_files). Without this the
+    # bare 'index my photos' refresh could never work: no folders
+    # would ever be remembered, and photo_index_status would report
+    # zero folders after indexing. Found by the 15.4 voice-path test.
+    _save_roots([str(b) for b in good] + [r for r in remembered])
+    parts = [f"Photo index: {total} photo(s) across {len(good)} folder(s)"]
+    if new:
+        parts.append(f"{new} new")
+    if updated:
+        parts.append(f"{updated} updated")
+    if unchanged:
+        parts.append(f"{unchanged} unchanged")
+    if removed:
+        parts.append(f"{removed} removed (deleted photos)")
+    if no_date:
+        parts.append(f"{no_date} without a usable date "
+                     "(searchable by filename/folder only)")
+    if unreadable:
+        parts.append(f"{unreadable} unreadable")
+    if bad:
+        parts.append("not found: " + ", ".join(bad))
+    return "; ".join(parts) + "."
+
+
+def _photo_dict(row):
+    taken_at = row[2]
+    taken = None
+    if taken_at is not None:
+        try:
+            import datetime as _dt
+            taken = _dt.datetime.fromtimestamp(taken_at)
+        except (TypeError, ValueError, OSError):
+            taken = None
+    return {
+        "kind": "photo",
+        "path": row[0], "name": row[1],
+        "taken_at": taken,
+        "taken_source": row[3] or "none",
+        "gps_lat": row[4], "gps_lon": row[5],
+        "location": row[6] or "",
+        "mtime": row[7], "size": row[8],
+        "caption_status": row[9] or "none",
+    }
+
+
+@_serialize_index_operation
+def search_photos_by_date(start, end, *, limit=10, name_hint=""):
+    """Photos whose EXIF date falls in [start, end] (datetimes).
+
+    Returns {"results": [photo dicts with why_it_matched],
+    "checked": total indexed photos, "roots": [...],
+    "no_exif_date": count without a usable date, "available": bool,
+    "reason": str}. Ranked by closeness to the middle of the
+    window, then filename match on ``name_hint``. Photos without a
+    date are never in the results — they are counted, not silently
+    dropped.
+    """
+    roots = _load_roots()
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "no photos are indexed yet — index a photo "
+                          "folder first"}
+    try:
+        start_ts = float(start.timestamp())
+        end_ts = float(end.timestamp())
+    except (AttributeError, TypeError, ValueError):
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "the date window could not be read"}
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+        no_date = conn.execute(
+            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
+        ).fetchone()[0]
+        mid = (start_ts + end_ts) / 2.0
+        rows = conn.execute(
+            "SELECT path, name, taken_at, taken_source, gps_lat, "
+            "gps_lon, location, mtime, size, caption_status FROM photos "
+            "WHERE taken_at IS NOT NULL AND taken_at >= ? AND "
+            "taken_at <= ? ORDER BY ABS(taken_at - ?) LIMIT ?",
+            (start_ts, end_ts, mid, max(1, min(int(limit), 50))),
+        ).fetchall()
+    finally:
+        conn.close()
+    results = []
+    hint = str(name_hint or "").strip().lower()
+    for row in rows:
+        photo = _photo_dict(row)
+        taken = photo["taken_at"]
+        taken_text = taken.strftime("%d %B %Y") if taken else "unknown date"
+        why = "EXIF date %s" % taken_text
+        if photo["taken_source"] == "mtime":
+            why += " (file date, not EXIF — the photo carries no EXIF date)"
+        if hint and hint in photo["name"].lower():
+            why += "; filename contains %r" % hint
+        if photo["location"]:
+            why += "; near %s" % photo["location"]
+        photo["why_it_matched"] = why
+        results.append(photo)
+    return {"results": results, "checked": total, "roots": roots,
+            "no_exif_date": no_date, "available": True, "reason": ""}
+
+
+@_serialize_index_operation
+def search_photos_by_month_day(month, day, *, window_days=3, limit=10):
+    """Photos taken within ±``window_days`` of a month/day, any year.
+
+    The "dad's birthday" search: a birthday is a month/day, not a
+    year, so the window repeats every year. SQLite strftime on the
+    stored unix timestamp does the match — the query never walks
+    the filesystem. Same return shape as search_photos_by_date,
+    plus "birthday": (month, day) and "window_days".
+    """
+    roots = _load_roots()
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "no photos are indexed yet — index a photo "
+                          "folder first"}
+    try:
+        month = int(month)
+        day = int(day)
+        window = max(0, min(int(window_days), 30))
+    except (TypeError, ValueError):
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "the birthday month/day could not be read"}
+    import calendar as _calendar
+    import datetime as _dt
+    # Candidate month/days in the window (handles month boundaries).
+    base = _dt.date(2024, month, day)  # 2024 is a leap year: 29 Feb exists
+    candidates = set()
+    for delta in range(-window, window + 1):
+        shifted = base + _dt.timedelta(days=delta)
+        candidates.add(shifted.strftime("%m-%d"))
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+        no_date = conn.execute(
+            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
+        ).fetchone()[0]
+        placeholders = ",".join("?" for _ in candidates)
+        # NOTE: the query is built by concatenation, not % formatting
+        # — strftime('%m-%d', ...) contains %m, which % formatting
+        # would try to interpolate.
+        rows = conn.execute(
+            "SELECT path, name, taken_at, taken_source, gps_lat, "
+            "gps_lon, location, mtime, size, caption_status FROM photos "
+            "WHERE taken_at IS NOT NULL AND "
+            "strftime('%m-%d', taken_at, 'unixepoch') IN (" + placeholders + ") "
+            "ORDER BY taken_at DESC LIMIT ?",
+            tuple(sorted(candidates)) + (max(1, min(int(limit), 50)),),
+        ).fetchall()
+    finally:
+        conn.close()
+    results = []
+    for row in rows:
+        photo = _photo_dict(row)
+        taken = photo["taken_at"]
+        taken_text = taken.strftime("%d %B %Y") if taken else "unknown date"
+        photo["why_it_matched"] = (
+            "EXIF date %s — within %d day(s) of %s %d"
+            % (taken_text, window, _calendar.month_name[month], day))
+        if photo["taken_source"] == "mtime":
+            photo["why_it_matched"] += (" (file date, not EXIF — the photo "
+                                        "carries no EXIF date)")
+        if photo["location"]:
+            photo["why_it_matched"] += "; near %s" % photo["location"]
+        results.append(photo)
+    return {"results": results, "checked": total, "roots": roots,
+            "no_exif_date": no_date, "available": True, "reason": "",
+            "birthday": (month, day), "window_days": window}
+
+
+@_serialize_index_operation
+def search_photos_by_name(pattern, *, limit=10):
+    """Photos whose filename or folder contains ``pattern``.
+
+    Same return shape as search_photos_by_date. A filename match
+    is a checkable reason ("filename contains 'birthday'") — never
+    a claim about what the photo shows.
+    """
+    needle = str(pattern or "").strip().lower()
+    roots = _load_roots()
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "no photos are indexed yet — index a photo "
+                          "folder first"}
+    if not needle:
+        return {"results": [], "checked": 0, "roots": roots,
+                "no_exif_date": 0, "available": False,
+                "reason": "give a word from the photo's name"}
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+        no_date = conn.execute(
+            "SELECT COUNT(*) FROM photos WHERE taken_at IS NULL"
+        ).fetchone()[0]
+        rows = conn.execute(
+            "SELECT path, name, taken_at, taken_source, gps_lat, "
+            "gps_lon, location, mtime, size, caption_status FROM photos "
+            "WHERE LOWER(name) LIKE ? OR LOWER(path) LIKE ? LIMIT ?",
+            ("%" + needle + "%", "%" + needle + "%",
+             max(1, min(int(limit), 50))),
+        ).fetchall()
+    finally:
+        conn.close()
+    results = []
+    for row in rows:
+        photo = _photo_dict(row)
+        photo["why_it_matched"] = "filename contains %r" % needle
+        if photo["taken_at"] is not None:
+            photo["why_it_matched"] += ("; taken %s"
+                                        % photo["taken_at"].strftime("%d %B %Y"))
+        results.append(photo)
+    return {"results": results, "checked": total, "roots": roots,
+            "no_exif_date": no_date, "available": True, "reason": ""}
+
+
+@_serialize_index_operation
+def remove_photo(path: str) -> int:
+    """Remove one photo's index row (deleting the photo removes it).
+    Returns rows removed."""
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return 0
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        with conn:
+            count = int(conn.execute(
+                "SELECT COUNT(*) FROM photos WHERE path = ?",
+                (str(path),)).fetchone()[0])
+            if count:
+                conn.execute("DELETE FROM photos WHERE path = ?",
+                             (str(path),))
+                conn.execute(
+                    "DELETE FROM photo_captions WHERE photo_path = ?",
+                    (str(path),))
+        return count
+    finally:
+        conn.close()
+
+
+@_serialize_index_operation
+def forget_photo_index() -> int:
+    """Drop the whole photo index (photos + reserved captions).
+
+    The voice confirm names the count first — this function is the
+    drop itself. The text index is untouched. Returns rows dropped.
+    """
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return 0
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        with conn:
+            count = int(conn.execute(
+                "SELECT COUNT(*) FROM photos").fetchone()[0])
+            conn.execute("DELETE FROM photos")
+            conn.execute("DELETE FROM photo_captions")
+        return count
+    finally:
+        conn.close()
+
+
+def photo_index_status() -> str:
+    """What the photo index holds: roots, photo count, dated count."""
+    roots = _load_roots()
+    db_path = _index_db_path()
+    if not db_path.exists():
+        return ("No photos are indexed yet — index a photo folder "
+                "first with index_photos.")
+    conn = _connect()
+    try:
+        _ensure_schema(conn)
+        total = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+        dated = conn.execute(
+            "SELECT COUNT(*) FROM photos WHERE taken_at IS NOT NULL"
+        ).fetchone()[0]
+        captioned = conn.execute(
+            "SELECT COUNT(*) FROM photo_captions").fetchone()[0]
+    finally:
+        conn.close()
+    line = (f"Photo index: {total} photo(s) across {len(roots)} folder(s), "
+            f"{dated} with a usable date")
+    if captioned:
+        line += f", {captioned} captioned"
+    else:
+        line += " — visual captions are not built yet (Phase 17)"
+    return line + "."

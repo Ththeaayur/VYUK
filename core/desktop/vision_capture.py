@@ -374,8 +374,8 @@ def _ocr_words_for_image(image, meta):
 
         if not local_assets.configure_pytesseract(pytesseract):
             return None
-        words, _note = _control._ocr_image_words(image, meta,
-                                                  pytesseract, Output)
+        words, _note, _cached = _control._ocr_image_words(
+            image, meta, pytesseract, Output)
         return words
     except Exception:  # noqa: BLE001 — OCR is a fallback, not a gate
         return None

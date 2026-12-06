@@ -172,6 +172,8 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from ..config import DATA_DIR
+
 __all__ = [
     "engine_available",
     "engine_status",

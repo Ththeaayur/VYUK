@@ -14,19 +14,30 @@ from .tools_gate_readonly import (_READ_ONLY_TOOLS)
 # the hostname or query string of the next. While the session is
 # tainted, egress tools therefore require confirmation exactly like
 # state-changing tools (see _needs_confirmation). Untainted, nothing
-# about them changes. The set is EXACTLY these thirteen — a tool
+# about them changes. The set is EXACTLY these fourteen — a tool
 # joins it only by being able to put model-chosen bytes on the wire.
 # v5.46 (A2): this explicit set is kept, but it no longer BOUNDS
 # the egress class — see _LOCAL_ONLY_READS / _is_egress_read below.
+# Phase 18 section 3: list_app_updates joins it (the fourteenth).
+# It runs winget's source query, so it touches the network — the
+# v5.46 audit already classified it egress (it stays out of
+# _LOCAL_ONLY_READS for exactly that reason) — but it escaped
+# _is_egress_read only because it is free-by-design ("effectful
+# read") rather than read-only, so the inversion never fired for
+# it; its soft-taint Tier 2 came solely from _tool_tier's old
+# catch-all fallback. The risk ladder replaces that fallback
+# with the general tier column, under which a free tool is T1,
+# so without this membership the COV02_FIVE pin (soft-taint
+# Tier 2 for all four non-browser effectful reads) would break.
 _EGRESS_TOOLS = frozenset({
     "dns_lookup", "http_headers", "wayback_lookup", "website_status",
     "ip_geolocate", "ping_host", "trace_route", "check_port",
     "ssl_cert_info", "domain_lookup", "link_health_check",
-    "sniff_link", "rss_digest",
+    "sniff_link", "rss_digest", "list_app_updates",
 })
 
 # Local-only reads (v5.46, programme item 4, A2) — the INVERSION
-# of the egress list above. The hand-maintained 13-tool egress set
+# of the egress list above. The hand-maintained 14-tool egress set
 # kept missing network readers (web_search, link_unshorten,
 # read_page_aloud, page_word_search and get_weather all measured
 # FREE under taint in the round-3 review): a list of egress tools

@@ -44,6 +44,25 @@ Rules (from the §7 item-6 definition, inheriting §0 + items 1–4):
   logical frame (window placement APIs take logical coordinates).
   A 100% monitor is the identity in both places, so today's
   single-monitor behaviour is preserved exactly.
+* Canonical monitor-table convention (Phase 10b, item 28e): every
+  monitor table in the tree — this module's, ``pywinctl_wrapper``'s,
+  ``skills_hands3_window_manip._monitors``'s, ``skills_plus_devices``
+  ``_monitor_rects``'s — is primary-first, indices 1..n, EXCLUSIVE
+  work edges (``work_right - work_left`` IS the work width, Win32
+  RECT native). The three producers agreed on 1-based primary-first
+  already; the work edges were the split (this module used inclusive
+  ``right - 1`` while the others used raw exclusive edges), so a
+  "monitor 2" or a work rect meant different things depending on
+  which module produced the table. That split is closed here:
+  ``_live_enumerate`` stores raw exclusive edges and
+  :func:`place_rect_on_monitor` reads them with exclusive arithmetic.
+  The USER-supplied rect to :func:`place_rect_on_monitor` is still
+  inclusive (``(left, top, right, bottom)`` naming last pixels) —
+  that is a separate, pre-existing convention pinned by tests, and
+  the function converts at the boundary. :func:`virtual_bounds`
+  still returns an INCLUSIVE union by design (the M-01 split:
+  inclusive lives only in ``virtual_bounds`` / ``cursor_geometry``,
+  never in a stored record) — do not mix the two shapes.
 * Display configuration changes are OUT of scope: the assistant
   adapts to the arrangement, it never rearranges it (no resolution
   or arrangement changes, no SetWindowPos across monitors here —
@@ -609,6 +628,16 @@ def place_rect_on_monitor(rect, from_monitor, to_monitor):
     cross-monitor clamp: a rect is never silently moved onto a
     monitor it was not aimed at. An unreadable scale on either
     monitor refuses.
+
+    Edge conventions (Phase 10b, item 28e): the monitors' work
+    edges are EXCLUSIVE (canonical table — ``work_right`` is one
+    past the last work pixel, so ``work_right - work_left`` is the
+    work width with no ``+ 1``). The user-supplied ``rect`` is
+    INCLUSIVE (``right``/``bottom`` name last pixels, so the rect
+    width is ``right - left + 1``) — that is the pre-existing,
+    test-pinned convention for this argument, and the returned
+    rect is in the same inclusive shape. The function converts at
+    the boundary: work widths exclusive, rect widths inclusive.
     """
     for m in (from_monitor, to_monitor):
         sx, sy = _scale_pair(m)
@@ -622,21 +651,21 @@ def place_rect_on_monitor(rect, from_monitor, to_monitor):
         fl = int(from_monitor.get("work_left", from_monitor["left"]))
         ft = int(from_monitor.get("work_top", from_monitor["top"]))
         fr = int(from_monitor.get("work_right",
-                                 from_monitor["left"] + from_monitor["width"] - 1))
+                                 from_monitor["left"] + from_monitor["width"]))
         fb = int(from_monitor.get("work_bottom",
-                                 from_monitor["top"] + from_monitor["height"] - 1))
+                                 from_monitor["top"] + from_monitor["height"]))
         tl = int(to_monitor.get("work_left", to_monitor["left"]))
         tt = int(to_monitor.get("work_top", to_monitor["top"]))
         tr = int(to_monitor.get("work_right",
-                               to_monitor["left"] + to_monitor["width"] - 1))
+                               to_monitor["left"] + to_monitor["width"]))
         tb = int(to_monitor.get("work_bottom",
-                               to_monitor["top"] + to_monitor["height"] - 1))
+                               to_monitor["top"] + to_monitor["height"]))
     except (KeyError, TypeError, ValueError):
         return None, "A window rect and both monitors' work areas must be numbers."
-    cur_w = max(1, fr - fl + 1)
-    cur_h = max(1, fb - ft + 1)
-    tgt_w = tr - tl + 1
-    tgt_h = tb - tt + 1
+    cur_w = max(1, fr - fl)
+    cur_h = max(1, fb - ft)
+    tgt_w = tr - tl
+    tgt_h = tb - tt
     win_w = max(1, wr - wl + 1)
     win_h = max(1, wb - wt + 1)
     new_w = min(tgt_w, max(1, round(win_w * tgt_w / cur_w)))
@@ -645,8 +674,11 @@ def place_rect_on_monitor(rect, from_monitor, to_monitor):
     rel_y = (wt - ft) / cur_h
     new_l = tl + round(rel_x * max(0, tgt_w - new_w))
     new_t = tt + round(rel_y * max(0, tgt_h - new_h))
-    new_l = min(max(new_l, tl), tr - new_w + 1)
-    new_t = min(max(new_t, tt), tb - new_h + 1)
+    # Exclusive work edge: the last legal left is tr - new_w, so the
+    # inclusive returned rect's right edge (new_l + new_w - 1) lands
+    # exactly on the last work pixel (tr - 1), never past it.
+    new_l = min(max(new_l, tl), tr - new_w)
+    new_t = min(max(new_t, tt), tb - new_h)
     return (new_l, new_t, new_l + new_w - 1, new_t + new_h - 1), ""
 
 
@@ -847,8 +879,8 @@ def _live_enumerate():
                 "height": int(r.bottom) - int(r.top),
                 "work_left": int(w.left),
                 "work_top": int(w.top),
-                "work_right": int(w.right) - 1,
-                "work_bottom": int(w.bottom) - 1,
+                "work_right": int(w.right),
+                "work_bottom": int(w.bottom),
                 "primary": bool(info.dwFlags & 1),
                 "scale_x": scale_x,
                 "scale_y": scale_y,

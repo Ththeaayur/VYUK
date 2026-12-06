@@ -146,6 +146,11 @@ GIMMICK_TOOLS: frozenset = frozenset({
     # joins them here (resident profiles keep their counts;
     # the tool stays router-reachable via use_toolbox).
     "play_game",
+    # Phase 12 (Wave 3 load-bearing fix-up, 2026-12-05):
+    # reflex_game is the real-time reflex entry for Dino /
+    # the clicker — a game, entertainment-only like
+    # play_game, so it joins them here too.
+    "reflex_game",
     # skills_smart_chance — random-chance toys: dice for games,
     # random pick "for coin-flip moments, not real decisions".
     "roll_dice", "random_choice",

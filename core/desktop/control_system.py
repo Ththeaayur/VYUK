@@ -1,11 +1,13 @@
 """control_system concern extracted from core/control.py (refactor Phase 1 step 4). Behaviour identical; every name here stays importable from core/control."""
 
 import ctypes
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from .control_base import (_DATA_DIR, _is_windows, _routed_backend, _truncate, _input_blocked)
 
@@ -861,24 +863,107 @@ def _ocr_lang_config():
     return local_assets.ocr_tesseract_config()
 
 
+#: Phase 10a (D7): in-memory OCR-result caches, keyed by
+#: (language, Tesseract config, crop origin, image size/mode,
+#: sha256 of the native pixels). Same pixels + same engine
+#: settings -> same words, so a repeated read of an unchanged
+#: screen never pays for Tesseract twice. Bounded (8 entries,
+#: oldest evicted), in-memory only, dropped at session end —
+#: the same lifetime rule as screen_watch's in-RAM baseline.
+#: The language/config are part of the key, so a language
+#: change can never serve words read under the old one.
+_OCR_CACHE_MAX = 8
+_OCR_WORDS_CACHE: dict = {}
+_OCR_TEXT_CACHE: dict = {}
+
+
+def _ocr_frame_fingerprint(image, meta, lang, config):
+    """Cache key for one OCR read, or None when the image
+    cannot be fingerprinted (then the read simply runs
+    uncached). The sha256 is over the native pixels — a
+    thumbnail hash could conflate two genuinely different
+    screens, a full-pixel hash cannot."""
+    try:
+        digest = hashlib.sha256(image.tobytes()).hexdigest()
+    except Exception:  # noqa: BLE001 — unhashable image: no cache
+        return None
+    try:
+        origin_x = int((meta or {}).get("crop_left") or 0)
+        origin_y = int((meta or {}).get("crop_top") or 0)
+        size = tuple(image.size)
+        mode = str(image.mode)
+    except Exception:  # noqa: BLE001 — odd image: no cache
+        return None
+    return (lang, config, origin_x, origin_y, size, mode, digest)
+
+
+def _cache_store(cache: dict, key, value):
+    if key is None:
+        return
+    if len(cache) >= _OCR_CACHE_MAX:
+        cache.pop(next(iter(cache)), None)
+    cache[key] = value
+
+
+def _foreground_title_for_fallback():
+    """The real foreground title, or None when it cannot be
+    known. Only an ``"Active window: ..."`` title counts as
+    known — the headless refusal strings
+    ("... only available on Windows", "Could not read ...")
+    are not a window, and treating them as one would suppress
+    the fallback everywhere off-Windows."""
+    try:
+        title = get_active_window()
+    except Exception:  # noqa: BLE001 — a broken probe is unknown
+        return None
+    if isinstance(title, str) and title.startswith("Active window: "):
+        return title
+    return None
+
+
+def _should_fallback(title_before, title_now) -> bool:
+    """Phase 10a (D7/I8): take the E7 full-screen fallback only
+    when the crop might have been the wrong window. The
+    fallback is suppressed ONLY when both titles are known
+    and equal — the same window was in front for both reads,
+    so an empty crop means genuinely no text, not a wrong
+    window. When either title is unknown, or they differ, the
+    old behaviour (fall back) is kept."""
+    if title_before is None or title_now is None:
+        return True
+    return title_before != title_now
+
+
 def _ocr_image_string(image, pytesseract):
-    """(text, note): image_to_string over the prepared image with
-    the resolved language + explicit config."""
+    """(text, note, cached): image_to_string over the prepared
+    image with the resolved language + explicit config.
+    ``cached`` is True when the text came from the D7 OCR
+    cache instead of Tesseract."""
     config, lang, note = _ocr_lang_config()
+    key = _ocr_frame_fingerprint(image, None, lang, config)
+    if key is not None and key in _OCR_TEXT_CACHE:
+        return _OCR_TEXT_CACHE[key], note, True
     prepared, _scale = _prepare_ocr_image(image)
     text = pytesseract.image_to_string(prepared, lang=lang,
                                        config=config)
-    return (text or "").strip(), note
+    text = (text or "").strip()
+    _cache_store(_OCR_TEXT_CACHE, key, text)
+    return text, note, False
 
 
 def _ocr_image_words(image, meta, pytesseract, Output):
-    """(words, note): image_to_data over the prepared image; each
-    word is {text, left, top, right, bottom, width, height} in
-    TRUE screen pixels — the OCR box divided by the exact upscale
-    factor and offset by the capture's crop origin, so a box OCR
-    found inside the foreground window names the screen point it
-    is actually at."""
+    """(words, note, cached): image_to_data over the prepared
+    image; each word is {text, left, top, right, bottom, width,
+    height} in TRUE screen pixels — the OCR box divided by the
+    exact upscale factor and offset by the capture's crop
+    origin, so a box OCR found inside the foreground window
+    names the screen point it is actually at. ``cached`` is
+    True when the words came from the D7 OCR cache instead of
+    Tesseract."""
     config, lang, note = _ocr_lang_config()
+    key = _ocr_frame_fingerprint(image, meta, lang, config)
+    if key is not None and key in _OCR_WORDS_CACHE:
+        return [dict(w) for w in _OCR_WORDS_CACHE[key]], note, True
     prepared, scale = _prepare_ocr_image(image)
     data = pytesseract.image_to_data(
         prepared, lang=lang, config=config, output_type=Output.DICT)
@@ -912,7 +997,9 @@ def _ocr_image_words(image, meta, pytesseract, Output):
             "right": right, "bottom": bottom,
             "width": right - left, "height": bottom - top,
         })
-    return words, note
+    _cache_store(_OCR_WORDS_CACHE, key,
+                 [dict(w) for w in words])
+    return words, note, False
 
 
 def _ocr_captures(full_screen: bool = False):
@@ -949,6 +1036,12 @@ def ocr_words_native(full_screen: bool = False):
 
     if not local_assets.configure_pytesseract(pytesseract):
         return None, local_assets.tesseract_missing_reason(), None
+    # Phase 10a (D9/D7): per-stage timings travel in the
+    # returned meta, and the E7 fallback is narrowed — it runs
+    # only when the crop might have been the wrong window
+    # (foreground title changed, or unknown).
+    title_before = _foreground_title_for_fallback()
+    capture_started = time.monotonic()
     try:
         attempts = _ocr_captures(full_screen=full_screen)
         image, meta = next(attempts)
@@ -956,23 +1049,47 @@ def ocr_words_native(full_screen: bool = False):
         return None, (f"Could not capture the screen to read its "
                       f"text: {e}. Screen capture needs a display — "
                       "it is unavailable on a headless system."), None
+    capture_ms = (time.monotonic() - capture_started) * 1000.0
+    ocr_ms = 0.0
+    cached = False
+    attempts_made = 1
+    fell_back = False
     while True:
+        ocr_started = time.monotonic()
         try:
-            words, _note = _ocr_image_words(image, meta, pytesseract,
-                                            Output)
+            words, _note, was_cached = _ocr_image_words(
+                image, meta, pytesseract, Output)
         except Exception as e:  # noqa: BLE001
             return None, f"OCR failed: {e}", meta
+        ocr_ms += (time.monotonic() - ocr_started) * 1000.0
+        cached = cached or was_cached
+        out_meta = dict(meta or {})
+        out_meta["timings"] = {
+            "capture_ms": round(capture_ms, 1),
+            "ocr_ms": round(ocr_ms, 1),
+            "cached": cached,
+            "attempts": attempts_made,
+            "fell_back": fell_back,
+        }
         if words or not (meta or {}).get("cropped"):
-            return words, None, meta
+            return words, None, out_meta
+        if not _should_fallback(
+                title_before, _foreground_title_for_fallback()):
+            return words, None, out_meta
         try:
+            capture_started = time.monotonic()
             image, meta = next(attempts)
+            capture_ms += (time.monotonic() - capture_started) \
+                * 1000.0
         except StopIteration:
-            return words, None, meta
+            return words, None, out_meta
         except Exception as e:  # noqa: BLE001
             return None, (f"Could not capture the screen to read its "
                           f"text: {e}. Screen capture needs a "
                           "display — it is unavailable on a headless "
                           "system."), meta
+        attempts_made += 1
+        fell_back = True
 
 
 def ocr_screen() -> str:
@@ -990,6 +1107,10 @@ def ocr_screen() -> str:
     notes: list[str] = []
     text = ""
     fell_back = False
+    # Phase 10a (D7/I8): the E7 fallback is narrowed — it runs
+    # only when the crop might have been the wrong window
+    # (foreground title changed, or unknown).
+    title_before = _foreground_title_for_fallback()
     try:
         attempts = _ocr_captures()
         image, meta = next(attempts)
@@ -997,12 +1118,15 @@ def ocr_screen() -> str:
         return f"Could not capture the screen for OCR: {e}"
     while True:
         try:
-            text, note = _ocr_image_string(image, pytesseract)
+            text, note, _cached = _ocr_image_string(image, pytesseract)
         except Exception as e:  # noqa: BLE001
             return f"OCR failed (is the Tesseract binary installed and on PATH?): {e}"
         if note and note not in notes:
             notes.append(note)
         if text or not (meta or {}).get("cropped"):
+            break
+        if not _should_fallback(
+                title_before, _foreground_title_for_fallback()):
             break
         # E7 fallback, at the seam where the yield is known: the
         # foreground crop read as empty, so read the whole screen.
@@ -1051,7 +1175,18 @@ def ocr_screen() -> str:
 
 def get_activity_log(lines: int = 20, contains: str = "") -> str:
     """Return the last N lines of VYUK's tool activity log,
-    optionally only the lines containing a word."""
+    optionally only the lines containing a word.
+
+    Phase 18 §1 (D-LED-5): the output ends with the privacy
+    ledger — "what left my machine" in plain sentences (words,
+    screenshots, mail, calendar) — so the voice question "what
+    left my machine today?" is answerable through this tool,
+    with no new tool and no census change. The ledger section
+    respects the same `contains` filter as the log lines; when
+    the chain holds no egress entries, no section is appended
+    (a missing ledger is healthy, not an error to report). The
+    section never raises: a broken chain leaves the log lines
+    standing."""
     try:
         lines = int(lines)
     except (TypeError, ValueError):
@@ -1078,20 +1213,49 @@ def get_activity_log(lines: int = 20, contains: str = "") -> str:
     except Exception as e:  # noqa: BLE001
         return f"Could not read the activity log: {e}"
     if not all_lines:
-        return "Activity log is empty."
-    window_note = (" (from the most recent 1 MiB of the log)"
-                   if size > _LOG_TAIL_BYTES else "")
+        # The old empty-log answer stands; the ledger section
+        # below still applies when the chain holds entries.
+        empty_body = "Activity log is empty."
+    else:
+        empty_body = ""
     needle = str(contains or "").strip()
     if needle:
         matches = [ln for ln in all_lines
                    if needle.lower() in ln.lower()]
-        if not matches:
-            return (f"No activity log lines contain '{needle}' "
-                    f"(the log has {len(all_lines)} line(s){window_note}).")
-        tail = matches[-lines:]
-        return (f"Last {len(tail)} of {len(matches)} activity log "
-                f"line(s) containing '{needle}'{window_note}:\n"
+    else:
+        matches = all_lines
+    ledger_lines: list[str] = []
+    try:
+        from .. import record_family as _rf
+
+        for entry in _rf.ledger_entries(limit=5):
+            sentence = _rf.ledger_entry_sentence(entry)
+            if not sentence:
+                continue
+            if needle and needle.lower() not in sentence.lower():
+                continue
+            ledger_lines.append(sentence)
+    except Exception:  # noqa: BLE001 — a broken ledger never
+        ledger_lines = []  # breaks the activity log
+    if needle and not matches and not ledger_lines:
+        if not all_lines:
+            # The old empty-log answer stands when there is
+            # nothing at all — log or ledger — to match.
+            return "Activity log is empty."
+        return (f"No activity log lines contain '{needle}' "
+                f"(the log has {len(all_lines)} line(s)).")
+    if empty_body:
+        body = empty_body
+    elif not needle:
+        tail = all_lines[-lines:]
+        body = (f"Last {len(tail)} activity log line(s):\n"
                 + "\n".join(tail))
-    tail = all_lines[-lines:]
-    return (f"Last {len(tail)} activity log line(s){window_note}:\n"
-            + "\n".join(tail))
+    else:
+        tail = matches[-lines:]
+        body = (f"Last {len(tail)} of {len(matches)} activity log "
+                f"line(s) containing '{needle}':\n"
+                + "\n".join(tail))
+    if ledger_lines:
+        body += ("\nWhat left this machine (privacy ledger):\n"
+                 + "\n".join(ledger_lines))
+    return body

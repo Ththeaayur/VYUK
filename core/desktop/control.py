@@ -94,7 +94,7 @@ from .control_gesture import (_GESTURE_TAKEOVER_PX, _GESTURE_POLL_S, _GESTURE_RE
 
 
 
-from .control_input import (_TYPE_BATCH_CHARS, _password_block, type_text, _KEY_ALIASES, _VK_MAP, _VK_CHAR_MAP, press_hotkey, mouse_control)  # refactor P1 step 4 (control_input concern, moved verbatim; D4a: hub now in core/desktop/, .desktop segment dropped)
+from .control_input import (_TYPE_BATCH_CHARS, _password_block, type_text, _KEY_ALIASES, _VK_MAP, _VK_CHAR_MAP, press_hotkey, hold_key, release_key, mouse_control)  # refactor P1 step 4 (control_input concern, moved verbatim; D4a: hub now in core/desktop/, .desktop segment dropped)
 
 
 
@@ -440,7 +440,7 @@ from .control_files import (_TRASH_MANIFEST_NAME, _TRASH_STAMP_NAME, _TRASH_LOCK
 # HANDS — apps / media / brightness / power / clipboard / open
 # ---------------------------------------------------------------------------
 
-from .control_system import (_termination_outcome, close_application, _MEDIA_VK, media_control, set_brightness, power_control, write_clipboard, open_path, _capture_screen_bytes, take_screenshot, get_active_window, integrity_name, get_process_integrity_level, diagnose_input_blocked, OCR_UPSCALE, _OCR_BINARISE_THRESHOLD, _capture_native_image, _prepare_ocr_image, _ocr_lang_config, _ocr_image_string, _ocr_image_words, _ocr_captures, ocr_words_native, ocr_screen, get_activity_log)  # refactor P1 step 4 (control_system concern, moved verbatim; D4a: hub now in core/desktop/, .desktop segment dropped)
+from .control_system import (_termination_outcome, close_application, _MEDIA_VK, media_control, set_brightness, power_control, write_clipboard, open_path, _capture_screen_bytes, take_screenshot, get_active_window, integrity_name, get_process_integrity_level, diagnose_input_blocked, OCR_UPSCALE, _OCR_BINARISE_THRESHOLD, _capture_native_image, _prepare_ocr_image, _ocr_lang_config, _ocr_image_string, _ocr_image_words, _ocr_captures, ocr_words_native, ocr_screen, get_activity_log, _foreground_title_for_fallback, _should_fallback)  # refactor P1 step 4 (control_system concern, moved verbatim; D4a: hub now in core/desktop/, .desktop segment dropped) — Phase 10a: E7-narrowing helpers re-exported for click-by-text
 
 
 

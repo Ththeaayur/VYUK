@@ -58,6 +58,9 @@ def click_text(text: str) -> str:
             found.append(((left + right) // 2, (top + bottom) // 2))
         return found
 
+    # Phase 10a (D7/I8): the E7 fallback is narrowed — it runs
+    # only when the crop might have been the wrong window.
+    title_before = _control._foreground_title_for_fallback()
     try:
         attempts = _control._ocr_captures()
         image, meta = next(attempts)
@@ -70,7 +73,7 @@ def click_text(text: str) -> str:
     centres: list = []
     while True:
         try:
-            words, _note = _control._ocr_image_words(
+            words, _note, _cached = _control._ocr_image_words(
                 image, meta, pytesseract, Output)
         except Exception as e:  # noqa: BLE001
             return f"Click-by-text OCR failed: {e}"
@@ -79,6 +82,10 @@ def click_text(text: str) -> str:
         # is what the v5.6 discipline exists to refuse.
         centres = _centres(words)
         if centres or not (meta or {}).get("cropped"):
+            break
+        if not _control._should_fallback(
+                title_before,
+                _control._foreground_title_for_fallback()):
             break
         try:
             image, meta = next(attempts)

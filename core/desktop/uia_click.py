@@ -147,6 +147,48 @@ def _emit_overlay_lock(el, facts) -> None:
         pass
 
 
+# #18 settle window: after a click_input that raises, a slow effect
+# (a dialog opening, a toggle settling) may still be landing. The
+# failure path polls the probe channels this long before declaring
+# "provably no change" — a normal click costs nothing.
+_CLICK_SETTLE_S = 0.5
+_CLICK_SETTLE_TICK_S = 0.1
+
+
+def _click_effect(before_state, snap_before, el):
+    """(landed, unknown) for a click whose driver raised.
+
+    Tier 5 verify-once shape: a landed click is never re-fired,
+    and an unknowable one is never treated as "did not land". The
+    probe channels are the control's Toggle/Selection state and
+    the foreground/focus snapshot — the same two channels
+    _probe_click_suffix reports from. `landed` is True when either
+    channel changed (immediately, or within the settle window for
+    a slow effect); `unknown` is True when NEITHER channel could
+    ever be read, so there is no evidence either way. Otherwise
+    (at least one channel live and unchanged through the settle
+    window) the click provably did not land. Never raises.
+    """
+    import time as _time
+
+    deadline = _time.monotonic() + _CLICK_SETTLE_S
+    while True:
+        after_state = _control_state(el)
+        snap_after = _safe_snapshot()
+        if ((before_state is not None and after_state is not None
+             and before_state != after_state)
+                or _snapshot_change_sentence(snap_before, snap_after)):
+            return (True, False)
+        state_live = (before_state is not None
+                      and after_state is not None)
+        snap_live = snap_before is not None and snap_after is not None
+        if not state_live and not snap_live:
+            return (False, True)
+        if _time.monotonic() >= deadline:
+            return (False, False)
+        _time.sleep(_CLICK_SETTLE_TICK_S)
+
+
 def _uia_click_control_impl(name: str, window_title: str = "", control_type: str = "") -> str:
     """Click a UI control whose name contains `name`, via UIA.
 
@@ -254,7 +296,37 @@ def _uia_click_control_impl(name: str, window_title: str = "", control_type: str
         return base + _probe_click_suffix(
             snap_before, _safe_snapshot(), before_state,
             _control_state(el), facts, "uia")
-    except Exception:  # noqa: BLE001 — fall back to the UIA Invoke pattern
+    except Exception as exc:  # noqa: BLE001 — click_input raised; it may still have landed
+        # #18 (double-activate): a click_input that raises AFTER
+        # dispatching is not a failed click — falling through to
+        # Invoke() would fire the control twice (a toggle flips
+        # twice, a submit submits twice). Verify the first
+        # attempt's effect first, Tier 5 verify-once shape: landed
+        # -> report the click, never invoke; unknown -> report the
+        # failure honestly, never invoke; only a PROVEN no-change
+        # falls back to Invoke.
+        landed, unknown = _click_effect(before_state, snap_before, el)
+        if landed:
+            base = (
+                f"Clicked '{facts['name']}' ({facts['control_type']}) at "
+                f"{facts['rect']} in {desc}.{note}"
+            )
+            _emit_overlay_lock(el, facts)
+            return (base + _probe_click_suffix(
+                snap_before, _safe_snapshot(), before_state,
+                _control_state(el), facts, "uia")
+                + f" The click landed, but the click driver reported "
+                f"an error afterwards ({exc}) — no second click was sent.")
+        if unknown:
+            return (
+                f"Found '{facts['name']}' in {desc}, but the click "
+                f"reported an error and its effect could not be "
+                f"verified ({exc}) — no second click was sent, so the "
+                f"control was not fired twice. Try again, or say the "
+                f"control's name again."
+            )
+        # Provably no change: the click genuinely did not land, so
+        # the Invoke pattern below is a first activation, not a second.
         pass
     try:
         el.iface_invoke.Invoke()

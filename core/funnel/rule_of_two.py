@@ -90,6 +90,7 @@ SENSITIVE_READ_TOOLS = frozenset({
     "get_upcoming_events",
     "get_unread_email",
     "search_email",
+    "get_email_triage",  # Phase 14 (14a): triage reads the owner's mailbox
     "download_email_attachment",
 })
 

@@ -13,8 +13,10 @@ classified "confirm" by the set and the snapshot and "read" by
 _is_read_class for the same empty call, and only a test pinned the
 sets' disjointness.
 
-Now: the three sets live HERE, moved verbatim, and CLASSIFICATION
-is built from them once. The per-call verdicts come from ONE
+Now: the read and free sets live HERE, moved verbatim, and
+CLASSIFICATION is built from them once; the confirm set is a
+projection of _TIER_TABLE below (Phase 18 section 3), so a tool
+cannot be gated without a tier and a reason. The per-call verdicts come from ONE
 function, classify_call(name, args), which consults the same table
 plus the two action splits — the read split (_is_read_action) and
 the gate split (_gate_action) — both also housed here, adjacent,
@@ -60,483 +62,274 @@ from .tools_gate_shell import (
     _normalized_hotkey_tokens,
 )
 
-_CONFIRM_GATE_TOOLS = frozenset({
-    "power_control",        # shutdown / restart / log off
-    "empty_recycle_bin",    # irreversible
-    "uninstall_app",        # removes software
-    "winget_install",       # installs software
-    "winget_upgrade_all",   # upgrades everything
-    "close_application",    # can lose unsaved work
-    "process_control",      # can kill processes
-    "service_control",      # starts/stops system services
-    "file_control",         # includes delete (v5.48, programme item 27:
-                            # to the central trash root — see the
-                            # file_control description)
-    "run_command",          # arbitrary shell
-    # Round-3 fix #4 (T12): running a saved plan executes its
-    # steps — the tool itself is confirm-gated, every run asks
-    # first. Membership here ALSO bars the always-allow shortcut
-    # structurally: confirm_gate_allowlist._in_allowlistable_base
-    # returns False for every _CONFIRM_GATE_TOOLS member, so no
-    # standing grant can ever cover a plan run. The steps keep
-    # their own gates; this gate is the run itself.
-    "run_plan",
-    # Fix #32 follow-up (parent ruling, 2026-11-19): running a
-    # saved anticipation routine executes its steps, exactly
-    # like run_plan — same gate, same reason. Fix #32 added
-    # the tool with a snapshot entry claiming "executor
-    # dispatch" but never put it in any gate set, so it ran
-    # ungated (freedom by omission) and six suites failed on
-    # the unclassified tool. Confirm-gated, like run_plan.
-    "run_anticipation_routine",
-    # Phase 9b (2026-12-04): starting an on-screen game session
-    # runs a chain of live clicks on the user's screen — the
-    # tool itself always asks first, and no always-allow can
-    # cover it (membership here bars the shortcut
-    # structurally). Stopping a session and reading its status
-    # never ask: _gate_action splits them below, exactly like
-    # run_plan / run_anticipation_routine's siblings.
-    "play_game",
-    "clean_temp_files",     # deletes temp files in bulk (v4.4)
-    "batch_rename",         # renames many files at once (v4.4)
-    "send_email",           # mail leaves the machine (v5.2)
-    "create_calendar_event",  # writes to the user's calendar (v5.2)
-    # Stage 0 features batch 2 (Group E, 2026-11-22): the
-    # calendar actions — cancelling deletes an event, moving
-    # rewrites one; both ask first, like creating one.
-    "cancel_calendar_event",
-    "reschedule_calendar_event",
-    # Round-3 section F fix F-F303 (2026-11-21): a toast pops on
-    # the user's screen outside the conversation, with no ask and
-    # no permission to revoke — the sharp half of F-F303 (the
-    # gated-three half is a parent ruling: the confirm ask IS the
-    # per-call permission there). Confirm-gated, so every
-    # notification asks first; membership here ALSO bars the
-    # always-allow shortcut structurally (confirm_gate_allowlist
-    # ._in_allowlistable_base returns False for every
-    # _CONFIRM_GATE_TOOLS member), so no standing grant can ever
-    # cover a notification. The "output to user" siblings stay
-    # free: speech is the reply channel itself (gating
-    # speak_text would ask before every spoken reply), while a
-    # toast is a screen pop the user did not ask to see.
-    "notify_user",
-    "write_file",           # overwrites/creates files wholesale (v5.3)
-    "study_export_deck",    # writes a caller-chosen .apkg file
-                            # (Triage Wire Build 1; write_file parity)
-    "study_session",        # full study flow incl. .apkg export
-                            # (Triage Wire Build 1; write_file parity)
-    "creative_rights_add",  # writes the app's own rights ledger
-                            # (Triage Wire Build 2; write_file parity)
-    "creative_subtitle_export",  # writes a caller-chosen subtitle
-                            # file (Triage Wire Build 2; write_file
-                            # parity)
-    "vcard_export",         # writes a caller-chosen .vcf file
-                            # (Triage Wire Build 2; write_file parity)
-    "creative_mark_image",  # writes a caller-chosen marked JPEG
-                            # (Triage Wire Build 3; write_file parity)
-    "study_plan",           # writes plan.json into the workspace
-                            # (Triage Wire Build 3; write_file parity)
-    "study_progress",       # writes progress.json into the workspace
-                            # (Triage Wire Build 3; write_file parity)
-    "study_exam_prep",      # writes exam_prep.json into the workspace
-                            # (Triage Wire Build 3; write_file parity)
-    "finance_playbook_delete",  # deletes a finance playbook bullet
-                            # (Triage Wire Build 4; deletion is
-                            # consequential, so it asks first)
-    "social_entry_delete",  # deletes one ledger entry by kind + id
-                            # (Triage Wire Build 4; deletion is
-                            # consequential, so it asks first)
-    "social_send",          # SOCIAL Phase 1 (approved design,
-                            # WhatsApp first): the tool opens the
-                            # wa.me chat and arms the owner's voice
-                            # send — the human approves the exact
-                            # text + the exact recipient before
-                            # anything is opened (the voice
-                            # instruction alone is not approval).
-    "scheduled_agents",     # GAPS-8 (BLOCKS #7): the tool is listed
-                            # as a whole, but the args-aware branch
-                            # in tools_gate.py narrows the gate to
-                            # setup_digest / cancel / run_now /
-                            # save_routine (they create, remove,
-                            # immediately run, or save a persisted
-                            # job/routine); list / status / digest
-                            # are free reads and run_routine is free
-                            # dispatch (its gated steps still ask at
-                            # run time through the funnel).
-                            # The send itself is the owner's action
-                            # via Windows Voice Access; VYUK types
-                            # nothing and presses nothing.
-    # Wave 6 integration: the harness transitions + mission
-    # staging are state changes a human must approve first —
-    # the funnel refuses these without a confirm handler, and
-    # the handler never approves on its own.
-    "extension_register",   # registers an extension manifest
-                            # (Wave 6 Build 1; directory is a
-                            # write-destination arg, see below)
-    "extension_approve",    # human approval record (Wave 6 Build 1)
-    "extension_enable",     # enables an approved extension
-                            # (Wave 6 Build 1)
-    "extension_revoke",     # terminal revocation (Wave 6 Build 1)
-    "mission_run_job",      # stages a mission plan for the next
-                            # goal run — staging only, never
-                            # execution (Wave 6 Build 5)
-    "sandbox_run",          # runs file actions inside a bounded
-                            # light sandbox directory (Wave 7
-                            # Build 1; sandbox_dir is a
-                            # write-destination arg, see below)
-    "undo_last_change",     # undoes the last undoable change
-                            # (Wave 7 Build 2; the gate skips and
-                            # lists non-undoable records, and
-                            # reports only verified restorations)
-    "sim_predict_report",   # writes a prediction report to a
-                            # caller-chosen .json file (Wave 7
-                            # Build 3; the plan itself is never
-                            # executed by the report tool)
-    "improvement_report",   # writes a proposal record to a
-                            # caller-chosen .json file (Wave 7
-                            # Build 4; the proposal itself is never
-                            # applied by the report tool)
-    "multiverse_compile_report",  # writes a compiled routine +
-                            # dry-run report to a caller-chosen
-                            # .json file (Wave 7 Build 5; the
-                            # routine itself is never executed
-                            # by the report tool)
-    "release_checklist_report",  # writes a checklist report to
-                            # a caller-chosen .json file (Wave 8
-                            # Build 2; the report is not a ship,
-                            # and signing/feed/compilation stay
-                            # DEFERRED in it)
-    "antic_cards_report",   # writes a suggestion-card record to
-                            # a caller-chosen .json file (Wave 8
-                            # Build 1; the grant itself is NOT
-                            # granted by the report tool, and no
-                            # card action is executed by it)
-    "port_roundtrip",       # writes a port bundle to a
-                            # caller-chosen .json file (Wave 8
-                            # Build 3; single-device round-trip
-                            # only, never automatic, never a sync)
-    "phase5_report",        # writes one Phase 5 cluster report to
-                            # a caller-chosen .json file (Wave 8
-                            # Build 3; nothing is executed by it)
-    "feel_report",          # writes a feel validation report to
-                            # a caller-chosen .json file (Wave 8
-                            # Build 4; the report is not a feel
-                            # approval, and no asset is bundled)
-    "learnlast_report",     # writes a learning-last spec record
-                            # to a caller-chosen .json file
-                            # (Wave 8 Build 5; the report is not
-                            # an application, and nothing is
-                            # deployed, executed, or changed)
-    "continuous_record_choice",  # writes a continuous choice
-                            # record to a caller-chosen .json
-                            # file (first-open opt-in; writing
-                            # the record chooses nothing for
-                            # the user and starts nothing)
-    "continuous_delete_data",  # deletes the regular files
-                            # inside a caller-chosen folder
-                            # holding kept continuous data
-                            # (first-open opt-in; per-feature
-                            # delete only, never the PF-3
-                            # global rule, which is still open)
-    # Wiring item 1 (v6.0.0 post-ship): the four true delete
-    # tools — each destroys a record that cannot be undone
-    # (no trash path), so each asks first under C-14 like
-    # every other delete. Previously ungated; the wiring
-    # inventory (wiring_inventory_v600.md) found the gap.
-    "delete_plan",          # deletes a plan entirely, no undo
-    "delete_routine",       # deletes a saved routine, no undo
-    "delete_snippet",       # deletes a saved snippet, no undo
-    "delete_window_layout",  # deletes a saved layout, no undo
-    "well_record_plan",     # writes a wellbeing plan record
-                            # to a caller-chosen .json file
-                            # (Wave 9 Build 1; recording
-                            # schedules nothing, measures
-                            # nothing, prescribes nothing)
-    "comms_record_draft",   # writes a message draft record
-                            # to a caller-chosen .json file
-                            # (Wave 9 Build 2; recording
-                            # sends nothing, and no send
-                            # pipeline is invented here)
-    "iot_record_device",    # writes a local device record
-                            # to a caller-chosen .json file
-                            # (Wave 9 Build 3; recording
-                            # reaches nothing, controls
-                            # nothing, moves no hardware)
-    "hardware_record_plan", # writes a hardware plan record
-                            # to a caller-chosen .json file
-                            # (Wave 9 Build 4; recording
-                            # moves nothing, performs no
-                            # step, claims no safety)
-    "access_record_preference", # writes an accessibility
-                            # preference record to a
-                            # caller-chosen .json file
-                            # (Wave 9 Build 5; recording
-                            # labels a setting, never a
-                            # person, and changes nothing)
-    "net_record_network",   # writes a network record to a
-                            # caller-chosen .json file
-                            # (Wave 9 Build 6; recording
-                            # scans nothing, connects to
-                            # nothing, reaches nothing)
-    "game_record_gaming",   # writes a gaming record to a
-                            # caller-chosen .json file
-                            # (Wave 9 Build 7; recording
-                            # reads no game, controls no
-                            # game, automates no input,
-                            # bundles no tool)
-    "pilot_record_pilot",   # writes a pilot record to a
-                            # caller-chosen .json file
-                            # (Wave 9 Build 8; recording
-                            # runs nothing, reads nothing
-                            # live, deploys nothing,
-                            # signs nothing)
-    "travel_record",        # writes a travel record to a
-                            # caller-chosen .json file
-                            # (Wave 9 Build 9; recording
-                            # books nothing, pays nothing,
-                            # routes nothing, drives nothing,
-                            # renders nothing, moves nothing)
-    "grad_record",          # writes a graduation record to
-                            # a caller-chosen .json file
-                            # (Wave 9 Build 10; recording
-                            # captures nothing, grants
-                            # nothing, chooses nothing for
-                            # any user, decides nothing;
-                            # PF-3 stays open)
-    "release_record",       # writes a release record to a
-                            # caller-chosen .json file
-                            # (Wave 10 Build 1; recording
-                            # releases nothing, signs
-                            # nothing, compiles nothing,
-                            # publishes nothing, decides
-                            # nothing; ruling 34 open)
-    "trust_record",         # writes a trust record to a
-                            # caller-chosen .json file
-                            # (Wave 10 Build 2; recording
-                            # sends nothing, publishes
-                            # nothing, claims no compliance
-                            # or conformance, ships no
-                            # version; ruling 34 open)
-    "firstrun_record",      # writes a first-run record to
-                            # a caller-chosen .json file
-                            # (Wave 10 Build 3; recording
-                            # exits nothing, runs nothing,
-                            # fixes nothing, installs
-                            # nothing, applies nothing;
-                            # ruling 34 open, no
-                            # conformance claimed)
-    "accessconf_record",    # writes an evidence record to a
-                            # caller-chosen .json file
-                            # (Wave 10 Build 4; recording
-                            # claims no conformance,
-                            # performs no audit, runs no
-                            # live test, reads no live
-                            # screen; ruling 34 open)
-    "download_file",        # pulls arbitrary bytes onto disk (v5.3)
-    "set_startup_program",  # persistence — survives reboots (v5.3)
-    "paste_text",           # types clipboard text into the focused
-                            # app, incl. terminals (v5.3)
-    "create_restore_point",  # system-level change, admin context (v5.4)
-    "shred_file",           # overwrites then deletes — unrecoverable (v5.5)
-    "forget_wifi",          # deletes a saved network AND its stored
-                            # password — persistent (v5.9, sweep M2)
-    "forget_documents",     # deletes stored document passages (+ the
-                            # index root for a folder) — Darwin D1
-    "paste_snippet",        # pastes saved text into the focused app,
-                            # incl. terminals (v5.11; paste_text parity)
-    "type_clipboard",       # types clipboard text into the focused
-                            # app as keystrokes, incl. terminals
-                            # (v5.42; paste_text parity, H16)
-    "set_process_priority",  # reprioritises other processes —
-                            # process_control parity (v5.11)
-    # B-01 (Tier 7): unmuting the live microphone is a privacy
-    # change — mic_control gates like set_process_priority in the
-    # same pack, with status kept free via the args-aware branches
-    # in _needs_confirmation / _is_read_action below (and removed
-    # from _FREE_BY_DESIGN, so the sets stay disjoint).
-    "mic_control",
-    "replace_in_file",      # rewrites file contents in place —
-                            # write_file parity (v5.12)
-    # v5.47 (programme item 11, C5): the taint-only writers are
-    # gated UNTAINTED too. Before this wave these tools sat in
-    # NEITHER classification set: they ran free untainted and only
-    # the injection-taint branch ever asked about them, so an
-    # ordinary (untainted) model call could write files, change
-    # system state or plant persistence with no human in the loop.
-    # Every entry below was verified against its handler (not its
-    # name). First group: writers to model-chosen paths outside
-    # the app's own data store — most are _WRITE_DESTINATION_ARGS
-    # entries (item 9's cross-check list), the rest verified by
-    # hand (compress_image writes beside its input; audio_fade,
-    # image_contact_sheet and screenshot_to_text_note were not in
-    # item 9's map but write to model-chosen folders/files all
-    # the same; folder_watch_cook's run_once renames / moves /
-    # zips files inside a model-chosen folder).
-    "convert_image", "resize_image", "crop_image", "rotate_image",
-    "adjust_image", "filter_image", "watermark_image", "add_border",
-    "make_collage", "kaleidoscope_image", "duotone_image",
-    "pixelate_image", "glitch_image", "strip_image_metadata",
-    "compress_image", "merge_pdfs", "rotate_pdf", "split_pdf",
-    "pdf_extract_images", "pdf_merge_bookmarks", "pdf_split_by_text",
-    "make_sprite_sheet", "batch_watermark", "image_contact_sheet",
-    "audio_trim",
-    "audio_fade", "audio_speed_change", "silence_trim",
-    "photo_face_blur", "zip_control", "sync_folder",
-    "sync_folders_two_way",  # R9-4 mutagen port: two-way sync can overwrite and delete on BOTH sides
-    "organise_photos",  # R9-8 elodie port: sorting a camera dump MOVES every photo into dated folders
-    "create_shortcut", "env_backup", "download_email_attachment",
-    "screenshot_to_text_note", "folder_watch_cook",
-    "disk_speed_test",  # writes a scratch file into a
-                        # model-chosen folder (self-deleting, but
-                        # the write itself is the side effect)
-    # v5.47 (programme item 11): generative writers that save
-    # files to a model-chosen output path (the _WRITE_DESTINATION_
-    # ARGS generative family).
-    "create_art", "fractal_art", "generate_melody", "compose_song",
-    "generate_beat", "palette_image", "audio_to_midi",
-    # R9-2 rustic adoption: creating a repository, backing files up
-    # into it, and restoring from it all read the user's files and
-    # write to a destination the operator chose — destructive-adjacent,
-    # so each asks first, every time.
-    "init_backup_repo", "backup_files", "restore_backup",
-    # R11-1 ollama port: pulling a model downloads gigabytes from
-    # the model library and deleting one destroys gigabytes — both
-    # ask first, every time.
-    "ollama_pull", "ollama_delete",
-    # v5.47 (programme item 11): persistent SYSTEM state — the
-    # handler changes machine configuration that survives the
-    # session. The action-dispatched members (firewall_control,
-    # fast_startup_control, hibernate_setting, task_scheduler_
-    # control, vpn_control, env_var, game_server, stage_lighting,
-    # billing) keep their read actions free
-    # via the args-aware branches in _needs_confirmation (and
-    # _is_read_action) below; membership here is what makes their
-    # write actions — and the two new branches for power_plans /
-    # network_control — gate even untainted. connect_wifi creates
-    # a persistent Wi-Fi profile; ip_renew drops and rebinds the
-    # machine's address; restore_point_before_changes plants a
-    # system restore point; eject_drive / safe_eject_all remove
-    # devices in a way software cannot undo; wake_on_lan powers
-    # another machine on; print_file commits a file to paper.
-    "firewall_control", "vpn_control", "task_scheduler_control",
-    "fast_startup_control", "hibernate_setting", "power_plans",
-    "network_control", "env_var", "connect_wifi", "ip_renew",
-    "restore_point_before_changes", "eject_drive", "safe_eject_all",
-    "wake_on_lan", "print_file", "game_server", "stage_lighting",
-    # R18-1 (stripe/stripe-node inspiration): test-mode payment
-    # plumbing — creating a test customer/subscription/payment link/
-    # Checkout session/refund and cancelling a test subscription
-    # write to Stripe, so they gate; the read actions stay free via
-    # the args-aware branch in _needs_confirmation. Live mode is
-    # refused inside the handler regardless of the gate.
-    "billing",
-    # R18-3 (IBM/mcp-context-forge inspiration): adding, removing,
-    # enabling or disabling an MCP server and recording a review
-    # write the server config or the policy store, so they gate;
-    # the read actions stay free via the args-aware branch in
-    # _needs_confirmation.
-    "mcp_registry",
-    # R18-4 (a2aproject/A2A inspiration): calling, cancelling or
-    # forgetting an external agent sends to (or drops) a third
-    # party, so they gate; the read actions stay free via the
-    # args-aware branch in _needs_confirmation.
-    "agent_call",
-    # R18-5 (stanfordnlp/dspy inspiration): evaluating, tuning or
-    # proposing sends the owner's prompts and dataset to the
-    # owner's own configured Gemini endpoint and spends their LM
-    # quota, so they gate; the read actions and the local
-    # prompt/dataset edits stay free via the args-aware branch in
-    # _needs_confirmation.
-    "prompt_tune",
-    # R19-1 (Huanshere/VideoLingo inspiration): translating or
-    # running the full pipeline sends the owner's audio transcript
-    # to the owner's own configured Gemini endpoint and spends their
-    # LM quota, so they gate; the local project/transcribe/dub
-    # actions and the reads stay free via the args-aware branch in
-    # _needs_confirmation.
-    "audio_localise",
-    # R19-4 (nexmoe/VidBee inspiration): asking a question or
-    # requesting a summary sends the owner's transcript to the
-    # owner's own configured Gemini endpoint and spends their LM
-    # quota, so they gate; the local media registration and the
-    # reads stay free via the args-aware branch in
-    # _needs_confirmation.
-    "media_chat",
-    # R19-5 (al1abb/invoify inspiration): sending an invoice SENDS
-    # real mail through the owner's Gmail (with the PDF attached), so
-    # it gates; the render, the templates, the seller record and the
-    # reads stay free via the args-aware branch in
-    # _needs_confirmation.
-    "invoice",
-    # R19-6 (tolgee/tolgee-platform inspiration): translating a key
-    # sends the owner's text to the owner's own configured Gemini
-    # endpoint and spends their LM quota, so it gates; the local
-    # projects, keys, translations, import/export and the reads stay
-    # free via the args-aware branch in _needs_confirmation.
-    "translations",
-    # R18-6 (fonoster/fonoster inspiration): placing a call or
-    # answering one through the operator's SIP trunk sends to a
-    # third party, so they gate; the local agent/flow edits, the
-    # text run and the reads stay free via the args-aware branch
-    # in _needs_confirmation.
-    "voice_agent",
-    # v5.47 (programme item 13, C3): persistence itself confirms —
-    # a routine is stored instructions that can fire headless
-    # later (routine_scheduler), so SAVING one asks the human even
-    # though saving runs nothing today.
-    "save_routine",
-    # Conversion pass, combined W4/W5 registration (v5.64):
-    # replay_programme executes programmes of her own tool
-    # calls through the funnel — it must NOT be free or
-    # read-only, even though each inner step is re-gated on
-    # its own classification. Confirm-class is the honest
-    # default: every replay asks the human first.
-    "replay_programme",
-    # Libwiring sweep (2026-11-01): teach_record_sequence confirms
-    # on the save_routine precedent (persistence itself confirms
-    # — a taught sequence is stored instructions that can replay
-    # headless later, so SAVING one asks the human even though
-    # saving runs nothing today); teach_replay_sequence confirms
-    # on the replay_programme precedent (every replay asks first,
-    # even though each inner step is re-gated on its own
-    # classification).
-    "teach_record_sequence", "teach_replay_sequence",
-    # Wallpaper apply (2026-11-03, code-rulings delegation):
-    # applying a wallpaper changes the user's desktop persistently
-    # (SPIF_UPDATEINIFILE), so it asks first — the §7 consumers
-    # precedent that tools which ACT are confirm-class, even
-    # though resolution itself (wallpaper_state) stays read-only.
-    "wallpaper_apply",
-    # Wallpaper revert (2026-11-05, owner field report): reverting
-    # changes the desktop persistently too, so it asks first, in
-    # the same confirm class as apply — never silent.
-    "wallpaper_revert",
-    # §7 consumers batch 1 (2026-11-02): funnel tools for the §7
-    # engines. INTENTIONAL — these tools ACT (menu invoke,
-    # dialog drive, surface action, adapter resolution of
-    # effectful targets), so they are confirm-class even though
-    # each has a pure-read leg: the read legs are freed by
-    # args-aware branches in _needs_confirmation, not by
-    # reclassifying the tools as reads (classification records
-    # set membership, and the tools' effectful paths must never
-    # read as free).
-    "menu_action", "file_dialog_action",
-    "system_surface_action", "adapter_action",
-    # §7 consumers batch 2 (2026-11-02): INTENTIONAL — 2 tools
-    # added (confirm set grows by 2): drag_drop_action is
-    # confirm-class for every call (no read leg), journal_action
-    # is confirm-class for its effectful legs with its pure-read
-    # legs (list, plan) freed by the args-aware branch in
-    # _needs_confirmation. monitor_action is a pure read and
-    # sits in _READ_ONLY_TOOLS, not here.
-    "drag_drop_action", "journal_action",
-    # §7 consumers batch 8 (2026-11-02): INTENTIONAL — 1 tool
-    # added (confirm set grows by 1): context_menu_action is
-    # confirm-class for its trigger/invoke legs, with its
-    # pure-read leg (list of an already-open menu) freed by
-    # the args-aware branch in _needs_confirmation.
-    "context_menu_action",
-})
+# Phase 18 section 3 (risk ladder, D-RISK-1): every confirm-gated tool
+# has a static tier and a one-line reason, so the gate can ask in
+# proportion to irreversibility instead of treating every gated tool
+# the same. Tiers:
+#   T0 - pure read (never asks). NOT listed here: read tools derive T0
+#        from _READ_ONLY_TOOLS / _is_read_action, so this table holds
+#        only the tools that CAN ask.
+#   T1 - free by design (never asks on its own call; its gated actions
+#        are T2 per-call via _gate_action). NOT listed here either:
+#        free tools derive T1 from _FREE_BY_DESIGN_CLASSES.
+#   T2 - effectful on this machine (asks; undoable or local-only).
+#   T3 - leaves the machine / reaches another person (asks; can't be
+#        unsent, so the ask must name its destination).
+#   T4 - money moves. NO declared tool is always a money move, so there
+#        are no static T4 rows: T4 is decided per-call by the money
+#        guard (see tool_tier).
+# _CONFIRM_GATE_TOOLS is a projection of this table (T2/T3/T4 members),
+# not a hand-kept list: the two can never drift apart again. The 8
+# branch tools (window_control, get_pixel_color, personal_skills,
+# health, input_attempt, type_text, launch_application, open_path)
+# gate per-call via _gate_action but sit in _FREE_BY_DESIGN, so they
+# keep static T1 here and their gated actions are T2 per-call - the
+# projection still reproduces the 172 exactly (a max-tier projection
+# would give 180, not 172; see the Phase 18 build record).
+_TIER_TABLE: dict[str, tuple[str, str]] = {
+    "power_control": ("T2", "shutdown / restart / log off"),
+    "empty_recycle_bin": ("T2", "irreversible"),
+    "uninstall_app": ("T2", "removes software"),
+    "winget_install": ("T2", "installs software"),
+    "winget_upgrade_all": ("T2", "upgrades everything"),
+    "close_application": ("T2", "can lose unsaved work"),
+    "process_control": ("T2", "can kill processes"),
+    "service_control": ("T2", "starts/stops system services"),
+    "file_control": ("T2", "includes delete (v5.48, programme item 27: to the central trash root — see the file_control description)"),
+    "run_command": ("T2", "arbitrary shell"),
+    "run_plan": ("T2", "Round-3 fix #4 (T12): running a saved plan executes its steps — the tool itself is confirm-gated, every run asks first."),
+    "run_anticipation_routine": ("T2", "Fix #32 follow-up (parent ruling, 2026-11-19): running a saved anticipation routine executes its steps, exactly like run_plan — same gate, same reason."),
+    "play_game": ("T2", "starting an on-screen game session runs a chain of live clicks on the user's screen (Phase 9b; no always-allow can cover it)"),
+    "reflex_game": ("T2", "starting a live reflex loop presses keys / clicks on the user's screen at 60 fps (Phase 12; no always-allow can cover it)"),
+    # 10c (Wave 3 load-bearing fix-up): resuming runs the
+    # remaining steps — the tool itself is confirm-gated,
+    # every resume asks first, exactly like run_plan.
+    "resume_task": ("T2", "resuming an interrupted task runs its remaining steps through the coordinator (10c; confirm-gated every time, like run_plan)"),
+    "resume_goal": ("T2", "resuming an interrupted goal runs its remaining plan steps through the goal loop (10c; confirm-gated every time, like run_plan)"),
+    # 10e (Wave 3 load-bearing fix-up): forgetting a lesson
+    # deletes it — confirm-gated every time, like the other
+    # forget tools (finance_playbook_delete, social_entry_delete).
+    "forget_lesson": ("T2", "forgetting a lesson deletes it from the playbook (10e; confirm-gated every time, like the other forget tools)"),
+    "clean_temp_files": ("T2", "deletes temp files in bulk (v4.4)"),
+    "fix_pc": ("T2", "Phase 15 (15.2): diagnose -> fix what is safe -> say plainly what needs a human — the ladder's fixes change the machine, so it asks first, naming the exact fix prompts"),
+    "restore_deleted_file": ("T2", "Phase 16 (16f): restoring a file from the Recycle Bin moves it back to its original path — local-only and undoable by deleting again, so it asks first, naming the file"),
+    "home_control": ("T2", "Phase 16 (16a): turning a home device on/off/toggle through the hub changes physical state — HM-1 gate + read-back verify, so it asks first, naming the device and the action"),
+    "batch_rename": ("T2", "renames many files at once (v4.4)"),
+    "send_email": ("T3", "mail leaves the machine (v5.2)"),
+    "save_email_draft": ("T2", "Phase 14 (14a): a draft is a server-side write — the user approves it first, like a send; deletable, never reaches another person"),
+    "create_calendar_event": ("T3", "writes to the user's calendar (v5.2)"),
+    "cancel_calendar_event": ("T3", "cancelling deletes an event; asks first, like creating one"),
+    "reschedule_calendar_event": ("T3", "moving rewrites an event; asks first, like creating one"),
+    "notify_user": ("T2", "a toast pops on the user's screen outside the conversation, with no ask and no permission to revoke (F-F303)"),
+    "write_file": ("T2", "overwrites/creates files wholesale (v5.3)"),
+    "study_export_deck": ("T2", "writes a caller-chosen .apkg file (Triage Wire Build 1; write_file parity)"),
+    "study_session": ("T2", "full study flow incl. .apkg export (Triage Wire Build 1; write_file parity)"),
+    "creative_rights_add": ("T2", "writes the app's own rights ledger (Triage Wire Build 2; write_file parity)"),
+    "creative_subtitle_export": ("T2", "writes a caller-chosen subtitle file (Triage Wire Build 2; write_file parity)"),
+    "vcard_export": ("T2", "writes a caller-chosen .vcf file (Triage Wire Build 2; write_file parity)"),
+    "creative_mark_image": ("T2", "writes a caller-chosen marked JPEG (Triage Wire Build 3; write_file parity)"),
+    "study_plan": ("T2", "writes plan.json into the workspace (Triage Wire Build 3; write_file parity)"),
+    "study_progress": ("T2", "writes progress.json into the workspace (Triage Wire Build 3; write_file parity)"),
+    "study_exam_prep": ("T2", "writes exam_prep.json into the workspace (Triage Wire Build 3; write_file parity)"),
+    "finance_playbook_delete": ("T2", "deletes a finance playbook bullet (Triage Wire Build 4; deletion is consequential, so it asks first)"),
+    "social_entry_delete": ("T2", "deletes one ledger entry by kind + id (Triage Wire Build 4; deletion is consequential, so it asks first)"),
+    "social_send": ("T3", "opens the wa.me chat and arms the owner's voice send - the human approves the exact text (SOCIAL Phase 1)"),
+    # Wave 3 load-bearing fix-up (2026-12-05): placing a phone
+    # call leaves the machine and can't be unsent — like
+    # send_email / social_send, confirm-gated every time.
+    "phone_link_call": ("T3", "placing a phone call through Phone Link leaves the machine and can't be unsent (Phase 14c; confirm-gated every time)"),
+    "scheduled_agents": ("T2", "creates, removes, runs or saves a persisted job/routine (GAPS-8; list/status/digest/away_report are free reads); Phase 15 (15.1): create_away_job creates a persisted unattended job"),
+    "forget_timeline_day": ("T2", "deletes one day of the timeline (Phase 16, 16c; deletion is consequential, so it asks first — the ledger and disk index are untouched)"),
+    "ring_my_phone": ("T2", "calls the owner's own number through Phone Link so the phone rings (Phase 16, 16e; an outward, effectful action — confirm every time, no always-allow; verified by tree read-back)"),
+    "watch": ("T2", "creates, removes, mutes or unmutes a persisted watch (Phase 16, 16b; list/status are free reads — see _is_read_action / _gate_action)"),
+    "translate_meeting": ("T2", "starts/stops/changes live meeting translation or speaks it (Phase 16, 16d; spoken sentences go to Gemini — cloud egress — so the human approves; status is a free read)"),
+    "timeline_recording": ("T2", "turns timeline recording on/off (Phase 16, 16c; status is a free read — see _is_read_action / _gate_action)"),
+    "extension_register": ("T2", "registers an extension manifest (Wave 6 Build 1; directory is a write-destination arg, see below)"),
+    "extension_approve": ("T2", "human approval record (Wave 6 Build 1)"),
+    "extension_enable": ("T2", "enables an approved extension (Wave 6 Build 1)"),
+    "extension_revoke": ("T2", "terminal revocation (Wave 6 Build 1)"),
+    "mission_run_job": ("T2", "stages a mission plan for the next goal run — staging only, never execution (Wave 6 Build 5)"),
+    "sandbox_run": ("T2", "runs file actions inside a bounded light sandbox directory (Wave 7 Build 1; sandbox_dir is a write-destination arg, see below)"),
+    "undo_last_change": ("T2", "undoes the last undoable change (Wave 7 Build 2; the gate skips and lists non-undoable records, and reports only verified restorations)"),
+    "sim_predict_report": ("T2", "writes a prediction report to a caller-chosen .json file (Wave 7 Build 3; the plan itself is never executed by the report tool)"),
+    "improvement_report": ("T2", "writes a proposal record to a caller-chosen .json file (Wave 7 Build 4; the proposal itself is never applied by the report tool)"),
+    "multiverse_compile_report": ("T2", "writes a compiled routine + dry-run report to a caller-chosen .json file (Wave 7 Build 5; the routine itself is never executed by the report tool)"),
+    "release_checklist_report": ("T2", "writes a checklist report to a caller-chosen .json file (Wave 8 Build 2; the report is not a ship, and signing/feed/compilation stay DEFERRED in it)"),
+    "antic_cards_report": ("T2", "writes a suggestion-card record to a caller-chosen .json file (Wave 8 Build 1; the grant itself is NOT granted by the report tool)"),
+    "port_roundtrip": ("T2", "writes a port bundle to a caller-chosen .json file (Wave 8 Build 3; single-device round-trip only, never automatic, never a sync)"),
+    "phase5_report": ("T2", "writes one Phase 5 cluster report to a caller-chosen .json file (Wave 8 Build 3; nothing is executed by it)"),
+    "feel_report": ("T2", "writes a feel validation report to a caller-chosen .json file (Wave 8 Build 4; the report is not a feel approval, and no asset is bundled)"),
+    "learnlast_report": ("T2", "writes a learning-last spec record to a caller-chosen .json file (Wave 8 Build 5; the report is not an application)"),
+    "continuous_record_choice": ("T2", "writes a continuous choice record to a caller-chosen .json file (first-open opt-in; writing the record chooses nothing for the user and starts nothing)"),
+    "continuous_delete_data": ("T2", "deletes the regular files inside a caller-chosen folder holding kept continuous data (first-open opt-in)"),
+    "delete_plan": ("T2", "deletes a plan entirely, no undo"),
+    "delete_routine": ("T2", "deletes a saved routine, no undo"),
+    "delete_snippet": ("T2", "deletes a saved snippet, no undo"),
+    "delete_window_layout": ("T2", "deletes a saved layout, no undo"),
+    "well_record_plan": ("T2", "writes a wellbeing plan record to a caller-chosen .json file (Wave 9 Build 1; recording schedules nothing, measures nothing, prescribes nothing)"),
+    "comms_record_draft": ("T2", "writes a message draft record to a caller-chosen .json file (Wave 9 Build 2; recording sends nothing, and no send pipeline is invented here)"),
+    "iot_record_device": ("T2", "writes a local device record to a caller-chosen .json file (Wave 9 Build 3; recording reaches nothing, controls nothing, moves no hardware)"),
+    "hardware_record_plan": ("T2", "writes a hardware plan record to a caller-chosen .json file (Wave 9 Build 4; recording moves nothing, performs no step, claims no safety)"),
+    "access_record_preference": ("T2", "writes an accessibility preference record to a caller-chosen .json file (Wave 9 Build 5; recording labels a setting, never a person, and changes nothing)"),
+    "net_record_network": ("T2", "writes a network record to a caller-chosen .json file (Wave 9 Build 6; recording scans nothing, connects to nothing, reaches nothing)"),
+    "game_record_gaming": ("T2", "writes a gaming record to a caller-chosen .json file (Wave 9 Build 7; recording reads no game, controls no game, automates no input, bundles no tool)"),
+    "pilot_record_pilot": ("T2", "writes a pilot record to a caller-chosen .json file (Wave 9 Build 8; recording runs nothing, reads nothing live, deploys nothing, signs nothing)"),
+    "travel_record": ("T2", "writes a travel record to a caller-chosen .json file (Wave 9 Build 9; recording books nothing, pays nothing)"),
+    "grad_record": ("T2", "writes a graduation record to a caller-chosen .json file (Wave 9 Build 10)"),
+    "release_record": ("T2", "writes a release record to a caller-chosen .json file (Wave 10 Build 1; recording releases nothing, signs nothing)"),
+    "trust_record": ("T2", "writes a trust record to a caller-chosen .json file (Wave 10 Build 2; recording sends nothing, publishes nothing)"),
+    "firstrun_record": ("T2", "writes a first-run record to a caller-chosen .json file (Wave 10 Build 3; recording runs nothing, installs nothing)"),
+    "accessconf_record": ("T2", "writes an evidence record to a caller-chosen .json file (Wave 10 Build 4; recording claims no conformance)"),
+    "download_file": ("T2", "pulls arbitrary bytes onto disk (v5.3)"),
+    "set_startup_program": ("T2", "persistence — survives reboots (v5.3)"),
+    "paste_text": ("T2", "types clipboard text into the focused app, incl. terminals (v5.3)"),
+    "create_restore_point": ("T2", "system-level change, admin context (v5.4)"),
+    "shred_file": ("T2", "overwrites then deletes — unrecoverable (v5.5)"),
+    "forget_wifi": ("T2", "deletes a saved network AND its stored password — persistent (v5.9, sweep M2)"),
+    "forget_documents": ("T2", "deletes stored document passages (+ the index root for a folder) — Darwin D1"),
+    "paste_snippet": ("T2", "pastes saved text into the focused app, incl. terminals (v5.11; paste_text parity)"),
+    "type_clipboard": ("T2", "types clipboard text into the focused app as keystrokes, incl. terminals (v5.42; paste_text parity, H16)"),
+    "set_process_priority": ("T2", "reprioritises other processes - process_control parity (v5.11)"),
+    "mic_control": ("T2", "unmuting the live microphone is a privacy change (B-01, Tier 7)"),
+    "replace_in_file": ("T2", "rewrites file contents in place — write_file parity (v5.12) v5.47 (programme item 11, C5): the taint-only writers are gated UNTAINTED too."),
+    "convert_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "resize_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "crop_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "rotate_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "adjust_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "filter_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "watermark_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "add_border": ("T2", "writes to model-chosen paths outside the app data store"),
+    "make_collage": ("T2", "writes to model-chosen paths outside the app data store"),
+    "kaleidoscope_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "duotone_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "pixelate_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "glitch_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "strip_image_metadata": ("T2", "writes to model-chosen paths outside the app data store"),
+    "compress_image": ("T2", "writes to model-chosen paths outside the app data store"),
+    "merge_pdfs": ("T2", "writes to model-chosen paths outside the app data store"),
+    "rotate_pdf": ("T2", "writes to model-chosen paths outside the app data store"),
+    "split_pdf": ("T2", "writes to model-chosen paths outside the app data store"),
+    "pdf_extract_images": ("T2", "writes to model-chosen paths outside the app data store"),
+    "pdf_merge_bookmarks": ("T2", "writes to model-chosen paths outside the app data store"),
+    "pdf_split_by_text": ("T2", "writes to model-chosen paths outside the app data store"),
+    "make_sprite_sheet": ("T2", "writes to model-chosen paths outside the app data store"),
+    "batch_watermark": ("T2", "writes to model-chosen paths outside the app data store"),
+    "image_contact_sheet": ("T2", "writes to model-chosen paths outside the app data store"),
+    "audio_trim": ("T2", "writes to model-chosen paths outside the app data store"),
+    "audio_fade": ("T2", "writes to model-chosen paths outside the app data store"),
+    "audio_speed_change": ("T2", "writes to model-chosen paths outside the app data store"),
+    "silence_trim": ("T2", "writes to model-chosen paths outside the app data store"),
+    "photo_face_blur": ("T2", "writes to model-chosen paths outside the app data store"),
+    "zip_control": ("T2", "writes to model-chosen paths outside the app data store"),
+    "sync_folder": ("T2", "writes to model-chosen paths outside the app data store"),
+    "sync_folders_two_way": ("T2", "R9-4 mutagen port: two-way sync can overwrite and delete on BOTH sides"),
+    "organise_photos": ("T2", "R9-8 elodie port: sorting a camera dump MOVES every photo into dated folders"),
+    "create_shortcut": ("T2", "writes to model-chosen paths outside the app data store"),
+    "env_backup": ("T2", "writes to model-chosen paths outside the app data store"),
+    "download_email_attachment": ("T2", "writes to model-chosen paths outside the app data store"),
+    "screenshot_to_text_note": ("T2", "writes to model-chosen paths outside the app data store"),
+    "folder_watch_cook": ("T2", "writes to model-chosen paths outside the app data store"),
+    "disk_speed_test": ("T2", "writes to model-chosen paths outside the app data store"),
+    "create_art": ("T2", "generative writer saving to a model-chosen output path"),
+    "fractal_art": ("T2", "generative writer saving to a model-chosen output path"),
+    "generate_melody": ("T2", "generative writer saving to a model-chosen output path"),
+    "compose_song": ("T2", "generative writer saving to a model-chosen output path"),
+    "generate_beat": ("T2", "generative writer saving to a model-chosen output path"),
+    "palette_image": ("T2", "generative writer saving to a model-chosen output path"),
+    "audio_to_midi": ("T2", "generative writer saving to a model-chosen output path"),
+    "init_backup_repo": ("T2", "reads user files and writes to an operator-chosen destination"),
+    "backup_files": ("T2", "reads user files and writes to an operator-chosen destination"),
+    "restore_backup": ("T2", "reads user files and writes to an operator-chosen destination"),
+    "ollama_pull": ("T2", "downloads gigabytes from the model library / destroys gigabytes"),
+    "ollama_delete": ("T2", "downloads gigabytes from the model library / destroys gigabytes"),
+    "firewall_control": ("T2", "persistent system state change"),
+    "vpn_control": ("T2", "persistent system state change"),
+    "task_scheduler_control": ("T2", "persistent system state change"),
+    "fast_startup_control": ("T2", "persistent system state change"),
+    "hibernate_setting": ("T2", "persistent system state change"),
+    "power_plans": ("T2", "persistent system state change"),
+    "network_control": ("T2", "persistent system state change"),
+    "env_var": ("T2", "persistent system state change"),
+    "connect_wifi": ("T2", "persistent system state change"),
+    "ip_renew": ("T2", "persistent system state change"),
+    "restore_point_before_changes": ("T2", "persistent system state change"),
+    "eject_drive": ("T2", "persistent system state change"),
+    "safe_eject_all": ("T2", "persistent system state change"),
+    "wake_on_lan": ("T3", "powers another machine on - leaves the machine"),
+    "print_file": ("T2", "commits a file to paper"),
+    "game_server": ("T2", "add/remove touch VYUK's own game server (R17-4; query/status are reads)"),
+    "stage_lighting": ("T2", "drives stage lighting hardware (R17-7; status/list are reads)"),
+    "billing": ("T3", "test-mode payment plumbing - creating a test customer/subscription/payment link/Checkout session/refund writes to Stripe (R18-1; reads stay free)"),
+    "mcp_registry": ("T2", "adding, removing, enabling or disabling an MCP server writes the server config (R18-3)"),
+    "agent_call": ("T3", "calling, cancelling or forgetting an external agent sends to (or drops) a third party (R18-4; reads stay free)"),
+    "prompt_tune": ("T3", "evaluating, tuning or proposing sends the owner's prompts and dataset to the owner's own configured Gemini endpoint (R18-5)"),
+    "audio_localise": ("T3", "translating or running the full pipeline sends the owner's audio transcript to the owner's own configured Gemini endpoint (R19-1)"),
+    "media_chat": ("T3", "asking a question or requesting a summary sends the owner's transcript to the owner's own configured Gemini endpoint (R19-4)"),
+    "invoice": ("T3", "sending an invoice SENDS real mail through the owner's Gmail, with the PDF attached (R19-5; the render stays free)"),
+    "translations": ("T3", "translating a key sends the owner's text to the owner's own configured Gemini endpoint and spends their LM budget (R19-6)"),
+    "voice_agent": ("T3", "placing a call or answering one through the operator's SIP trunk sends to a third party (R18-6; local edits stay free)"),
+    "my_data": ("T2", "exporting writes a bundle file, importing overwrites local state — the user's own data folder (Phase 18 §5e)"),
+    "save_routine": ("T2", "persistence itself confirms - a routine is stored instructions that can fire headless later (v5.47)"),
+    "replay_programme": ("T2", "replays programmes of her own tool calls through the funnel (v5.64; inner steps re-gate individually)"),
+    "teach_record_sequence": ("T2", "a taught sequence is stored instructions that can replay headless later, so SAVING one asks the human"),
+    "teach_replay_sequence": ("T2", "every replay asks first, even though each inner step is re-gated (replay_programme precedent)"),
+    "wallpaper_apply": ("T2", "applying a wallpaper changes the user's desktop persistently (SPIF_UPDATEINIFILE)"),
+    "wallpaper_revert": ("T2", "reverting changes the desktop persistently too, so it asks first (owner field report)"),
+    "menu_action": ("T2", "funnel tools for the section 7 engines - side effects on the desktop"),
+    "file_dialog_action": ("T2", "funnel tools for the section 7 engines - side effects on the desktop"),
+    "system_surface_action": ("T2", "funnel tools for the section 7 engines - side effects on the desktop"),
+    "adapter_action": ("T2", "funnel tools for the section 7 engines - side effects on the desktop"),
+    "vision_download": ("T2", "downloading ~1.45 GB of model weights writes to the models folder and spends bandwidth (Phase 17.1, R-17.1 A)"),
+    "explore_app": ("T2", "exploration clicks the app's controls to verify them by effect — real clicks in a new app (Phase 17.2)"),
+    "offline_brain_race": ("T2", "runs the race battery against the local tiers and the cloud brain — loads models and spends minutes of compute (Phase 17.4)"),
+    "ask_preference": ("T2", "asking a preference question records the answer as a durable fact that steers future runs — a write, so it asks first (Phase 17.3)"),
+    "video_silence_cut": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §2c)"),
+    "video_cut_timeline": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §2b)"),
+    "video_captions": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §2d)"),
+    "enhance_photo": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §3)"),
+    "red_eye_fix": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §3)"),
+    "remove_object": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §3)"),
+    "crop_to_subject": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §3)"),
+    "straighten_photo": ("T2", "writes to model-chosen paths outside the app data store (Phase 20 §3)"),
+    "upload_youtube_video": ("T2", "irreversible-public upload — confirm-gated, privacy named in the confirmation (Phase 20 §4)"),
+    "print_this": ("T2", "sends a document to a printer (Phase 21 §1)"),
+    "scan_page": ("T2", "drives the Scan app and writes a scan file (Phase 21 §1)"),
+    "read_signin_code": ("T2", "reads a sign-in code off the paired phone — per-time approval, never stored (Phase 21 §2)"),
+    "share_screen": ("T2", "starts screen sharing in a meeting (Phase 21 §3)"),
+    "stop_sharing": ("T2", "stops screen sharing (Phase 21 §3)"),
+    "present_file": ("T2", "opens a file and starts a slideshow, optionally shares it (Phase 21 §3)"),
+    "next_slide": ("T2", "advances the running presentation (Phase 21 §3)"),
+    "open_shared_doc": ("T2", "opens a shared doc in the browser (Phase 21 §3)"),
+    "set_timer": ("T2", "writes timers/alarms/reminders to the scheduler and alarm stores (Phase 21 §5)"),
+    "snooze_alarm": ("T2", "changes a ringing alarm's fire time (Phase 21 §5)"),
+    "dismiss_alarm": ("T2", "dismisses a ringing alarm (Phase 21 §5)"),
+    "cancel_timer": ("T2", "cancels a timer/alarm/reminder (Phase 21 §5)"),
+    "dev_workflow": ("T2", "runs tests/builds in a repo and reads git state — no arbitrary commands (Phase 21 §7)"),
+    "start_focus": ("T2", "closes or minimises apps and sets quiet hours (Phase 21 §6)"),
+    "end_focus": ("T2", "restores windows and quiet hours after focus (Phase 21 §6)"),
+    "set_distractions": ("T2", "writes the owner's distraction list (Phase 21 §6)"),
+    "connect_other_pc": ("T2", "pairs with another PC and opens a remote session (Phase 21 §8)"),
+    "remote_control": ("T2", "clicks/types/acts on another PC (Phase 21 §8)"),
+    "disconnect_other_pc": ("T2", "revokes the remote session token (Phase 21 §8)"),
+    "eyes_on": ("T2", "starts the continuous screen-watching loop (Phase 21 §9)"),
+    "eyes_off": ("T2", "stops the eyes loop (Phase 21 §9)"),
+    "eyes_set_verbosity": ("T2", "changes what eyes mode reports (Phase 21 §9)"),
+    "eyes_pause": ("T2", "pauses eyes mode (Phase 21 §9)"),
+    "eyes_kinds": ("T2", "edits the meaningful-change list (Phase 21 §9)"),
+    "legacy_record": ("T2", "writes the encrypted legacy record / exports a test bundle (Phase 21 §10)"),
+    "mastery_practice": ("T2", "starts a practice session that watches the screen and writes a moveset table (Phase 22 §5.1)"),
+    "mastery_review": ("T2", "rewrites the reflex rule set between rounds from the attempt ledger (Phase 22 §5.3)"),
+    "mastery_table": ("T2", "forgets a moveset table or one of its tells (Phase 22 §5.1 D-M4)"),
+    "drag_drop_action": ("T2", "confirm-class for every call (no read leg) (section 7 batch 2)"),
+    "journal_action": ("T2", "confirm-class for its effectful legs; list/plan are pure reads freed by the args-aware branch (section 7 batch 2)"),
+    "context_menu_action": ("T2", "confirm-class for its trigger/invoke legs (section 7 batch 8)"),
+}
+
+_CONFIRM_GATE_TOOLS = frozenset(
+    name for name, (tier, _reason) in _TIER_TABLE.items()
+    if tier in ("T2", "T3", "T4")
+)
 
 
 _READ_ONLY_TOOLS = frozenset({
@@ -547,10 +340,12 @@ _READ_ONLY_TOOLS = frozenset({
     "get_active_window", "get_activity_log", "get_crypto_price",
     "get_current_time_date", "get_plan", "get_stock_quote",
     "get_system_info", "get_todays_schedule", "get_unread_email",
+    "get_email_triage",  # Phase 14 (14a): deterministic triage is a read — it renders the fetched inbox, never writes
     "get_upcoming_events", "get_weather", "get_window_controls",
     "get_morning_briefing",  # Round-3 fix Q6: the deterministic briefing tool is a read — it renders the fetched day, never writes
     "largest_files", "meeting_status",  # R7-4 meetily: read-only state report
     "companion_status", "companion_pairing",  # R7-5 kovrel: read-only state/pairing reports
+    "find_my_phone", "phone_notifications",  # Phase 16 (16e): where's my phone (last sighting + Bluetooth, never a location) + the Notifications tab read — reads, bodies withheld until an explicit read
     "list_custom_wake_models", "custom_wake_model_status",  # R7-6 micro-wake-word: read-only model inventory/state reports
     "list_workflows", "workflow_runs",  # R7-7 taskflow: read-only workflow inventory/run history
     "list_proactivity_scores", "proactivity_bench_results",  # R7-8 proactive-agent: read-only scored interventions/bench runs
@@ -564,15 +359,37 @@ _READ_ONLY_TOOLS = frozenset({
     "business",
     "list_audio_devices",
     "list_installed_apps", "list_plans", "list_routines",
+    "list_interrupted",  # 10c (Wave 3 load-bearing fix-up): read-only ledger listing
+    "list_lessons",  # 10e (Wave 3 load-bearing fix-up): read-only lesson listing
+    "preference_status",  # 17.3 (Wave 3 Phase 17): read-only preference report
+    "vision_status",  # 17.1 (Wave 3 Phase 17): read-only vision-model status
+    "turn_timings",  # 17.5 (Wave 3 Phase 17): read-only last-turn stage timings
+    "video_probe",  # 20 (Wave 3 Phase 20): read-only video probe
+    "youtube_upload_status",  # 20 (Wave 3 Phase 20): read-only upload quota status
+    "printer_status",  # 21 (Wave 3 Phase 21): read-only printer status
+    "list_timers",  # 21 (Wave 3 Phase 21): read-only timers/alarms/reminders listing
+    "focus_status",  # 21 (Wave 3 Phase 21): read-only focus session status
+    "meeting_question",  # 21 (Wave 3 Phase 21): read-only live-transcript question
+    "eyes_status",  # 21 (Wave 3 Phase 21): read-only eyes mode status
+    "legacy_status",  # 21 (Wave 3 Phase 21): read-only legacy record state (answers stay encrypted)
+    "mastery_ledger",  # 22 (Wave 3 Phase 22): read-only attempt-ledger report
+    "mastery_report",  # 22 (Wave 3 Phase 22): read-only distribution report + fit table
     "list_services", "list_startup_programs", "ocr_file",
     "ocr_screen", "public_ip", "read_clipboard",
     # Build Phase 3: ask_screen answers from the live screen
     # through the Phase 1 engine (one frame, local OCR) — a
     # read like ocr_screen, never a state change.
     "ask_screen",
+    "ask_timeline",  # Phase 16 (16c): by-date query over the timeline / senses log / disk index / ledger — a read, it writes nothing
     "read_file", "read_pdf_text", "recall_day", "recall_memories",
     "recent_files", "registry_read", "search_email", "speed_test",
     "transcribe_audio",  # R7-4 meetily: reads one saved .wav, returns text
+    "summarise_meeting_recording",  # Phase 15 (15.3): transcript-first summary of one saved .wav, quotes verbatim from segments — a read, it writes nothing
+    "summarise_youtube_video",  # Phase 15 (15.3): captions-first summary of one YouTube video — a read, captions fetched and parsed locally, nothing downloaded
+    "backup_run_status",  # Phase 16 (16f): one get_status() read — last run / next due / bundle size / failure, never a bundle write
+    "backup_loss_check",  # Phase 16 (16f): newest-bundle verify + live-store presence check — a read, it restores nothing
+    "home_list",  # Phase 16 (16a): rooms + devices from the hub, allowlisted vs visible — a read, it controls nothing
+    "home_state",  # Phase 16 (16a): one entity's state by name — a read
     "summarise_text",  # R8-3 sumy port: pure transform of caller-supplied text, no state change (Triage Wire Build 2 precedent)
     "breathing_guide",  # R8-4 screen-break port: pure timed breathing script, no timer started, nothing measured or stored
     "wormhole_status",  # R8-5 magic-wormhole port: pure read of the in-memory offers and transfer log
@@ -1132,10 +949,21 @@ _FREE_BY_DESIGN_CLASSES: dict[str, str] = {
         "session-provenance lock, and carries the receipt "
         "guard like any other non-read tool. The three "
         "probe tools keep their explicit _EGRESS_TOOLS "
-        "membership as well; browser_read and "
-        "list_app_updates gate under taint via the non-read "
-        "branch (they no longer need the _LOCAL_ONLY_READS "
-        "inversion)."),
+        "membership as well; list_app_updates joins it in "
+        "Phase 18 section 3 (its winget source query touches "
+        "the network - the v5.46 audit already classified it "
+        "egress - and it escaped _is_egress_read only because "
+        "it is free-by-design rather than read-only); "
+        "browser_read gates under taint via the non-read "
+        "branch (it no longer needs the _LOCAL_ONLY_READS "
+        "inversion). 10b ruling #25a: the asymmetry with "
+        "class-read tools is INTENTIONAL, not a gap — pure "
+        "local reads touch nothing outside the machine, so "
+        "they stay free under the lock, while these five "
+        "touch the network or start a session, so they gate "
+        "like any other non-read tool (see "
+        "_session_provenance_lock_gated: _READ_ONLY_TOOLS "
+        "stay free, everything else gates)."),
 }
 
 
@@ -1150,12 +978,16 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "ssl_cert_info": "effectful read",
     "trace_route": "effectful read",
     "press_hotkey": "hands",
+    "hold_key": "hands",  # Phase 10d: the key-hold composition
+    "release_key": "hands",  # Phase 10d: the hold release/rescue
+    "input_attempt": "hands",  # Phase 10d: the unified input ladder
     "mouse_control": "hands",
     "cursor_control": "hands",
     "click_element": "hands",
     "click_text": "hands",
     "click_and_drag_path": "hands",
     "drag_mouse": "hands",
+    "modifier_drag": "hands",  # Phase 10d: the modifier+drag composition
     "drag_file_onto": "hands",
     "uia_click_control": "hands",
     "click_by_mark": "hands",  # v5.49 (programme item 30)
@@ -1417,6 +1249,7 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "stop_meeting": "capture",  # R7-4 meetily: ends the mic capture
     "start_companion": "companion",  # R7-5 kovrel: LAN listener, PIN-gated, explicit start
     "stop_companion": "companion",  # R7-5 kovrel: stops the listener, kills PIN + tokens
+    "notify_my_phone": "companion",  # Phase 16 (16e) Route B: sets the banner the paired phone page shows on its next poll — same LAN + PIN + token auth, no cloud push; the companion only runs when the owner started it
     "train_custom_wake_word": "wake",  # R7-6 micro-wake-word: dev-time training, explicit start, no mic capture
     "enable_custom_wake_model": "wake",  # R7-6 micro-wake-word: arms a trained model, mic-consent-gated in the module
     "define_workflow": "workflow",  # R7-7 taskflow: stores a validated workflow definition (data, never code)
@@ -1425,6 +1258,7 @@ _FREE_BY_DESIGN: dict[str, str] = {
     "run_proactivity_bench": "proactivity",  # R7-8 proactive-agent: runs the 36-case bench, records precision/recall/F1
     "embed_knowledge": "knowledge",  # R8-1 fastembed port: embeds stored docs into the local embeddings table, operator-supplied model
     "index_files": "app-state",  # R9-3 whoosh port: builds the local FTS5 disk index in VYUK's own data store (data/disk_index.sqlite3), user-chosen roots only, never the network
+    "index_photos": "app-state",  # Phase 15 (15.4) fix-up: builds the local photo index (EXIF date/GPS + filename) in VYUK's own data store (data/disk_index.sqlite3), user-chosen roots only, never the network — the voice path the plan's §4c D3 assumes ("say 'index my photos'")
     "take_screenshot": "capture",
     # Conversion pass, combined W4/W5 registration (v5.64):
     # occluded_capture is a capture, so it is NOT read-only
@@ -1520,6 +1354,12 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
         # Phase 9b: status reads the session record (ChainState /
         # ledger) and changes nothing; start runs a chain of
         # live clicks and stop ends a session — neither is a read.
+        return action == "status"
+    if name == "reflex_game":
+        # Phase 12 (Wave 3 load-bearing fix-up): the play_game
+        # split, verbatim — status reads the live run's report
+        # and changes nothing; start arms a loop that presses
+        # keys and stop ends a run — neither is a read.
         return action == "status"
     if name == "ebook_library":
         # R17-5 (komga inspiration): list/search/status are reads
@@ -1760,10 +1600,23 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
     # read-ness depends on running the phrase resolution, so it
     # stays gated under the lock (conservative, not a hole).
     if name == "scheduled_agents":
-        # GAPS-8: list / status / digest are free reads of VYUK's
-        # own agent store; setup_digest / cancel / run_now /
-        # save_routine / run_routine act.
-        return action in ("list", "status", "digest")
+        # GAPS-8: list / status / digest / away_report are free reads
+        # of VYUK's own agent store; setup_digest / cancel / run_now /
+        # save_routine / run_routine / create_away_job act.
+        return action in ("list", "status", "digest", "away_report")
+    if name == "timeline_recording":
+        # Phase 16 (16c): status is a free read of the timeline
+        # setting; on/off changes what is recorded, so they act.
+        return action in ("", "status")
+    if name == "watch":
+        # Phase 16 (16b): list/status are free reads of the watch
+        # store; add/remove/mute/unmute change it, so they act.
+        return action in ("", "list", "status")
+    if name == "translate_meeting":
+        # Phase 16 (16d): status is a free read of the pair +
+        # counts; start/stop/set-pair/speak-on/speak-off change
+        # what leaves the machine, so they act.
+        return action in ("", "status")
     if name == "context_menu_action":
         # §7 batch 8: listing an already-open menu is a read.
         return action == "list"
@@ -1849,6 +1702,44 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
     return False
 
 
+def _hotkey_combo_needs_confirmation(keys) -> bool:
+    """True when a hotkey combo (press_hotkey, hold_key, or an
+    input_attempt hotkey/hold leg) needs human confirmation.
+
+    The press_hotkey branch's rule, factored out (Phase 10d) so
+    the three tools gate identically: a shell-escape key token
+    (Win/Meta/Super/Cmd), Ctrl+Shift+Esc, Alt+F4, Ctrl+W,
+    Shift+Delete, Ctrl+Alt+Delete, or ANY combo while a shell
+    owns the foreground (one Enter from running it — H11).
+    tools_gate_tier._hotkey_gate_classes_fire mirrors this
+    token-for-token for the Tier-2 classification; the two must
+    move together."""
+    tokens = _normalized_hotkey_tokens(keys)
+    if tokens & _HOTKEY_SHELL_KEYS:
+        return True
+    has_ctrl = bool(tokens & {"ctrl", "control"})
+    has_alt = "alt" in tokens
+    has_shift = "shift" in tokens
+    if has_ctrl and has_shift and bool(tokens & {"esc", "escape"}):
+        return True  # Ctrl+Shift+Esc (Task Manager), as before
+    # Destructive / session combos (v5.42, H15).
+    if has_alt and "f4" in tokens:
+        return True  # Alt+F4 closes the focused app
+    if has_ctrl and "w" in tokens:
+        return True  # Ctrl+W closes the tab/window
+    if has_shift and "delete" in tokens:
+        return True  # Shift+Delete: permanent delete (also
+        # covers Ctrl+Shift+Delete, browser-data wipe)
+    if has_ctrl and has_alt and "delete" in tokens:
+        return True  # Ctrl+Alt+Delete: the secure-attention screen
+    # Any keystroke — Enter included, and the paste chords
+    # Ctrl+V / Shift+Insert (H16) — aimed at a shell that owns
+    # the foreground is one Enter away from running it (H11).
+    if _foreground_is_shell():
+        return True
+    return False
+
+
 def _gate_action(name: str, args: dict[str, Any] | None) \
         -> bool | None:
     """The per-tool gate-action split, moved verbatim from
@@ -1884,14 +1775,37 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
     if name == "scheduled_agents":
         # GAPS-8 (BLOCKS #7): setup_digest creates a persisted job,
         # cancel removes one, run_now runs one immediately,
-        # save_routine saves a persisted routine — those gate.
-        # list / status / digest are free reads, and run_routine is
+        # save_routine saves a persisted routine, create_away_job
+        # creates a persisted unattended job — those gate.
+        # list / status / digest / away_report are free reads, and run_routine is
         # free dispatch (its gated steps still ask at run time
         # through the funnel). Unknown or missing action gates
         # fail-closed (the handler refuses them anyway).
         action = str((args or {}).get("action", "")).strip().lower()
         return action in ("setup_digest", "cancel", "run_now",
-                          "save_routine")
+                          "save_routine", "create_away_job")
+    if name == "timeline_recording":
+        # Phase 16 (16c): status is a free read of the timeline
+        # setting; on/off changes what is recorded, so those gate.
+        # Unknown or missing action gates fail-closed (the handler
+        # refuses them anyway).
+        action = str((args or {}).get("action", "")).strip().lower()
+        return action not in ("", "status")
+    if name == "watch":
+        # Phase 16 (16b): list/status are free reads of the watch
+        # store; add/remove/mute/unmute change it, so those gate.
+        # Unknown or missing action gates fail-closed (the handler
+        # refuses them anyway).
+        action = str((args or {}).get("action", "")).strip().lower()
+        return action not in ("", "list", "status")
+    if name == "translate_meeting":
+        # Phase 16 (16d): status is a free read of the pair +
+        # counts; start/stop/set-pair/speak-on/speak-off change
+        # what leaves the machine, so those gate. Unknown or
+        # missing action gates fail-closed (the handler refuses
+        # them anyway).
+        action = str((args or {}).get("action", "")).strip().lower()
+        return action not in ("", "status")
     if name == "game_server":
         # R17-4 (MCSManager inspiration): querying, status, console
         # and listing are reads, and add/remove only touch VYUK's
@@ -1909,6 +1823,18 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
         # always-allow. Stopping is always free (stopping is
         # never gated), and status is a read of the session
         # record. Unknown or missing action gates fail-closed
+        # (the handler refuses them anyway).
+        action = str((args or {}).get("action", "")).strip().lower()
+        if action in ("stop", "status"):
+            return False
+        return True
+    if name == "reflex_game":
+        # Phase 12 (Wave 3 load-bearing fix-up): the play_game
+        # split, verbatim — starting a live reflex loop presses
+        # keys at 60 fps, so it gates every time, with no
+        # always-allow. Stopping is always free (stopping is
+        # never gated), and status is a read of the live run's
+        # report. Unknown or missing action gates fail-closed
         # (the handler refuses them anyway).
         action = str((args or {}).get("action", "")).strip().lower()
         if action in ("stop", "status"):
@@ -2211,32 +2137,26 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
         # network state — human gate.
         action = str((args or {}).get("action", "")).strip().lower()
         return action in ("wifi_on", "wifi_off", "wifi_connect")
-    if name == "press_hotkey":
-        # Tokens are normalized through control's alias map first
-        # (v5.42, H15): "windows+r" must gate like "win+r".
-        tokens = _normalized_hotkey_tokens((args or {}).get("keys", ""))
-        if tokens & _HOTKEY_SHELL_KEYS:
-            return True
-        has_ctrl = bool(tokens & {"ctrl", "control"})
-        has_alt = "alt" in tokens
-        has_shift = "shift" in tokens
-        if has_ctrl and has_shift and bool(tokens & {"esc", "escape"}):
-            return True  # Ctrl+Shift+Esc (Task Manager), as before
-        # Destructive / session combos (v5.42, H15).
-        if has_alt and "f4" in tokens:
-            return True  # Alt+F4 closes the focused app
-        if has_ctrl and "w" in tokens:
-            return True  # Ctrl+W closes the tab/window
-        if has_shift and "delete" in tokens:
-            return True  # Shift+Delete: permanent delete (also
-            # covers Ctrl+Shift+Delete, browser-data wipe)
-        if has_ctrl and has_alt and "delete" in tokens:
-            return True  # Ctrl+Alt+Delete: the secure-attention screen
-        # Any keystroke — Enter included, and the paste chords
-        # Ctrl+V / Shift+Insert (H16) — aimed at a shell that owns
-        # the foreground is one Enter away from running it (H11).
-        if _foreground_is_shell():
-            return True
+    if name in ("press_hotkey", "hold_key"):
+        # A held destructive combo closes/wipes exactly like a
+        # pressed one (Phase 10d: hold_key shares press_hotkey's
+        # gate). Tokens are normalized through control's alias
+        # map first (v5.42, H15): "windows+r" must gate like
+        # "win+r".
+        return _hotkey_combo_needs_confirmation(
+            (args or {}).get("keys", ""))
+    if name == "input_attempt":
+        # Phase 10d: the ladder dispatches other tools' input,
+        # so it inherits their gates per action — a hotkey/hold
+        # leg gates like press_hotkey, a type leg like type_text
+        # (shell foreground), click/drag legs stay free like
+        # mouse_control.
+        action = str((args or {}).get("action", "")).strip().lower()
+        if action in ("hotkey", "hold"):
+            return _hotkey_combo_needs_confirmation(
+                (args or {}).get("keys", ""))
+        if action == "type":
+            return _foreground_is_shell()
         return False
     if name == "type_text":
         # Typing is free — unless the text lands in a shell (H11).
@@ -2306,3 +2226,312 @@ def classify_call(name: str, args: dict[str, Any] | None) \
     gate = _gate_action(name, args)
     needs = gate if gate is not None else classify(name) == "confirm"
     return CallClassification(needs_confirmation=needs, is_read=is_read)
+
+
+# ---------------------------------------------------------------------------
+# Phase 18 section 3 (risk ladder, D-RISK-1): the tier column.
+#
+# Every tool call has a tier; the tier decides the confirmation, and
+# the tier is a property of (tool, action, args) in this one table —
+# never of the caller, the session, or the phase that added the
+# tool. Tiers:
+#   T0 — Observe: pure read. Never asks.
+#   T1 — Reversible act: type, click, navigate, open, move focus.
+#        Never asks untainted; gates under soft/hard taint per the
+#        taint rules (tools_gate_tier._tool_tier reads this column).
+#   T2 — Irreversible, local: delete, uninstall, shutdown, kill
+#        process, bulk rename, run shell, install software. Always
+#        asks, every call.
+#   T3 — Leaves the machine / reaches another person: send mail,
+#        send message, call, publish. Always asks, with the
+#        destination named (tier_destination); an ask that cannot
+#        name its destination is refused, not asked vaguely.
+#   T4 — Never automate: money moves. The money guard refuses
+#        them outright, never asked. No declared tool is always a
+#        money move, so there are no static T4 rows: T4 is decided
+#        per-call by the money guard (tool_tier below).
+#
+# tool_tier_static is the STATIC tier (the tool's row, or its class
+# when it has no row); tool_tier is the PER-CALL tier (the static
+# tier refined by the call's action and args, through the same
+# _gate_action / _is_read_action splits classify_call reads). The
+# two agree for whole-tool tiers and differ exactly where the gate
+# already splits by action (a read leg is T0, a gated leg is T2/T3,
+# a free leg is T1). tools_gate_tier._tool_tier promotes the old
+# soft-taint tiers onto this column (0/1/2), with two overlays the
+# general column deliberately does NOT carry: egress reads and
+# launch_application (see there).
+# ---------------------------------------------------------------------------
+
+# Per-action T3 overrides (D-RISK-1): these tools are T2 as a whole
+# — most of their gated actions are local writes — but the named
+# action leaves the machine, so that action is T3. Whole-tool T3
+# tools (send_email, social_send, ...) need no row here: every
+# gated action of theirs is T3. The action is the call's "action"
+# arg, lowercased; an unknown action gates fail-closed at T2 in
+# _gate_action, never T3 (a T3 ask must name a destination, and an
+# unknown action has none to name).
+_TIER_ACTION_OVERRIDES: dict[tuple[str, str], str] = {
+    ("invoice", "send"): "T3",
+    ("voice_agent", "call"): "T3",
+    ("voice_agent", "serve"): "T3",
+    ("translations", "translate"): "T3",
+}
+
+
+def tool_tier_static(name: str) -> tuple[str, str]:
+    """The STATIC tier of a tool: (tier, one-line reason).
+
+    Confirm tools read their row from _TIER_TABLE; read tools are
+    T0 ("pure read"); free tools are T1, with the reason naming
+    their _FREE_BY_DESIGN class (the full justification for the
+    class lives in _FREE_BY_DESIGN_CLASSES — the tier reason is
+    the one-line pointer to it, not the paragraph). A name in no
+    set is unclassified: it tiers T2 fail-closed (a completeness
+    bug — tests/test_classification.py fails on it — never a
+    silent fourth freedom)."""
+    row = _TIER_TABLE.get(name)
+    if row is not None:
+        return row
+    if classify(name) == "read":
+        return ("T0", "pure read")
+    if classify(name) == "free":
+        cls = _FREE_BY_DESIGN.get(name, "")
+        return ("T1", f"free by design ({cls})" if cls
+                else "free by design")
+    return ("T2", "unlisted tool — gates fail-closed")
+
+
+def _gated_tier(name: str, args: dict[str, Any] | None) -> tuple[str, str]:
+    """(tier, reason) for a call the gate says needs confirmation.
+
+    A T3 (tool, action) override wins; otherwise the tool's static
+    row (T2 or whole-tool T3) with its reason; a gated call of a
+    tool with no row (a free tool whose action branch gates, e.g.
+    type_text in a shell, window_control close) is T2 with the
+    branch reason — never T3, because no override names it and a
+    T3 ask must name a destination."""
+    action = str((args or {}).get("action", "")).strip().lower()
+    if (name, action) in _TIER_ACTION_OVERRIDES:
+        row = _TIER_TABLE.get(name)
+        return ("T3", row[1] if row else
+                "leaves the machine — can't be unsent")
+    row = _TIER_TABLE.get(name)
+    if row is not None:
+        return row
+    return ("T2", "gated by its action branch — asks first")
+
+
+def tool_tier(name: str, args: dict[str, Any] | None) -> tuple[str, str]:
+    """The PER-CALL tier of one call: (tier, one-line reason).
+
+    Read order mirrors the gate's own overlays (money → plugin →
+    action split → static class), so the tier and the gate can
+    never disagree about whether this call asks:
+    * T0 — the look tools, a read action, a static read, or a
+      plugin that declares "read". take_screenshot WITHOUT a
+      save_path is a look (T0); WITH one it writes a file (T2).
+    * T4 — the money guard refuses this call. A guard that cannot
+      be consulted reads as T4 (fail-closed), never as free.
+    * T2 — a plugin in the "gated" class (fail-safe), a gated
+      action, or a static confirm tool with no action branch.
+    * T3 — a gated call of a whole-tool T3 tool, or a T3
+      (tool, action) override.
+    * T1 — everything else that never asks untainted: a free leg
+      of a gated tool (run_command poll, billing status), a
+      navigation browser action, or a static free tool.
+    Deliberately NOT carried here (overlays in _tool_tier): an
+    egress read stays its read tier here — the soft-taint branch
+    promotes it to 2 — and launch_application stays its gate
+    tier here (ordinary app: T1; shell launch: T2) — the
+    soft-taint branch promotes every launch to 2 (C1 brief)."""
+    args = args or {}
+    # Plugin gate class (lazy import: tools_gate_egress reaches
+    # back here through tools_gate_readonly's re-export shim, so
+    # a module-level import would be circular). On an import
+    # failure _pgc stays None and both plugin checks below read
+    # as "no declaration" — the final T2 fallback still covers
+    # an unlisted plugin name, so this never frees a call.
+    try:
+        from .tools_gate_egress import _plugin_gate_class as _pgc
+    except Exception:  # noqa: BLE001 — unconsultable
+        _pgc = None
+    # T0: the look tools (the H12 corollary — a look is a read).
+    if name == "screen_look":
+        return ("T0", "pure read — the look is the observation")
+    if name == "browser_read":
+        # Click-anywhere Batch 0 (Plan 9 section 4, N-13): the DOM
+        # read feeds the observation. Deliberately NOT a
+        # _READ_ONLY_TOOLS member: under HARD taint it still gates
+        # (the hard-taint branch exempts only _READ_ONLY_TOOLS
+        # members), which is correct — a pattern hit means the
+        # page tried to instruct VYUK.
+        return ("T0", "pure read — the DOM read feeds the observation")
+    if name == "take_screenshot":
+        if str(args.get("save_path", "") or "").strip():
+            return ("T2", "writes a screenshot file")
+        return ("T0", "pure read — a screenshot that is only looked at")
+    if _is_read_action(name, args):
+        return ("T0", "pure read — this action only observes")
+    if classify(name) == "read":
+        return ("T0", "pure read")
+    if _pgc is not None and _pgc(name) == "read":
+        return ("T0", "pure read — the plugin declares read")
+    # T4: the money guard refuses this call (lazy import: the
+    # guard consults the session taint state, and this module is
+    # imported by the gate itself — no import cycle at module
+    # load, and no cost on the read path above).
+    try:
+        from .money_guard import check as _money_check
+
+        if _money_check(name, args) is not None:
+            return ("T4", "money move — the money guard refuses it")
+    except Exception:  # noqa: BLE001 — guard error reads as T4,
+        # fail-closed: an unconsultable guard never frees a call.
+        return ("T4", "money move — the money guard could not be "
+                "consulted")
+    # Plugin "gated" class: fail-safe T2.
+    if _pgc is not None and _pgc(name) == "gated":
+        return ("T2", "plugin tool with no read declaration — "
+                "gates fail-closed")
+    # Browser action-class tiers (Click-anywhere Batch 0/1):
+    # navigation / read-only controls are T1, anything else —
+    # including an absent or unknown class — is T2 (fail-safe).
+    if name == "browser_control":
+        action = str(args.get("action", "")).strip().lower()
+        if action in ("goto", "new_tab", "back", "forward", "reload"):
+            return ("T1", "browser navigation")
+        return ("T2", "browser action that changes the page")
+    if name in ("browser_click", "browser_type", "browser_press"):
+        try:
+            from .. import browser_scope as _scope
+        except Exception:  # noqa: BLE001
+            try:
+                from core import browser_scope as _scope
+            except Exception:  # noqa: BLE001 — unreadable: T2
+                return ("T2", "browser control of unknown class — "
+                        "gates fail-closed")
+        action_class = str(
+            args.get("action_class", "") or "").strip().lower()
+        if action_class in _scope.TIER1_ACTION_CLASSES:
+            return ("T1", "navigation / read-only browser control")
+        return ("T2", "browser control of unknown class — "
+                "gates fail-closed")
+    if name == "click_anywhere":
+        action_class = str(
+            args.get("action_class", "") or "").strip().lower()
+        if action_class in ("navigation", "read-only"):
+            return ("T1", "navigation / read-only click")
+        return ("T2", "click of unknown class — gates fail-closed")
+    # The gate's own action split, then the static class.
+    gate = _gate_action(name, args)
+    if gate is True:
+        return _gated_tier(name, args)
+    if gate is False:
+        return ("T1", "free by design for this call")
+    if classify(name) == "confirm":
+        return _gated_tier(name, args)
+    if classify(name) == "free":
+        cls = _FREE_BY_DESIGN.get(name, "")
+        return ("T1", f"free by design ({cls})" if cls
+                else "free by design")
+    return ("T2", "unlisted tool — gates fail-closed")
+
+
+def risk_compensation(tool: str, args: dict[str, Any] | None,
+                      tier: str) -> tuple[list, list]:
+    """(compensations, manual_steps) for a T2/T3 call (D-RISK-5):
+    what would reverse it, and whether reversal is possible.
+
+    compensations is ALWAYS empty today — no declared executable
+    compensations exist, and one is never guessed: a wrong
+    compensation is worse than none, because Phase 14's undo
+    would run it. manual_steps carries the reversibility
+    sentence for the tier: T3 never reverses (it left the
+    machine); T2 names the undo where one exists (a delete
+    goes to the Recycle Bin) and says plainly where it does
+    not. Per-tool undo sentences are Phase 14's job (undo owns
+    the per-tool reversal knowledge); the ladder records only
+    the tier-level reversibility verdict, at execution time, so
+    a wrong yes stays survivable. T0/T1 return empty — no
+    journal compensation is recorded for a call that never
+    asks."""
+    if tier == "T3":
+        return ([], ["This left the machine — it can't be unsent, "
+                     "and there is no automatic undo for it."])
+    if tier == "T2":
+        if tool == "file_control" and str(
+                (args or {}).get("action", "")).strip().lower() \
+                == "delete":
+            return ([], ["Deleted files go to the Recycle Bin — "
+                         "restore them from there."])
+        return ([], ["No automatic undo exists for this action "
+                     "yet — inspect what it changed and reverse "
+                     "it by hand."])
+    return ([], [])
+
+
+# Destinations a T3 ask names inherently (D-RISK-2): the call's
+# destination IS the service itself, so there is no recipient arg
+# to extract — the ask names the service instead. Calendar writes
+# go to the user's calendar; billing writes to Stripe's test-mode
+# API; the Gemini-backed tools send to the owner's own configured
+# Gemini endpoint. Every other T3 tool must carry its destination
+# in its args (tier_destination), or the ask is refused.
+_TIER3_INHERENT_DESTINATIONS: dict[str, str] = {
+    "create_calendar_event": "your calendar",
+    "cancel_calendar_event": "your calendar",
+    "reschedule_calendar_event": "your calendar",
+    "billing": "Stripe (test mode)",
+    "prompt_tune": "your Gemini endpoint",
+    "audio_localise": "your Gemini endpoint",
+    "media_chat": "your Gemini endpoint",
+    "translations": "your Gemini endpoint",
+}
+
+# Recipient / URL / host keys, in priority order (D-RISK-2): the
+# first non-empty value wins, so "to" beats "cc" and a recipient
+# beats a host. The key sets are the receipt normaliser's
+# (_RECIPIENT_KEYS / _URL_KEYS / _HOST_KEYS in
+# core/tool_receipts_normalize.py) plus the per-tool extras the
+# T3 tools actually carry (number, phone, mac, destination,
+# target). "destination" and "target" come LAST: "destination"
+# is also a path key for file tools, and neither may outrank an
+# explicit recipient. "agent" sits with the number keys:
+# agent_call's "call" action names its destination via
+# `agent` (the agent being called), not via `url` — without
+# it every legitimate agent call would read as
+# destination-less and be refused below.
+_TIER_DESTINATION_KEYS: tuple[str, ...] = (
+    "to", "to_email", "recipient", "recipient_email", "addressee",
+    "cc", "bcc",
+    "url", "link", "href", "website", "target_url",
+    "host", "hostname",
+    "agent", "number", "phone", "mac",
+    "destination", "target",
+)
+
+
+def tier_destination(tool: str, args: dict[str, Any] | None) \
+        -> str | None:
+    """The destination a T3 ask must name (D-RISK-2), or None
+    when the call carries no namable destination.
+
+    Scans the args for the first non-empty recipient / URL / host
+    value (a list value contributes its first non-empty element),
+    then falls back to the tool's inherent destination. A T3 ask
+    with no destination is refused in request_confirmation —
+    never asked vaguely. T0–T2 tools may also carry a
+    destination; this function answers for any tool, and the
+    caller decides whether the tier requires one."""
+    args = args or {}
+    for key in _TIER_DESTINATION_KEYS:
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                text = str(item).strip()
+                if text:
+                    return text
+    return _TIER3_INHERENT_DESTINATIONS.get(tool)

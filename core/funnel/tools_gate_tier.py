@@ -35,9 +35,23 @@ from .tools_gate_readonly import (_READ_ONLY_TOOLS)
 # labelling), so untainted and hard-taint decisions are
 # byte-for-byte the pre-v5.46 ones.
 _TYPE_FAMILY = frozenset({
-    "type_text", "paste_text", "type_clipboard", "paste_snippet",
+    "type_text",
     "uia_type_text",
 })
+# Phase 18 section 3 (D-RISK-4): paste_text, type_clipboard and
+# paste_snippet are NO LONGER in this family. They are T2 in the
+# tier table — typing clipboard text into the focused app, incl.
+# terminals, always asks untainted — so the old branch's "1
+# outside a shell" let a T2 tool drop to Tier 1 under soft taint
+# whenever a screen scope was active (taint lowering a tier).
+# They now fall through to the general column below and tier 2.
+# type_text and uia_type_text stay: they are free by design, and
+# the shell leg (one Enter from run_command, H11) still tiers 2
+# — for type_text the general column agrees exactly; for
+# uia_type_text the branch stays MORE conservative than its
+# general T1 in a shell, and shell typing is the H11
+# code-exec-adjacent case, so the conservative branch is kept
+# rather than loosened on inference.
 _TIER1_NAV_TOOLS = frozenset({
     "mouse_control", "cursor_control", "click_element",
     "uia_click_control",
@@ -77,10 +91,20 @@ def _hotkey_gate_classes_fire(args: dict[str, Any] | None) -> bool:
 
 def _tool_tier(name: str, args: dict[str, Any] | None) -> int:
     """The soft-taint risk tier of one call (v5.46, item 2):
-    0 = observe, 1 = navigate, 2 = high-impact. The DEFAULT for
-    anything not read-only and not Tier 1 is Tier 2 — a new
-    state-changing tool fails safe (gates under soft taint)
-    until someone tiers it deliberately."""
+    0 = observe, 1 = navigate, 2 = high-impact. Phase 18 section
+    3 (risk ladder): the tier is read from the GENERAL tier
+    column (tool_tier in tool_classification) — the branches
+    below are the per-tool overrides that predate the ladder,
+    and the fallback at the end is the column itself, so a tool
+    the branches never named tiers by its static class, not by
+    an assumed Tier 2. T0/T1 map to 0/1; T2/T3/T4 all map to 2
+    (under soft taint they all gate, and a scope never frees
+    them — D-RISK-4: taint never lowers). The two overlays above
+    the fallback (egress reads, launch_application) stay because
+    the general column deliberately does not carry them: an
+    egress read is T0 there (the leak is the taint question, not
+    the read), and an ordinary launch is T1 there (the C1 brief
+    tiers every launch Tier 2 under soft taint)."""
     args = args or {}
     # Tier 0 (observe): the look tools (the H12 corollary — a
     # look is a read), read actions of action-dispatched tools,
@@ -136,8 +160,22 @@ def _tool_tier(name: str, args: dict[str, Any] | None) -> int:
         # record.
         action = str(args.get("action", "")).strip().lower()
         return 2 if action == "record" else 1
-    if name == "press_hotkey":
+    if name in ("press_hotkey", "hold_key"):
+        # Phase 10d: a held destructive combo is Tier 2 exactly
+        # like a pressed one (same gate classes, same tokens).
         return 2 if _hotkey_gate_classes_fire(args) else 1
+    if name == "input_attempt":
+        # Phase 10d: the ladder dispatches other tools' input,
+        # so it tiers per action — a hotkey/hold leg tiers like
+        # press_hotkey, a type leg like the type family (Tier 2
+        # in a shell, else 1), click/drag legs Tier 1 like the
+        # other navigation clicks.
+        action = str(args.get("action", "")).strip().lower()
+        if action in ("hotkey", "hold"):
+            return 2 if _hotkey_gate_classes_fire(args) else 1
+        if action == "type":
+            return 2 if _foreground_is_shell() else 1
+        return 1
     if name in _TYPE_FAMILY:
         # Typing/pasting is navigation — until it lands in a
         # shell, where it is one Enter from run_command (H11).
@@ -184,4 +222,28 @@ def _tool_tier(name: str, args: dict[str, Any] | None) -> int:
         if action_class in ("navigation", "read-only"):
             return 1
         return 2
-    return 2
+    # Phase 18 section 3: the fallback reads the general tier
+    # column (tool_tier in tool_classification) instead of
+    # assuming Tier 2. A tool the branches above never named
+    # still tiers by its static class: a pure read is 0, a free
+    # call is 1, a T2/T3/T4 call is 2. A NEW state-changing tool
+    # still fails safe — it lands in _TIER_TABLE as T2 (or fails
+    # test_classification as unclassified, which tiers T2
+    # fail-closed in the column) — until someone tiers it
+    # deliberately. Deliberate tightening this carries:
+    # paste_text / type_clipboard / paste_snippet move from 1 to
+    # 2 outside a shell (they are T2; see _TYPE_FAMILY above).
+    # Deliberate loosening: a call that never asks untainted
+    # (billing status, run_command poll, a navigation browser
+    # action) moves from 2 to 1 — it gates under soft taint
+    # unless a screen scope is active, exactly like every other
+    # Tier-1 navigation call. The COV02_FIVE pin survives because
+    # the four non-browser effectful reads are egress
+    # (list_app_updates joined _EGRESS_TOOLS in this same change).
+    # Lazy import: tool_classification is imported by the gate,
+    # and this module is imported by the gate too — the lazy
+    # import keeps the module graph acyclic at load time.
+    from .tool_classification import tool_tier as _general_tier
+
+    _tier, _reason = _general_tier(name, args)
+    return 0 if _tier == "T0" else 1 if _tier == "T1" else 2

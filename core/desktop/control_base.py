@@ -2,26 +2,8 @@
 
 import logging
 import sys
-from pathlib import Path
 
-try:
-    from ..config import DATA_DIR as _CONFIG_DATA_DIR
-except Exception:  # noqa: BLE001 — bare script / alternate package name
-    try:
-        from core.config import DATA_DIR as _CONFIG_DATA_DIR
-    except Exception:  # noqa: BLE001 — bare script / alternate package name
-        _CONFIG_DATA_DIR = None
-
-_logger = logging.getLogger(__name__)
-_failsafe_consult_warned = False
-
-
-
-_DATA_DIR = (
-    _CONFIG_DATA_DIR
-    if _CONFIG_DATA_DIR is not None
-    else Path(__file__).resolve().parent.parent.parent / "data"
-)  # Mac Phase 1: follows core.config.DATA_DIR; fallback is the tree-relative data/
+from ..config import DATA_DIR as _DATA_DIR  # Phase 10 item 10b (#19): the shared seam, not a tree-relative derivation
 
 
 def _is_windows() -> bool:

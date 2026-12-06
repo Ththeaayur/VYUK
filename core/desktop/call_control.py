@@ -516,9 +516,12 @@ class _AiortcBackend:
             await pc.setRemoteDescription(RTCSessionDescription(
                 sdp=answer["sdp"], type=answer["sdp_type"]))
         else:
+            offer, _err = _validate_offer(invitation)
+            if _err is not None:
+                raise CallFailed(_err)
             await pc.setRemoteDescription(RTCSessionDescription(
-                sdp=invitation["offer"]["sdp"],
-                type=invitation["offer"]["sdp_type"]))
+                sdp=offer["sdp"],
+                type=offer["sdp_type"]))
             answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
             signalling.send({"type": "answer",
@@ -710,7 +713,14 @@ def make_invitation(peer, *, kind: str = "audio",
     """One invitation to be answered: {call_id, peer, kind,
     created_at, expires_at}. Pure — no backend, no network.
     The answering side checks the expiry before it answers;
-    an expired invitation refuses, never connects late."""
+    an expired invitation refuses, never connects late.
+    The invitation carries no offer yet (\"offer\": None):
+    the offer is created by the caller's peer connection
+    and travels over signalling, so it can only arrive with
+    the invitation the answer side is handed — an
+    offer-less invitation is refused in plain words by the
+    real backend (_validate_offer), never by a crash
+    (10b ruling #28a)."""
     now = _clock_or_real(clock)
     if not isinstance(peer, str) or not peer.strip():
         raise ValueError("an invitation needs a peer name")
@@ -728,6 +738,39 @@ def make_invitation(peer, *, kind: str = "audio",
             "created_at": created,
             "expires_at": created + float(ttl_s),
             "offer": None}
+
+
+def _validate_offer(invitation):
+    """The offer inside an invitation to answer, or a refusal
+    naming it. The offer is created by the CALLER's peer
+    connection and travels over signalling — make_invitation()
+    deliberately creates offer-less invitations (it is pure:
+    no backend, no network), so the answer side must check
+    for the offer here, in the real backend, and refuse in
+    plain words instead of dying on None['sdp'] (10b ruling
+    #28a: the make/answer contract does NOT change — an
+    invitation cannot carry an offer at creation, because the
+    offer does not exist until the caller's peer connection
+    creates it; the fake backend in tests never reads the
+    offer, so this check lives here and not in
+    _validate_invitation, which would break answering a
+    fresh invitation)."""
+    offer = (invitation.get("offer")
+             if isinstance(invitation, dict) else None)
+    if not isinstance(offer, dict):
+        return None, ("the invitation carries no offer to "
+                      "answer — the caller never sent one, or "
+                      "it arrived without its session "
+                      "description")
+    sdp = offer.get("sdp")
+    sdp_type = offer.get("sdp_type")
+    if not isinstance(sdp, str) or not sdp.strip():
+        return None, ("the invitation's offer names no session "
+                      "description")
+    if not isinstance(sdp_type, str) or not sdp_type.strip():
+        return None, ("the invitation's offer names no session "
+                      "description type")
+    return {"sdp": sdp, "sdp_type": sdp_type}, None
 
 
 def _validate_invitation(invitation, clock):

@@ -58,7 +58,168 @@ __all__ = [
     "matches_file_question",
     "answer_file_question",
     "collect_file_evidence",
+    # Phase 15 (15.4): the photo-metadata provider + the
+    # person -> birthday -> photo chain + the photo-index forget.
+    "collect_photo_evidence",
+    "find_photo_by_person_date",
+    "resolve_person_birthday",
+    "forget_photos",
+    # Phase 19 item 11 — the current-file context (drag-drop,
+    # Send-to, phone upload all set the same context).
+    "set_current_files",
+    "current_files",
+    "clear_current_files",
+    "describe_current_files",
+    "deliver_to_running_instance",
+    "collect_send_to_inbox",
 ]
+
+# ------------------------------------------------------------------
+# Phase 19 item 11 — the current-file context.
+#
+# Three ways to hand VYUK a file (drag-drop onto the window,
+# right-click "Send to VYUK", phone upload via the companion) all
+# set the SAME context: the next voice question ("summarise this",
+# "what does it say about X?") answers from those files without the
+# user naming a path. The context is session-only and in-memory —
+# a handed file is never silently indexed, and it is cleared by
+# voice ("forget that file") or at shutdown.
+#
+# R-19-11a (default: refused outright): a dropped executable or
+# script is NEVER executed. It is refused at intake with a plain
+# reason; read-as-text applies only to a named text file, never to
+# an executable.
+#
+# Images: accepted as context, then answered with the existing
+# honest HELD refusal (OCR is Phase 17 item 1's work — this item
+# wires the delivery and the refusal, never a second OCR engine).
+# What IS available for an image is cheap metadata: filename and
+# size, no OCR.
+# ------------------------------------------------------------------
+
+_EXECUTABLE_EXTS = frozenset({
+    "exe", "bat", "cmd", "ps1", "vbs", "msi", "scr", "com", "sh",
+    "dll", "sys",
+})
+_SEND_TO_INBOX_NAME = "send_to_inbox.json"
+
+_CURRENT_FILES: list[dict] = []
+
+
+def set_current_files(paths) -> dict:
+    """Set the current-file context from handed-over paths.
+
+    Returns {"accepted": [...], "refused": [{path, reason}]}.
+    Accepted entries are {path, name, size, image_held}. A handed
+    file is EXPLICITLY in scope for reading (the user handed it
+    over — the Phase 19 item 10 allowlist records the grant); a
+    dropped banking/medical file is still read (the user chose it),
+    but the ledger says so. Never executes anything."""
+    global _CURRENT_FILES
+    accepted, refused = [], []
+    for raw in paths or []:
+        path = str(raw or "").strip()
+        if not path or not os.path.isfile(path):
+            refused.append({"path": path,
+                            "reason": "that file does not exist"})
+            continue
+        ext = os.path.splitext(path)[1].lower().lstrip(".")
+        if ext in _EXECUTABLE_EXTS:
+            refused.append({"path": path,
+                            "reason": "executables are never run — "
+                                      "VYUK will not open this file"})
+            continue
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        entry = {"path": path, "name": os.path.basename(path),
+                 "size": size,
+                 "image_held": _is_image_path(path)}
+        accepted.append(entry)
+    _CURRENT_FILES = accepted
+    return {"accepted": accepted, "refused": refused}
+
+
+def current_files() -> list[dict]:
+    """The current-file context (a copy — callers never mutate it)."""
+    return [dict(entry) for entry in _CURRENT_FILES]
+
+
+def clear_current_files() -> None:
+    """Forget the handed files ("forget that file" by voice)."""
+    _CURRENT_FILES.clear()
+
+
+def describe_current_files() -> str:
+    """The spoken acknowledgement for a handover. Text files get
+    "Got the report — what do you want to know about it?"; images
+    get the honest HELD refusal, naming what IS available."""
+    if not _CURRENT_FILES:
+        return "No file is set as the current one — hand me a file, or name one."
+    names = ", ".join(e["name"] for e in _CURRENT_FILES)
+    if all(e["image_held"] for e in _CURRENT_FILES):
+        from .document_memory import OCR_HELD_REASON
+
+        return (f"I can see you sent {names}, but I can't read images "
+                f"yet — {OCR_HELD_REASON}")
+    if any(e["image_held"] for e in _CURRENT_FILES):
+        return (f"Got {names} — what do you want to know about it? "
+                f"The photos in there I can't read yet; the rest I can.")
+    return f"Got {names} — what do you want to know about it?"
+
+
+def _data_dir():
+    from .config import DATA_DIR
+
+    return DATA_DIR
+
+
+def deliver_to_running_instance(paths) -> dict:
+    """Send-to handoff: VYUK is already running (single-instance
+    lock held), so a second launch cannot open a second window.
+    The file paths are written to the send-to inbox in the data
+    dir; the running instance polls it and picks them up as current
+    context. Returns {"delivered": bool, "reason": str}."""
+    import json
+
+    inbox = os.path.join(str(_data_dir()), _SEND_TO_INBOX_NAME)
+    try:
+        os.makedirs(str(_data_dir()), exist_ok=True)
+        existing = []
+        if os.path.isfile(inbox):
+            try:
+                existing = json.loads(open(inbox, encoding="utf-8").read())
+            except Exception:  # noqa: BLE001 — a corrupt inbox is reset
+                existing = []
+        if not isinstance(existing, list):
+            existing = []
+        merged = existing + [str(p) for p in paths or [] if p]
+        with open(inbox, "w", encoding="utf-8") as fh:
+            json.dump(merged, fh)
+        return {"delivered": True, "reason": ""}
+    except Exception as exc:  # noqa: BLE001 — delivery never raises
+        return {"delivered": False, "reason": str(exc)}
+
+
+def collect_send_to_inbox() -> list[str]:
+    """Read + clear the send-to inbox (the running instance's poll).
+    Returns the delivered paths (possibly empty)."""
+    import json
+
+    inbox = os.path.join(str(_data_dir()), _SEND_TO_INBOX_NAME)
+    if not os.path.isfile(inbox):
+        return []
+    try:
+        paths = json.loads(open(inbox, encoding="utf-8").read())
+    except Exception:  # noqa: BLE001 — a corrupt inbox is dropped
+        paths = []
+    try:
+        os.remove(inbox)
+    except OSError:
+        pass
+    return [str(p) for p in paths if isinstance(p, str)] if isinstance(
+        paths, list) else []
 
 # ------------------------------------------------------------------
 # Question matching (typed-chat hook).
@@ -218,6 +379,318 @@ def _held_reason() -> str:
     return OCR_HELD_REASON
 
 
+def _held_reason() -> str:
+    from .document_memory import OCR_HELD_REASON
+
+    return OCR_HELD_REASON
+
+
+# ------------------------------------------------------------------
+# Photo search (Phase 15, item 15.4) — metadata tier only.
+#
+# Tier 1 knows when/where a photo was taken and what its file is
+# called. It does not know who is in it or what it shows. Any
+# answer that implies otherwise is a failure of the item. The
+# provider below is the photo-metadata provider in
+# collect_file_evidence, alongside the text provider — a provider
+# failure removes only its own piece (the :356 rule).
+#
+# "Find the photo from dad's birthday" decomposes (D2): resolve
+# "dad" -> person record (people.py; two people who could be
+# "dad" -> ask, never pick) -> birthday -> stored fact (never
+# inferred from photo content) -> EXIF-date window search
+# (search_photos_by_month_day, ±3 days, any year) -> candidates
+# presented by voice ("three photos from 12 March 2025 — the first
+# is IMG_2041, taken at 7:04 pm"), owner picks by voice. Every
+# photo result carries why_it_matched — a result without a
+# checkable reason fails the item. The semantic tier is OWED, not
+# faked: the 10e embedder is not ready on this box
+# (embedding_model_ready() is False), so photo search is metadata
+# + filename only, and says so. No cloud rung ever for search.
+# ------------------------------------------------------------------
+
+_PHOTO_WORDS = frozenset({"photo", "photos", "picture", "pictures",
+                          "image", "images", "pic", "pics", "snapshot"})
+
+# Relationship words and the values they match in a person record
+# ("dad" is stored as a name, or as relationship "father").
+_RELATIONSHIP_ALIASES = {
+    "dad": ("dad", "father", "daddy", "pa"),
+    "mum": ("mum", "mom", "mother", "mummy", "ma"),
+    "mom": ("mum", "mom", "mother", "mummy", "ma"),
+    "grandad": ("grandad", "grandfather", "grandpa"),
+    "grandma": ("grandma", "grandmother", "granny"),
+    "sister": ("sister",),
+    "brother": ("brother",),
+    "wife": ("wife",),
+    "husband": ("husband",),
+}
+
+_BIRTHDAY_PHOTO_RE = re.compile(
+    r"photo(?:s)?\s+from\s+(.+?)'s\s+birthday\b")
+_DATE_PHOTO_RE = re.compile(
+    r"photo(?:s)?\s+from\s+([a-z]+)\s+(\d{4})\b")
+_NAME_PHOTO_RE = re.compile(
+    r"photo(?:s)?\s+(?:of|with|showing)\s+(.+)$")
+
+
+def _default_people():
+    from .memory.people import list_people
+
+    return list_people()
+
+
+def _default_facts():
+    from .memory.memory_files import list_facts
+
+    records, _skipped = list_facts()
+    return records or []
+
+
+def resolve_person_birthday(person_ref, *, people=None, facts=None):
+    """Resolve "dad" -> person -> stored birthday (month, day).
+
+    Returns {"ok": True, "person": name, "month": int, "day": int}
+    or {"ok": False, "reason": "ambiguous" | "unknown_person" |
+    "no_birthday", "ask": str, "candidates": [names]}. A person
+    with no stored birthday is reported as unknown, never guessed
+    from a photo. Two people who could match are asked about,
+    never picked.
+    """
+    ref = str(person_ref or "").strip().lower()
+    if not ref:
+        return {"ok": False, "reason": "unknown_person",
+                "ask": "Whose birthday do you mean?",
+                "candidates": []}
+    try:
+        people_list = list(people) if people is not None else _default_people()
+    except Exception:  # noqa: BLE001 — no people store, no resolution
+        people_list = []
+    matches = []
+    for record in people_list:
+        if not isinstance(record, dict):
+            continue
+        key = str(record.get("key") or "").strip().lower()
+        value = str(record.get("value") or "").strip().lower()
+        tokens = set(re.split(r"[^a-z]+", value)) | {key}
+        aliases = _RELATIONSHIP_ALIASES.get(ref, (ref,))
+        if key == ref or any(alias in tokens for alias in aliases):
+            matches.append(record)
+    if not matches:
+        return {"ok": False, "reason": "unknown_person",
+                "ask": ("I don't know who %s is yet — tell me their name "
+                        "and I can remember them." % person_ref),
+                "candidates": []}
+    if len(matches) > 1:
+        names = [str(m.get("key") or "?") for m in matches]
+        return {"ok": False, "reason": "ambiguous",
+                "ask": ("More than one person could be %s: %s. Which one "
+                        "do you mean?" % (person_ref, ", ".join(names))),
+                "candidates": names}
+    person = str(matches[0].get("key") or person_ref)
+    try:
+        facts_list = list(facts) if facts is not None else _default_facts()
+    except Exception:  # noqa: BLE001
+        facts_list = []
+    from .skills_productivity3_life_admin import _parse_birthday
+
+    person_lower = person.lower()
+    for fact in facts_list:
+        if not isinstance(fact, dict):
+            continue
+        haystack = "%s %s %s" % (fact.get("category", ""),
+                                 fact.get("key", ""),
+                                 fact.get("value", ""))
+        if "birthday" not in haystack.lower():
+            continue
+        if person_lower not in haystack.lower():
+            continue
+        parsed = _parse_birthday(
+            "%s %s" % (fact.get("value", ""), fact.get("key", "")))
+        if parsed is not None:
+            month, day = parsed
+            return {"ok": True, "person": person, "month": month,
+                    "day": day}
+    return {"ok": False, "reason": "no_birthday",
+            "ask": ("I don't have %s's birthday stored — what date is "
+                    "it? Tell me the day and month and I'll search."
+                    % person),
+            "candidates": [person]}
+
+
+def find_photo_by_person_date(person_ref, *, people=None, facts=None,
+                              search_fn=None):
+    """The §4c D2 chain: person -> birthday -> EXIF-date window.
+
+    Returns {"ok": True, "person", "birthday": (month, day),
+    "results": [...], "checked": n, "roots": [...],
+    "no_exif_date": n} or {"ok": False, "reason", "ask": ...}.
+    A missing birthday is asked for, never inferred.
+    """
+    resolved = resolve_person_birthday(person_ref, people=people,
+                                       facts=facts)
+    if not resolved.get("ok"):
+        return resolved
+    search = search_fn
+    if search is None:
+        from .disk_index import search_photos_by_month_day
+        search = search_photos_by_month_day
+    try:
+        found = search(resolved["month"], resolved["day"],
+                       window_days=3, limit=10)
+    except Exception as exc:  # noqa: BLE001 — a failed search is a failed search
+        return {"ok": False, "reason": "search_failed",
+                "ask": "I couldn't search your photos just now (%s)."
+                       % exc}
+    if not isinstance(found, dict):
+        return {"ok": False, "reason": "search_failed",
+                "ask": "Photo search isn't available right now."}
+    if found.get("available") is False:
+        return {"ok": False, "reason": "not_indexed",
+                "ask": "No photos are indexed yet — %s"
+                       % (found.get("reason") or "index a photo folder first")}
+    return {"ok": True, "person": resolved["person"],
+            "birthday": (resolved["month"], resolved["day"]),
+            "results": found.get("results") or [],
+            "checked": found.get("checked") or 0,
+            "roots": found.get("roots") or [],
+            "no_exif_date": found.get("no_exif_date") or 0}
+
+
+def collect_photo_evidence(question, *, people=None, facts=None,
+                           search_fn=None, name_search_fn=None):
+    """The photo-metadata provider for a question.
+
+    Returns {"photo_results": [...], "photo_note": str,
+    "photo_search": {...}} — never raises. A photo question with
+    no match is a complete answer: it states roots + window +
+    count checked and offers a widening. "What's in this photo?"
+    before Tier 2 lands gets the honest answer: when/where it was
+    taken is known, what it shows is not.
+    """
+    out = {"photo_results": [], "photo_note": "", "photo_search": {}}
+    lowered = _normalise(question)
+    if not re.search(r"\b(photo|photos|picture|pictures|image|images|"
+                     r"pic|pics|snapshot)\b", lowered):
+        return out
+    match = _BIRTHDAY_PHOTO_RE.search(lowered)
+    if match:
+        found = find_photo_by_person_date(
+            match.group(1).strip(), people=people, facts=facts,
+            search_fn=search_fn)
+        out["photo_search"] = found
+        if not found.get("ok"):
+            out["photo_note"] = found.get("ask") or found.get("reason") or ""
+            return out
+        results = found.get("results") or []
+        out["photo_results"] = results
+        if not results:
+            month, day = found["birthday"]
+            import calendar as _calendar
+            out["photo_note"] = (
+                "I checked %d indexed photo(s) in %s for photos within "
+                "3 days of %s %d — %s's birthday — and found none. "
+                "%d photo(s) have no usable date, so they were not in "
+                "that search. Say 'widen the search' to look within "
+                "two weeks, or name a different folder."
+                % (found.get("checked") or 0,
+                   ", ".join(found.get("roots") or ["no folders"]),
+                   _calendar.month_name[month], day, found["person"],
+                   found.get("no_exif_date") or 0))
+        return out
+    date_match = _DATE_PHOTO_RE.search(lowered)
+    if date_match:
+        from .disk_index import search_photos_by_date
+        import calendar as _calendar
+        import datetime as _dt
+        month_name = date_match.group(1)
+        year = int(date_match.group(2))
+        months = {name.lower(): number for number, name in
+                  enumerate(_calendar.month_name) if name}
+        if month_name in months:
+            start = _dt.datetime(year, months[month_name], 1)
+            if months[month_name] == 12:
+                end = _dt.datetime(year + 1, 1, 1)
+            else:
+                end = _dt.datetime(year, months[month_name] + 1, 1)
+            try:
+                found = search_photos_by_date(start, end, limit=10)
+            except Exception as exc:  # noqa: BLE001
+                out["photo_note"] = ("I couldn't search your photos "
+                                     "just now (%s)." % exc)
+                return out
+            out["photo_search"] = found
+            out["photo_results"] = found.get("results") or []
+            if not out["photo_results"] and found.get("available"):
+                out["photo_note"] = (
+                    "I checked %d indexed photo(s) in %s for photos "
+                    "from %s %d and found none."
+                    % (found.get("checked") or 0,
+                       ", ".join(found.get("roots") or ["no folders"]),
+                       month_name, year))
+            return out
+    name_match = _NAME_PHOTO_RE.search(lowered)
+    if name_match:
+        search = name_search_fn
+        if search is None:
+            from .disk_index import search_photos_by_name
+            search = search_photos_by_name
+        try:
+            found = search(name_match.group(1).strip(), limit=10)
+        except Exception as exc:  # noqa: BLE001
+            out["photo_note"] = ("I couldn't search your photos "
+                                 "just now (%s)." % exc)
+            return out
+        out["photo_search"] = found
+        out["photo_results"] = found.get("results") or []
+        if not out["photo_results"] and found.get("available"):
+            out["photo_note"] = (
+                "I checked %d indexed photo(s) and found none whose "
+                "name matches %r."
+                % (found.get("checked") or 0,
+                   name_match.group(1).strip()))
+        return out
+    # A photo question with no resolvable pattern: say what IS
+    # knowable (when/where), not what is not (what it shows).
+    out["photo_note"] = (
+        "I can tell you when and where a photo was taken, and find "
+        "photos by date or by name — but I can't see what's in a "
+        "photo yet. Try 'find the photo from dad's birthday' or "
+        "'find photos from March 2024'.")
+    return out
+
+
+def forget_photos(confirm=False, *, count_fn=None, forget_fn=None):
+    """'Forget everything you indexed about my photos.'
+
+    Without confirm: names the count and asks. With confirm: drops
+    the whole photo index (photos + reserved captions) and reports
+    the count. The text index is untouched. Never deletes a photo
+    file — only its index rows.
+    """
+    if count_fn is None:
+        from .disk_index import photo_index_status
+        count_fn = photo_index_status
+    if forget_fn is None:
+        from .disk_index import forget_photo_index
+        forget_fn = forget_photo_index
+    try:
+        status = count_fn()
+    except Exception:  # noqa: BLE001
+        status = ""
+    if not confirm:
+        return ("You have %s Say 'yes, forget them' to drop the whole "
+                "photo index — your photos stay where they are, only "
+                "the index goes." % (status or "photos indexed."))
+    try:
+        dropped = int(forget_fn())
+    except Exception as exc:  # noqa: BLE001
+        return "I couldn't forget the photo index just now (%s)." % exc
+    return ("Forgot the photo index — %d photo(s) dropped. Your photos "
+            "are untouched; say 'index my photos' to rebuild it."
+            % dropped)
+
+
 # ------------------------------------------------------------------
 # Grounding helpers (pure).
 # ------------------------------------------------------------------
@@ -354,7 +827,8 @@ def _summarise_intent(question: str, summarise_flag: bool = False) -> bool:
 # ------------------------------------------------------------------
 
 def collect_file_evidence(question: str, *, search=None, roots=None,
-                          read_file=None, summarise=None) -> dict:
+                          read_file=None, summarise=None, people=None,
+                          facts=None, photo_search_fn=None) -> dict:
     """Gather the file evidence for ``question``.
 
     Keys: ``question``, ``roots`` (list), ``results`` (ranked
@@ -382,6 +856,12 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
         "held_reason": "",
         "unindexed_folder": "",
         "summary": "",
+        # Phase 15 (15.4): the photo-metadata provider, alongside
+        # the text provider. A provider failure removes only its
+        # own piece.
+        "photo_results": [],
+        "photo_note": "",
+        "photo_search": {},
     }
     question = evidence["question"]
     roots_fn = roots or _default_roots
@@ -392,6 +872,21 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
     if isinstance(got_roots, str):
         got_roots = [got_roots]
     evidence["roots"] = [str(r) for r in (got_roots or []) if str(r).strip()]
+
+    # Phase 15 (15.4): the photo-metadata provider runs alongside
+    # the text provider, FIRST — so a photo answer survives the
+    # text search's early returns (unindexed folder, unavailable
+    # search). Its failure removes only its own piece.
+    try:
+        photo = collect_photo_evidence(question, people=people,
+                                       facts=facts,
+                                       search_fn=photo_search_fn)
+    except Exception:  # noqa: BLE001 — a broken photo provider is no photo provider
+        photo = {"photo_results": [], "photo_note": "",
+                 "photo_search": {}}
+    evidence["photo_results"] = photo.get("photo_results") or []
+    evidence["photo_note"] = photo.get("photo_note") or ""
+    evidence["photo_search"] = photo.get("photo_search") or {}
 
     # A named folder that is not indexed: name it, do not search
     # a store that cannot hold it.
@@ -486,7 +981,8 @@ def collect_file_evidence(question: str, *, search=None, roots=None,
 # ------------------------------------------------------------------
 
 def answer_file_question(question: str, *, search=None, roots=None,
-                         read_file=None, summarise=None) -> str:
+                         read_file=None, summarise=None, people=None,
+                         facts=None, photo_search_fn=None) -> str:
     """Answer ``question`` from the indexed files, grounded or
     refused. Quotes matched passages verbatim with file +
     location, names an unindexed folder with how to index it,
@@ -502,7 +998,8 @@ def answer_file_question(question: str, *, search=None, roots=None,
     try:
         evidence = collect_file_evidence(
             question, search=search, roots=roots,
-            read_file=read_file, summarise=summarise)
+            read_file=read_file, summarise=summarise, people=people,
+            facts=facts, photo_search_fn=photo_search_fn)
     except Exception as exc:  # noqa: BLE001 — evidence
         # collection promises never to raise; belt under it.
         return f"I couldn't look in your files just now ({exc})."
@@ -518,7 +1015,8 @@ def answer_file_question(question: str, *, search=None, roots=None,
                 "chosen for VYUK to search. " + _HOW_TO_INDEX)
     if evidence["direct_error"]:
         return evidence["direct_error"]
-    if evidence["search_error"]:
+    if evidence["search_error"] and not (
+            evidence.get("photo_results") or evidence.get("photo_note")):
         return evidence["search_error"]
 
     # Direct-file leg: ground lines of the named file against
@@ -564,6 +1062,32 @@ def answer_file_question(question: str, *, search=None, roots=None,
         return "\n".join(out)
 
     results = evidence["results"] or []
+    # Phase 15 (15.4): a photo question is answered by the photo
+    # block first — the top candidates with dates and why each
+    # matched, or the no-match answer (roots + window + count
+    # checked + how to widen). A photo is never described from
+    # pixels in Tier 1.
+    photo_results = evidence.get("photo_results") or []
+    photo_note = evidence.get("photo_note") or ""
+    if photo_results:
+        out = ["Photos I found:"]
+        for index, photo in enumerate(photo_results[:_MAX_PASSAGES_SHOWN]):
+            taken = photo.get("taken_at")
+            if taken is not None:
+                try:
+                    taken_text = taken.strftime("%d %B %Y at %H:%M")
+                except Exception:  # noqa: BLE001
+                    taken_text = str(taken)
+            else:
+                taken_text = "unknown date"
+            out.append(f"{index + 1}. {photo.get('name')} — taken {taken_text}")
+            out.append(f"   Why it matched: {photo.get('why_it_matched') or 'metadata'}")
+        if len(photo_results) > _MAX_PASSAGES_SHOWN:
+            out.append(f"(…and {len(photo_results) - _MAX_PASSAGES_SHOWN} more.)")
+        out.append("Say 'the first one' (or a number) to open it.")
+        return "\n".join(out)
+    if photo_note and not results:
+        return photo_note
     if not results:
         out = ["I couldn't find that in your indexed files."]
         if evidence["roots"]:

@@ -134,6 +134,15 @@ turn stays open and the next utterance continues it, re-scored
 with the fuller audio. A turn closes only on turn_complete,
 max_turn, reset(), or an engine error.
 
+10b ruling #28b: there is deliberately NO "held" state. A
+hold / suppressed endpoint reports state "listening" with
+turn_open True — the flag disambiguates it (a listening
+report with the turn open IS the hold), and the pinned tests
+pin exactly that pair. A fifth state value would change the
+report contract for zero in-tree consumers (the voice loop
+is not wired to this predictor) and buy nothing the pair
+does not already say.
+
 * ``TURN_THRESHOLD = 0.5`` — the slot's endpoint threshold
   (prob >= 0.5 → endpoint).
 * ``MIN_SILENCE_S = 0.8`` — the floor below which a neural

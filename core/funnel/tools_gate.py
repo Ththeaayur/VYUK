@@ -171,7 +171,20 @@ def voice_confirm_allowed() -> bool:
     in an unproven session under the lock — the voice answer is
     refused and the popup stays up for an on-screen answer.
     Fail-closed on an unreadable config (a broken read must never
-    let a voice approve)."""
+    let a voice approve).
+
+    Phase 18 §2 (D-PROV-3): a VERIFIED owner voice allows a
+    spoken yes on its own, consulted FIRST — so the same site
+    lights up when R-18-1 clears a voiceprint engine. Anything
+    else ("unavailable" is the product state today) falls
+    through to the session proof below, never to a pass."""
+    try:
+        from ..voice_lock import owner_voice_status
+
+        if owner_voice_status().get("status") == "verified":
+            return True
+    except Exception:  # noqa: BLE001 — unavailable: session proof
+        pass
     if session_owner_proven():
         return True
     try:
@@ -266,6 +279,7 @@ _OWNER_ONLY_READS = frozenset({
     "social_promise_list", "expiry_radar",
     # Mail.
     "get_unread_email", "search_email", "inbox_zero_assist",
+    "get_email_triage",  # Phase 14 (14a): triage reads the owner's mailbox, like get_unread_email
     "unsubscribe_finder",
     # Files.
     "read_file", "read_pdf_text", "search_file_contents",
@@ -367,7 +381,8 @@ def _is_owner_only_read(name: str,
     except Exception:  # noqa: BLE001 — a broken split reads as free
         return False
 from .tools_gate_readclass import (_is_read_action, _is_read_class)  # refactor P1 step 3 (readclass concern, moved verbatim)
-from .tool_classification import classify_call  # GAPS-23 (F-V3): the canonical per-call classifier
+from ..hearing import hearing  # Phase 18 section 3 (D-RISK-3): the turn hearing flag
+from .tool_classification import classify_call, tool_tier  # GAPS-23 (F-V3): the canonical per-call classifier
 
 
 def _session_provenance_lock_gated(name: str, args: dict[str, Any] | None) -> bool:
@@ -411,6 +426,23 @@ def _session_provenance_lock_gated(name: str, args: dict[str, Any] | None) -> bo
     if name in _READ_ONLY_TOOLS:
         return False
     if _is_read_action(name, args):
+        return False
+    # 10b (same root cause as #25a's COV-02 fix): the taint
+    # branch below treats a LOOK as a read — screen_look always,
+    # take_screenshot without save_path — and the capture class
+    # docstring says the plain screenshot LOOK stays Tier-0
+    # observe, denylist only, no ask. The lock gates
+    # STATE-CHANGING tools; a look changes nothing, so the lock
+    # must not gate it either, or every screen look in an
+    # unproven session pops a confirmation (and the
+    # ScreenLookGeometryTests fail: the funnel refuses
+    # screen_look with not_confirmed when no handler is
+    # active). take_screenshot WITH save_path is a file write,
+    # not a look, and still gates.
+    if name == "screen_look":
+        return False
+    if name == "take_screenshot" and not str(
+            (args or {}).get("save_path", "") or "").strip():
         return False
     return True
 from .tools_gate_tier import (_TYPE_FAMILY, _TIER1_NAV_TOOLS, _hotkey_gate_classes_fire, _tool_tier)  # refactor P1 step 3 (tier concern, moved verbatim)
@@ -558,7 +590,7 @@ def _needs_confirmation(name: str, args: dict[str, Any] | None) -> bool:
     because the request itself is the leak channel. Untainted,
     egress tools behave exactly as before. v5.46 (programme
     item 4, A2): the egress class is no longer the hand-kept
-    13-tool _EGRESS_TOOLS list alone — _is_egress_read() inverts
+    14-tool _EGRESS_TOOLS list alone — _is_egress_read() inverts
     it, so every built-in read-only tool NOT in the audited
     provably-local _LOCAL_ONLY_READS set gates under taint
     (the plugin gate-class path is unchanged). The egress test
@@ -575,7 +607,18 @@ def _needs_confirmation(name: str, args: dict[str, Any] | None) -> bool:
     paste-family tools in _CONFIRM_GATE_TOOLS) keeps its gate;
     Tier-1 tools whose normal branch returns False are not
     double-gated. HARD taint (pattern hit) takes the original
-    branch below, unchanged."""
+    branch below, unchanged.
+
+    HEARING (Phase 18 section 3, D-RISK-3): a low-confidence
+    voice turn raises every free tier by one for that turn —
+    T0 stays free (reading is not acting), T1 asks, T2/T3
+    ask with the low-confidence note added (the note is
+    added by request_confirmation; this branch only
+    decides). Typed turns and Live turns never set the
+    hearing flag, so they read "not-a-voice-turn" and this
+    branch never fires for them. The branch only ever ADDS
+    a gate, never removes one: taint and the provenance
+    lock above have already had their say."""
     # Plugin gate classes (v5.45, H19b): a plugin gated by its
     # capability declaration (or by having none) is gated for
     # every call, exactly like a _CONFIRM_GATE_TOOLS member.
@@ -650,10 +693,20 @@ def _needs_confirmation(name: str, args: dict[str, Any] | None) -> bool:
     # tool_classification.py). The per-tool action splits and
     # the confirm-set fall-through live there as _gate_action /
     # classify(); this function adds only the overlays above
-    # (money, plugin, taint, provenance lock). The v5.47
-    # fall-through comment above still describes the semantics
-    # classify_call preserves (the launch / open_path / hotkey
-    # branches have had their say inside _gate_action).
+    # (money, plugin, taint, provenance lock, hearing ladder).
+    # The v5.47 fall-through comment above still describes
+    # the semantics classify_call preserves (the launch /
+    # open_path / hotkey branches have had their say inside
+    # _gate_action).
+    # Phase 18 section 3 (D-RISK-3, ladder): a voice turn
+    # heard uncertainly raises T1 to ask. T0 stays free and
+    # T2/T3 already ask, so only the T1 tier is consulted
+    # here — the tier comes from the same tool_tier column
+    # the soft-taint branch reads, never a second ladder.
+    if hearing() == "uncertain":
+        _tier, _reason = tool_tier(name, args)
+        if _tier == "T1":
+            return True
     return classify_call(name, args).needs_confirmation
 
 
@@ -800,6 +853,20 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
     typed or pasted. Every other tool passes its args through
     untouched."""
     args = args or {}
+    if name == "undo_last_change":
+        # Phase 14f-2 (C-14f-3): the undo confirmation names
+        # the action being undone ("Undo the file write to X?"),
+        # never a bare "undo?". The last action is resolved from
+        # the audit log at ask time; a failure to resolve it
+        # degrades to the generic wording, never a broken ask.
+        try:
+            from .. import undo_completion as _undo7
+            _last = _undo7.last_action_summary()
+        except Exception:  # noqa: BLE001 — generic wording stands
+            _last = None
+        if _last is None:
+            return {"undoing": "nothing recorded — no action to undo"}
+        return {"undoing": _last.get("plain") or _last.get("tool", "")}
     if name == "run_command":
         return {"command": str(args.get("command", ""))}
     if name in ("type_text", "paste_text") and "text" in args:
@@ -864,6 +931,54 @@ def _confirmation_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]
         except Exception:  # noqa: BLE001 — no read, no note; the
             pass  # handler still reports the overwrite.
         return view
+    if name == "scheduled_agents" and args.get("action") == "create_away_job":
+        # Phase 15 (15.1): creating an away job confirms the job's
+        # SHAPE — the job id, the name, and the FULL step list
+        # (tool + redacted args per step), never a name alone. The
+        # creation approves no step in advance: a gated step without
+        # a pre-approval pauses with needs_you at run time.
+        from core.scheduled_agents import (
+            render_routine_steps_for_confirmation as _render_steps)
+        return {
+            "job": str(args.get("job_id") or ""),
+            "name": str(args.get("name") or ""),
+            "steps": _render_steps(args.get("steps")),
+        }
+    if name == "fix_pc":
+        # Phase 15 (15.2): a fix confirms the EXACT fixes the
+        # ladder may attempt for this symptom — the same prompt
+        # list the handler's confirm_fn approves, built from the
+        # same ladder definitions (no checks run, no fix runs).
+        # A symptom with no fixes (update: diagnose-only by
+        # design; crash without an app) shows that plainly instead
+        # of an empty approval.
+        try:
+            from core.pc_fixer import _fix_prompts_for as _prompts
+            fixes = _prompts(str(args.get("symptom") or ""),
+                             str(args.get("app") or ""))
+        except Exception:  # noqa: BLE001 — no list, no approval
+            fixes = []
+        return {
+            "symptom": str(args.get("symptom") or ""),
+            "app": str(args.get("app") or ""),
+            "fixes": (fixes if fixes else
+                      ["no fix for this symptom — diagnosis only"]),
+        }
+    if name == "home_control":
+        # Phase 16 (16a): a control confirms the DEVICE + the
+        # ACTION — the human approves exactly what will switch,
+        # never a blind actuation. A temperature is shown only
+        # when one was asked for (it refuses honestly anyway).
+        view = {"device": str(args.get("device") or ""),
+                "action": str(args.get("action") or "")}
+        if args.get("temperature") is not None:
+            view["temperature"] = args.get("temperature")
+        return view
+    if name == "restore_deleted_file":
+        # Phase 16 (16f): a restore confirms the FILE — the human
+        # approves the name being moved back to its original path,
+        # never a blind restore.
+        return {"file": str(args.get("name") or "")}
     return args
 
 

@@ -219,6 +219,38 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                   "play 2048", "play solitaire",
                   "play a game of solitaire",
                   "stop playing", "how's the game going"),
+    # Phase 12 (Wave 3 load-bearing fix-up, 2026-12-05): "play
+    # dino" must route to reflex_game, not to play_music ("play"
+    # alone) or to play_game — the ROUTE-01 precedent (a tool's
+    # own capability phrases belong in its synonym row).
+    "reflex_game": ("play dino", "play the dino game",
+                    "play chrome dino", "dino game"),
+    # Phase 14c (Wave 3 load-bearing fix-up, 2026-12-05):
+    # "call mum" must route to phone_link_call, not to the SIP
+    # voice_agent — the ROUTE-01 precedent. The deterministic
+    # voice matcher is the primary path; this row is the
+    # model's fallback when it does not fire.
+    "phone_link_call": ("call mum", "call on my phone",
+                        "call someone on my phone",
+                        "phone link call"),
+    # 10c (Wave 3 load-bearing fix-up, 2026-12-05): "resume"
+    # must route to the resume tools — the ROUTE-01 precedent.
+    "resume_task": ("resume my task", "resume the task",
+                    "pick up where I left off",
+                    "continue the task that stopped"),
+    "resume_goal": ("resume my goal", "resume the goal",
+                    "continue the goal that stopped"),
+    "list_interrupted": ("what was interrupted",
+                         "what was I working on",
+                         "what stopped", "show interrupted tasks"),
+    # 10e (Wave 3 load-bearing fix-up, 2026-12-05): "lessons"
+    # must route to the lesson tools — the ROUTE-01 precedent.
+    "list_lessons": ("list lessons", "show my lessons",
+                     "what have you learned",
+                     "what lessons have you learned"),
+    "forget_lesson": ("forget that lesson",
+                      "forget the lesson about",
+                      "unlearn that lesson"),
     "set_brightness": ("dim the screen", "brighter display"),
     "web_search": ("google this", "look it up online", "search the internet"),
     "open_url": ("visit a website", "go to a page", "open a link"),
@@ -291,6 +323,11 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "voice_memos": ("my voice memos", "play my voice memo",
                     "what voice memos do I have", "play that memo"),
     "get_unread_email": ("new mail", "unread messages", "check my inbox"),
+    "get_email_triage": ("what needs a reply", "which emails need a reply",
+                         "triage my inbox", "summarize my emails",
+                         "summarise my inbox", "what's urgent in my mail"),
+    "save_email_draft": ("save an email draft", "save that as a draft",
+                         "draft that email", "save a draft reply"),
     "search_email": ("find an email", "look through my mail"),
     "find_files": ("locate a file", "search my documents"),
     "file_control": ("delete a file", "move a file", "rename"),
@@ -441,6 +478,7 @@ CORE_TOOL_PRIORITY: tuple[str, ...] = (
     # send_email/create_calendar_event precedent.
     "find_free_slots",
     "get_unread_email",
+    "get_email_triage",  # Phase 14 (14a): triage is a read, so it joins the assistant profile — save_email_draft does not (effectful, the send_email precedent)
     "search_email", "find_files", "file_control", "quick_math",
     "browser_control", "browser_read", "browser_click",
     "browser_type", "speak_text", "create_plan", "list_plans",
@@ -554,9 +592,12 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "groups": (("summar",), ("email", "mail", "inbox", "thread")),
         "forbidden": ("get_unread_email", "search_email", "send_email"),
         "reason": "reading/searching mail is not summarizing it",
-        "unsupported": ("No tool in the catalogue summarizes an email "
-                        "thread. search_email and get_unread_email "
-                        "only read and search mail."),
+        # Phase 14 (14a): get_email_triage IS the summariser now —
+        # the "No tool summarizes" claim died with it. The entry
+        # stays as a guard (the bare reads still must not win a
+        # summary request), but unsupported is None: the request
+        # is supported, by get_email_triage.
+        "unsupported": None,
     },
     {
         "id": "presentation-spreadsheet-creation",
@@ -629,10 +670,30 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         # collision once more — the second group gains
         # "solitaire" and "play solitaire" routes to play_game
         # too. One entry, one group, the same table.
+        # Phase 12 (Wave 3 load-bearing fix-up, 2026-12-05):
+        # "play dino" is the same collision a third time — the
+        # group gains "dino" and "play dino" routes to
+        # reflex_game too.
         "id": "game-vs-music",
-        "groups": (("play",), ("minesweep", "2048", "solitaire")),
+        "groups": (("play",), ("minesweep", "2048", "solitaire",
+                               "dino")),
         "forbidden": ("play_music", "media_control"),
         "reason": "playing a game on screen is not playing music",
+        "unsupported": None,
+    },
+    {
+        # Phase 12 (Wave 3 load-bearing fix-up, 2026-12-05):
+        # "play dino" must route to reflex_game, not to
+        # play_game — play_game has no Dino profile
+        # (Minesweeper / 2048 / Solitaire only, GAME_PROFILES
+        # in core/skills_games.py), so handing it "play dino"
+        # is a dead end; the reflex loop is the only tool that
+        # plays Dino. The game-vs-music pair above already
+        # pushes play_music out; this one pushes play_game out.
+        "id": "dino-vs-play-game",
+        "groups": (("play",), ("dino",)),
+        "forbidden": ("play_game",),
+        "reason": "play_game has no Dino game; the reflex loop plays Dino",
         "unsupported": None,
     },
 )
