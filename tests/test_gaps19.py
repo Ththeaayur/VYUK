@@ -30,9 +30,9 @@ from PIL import Image
 from core.desktop import screen_capture as sc
 
 MONITORS = [
-    {"index": 0, "x": 0, "y": 0, "width": 1920, "height": 1080,
+    {"index": 1, "x": 0, "y": 0, "width": 1920, "height": 1080,
      "primary": True},
-    {"index": 1, "x": 1920, "y": 0, "width": 1280, "height": 1024,
+    {"index": 2, "x": 1920, "y": 0, "width": 1280, "height": 1024,
      "primary": False},
 ]
 VIRTUAL = (0, 0, 3200, 1080)
@@ -135,10 +135,10 @@ _ORIG_LOADER = sc._imagegrab_module
 class TestOwnerSelection(_OwnerGuard):
     def test_injected_backend_wins_over_real_selection(self):
         be, clock = _fresh_backend()
-        got = sc.grab(monitor=0, backend=be, clock=clock)
+        got = sc.grab(monitor=1, backend=be, clock=clock)
         self.assertTrue(got["ok"], got["reason"])
         self.assertEqual(got["backend"], "dxcam")
-        self.assertEqual(got["monitor"], 0)
+        self.assertEqual(got["monitor"], 1)
 
     def test_dxcam_engine_unavailable_on_linux(self):
         status = sc.dxcam_available()
@@ -161,22 +161,22 @@ class TestGrabVirtual(_OwnerGuard):
                               clock=clock)
         self.assertTrue(got["ok"], got["reason"])
         self.assertEqual(got["backend"], "dxcam")
-        self.assertEqual(got["monitor"], 0)
+        self.assertEqual(got["monitor"], 1)
         self.assertEqual(got["region"], (100, 50, 300, 250))
         self.assertEqual((got["height"], got["width"]), (200, 200))
         self.assertEqual(got["timestamp"], 1000.0)
         # The backend saw the monitor-relative region, not the
         # virtual bbox verbatim.
-        self.assertEqual(be.calls, [(0, (100, 50, 300, 250))])
+        self.assertEqual(be.calls, [(1, (100, 50, 300, 250))])
 
     def test_second_monitor_bbox_translates_to_monitor_relative(self):
         be, _ = _fresh_backend()
         got = sc.grab_virtual(bbox=(2000, 100, 2200, 300), backend=be)
         self.assertTrue(got["ok"], got["reason"])
         self.assertEqual(got["backend"], "dxcam")
-        self.assertEqual(got["monitor"], 1)
+        self.assertEqual(got["monitor"], 2)
         self.assertEqual(got["region"], (80, 100, 280, 300))
-        self.assertEqual(be.calls, [(1, (80, 100, 280, 300))])
+        self.assertEqual(be.calls, [(2, (80, 100, 280, 300))])
 
     def test_full_virtual_desktop_goes_through_imagegrab(self):
         # Two monitors (injected backend) + the fake ImageGrab
@@ -265,7 +265,7 @@ class TestGrabImageDelegation(_OwnerGuard):
 class TestImageGrabLoop(_OwnerGuard):
     def test_loop_runs_through_the_imagegrab_backend(self):
         sc._imagegrab_module = lambda: _FakeGrabModule()
-        started = sc.start_capture(monitor=0, target_fps=30)
+        started = sc.start_capture(monitor=1, target_fps=30)
         self.assertTrue(started["ok"], started["reason"])
         try:
             got = None
@@ -285,13 +285,34 @@ class TestImageGrabLoop(_OwnerGuard):
 
     def test_start_without_a_display_refused_honestly(self):
         sc._imagegrab_module = lambda: _FakeGrabModule(fail=True)
-        started = sc.start_capture(monitor=0, target_fps=30)
+        started = sc.start_capture(monitor=1, target_fps=30)
         self.assertFalse(started["ok"])
         self.assertIn("Could not read the monitor list",
                       started["reason"])
 
 
 class TestSkillsDelegation(_OwnerGuard):
+    # Phase 10b F8: the skills layer now refuses captures when the
+    # capture guard has no grant/confirmation. These tests prove
+    # DELEGATION through the owner, not the guard, so the guard is
+    # opened here (the guard's own refusal/allow legs are covered
+    # by the F8 tests). The stubs are restored in tearDown.
+    def setUp(self):
+        super().setUp()
+        from core import skills_media_capture as _mc
+        from core import skills_screen_capture as _ssc
+        self._saved_mc_guard = _mc._capture_allowed
+        self._saved_ssc_guard = _ssc._capture_allowed
+        _mc._capture_allowed = lambda: None
+        _ssc._capture_allowed = lambda: None
+
+    def tearDown(self):
+        from core import skills_media_capture as _mc
+        from core import skills_screen_capture as _ssc
+        _mc._capture_allowed = self._saved_mc_guard
+        _ssc._capture_allowed = self._saved_ssc_guard
+        super().tearDown()
+
     def test_grab_and_save_goes_through_the_owner(self):
         from core import skills_screen_capture as ssc
 

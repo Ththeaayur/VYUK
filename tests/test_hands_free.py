@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import hands_free as hf  # noqa: E402
 from core import confirm_gate  # noqa: E402
+from core.funnel import tools_gate as tools_gate  # noqa: E402
 
 
 class _FakeVoice:
@@ -122,6 +123,16 @@ class TestWakeWordDefault(unittest.TestCase):
 
 
 class TestConfirmByVoice(unittest.TestCase):
+    def setUp(self):
+        # Phase 18 §2 (D-PROV-3): the voice handler refuses a
+        # spoken yes in an UNPROVEN session, so the approve
+        # cases below run proven — the refusal case unproves
+        # first (see test_voice_handler_refuses_yes_unproven).
+        tools_gate.mark_session_owner_proven("screen")
+
+    def tearDown(self):
+        tools_gate.mark_session_owner_unproven()
+
     def _pending(self):
         state = hf.new_state()
         hf.enter_mode(state, source="gui-switch")
@@ -194,6 +205,17 @@ class TestConfirmByVoice(unittest.TestCase):
         handler = hf.voice_confirm_handler(voice.speak, voice.listen)
         self.assertIs(handler("send_email", "x"), True)
         self.assertTrue(any("say it again" in s.lower()
+                            for s in voice.spoken))
+
+    def test_voice_handler_refuses_yes_unproven(self):
+        # Phase 18 §2 (D-PROV-3): a spoken "yes" in an unproven
+        # session cannot approve — the handler speaks the
+        # refusal and returns False, even after a re-ask.
+        tools_gate.mark_session_owner_unproven()
+        voice = _FakeVoice(["maybe", "yes"])
+        handler = hf.voice_confirm_handler(voice.speak, voice.listen)
+        self.assertIs(handler("send_email", "x"), False)
+        self.assertTrue(any("hasn't been proven" in s
                             for s in voice.spoken))
 
     def test_confirm_goes_through_the_existing_gate(self):

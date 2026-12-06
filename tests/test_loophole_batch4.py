@@ -600,6 +600,47 @@ class VoiceAnswerTests(unittest.TestCase):
         finally:
             self._finish(thread, release)
 
+    def test_barge_in_yes_mid_reply_is_the_confirmation(self):
+        # Phase 14 (14e, C-14e-4): while VYUK is speaking a
+        # confirmation ("WhatsApp to Mum: … — shall I send it?"),
+        # a barge-in of "yes" IS the confirmation. The hook's
+        # only entry is _on_transcript's user branch, so a
+        # transcript landing mid-reply reaches this hook — the
+        # window records that she was mid-reply when it landed.
+        _set_provenance_both("user")
+        self._win._chat_is_mid_reply = lambda: True
+        thread, release, result = self._pending()
+        try:
+            self.assertIsNotNone(self._wait_pending(),
+                                 "no pending request appeared")
+            self.assertTrue(self._win._chat_is_mid_reply())
+            self.assertTrue(self._answer("yes"))
+            thread.join(timeout=5.0)
+            self.assertIs(result.get("ok"), True)
+        finally:
+            self._finish(thread, release)
+
+    def test_barge_in_other_turn_mid_reply_leaves_confirmation_pending(self):
+        # Phase 14 (14e, C-14e-4): a barge-in of anything else
+        # pauses the confirmation and asks — the pending request
+        # stays live (the popup still asks), the turn is NOT
+        # consumed as an answer, and it flows on as a normal
+        # turn. The hook returns False and resolves nothing.
+        _set_provenance_both("user")
+        self._win._chat_is_mid_reply = lambda: True
+        thread, release, result = self._pending()
+        try:
+            pending = self._wait_pending()
+            self.assertIsNotNone(pending, "no pending request appeared")
+            rid = pending[0]
+            self.assertTrue(self._win._chat_is_mid_reply())
+            self.assertFalse(self._answer("what time is it"))
+            still = va_gate.pending_request()
+            self.assertIsNotNone(still, "the turn resolved the request")
+            self.assertEqual(still[0], rid)
+        finally:
+            self._finish(thread, release)
+
     def test_screen_unlock_then_yes_resolves(self):
         _set_provenance_both("auto")
         va_tools_gate.mark_session_owner_proven("screen")
