@@ -48,9 +48,10 @@
 #     (core/voice/local_assets_tesseract.py): a `tesseract`
 #     binary, executable bit preserved, at assets/ocr/tesseract
 #     inside the bundle, on BOTH chips of the universal2 .app.
-#     The staging step below satisfies the path; the both-chips
-#     half is a known open item (the runner stages its own arch;
-#     see the step comment and the group record).
+#     The staging step below satisfies the path and the
+#     both-chips half: the arm64 Homebrew bottle lipo'd with
+#     an x86_64 slice from conda-forge (see the step comment
+#     for why Homebrew cannot supply the Intel slice).
 #
 # Signing honesty (plan §7b): the .app is AD-HOC signed
 # (`codesign -s -`) so Apple Silicon can execute it. Ad-hoc
@@ -119,7 +120,6 @@ jobs:
           done
           if [ ! -s assets/whisper/model.bin ]; then echo "Whisper model.bin missing after staging"; exit 1; fi
           du -sh assets/whisper
-
       - name: Stage the Tesseract binary into assets/ocr
         run: |
           # D-MAC-8 (bundle the binary): the runtime resolves a
@@ -135,17 +135,47 @@ jobs:
           # Smoke test: the staged binary must actually run
           # (a binary whose libraries did not survive the move
           # fails HERE, loudly, instead of shipping dead OCR).
-          # OPEN LIMITATION (merge item): this stages the
-          # runner-arch binary (arm64 on macos-15 runners).
-          # The code contract asks for BOTH chips in the one
-          # universal2 .app; merging the Intel Homebrew bottle
-          # with lipo is not done here and is unproven from
-          # Linux. Until it is, an Intel Mac falls back to a
-          # Homebrew/PATH tesseract, which the runtime already
-          # does honestly (tesseract_path order). The gate below
-          # is the check that must enforce whatever the merge
-          # decides — a missing Intel binary must be a recorded
-          # limitation, never a silent pass.
+          # INTEL SLICE (D-MACINST-03 (a), Mac installer Phase 1):
+          # the staged binary is universal2 — the arm64 Homebrew
+          # bottle lipo'd with an x86_64 slice from conda-forge
+          # (tesseract 5.5.5 osx-64, the same version as the
+          # bottle). There is NO x86_64 macOS Homebrew bottle
+          # for 5.5.5 (Homebrew formula API, verified
+          # 2026-12-06: arm64 macOS bottles only), so the Intel
+          # slice cannot come from Homebrew at all — and the
+          # separate Intel-runner job the Wave 4d tests once
+          # described is a paid larger runner, out under the
+          # $0 rule. The Intel slice instead comes
+          # from conda-forge, fetched with micromamba (pinned
+          # 2.10.0, a single static binary, no install)
+          # resolving an osx-64 environment on the arm64 runner
+          # (--platform osx-64, documented micromamba
+          # cross-platform create). The conda package is 172 MB
+          # on disk because it bundles every language's
+          # tessdata (340 MB unpacked) — only bin/tesseract and
+          # the linked libs are staged, never share/tessdata
+          # (the repo already ships eng+hin traineddata).
+          # The conda binary links its libs by @rpath; the merge
+          # rewrites the binary's @rpath loads to
+          # @executable_path/lib/<basename> (the same treatment
+          # the arm64 step gives /opt/homebrew loads), lipo's
+          # the binary, then lipo's every staged lib with its
+          # Intel counterpart from the conda prefix (closure
+          # over the Intel binary's loads, one level deep
+          # through libtesseract — that is how libomp,
+          # libtiff, libpng, libjpeg and libz land). A lib the
+          # Intel slice needs but the conda prefix lacks fails
+          # the step; a lib only one arch references stays
+          # single-arch (dyld only loads the slice its process
+          # arch asks for). The fat binary also gains an
+          # @executable_path/lib RPATH so the staged libs'
+          # own @rpath loads (libtesseract -> libleptonica, ...)
+          # resolve on a user Mac with no conda prefix. The
+          # Intel slice is NOT executed on the runner (no
+          # Rosetta there) — its proof is structural: lipo
+          # -archs on the binary and on every staged lib the
+          # Intel binary references, plus the Group A gate
+          # below, which requires both slices on darwin.
           brew install tesseract
           TESS_BIN="$(brew --prefix)/bin/tesseract"
           mkdir -p assets/ocr/lib
@@ -155,11 +185,58 @@ jobs:
             cp "$lib" "assets/ocr/lib/$base" 2>/dev/null || true
             install_name_tool -change "$lib" "@executable_path/lib/$base" assets/ocr/tesseract || true
           done
+          # --- Intel slice: conda-forge osx-64 via micromamba ---
+          mkdir -p .mm
+          curl -Ls https://micro.mamba.pm/api/micromamba/osx-arm64/2.10.0 | tar -xvj -C .mm bin/micromamba
+          .mm/bin/micromamba create -y -p "$PWD/.intel-tess" --platform=osx-64 -c conda-forge "tesseract=5.5.5"
+          INTEL_BIN="$PWD/.intel-tess/bin/tesseract"
+          if [ ! -x "$INTEL_BIN" ]; then echo "FAIL: conda-forge Intel tesseract missing at $INTEL_BIN"; exit 1; fi
+          lipo -archs "$INTEL_BIN" | grep -q "x86_64" || { echo "FAIL: conda-forge tesseract is not x86_64 (lipo -archs: $(lipo -archs "$INTEL_BIN"))"; exit 1; }
+          INTEL_LIBDIR="$PWD/.intel-tess/lib"
+          _intel_pending="$(otool -L "$INTEL_BIN" | awk '/@rpath\// {print $1}' | awk -F/ '{print $NF}' | sort -u)"
+          if [ -z "$_intel_pending" ]; then echo "FAIL: no @rpath loads found in Intel tesseract — cannot stage its libs"; exit 1; fi
+          for lib in $(otool -L "$INTEL_BIN" | awk '/@rpath\// {print $1}'); do
+            base="$(basename "$lib")"
+            install_name_tool -change "$lib" "@executable_path/lib/$base" "$INTEL_BIN" || { echo "FAIL: could not rewrite $lib in Intel tesseract"; exit 1; }
+          done
+          lipo -create assets/ocr/tesseract "$INTEL_BIN" -output assets/ocr/tesseract.fat || { echo "FAIL: lipo of tesseract binary failed"; exit 1; }
+          mv assets/ocr/tesseract.fat assets/ocr/tesseract
+          _intel_seen=""
+          while [ -n "$_intel_pending" ]; do
+            _intel_next=""
+            for base in $_intel_pending; do
+              case " $_intel_seen " in *" $base "*) continue;; esac
+              _intel_seen="$_intel_seen $base"
+              src="$INTEL_LIBDIR/$base"
+              if [ ! -f "$src" ]; then echo "FAIL: Intel tesseract needs $base but it is not in the conda prefix lib ($INTEL_LIBDIR)"; exit 1; fi
+              if [ -f "assets/ocr/lib/$base" ]; then
+                lipo -create "assets/ocr/lib/$base" "$src" -output "assets/ocr/lib/$base.fat" || { echo "FAIL: lipo of $base failed"; exit 1; }
+                mv "assets/ocr/lib/$base.fat" "assets/ocr/lib/$base"
+              else
+                cp "$src" "assets/ocr/lib/$base"
+              fi
+              for sub in $(otool -L "$src" | awk '/@rpath\// {print $1}' | awk -F/ '{print $NF}' | sort -u); do
+                case " $_intel_seen $_intel_pending $_intel_next " in *" $sub "*) ;; *) _intel_next="$_intel_next $sub";; esac
+              done
+            done
+            _intel_pending="$_intel_next"
+          done
+          if ! otool -l assets/ocr/tesseract | grep -A2 "LC_RPATH" | grep -q "@executable_path/lib"; then
+            install_name_tool -add_rpath @executable_path/lib assets/ocr/tesseract || { echo "FAIL: could not add @executable_path/lib RPATH to staged tesseract"; exit 1; }
+          fi
+          echo "Tesseract universal2 OK: $(lipo -archs assets/ocr/tesseract)"
+          otool -l assets/ocr/tesseract | grep -A2 "LC_RPATH" | grep "path " || true
+          lipo -archs assets/ocr/tesseract | grep -q "arm64" || { echo "FAIL: staged tesseract has no arm64 slice"; exit 1; }
+          lipo -archs assets/ocr/tesseract | grep -q "x86_64" || { echo "FAIL: staged tesseract has no x86_64 slice"; exit 1; }
+          for base in $_intel_seen; do
+            lipo -archs "assets/ocr/lib/$base" | grep -q "x86_64" || { echo "FAIL: staged $base has no x86_64 slice"; exit 1; }
+          done
+          ls -la assets/ocr/lib/
+          rm -rf .intel-tess .mm
           chmod +x assets/ocr/tesseract
           TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --version
           TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --list-langs
           ls -la assets/ocr/
-
       - name: Gate the staged Mac pack (Group A check)
         run: python installer/check_mac_pack.py --require --verify-sha
 
@@ -257,7 +334,6 @@ jobs:
           if [ ! -s "$found/whisper/model.bin" ]; then echo "FAIL: staged Whisper snapshot missing model.bin under $found/whisper — the freeze ran without the staged pack"; exit 1; fi
           if [ ! -x "$found/ocr/tesseract" ]; then echo "FAIL: staged Tesseract binary missing or not executable at $found/ocr/tesseract"; exit 1; fi
           echo ".app layout OK: binary + bundled OAuth codes + assets with Whisper + Tesseract present"
-
       - name: Check the binary is universal2 (D-MAC-2)
         run: |
           # One download covers Intel and Apple Silicon. lipo
