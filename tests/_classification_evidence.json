@@ -87,6 +87,18 @@
     "basis": "Render text in a chunky 5-row block-letter font drawn into VYUK itself (no external fonts). Handler core.skills_creative_visual.ascii_art.",
     "class": "read"
   },
+  "ask_about_file": {
+    "basis": "Ask my files a question: answer from the files VYUK indexed from the folders you chose (index_files) \u2014 matched passages quoted with their file and location. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_ask_about_file.",
+    "class": "read"
+  },
+  "ask_screen": {
+    "basis": "Ask what's on my screen: answer a question about the screen right now from what's actually visible \u2014 the active window, its text, and its controls. Handler core.funnel.tools_handlers_capture_launch.ToolHandlersCaptureLaunchMixin._tool_ask_screen.",
+    "class": "read"
+  },
+  "ask_timeline": {
+    "basis": "Ask what you were working on \u2014 'what was I working on last Tuesday?' \u2014 or find a document by when you edited it. Answers only from what was recorded (timeline rows, senses log, disk index by mtime, ledger); an empty day answers empty. Handler core.senses_log._tool_ask_timeline.",
+    "class": "read"
+  },
   "asset_inventory": {
     "basis": "Keep an inventory of what's owned, with a value on each item and a total across the shelf. Handler core.skills_admin_lend_assets.asset_inventory.",
     "class": "free"
@@ -118,6 +130,14 @@
   "backup_files": {
     "basis": "Back up files or folders into the backup repository with the rustic engine: encrypted, deduplicated and compressed, kept as a named snapshot you can restore later. Handler core.rustic_backup._tool_backup_files.",
     "class": "confirm"
+  },
+  "backup_loss_check": {
+    "basis": "Ask 'did I lose anything?' \u2014 verifies the newest backup bundle and checks every store it covers is present in your live data, naming exactly what is missing. Handler core.backup._tool_backup_loss_check.",
+    "class": "read"
+  },
+  "backup_run_status": {
+    "basis": "Ask whether your backup ran \u2014 one get_status() read: last run, next due, bundle size, failure. Handler core.backup._tool_backup_run_status.",
+    "class": "read"
   },
   "backup_status": {
     "basis": "Whether the rustic backup engine is placed and verified, which repository is the default, and how many snapshots it holds. Handler core.rustic_backup._tool_backup_status.",
@@ -787,6 +807,10 @@
     "basis": "Report the last grounding fusion and capture evidence already noted: fused-text source, element count, frame hash, settled state and evidence digest. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_eyes_fusion.",
     "class": "read"
   },
+  "eyes_status": {
+    "basis": "Eyes status: is eyes mode on, what is it reporting, what did it last say \u2014 a pure read of the loop's live status. Handler core.phase21_tools.eyes_status_handler.",
+    "class": "read"
+  },
   "fast_startup_control": {
     "basis": "Read or change Windows Fast Startup (the HiberbootEnabled registry setting). Handler core.skills_system3_power.fast_startup_control.",
     "class": "confirm"
@@ -871,6 +895,10 @@
     "basis": "Find free time on the user's Google Calendar for a meeting: the open blocks on one day that fit a meeting of a given length, between the hours the user names. Handler core.google_services_calendar.find_free_slots.",
     "class": "read"
   },
+  "find_my_phone": {
+    "basis": "Where's my phone? Answers from what VYUK can actually see: the companion's last LAN sighting and Phone Link paired + Bluetooth range. Never a room, never GPS. Handler core.phone_link._tool_find_my_phone.",
+    "class": "read"
+  },
   "find_process_on_port": {
     "basis": "Find which process owns a port on this PC: for TCP, who is LISTENING on it; for UDP, who has it bound. Handler core.skills_network_web_diag.find_process_on_port.",
     "class": "read"
@@ -885,6 +913,10 @@
   },
   "firstrun_record": {
     "basis": "RECORD ONLY, NOTHING EXITED, RUN, FIXED, INSTALLED, OR SENT: re-validate a caller-supplied first-run descriptor (exit, first_command, nosetup, playground, or fix) by re-running the builder that made it, and write only the first-run record to a caller-chosen .json file in an already-existing folder. Handler core.firstrun_tools.firstrun_record_handler.",
+    "class": "confirm"
+  },
+  "fix_pc": {
+    "basis": "Fix the PC itself: diagnose a symptom \u2014 Wi-Fi, disk-full, an app that keeps crashing, or stuck updates \u2014 then fix what is safe and say plainly what needs a human. Handler core.pc_fixer._tool_fix_pc.",
     "class": "confirm"
   },
   "flashcard_add": {
@@ -910,6 +942,10 @@
   "focus_session": {
     "basis": "A timed focus mode built from VYUK's existing parts: Focus Assist on (pop-up notifications muted), keep-awake for the duration, and at the end Focus Assist switches back off with a 'Focus session over' notification. Handler core.skills_desktop_tiling.focus_session.",
     "class": "free"
+  },
+  "focus_status": {
+    "basis": "Focus status: is a focus session running, how long is left, what was closed or minimised \u2014 a pure read of the focus settings and session. Handler core.phase21_tools.focus_status_handler.",
+    "class": "read"
   },
   "focus_timer_report": {
     "basis": "Summarise today's focus work: how many Pomodoro rounds finished, about how many minutes they add up to, and what's still scheduled. Handler core.skills_productivity3_focus_day.focus_timer_report.",
@@ -941,6 +977,14 @@
   },
   "forget_documents": {
     "basis": "Forget a document or a whole folder of documents: removes its passages from VYUK's document memory. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_forget_documents.",
+    "class": "confirm"
+  },
+  "forget_lesson": {
+    "basis": "Forget one lesson by its name \u2014 delete the lesson and its struck pairs, so the same task can be re-taught on new evidence. Handler core.lesson_tools.forget_lesson_handler.",
+    "class": "confirm"
+  },
+  "forget_timeline_day": {
+    "basis": "Forget one day of the timeline \u2014 'forget last Tuesday'. Deletes that day's timeline rows; the ledger and disk index are untouched. Handler core.senses_log._tool_forget_timeline_day.",
     "class": "confirm"
   },
   "forget_wifi": {
@@ -1025,6 +1069,10 @@
   },
   "get_current_time_date": {
     "basis": "Get the current local system date, time, and day of the week. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_get_time_date.",
+    "class": "read"
+  },
+  "get_email_triage": {
+    "basis": "What in the user's unread Gmail inbox needs a reply: fetch the unread mail and classify each message by rule \u2014 needs-reply (it asks a question or makes a request to the user), FYI, or snoozed. Handler core.google_services_gmail.get_email_triage.",
     "class": "read"
   },
   "get_morning_briefing": {
@@ -1155,9 +1203,25 @@
     "basis": "Read or change hibernation on this PC. Handler core.skills_system3_power.hibernate_setting.",
     "class": "confirm"
   },
+  "hold_key": {
+    "basis": "Hold a key or key combination down. Handler core.desktop.control_input.hold_key.",
+    "class": "free"
+  },
+  "home_control": {
+    "basis": "Turn a smart device on, off, or toggle it by voice through the Home Assistant hub \u2014 HM-1 gate (Assist-exposed + per-room allowlist) first, verified by reading the state back. Handler core.homeassistant._tool_home_control.",
+    "class": "confirm"
+  },
   "home_inventory": {
     "basis": "Keep a home inventory: what an item is, which box and room hold it, its condition, value, purchase date and a photo, so nothing is lost in a move and an insurance claim can list it. Handler core.skills_admin_lend_assets.home_inventory.",
     "class": "free"
+  },
+  "home_list": {
+    "basis": "List the smart devices the Home Assistant hub can see, by room \u2014 allowlisted vs visible-but-not-allowlisted. Handler core.homeassistant._tool_home_list.",
+    "class": "read"
+  },
+  "home_state": {
+    "basis": "Report the state of a smart device by name. Handler core.homeassistant._tool_home_state.",
+    "class": "read"
   },
   "hosts_view": {
     "basis": "Show the hosts file's active name-to-address mappings, with comments and blank lines skipped and a count of what's there. Handler core.skills_system_net_admin.hosts_view.",
@@ -1203,9 +1267,17 @@
     "basis": "Build or refresh a persistent, ranked search index over the text files in folders you choose (plain-text types: .txt .md .py .log .json .csv .ini). Handler core.disk_index.index_files.",
     "class": "free"
   },
+  "index_photos": {
+    "basis": "Build or refresh the local photo index over the photo folders you choose \u2014 EXIF date/GPS + filename, stored in VYUK's own data folder and searched by ask_about_file ('find the photo from dad's birthday'). Handler core.disk_index.index_photos.",
+    "class": "free"
+  },
   "init_backup_repo": {
     "basis": "Create a new encrypted backup repository in a folder you choose, using the rustic backup engine. Handler core.rustic_backup._tool_init_backup_repo.",
     "class": "confirm"
+  },
+  "input_attempt": {
+    "basis": "Send one input through the unified input ladder. Handler core.desktop.input_ladder.input_attempt.",
+    "class": "free"
   },
   "installer_validate": {
     "basis": "INSTALLER VALIDATION ONLY, NOT A COMPILE, NOT A SIGN, NOT A FEED: validate an installer artifact's structure against the checklist \u2014 required files present, version in semver form and consistent with the manifest version, no signed claim, no live-feed claim. Handler core.release_checklist_tools.installer_validate_handler.",
@@ -1311,6 +1383,10 @@
     "basis": "LEARNING-LAST SPEC ONLY, NO BEHAVIOUR CHANGE, NO APPLICATION: build a spec from caller-supplied field-proven jobs (Wave 6 WORK rule: binder completed, field_proven with a proof reference, at least one evidence entry and one step) plus an exact diff and named regression guards. Handler core.learning_last_tools.learnlast_spec_handler.",
     "class": "read"
   },
+  "legacy_status": {
+    "basis": "Legacy status: which of the six legacy questions are decided and which are still undecided \u2014 metadata only, the answers stay encrypted and are never shown. Handler core.phase21_tools.legacy_status_handler.",
+    "class": "read"
+  },
   "lifeadmin": {
     "basis": "Life admin and travel help: check a trip's status, prepare paperwork guidance, or assemble a trip plan. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_lifeadmin.",
     "class": "read"
@@ -1359,6 +1435,14 @@
     "basis": "List the apps winget lists as installed on this PC (name, version, package id). Handler core.skills_plus_apps_files.list_installed_apps.",
     "class": "read"
   },
+  "list_interrupted": {
+    "basis": "List the tasks and goals that were interrupted \u2014 crashed, paused, or stopped mid-way \u2014 with what each completed, what remains, and why it stopped. Handler core.resume_tools.list_interrupted_handler.",
+    "class": "read"
+  },
+  "list_lessons": {
+    "basis": "List the lessons VYUK has learned from completed tasks \u2014 each lesson's name, whether it is proven, and how many steps it holds. Handler core.lesson_tools.list_lessons_handler.",
+    "class": "read"
+  },
   "list_local_devices": {
     "basis": "List the devices on the local network this PC has recently talked to \u2014 IP and MAC address per device, from the PC's ARP cache. Handler core.skills_network_web_diag.list_local_devices.",
     "class": "read"
@@ -1397,6 +1481,10 @@
   },
   "list_startup_programs": {
     "basis": "List everything that runs automatically when the user signs in to Windows \u2014 registry Run entries (this user and all users) and Startup folder items \u2014 including any that VYUK previously disabled, marked as disabled. Handler core.skills_system_apps_startup.list_startup_programs.",
+    "class": "read"
+  },
+  "list_timers": {
+    "basis": "List timers: the waiting timers, alarms and reminders with their fire times \u2014 a pure read of the scheduler and alarm stores. Handler core.phase21_tools.list_timers_handler.",
     "class": "read"
   },
   "list_users": {
@@ -1459,6 +1547,26 @@
     "basis": "Make desktop wallpaper end-to-end in one ask: generate seeded art (styles: circles, lines, mosaic, gradient), centre-crop it to 1920\u00d71080, save it to ~/Pictures/Nova/nova_wallpaper_<style>_<seed>.png and \u2014 unless set_it is false \u2014 set it as the Windows wallpaper (the setter confirms by reading the desktop setting back). Handler core.skills_studio.make_wallpaper.",
     "class": "free"
   },
+  "mastery_ledger": {
+    "basis": "Attempt ledger: per-tell hit rate and reaction distribution from the last reflex run \u2014 a pure read of the in-memory ledger, it writes nothing. Handler core.phase22_tools.mastery_ledger_handler.",
+    "class": "read"
+  },
+  "mastery_practice": {
+    "basis": "Practice mode: start a watch-only session on an opponent and write its moveset table as unproven \u2014 the session watches the screen (capture-guarded) and writes the table to the playbook store. Handler core.phase22_tools.mastery_practice_handler.",
+    "class": "confirm"
+  },
+  "mastery_report": {
+    "basis": "Distribution report: p50/p95/p99/worst/count-over per stage and reaction plus the fit table, computed from the timing ring and the ledger \u2014 a pure read, it writes nothing. Handler core.phase22_tools.mastery_report_handler.",
+    "class": "read"
+  },
+  "mastery_review": {
+    "basis": "Review cycle: read the attempt ledger and rewrite the reflex rule set between rounds (timing shifts, response swaps, retirements) \u2014 a write to the moveset table. Handler core.phase22_tools.mastery_review_handler.",
+    "class": "confirm"
+  },
+  "mastery_table": {
+    "basis": "Moveset tables: show/list are reads, but forget deletes a whole table or one tell from the playbook store \u2014 a deletion, so the tool asks first. Handler core.phase22_tools.mastery_table_handler.",
+    "class": "confirm"
+  },
   "mcp_registry": {
     "basis": "Local single-user MCP server registry over VYUK's own MCP client (the registry half of IBM's ContextForge, rebuilt from scratch \u2014 no code adopted). Handler core.mcp_registry.mcp_registry.",
     "class": "confirm"
@@ -1481,6 +1589,10 @@
   },
   "meeting_prep_card": {
     "basis": "Build a prep card for the next calendar event: its title, when it runs, who's attending, the location and join link, plus files modified in the last day whose names match the meeting's title. Handler core.skills_productivity3_focus_day.meeting_prep_card.",
+    "class": "read"
+  },
+  "meeting_question": {
+    "basis": "Meeting question: answer a question from the live meeting transcript \u2014 a read over the running meeting session. Handler core.phase21_tools.meeting_question_handler.",
     "class": "read"
   },
   "meeting_status": {
@@ -1508,8 +1620,8 @@
     "class": "read"
   },
   "mic_control": {
-    "basis": "Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Handler core.skills_system_tuning.mic_control.",
-    "class": "free"
+    "basis": "Check or change the DEFAULT microphone's mute state: status (muted or live, plus the input level), mute, unmute, or toggle. Changing the microphone (mute, unmute, toggle, set_level) needs confirm=true \u2014 unmuting makes the mic live (Phase 10b F7, 2026-12-04). Handler core.skills_system_tuning.mic_control.",
+    "class": "confirm"
   },
   "miss_capability_map": {
     "basis": "Build a capability map from proven workflows: one capability per proven workflow (sources + evidence refs); every other input lands in 'unproven', never in 'capabilities'. Handler core.integration_harness_tools_handlers.miss_capability_map_handler.",
@@ -1550,6 +1662,10 @@
   "mnemonic_maker": {
     "basis": "Make memory aids for a list of items in order: their first letters spelled out, plus three template mnemonic sentences built from a built-in letter-to-word map. Handler core.skills_study_drills.mnemonic_maker.",
     "class": "read"
+  },
+  "modifier_drag": {
+    "basis": "Drag the mouse with the left button held from (x1, y1) to (x2, y2) while holding modifier keys down for the whole drag. Handler core.desktop.control_plus_files.modifier_drag.",
+    "class": "free"
   },
   "monitor_action": {
     "basis": "Resolve monitors and convert coordinates \u2014 a pure read, never a display change. Handler core.funnel.tools_handlers_pack_s7consumers2.S7Consumers2PacksMixin._tool_monitor_action.",
@@ -1607,6 +1723,10 @@
     "basis": "Ask for a mutual fund's NAV by scheme name or AMFI scheme code. Handler core.mutual_fund.mutual_fund_nav.",
     "class": "read"
   },
+  "my_data": {
+    "basis": "Export your data to one encrypted bundle, or import a bundle back \u2014 your memories, routines and settings with no account and no recovery flow, because your data is a folder. Handler core.backup._tool_my_data.",
+    "class": "confirm"
+  },
   "name_generator": {
     "basis": "Deal fresh names from VYUK's own combinatorial banks (each kind holds 500+ possible combinations): 'character' (first + last names from many cultures), 'band' (adjective + noun, sometimes with 'The'), 'startup' (syllable-join names like Novaly or Quanhub), 'pet' (names, often with an epithet \u2014 'Miso the Brave'), 'fantasy_place' (Emberfell-style joined names) and 'superhero' ('Captain Comet'-style title + noun). Handler core.skills_creative2_words_names.name_generator.",
     "class": "read"
@@ -1649,6 +1769,10 @@
   },
   "notes": {
     "basis": "Take a note, list your notes, read one back, or remove one. Handler core.skills_notes.notes.",
+    "class": "free"
+  },
+  "notify_my_phone": {
+    "basis": "Send a short banner to the phone: sets the banner the companion page shows on its next poll \u2014 same LAN + PIN + token auth, no cloud push; the companion only runs when the owner started it. Handler core.companion._tool_notify_my_phone.",
     "class": "free"
   },
   "notify_user": {
@@ -1791,6 +1915,14 @@
     "basis": "PHASE 5 CLUSTER REPORT ONLY, NOTHING EXECUTED: re-run one Phase 5 cluster operation (interface, ent, plat, or fin \u2014 port has its own round-trip tool) and write only that cluster's report to a caller-chosen .json file in an already-existing folder. Handler core.phase5_tools.phase5_report_handler.",
     "class": "confirm"
   },
+  "phone_link_call": {
+    "basis": "Call a person on your phone through Microsoft Phone Link \u2014 say \"call mum\" or \"call Priya on my phone\". Handler core.phone_link.phone_link_call_tool.",
+    "class": "confirm"
+  },
+  "phone_notifications": {
+    "basis": "Phone notifications on the PC: list shows sender + app only (bodies withheld until an explicit read), read shows one in full. Reads the Notifications tab through Phone Link. Handler core.phone_link._tool_phone_notifications.",
+    "class": "read"
+  },
   "photo_face_blur": {
     "basis": "Blur the faces in a photo before sharing it: OpenCV's Haar detector finds front-facing faces and each one is pixelated into a mosaic. Handler core.skills_files5_watch_blur_notes.photo_face_blur.",
     "class": "confirm"
@@ -1839,6 +1971,10 @@
     "basis": "PROGRAMME RECORD ONLY, NEVER ENFORCEMENT: validate a lifecycle / rollout / governance record (kind, name, state, note). Handler core.phase5_tools.plat_tools_record_handler.",
     "class": "read"
   },
+  "play_game": {
+    "basis": "Play a game on screen by voice \u2014 VYUK plays Microsoft Minesweeper (Classic, Beginner) in its own window, one verified move at a time, while you watch. Handler core.skills_games.play_game.",
+    "class": "confirm"
+  },
   "play_music": {
     "basis": "Play music \u2014 starts actual playback. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_play_music.",
     "class": "free"
@@ -1871,6 +2007,10 @@
     "basis": "Log music practice and look back at it. Handler core.skills_music.practice_log.",
     "class": "free"
   },
+  "preference_status": {
+    "basis": "Preference status: the recorded preferences with evidence, trust and staleness, plus surfaced conflicts \u2014 a pure read of the preference facts. Handler core.phase17_tools.preference_status_handler.",
+    "class": "read"
+  },
   "presence_report": {
     "basis": "Sketch the shape of today (or yesterday) from what the watchers noticed. Handler core.skills_senses_reports.presence_report.",
     "class": "read"
@@ -1894,6 +2034,10 @@
   "print_file": {
     "basis": "Print a file on the default printer (documents, PDFs, images \u2014 whatever Windows can print for that file type). Handler core.skills_plus_apps_files.print_file.",
     "class": "confirm"
+  },
+  "printer_status": {
+    "basis": "Printer status: the installed printers with their status and queued job counts, in plain language \u2014 a read of the installed-printer probe. Handler core.phase21_tools.printer_status_handler.",
+    "class": "read"
   },
   "privacy_usage": {
     "basis": "Show which apps most recently used this PC's camera, microphone, and location (from Windows' own CapabilityAccessManager consent records), including anything that appears to be using a sensor right now. Handler core.skills_system_tuning.privacy_usage.",
@@ -1995,6 +2139,10 @@
     "basis": "Record the microphone for the given number of seconds (1\u2013120) and save the clip as a .wav file in VYUK's recordings folder. Handler core.skills_media.record_audio.",
     "class": "free"
   },
+  "reflex_game": {
+    "basis": "Play Chrome's Dino game (or the moving-target clicker) with VYUK's real-time reflex loop \u2014 the fast loop that reads only what changed on screen many times a second and reacts in milliseconds. Handler core.skills_games.reflex_game.",
+    "class": "confirm"
+  },
   "regex_test": {
     "basis": "Test a Python regular expression against a block of text. Handler core.skills_dev_explain.regex_test.",
     "class": "read"
@@ -2014,6 +2162,10 @@
   "release_describe": {
     "basis": "DESCRIBE ONLY, NOTHING RELEASED OR SIGNED: describe install routes, a release structure check, or a release train with gates, from caller-supplied fields only. Handler core.release_spine_tools.release_describe_handler.",
     "class": "read"
+  },
+  "release_key": {
+    "basis": "Release a key VYUK is holding. Handler core.desktop.control_input.release_key.",
+    "class": "free"
   },
   "release_record": {
     "basis": "RECORD ONLY, NOTHING RELEASED OR SIGNED: re-validate a caller-supplied release descriptor (route, verify, or train) by re-running the builder that made it, and write only the release record to a caller-chosen .json file in an already-existing folder. Handler core.release_spine_tools.release_record_handler.",
@@ -2063,6 +2215,10 @@
     "basis": "Restore a backup snapshot into a folder you choose, using the rustic engine. Handler core.rustic_backup._tool_restore_backup.",
     "class": "confirm"
   },
+  "restore_deleted_file": {
+    "basis": "Get a deleted file back from the Windows Recycle Bin by name \u2014 asks first, verifies the file at its original path, refuses honestly when it is not in the Bin. Handler core.backup._tool_restore_deleted_file.",
+    "class": "confirm"
+  },
   "restore_point_before_changes": {
     "basis": "Create a safety restore point before making changes, then verify it: the point is created with Checkpoint-Computer and confirmed by reading the restore-point list back \u2014 the result names the point and its creation time, or says honestly if creation or confirmation failed. Handler core.skills_system6_safety.restore_point_before_changes.",
     "class": "confirm"
@@ -2071,6 +2227,14 @@
     "basis": "Restore a saved window layout: every recorded window that is open under exactly the same title is moved back to its saved position and the result is confirmed by reading the position back. Handler core.skills_desktop_layouts.restore_window_layout.",
     "class": "free"
   },
+  "resume_goal": {
+    "basis": "Resume an interrupted goal by its text or id \u2014 but only when the goal has a saved plan: the remaining plan steps are re-approved first, then run from where the goal stopped. Handler core.resume_tools.resume_goal_handler.",
+    "class": "confirm"
+  },
+  "resume_task": {
+    "basis": "Resume an interrupted task by its title or id \u2014 run its remaining steps from where it stopped. Handler core.resume_tools.resume_task_handler.",
+    "class": "confirm"
+  },
   "rhythm_subdivide": {
     "basis": "Give the length in milliseconds of every common note value at a tempo: whole, half, quarter, eighth and sixteenth notes, plus eighth and quarter triplets. Handler core.skills_music.rhythm_subdivide.",
     "class": "read"
@@ -2078,6 +2242,10 @@
   "riddle_time": {
     "basis": "Play a riddle game: 'ask' serves a classic riddle. Handler core.skills_fun_party.riddle_time.",
     "class": "free"
+  },
+  "ring_my_phone": {
+    "basis": "Ring my phone: call the owner's own number through Phone Link so the phone rings. The number is asked once and remembered; asks first every time, no always-allow; verified by tree read-back. Handler core.phone_link._tool_ring_my_phone.",
+    "class": "confirm"
   },
   "rock_paper_scissors": {
     "basis": "Play rock-paper-scissors against VYUK She picks fairly at random, the result names both throws and who won, and the running score \u2014 your wins, her wins, draws \u2014 is kept in memory. Handler core.skills_fun_party.rock_paper_scissors.",
@@ -2145,6 +2313,10 @@
   },
   "sandbox_run": {
     "basis": "Run test/dry-run file actions inside a bounded light sandbox directory: writes, reads, and deletes confined to that directory (symlink-resolved), core/data/.env paths refused outright, send/network/purchase/execute kinds refused outright, promotion request-only and never performed here. Handler core.sandbox_tools.sandbox_run_handler.",
+    "class": "confirm"
+  },
+  "save_email_draft": {
+    "basis": "Save a Gmail draft \u2014 the reply the user dictated, or a new mail \u2014 without sending it. Handler core.google_services_gmail.save_email_draft.",
     "class": "confirm"
   },
   "save_routine": {
@@ -2579,8 +2751,16 @@
     "basis": "Track subscriptions and what they quietly add up to. Handler core.skills_money_budget.subscription_audit.",
     "class": "free"
   },
+  "summarise_meeting_recording": {
+    "basis": "Summarise one meeting recording from VYUK's recordings folder: transcribe it on this machine with the local speech engine, then speak the main points with timestamps and one verbatim quote with its timestamp. Handler core.meeting._tool_summarise_meeting_recording.",
+    "class": "read"
+  },
   "summarise_text": {
     "basis": "Summarise a piece of text by picking the sentences that carry it (extractive summarisation, VYUK's own TextRank port \u2014 no model, no network, nothing leaves the machine). Handler core.summary._tool_summarise_text.",
+    "class": "read"
+  },
+  "summarise_youtube_video": {
+    "basis": "Summarise one YouTube video from its captions: fetch the video's caption track (manual captions first, automatic when that is all there is) and speak the main points with timestamps and one verbatim quote with its timestamp. Handler core.youtube_captions._tool_summarise_youtube_video.",
     "class": "read"
   },
   "sunrise_sunset": {
@@ -2671,6 +2851,10 @@
     "basis": "Recap what VYUK's watchers noticed today (or yesterday): how many things were logged, grouped by kind (battery, downloads, network, heavy load, returns from idle, and the rest), plus the latest few notices verbatim with their times. Handler core.skills_senses_reports.timeline_recap.",
     "class": "read"
   },
+  "timeline_recording": {
+    "basis": "Timeline recording \u2014 status is a free read of the setting; turning it on/off changes what is recorded, so those ask first. Handler core.senses_log._tool_timeline_recording.",
+    "class": "confirm"
+  },
   "timezone_convert": {
     "basis": "Convert a time between two IANA time zones: give 'HH:MM' (interpreted on today's date in the source zone) or a full ISO datetime, plus the source and destination zones ('Asia/Kolkata', 'America/New_York', 'UTC', ...). Handler core.skills_productivity2_convert_query.timezone_convert.",
     "class": "read"
@@ -2702,6 +2886,10 @@
   "transcribe_audio": {
     "basis": "Transcribe one .wav recording from VYUK's recordings folder into text, using the local speech engine on this machine. Handler core.meeting._tool_transcribe_audio.",
     "class": "read"
+  },
+  "translate_meeting": {
+    "basis": "Translate a meeting live as people talk: 15-second chunks, translation shown beside the original, spoken only opt-in for the system-audio track. Only spoken sentences go to Gemini (the cloud brain); status is a free read, start/stop/set-pair/speak-on/speak-off ask first. Handler core.meeting._tool_translate_meeting.",
+    "class": "confirm"
   },
   "translations": {
     "basis": "Manage UI string localization (keys, translations and locales): projects, keys, translations per language, import/export in JSON/PO/XLIFF, and machine translation with the product's own Gemini key. Handler core.translations._handler.",
@@ -2765,6 +2953,10 @@
   },
   "tuning_cents": {
     "basis": "Say how far apart two frequencies are in cents \u2014 hundredths of a semitone. Handler core.skills_music.tuning_cents.",
+    "class": "read"
+  },
+  "turn_timings": {
+    "basis": "Turn timings: the last turn's per-stage timings \u2014 planner, dispatch and TTS with offsets and durations \u2014 a pure read of the module-level last-turn record. Handler core.phase17_tools.turn_timings_handler.",
     "class": "read"
   },
   "two_way_sync_status": {
@@ -2859,9 +3051,17 @@
     "basis": "Plan advanced vehicle routes the operator describes: time-windowed delivery routes (VRPTW), pickup-and-delivery shipments, multi-depot fleets with different vehicles, and vehicle skills, breaks and working hours. Handler core.vehicle_routes.vehicle_routes.",
     "class": "free"
   },
+  "video_probe": {
+    "basis": "Video probe: duration, resolution, streams and codecs of a video file \u2014 a read-only probe of a file that already exists. Handler core.phase20_tools.video_probe_handler.",
+    "class": "read"
+  },
   "virtual_desktop": {
     "basis": "Work with Windows virtual desktops (Task View desktops): 'next' and 'previous' send the Win+Ctrl+arrow shortcuts, 'create' sends Win+Ctrl+D for a new desktop. Handler core.skills_desktop_prefs.virtual_desktop.",
     "class": "free"
+  },
+  "vision_status": {
+    "basis": "Vision status: whether the local vision model is downloaded and ready, and which rung is active \u2014 a pure read of the provisioner state. Handler core.phase17_tools.vision_status_handler.",
+    "class": "read"
   },
   "vocab_word": {
     "basis": "Give the word of the day from a built-in list of 24 useful words: the word, what it means, and an example sentence. Handler core.skills_study_drills.vocab_word.",
@@ -2914,6 +3114,10 @@
   "warranty_log": {
     "basis": "Log purchases with their warranties and know when cover runs out. Handler core.skills_admin_vault_logs.warranty_log.",
     "class": "free"
+  },
+  "watch": {
+    "basis": "Watch for something and get told once when it happens: file/price/page/download/battery/network/reply. A watch is a record, a check, and one alert per episode; list/status are free reads, add/remove/mute/unmute ask first. Handler core.skills_web_watch._tool_watch.",
+    "class": "confirm"
   },
   "watch_gestures": {
     "basis": "Watch the camera for hand gestures and face presence for a bounded time (default 10 seconds, at most 30), then report what was actually seen \u2014 the gestures that held long enough to trust (open palm, fist, pinch, point, wave, swipe left/right) and how many frames showed a face or a hand. Handler core.desktop.control_plus_files.watch_gestures.",
@@ -3081,6 +3285,10 @@
   },
   "writing_prompt": {
     "basis": "Deal a fresh writing prompt by combining a protagonist, a situation, a twist and a setting from VYUK's own fragment banks. Handler core.skills_creative_sound_words.writing_prompt.",
+    "class": "read"
+  },
+  "youtube_upload_status": {
+    "basis": "YouTube upload status: the remaining upload quota \u2014 a read-only quota status. Handler core.phase20_tools.youtube_upload_status_handler.",
     "class": "read"
   },
   "zip_control": {

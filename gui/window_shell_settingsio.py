@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -23,6 +22,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from .design_system.dialogs import HudDialog
 from voice_assistant.core.gui_facade import VERSION
 
 
@@ -58,9 +59,13 @@ class ShellSettingsIOMixin:
         import json as _json
         from datetime import datetime as _dt
 
-        path, _sel = QFileDialog.getSaveFileName(
-            self, "Export settings", "visor-settings.json",
-            "JSON files (*.json)")
+        # P9: the export picker is an in-theme preamble now.
+        path = HudDialog.pick_file(
+            self, "Export settings",
+            "Choose where to save your settings as a JSON file. "
+            "Keys and secrets are never included.",
+            "JSON files (*.json)", save=True,
+            initial="visor-settings.json")
         if not path:
             return
         payload = {
@@ -84,8 +89,11 @@ class ShellSettingsIOMixin:
     def _import_settings(self):
         import json as _json
 
-        path, _sel = QFileDialog.getOpenFileName(
-            self, "Import settings", "",
+        # P9: the import picker is an in-theme preamble now.
+        path = HudDialog.pick_file(
+            self, "Import settings",
+            "Choose a settings file to import. Keys and secrets "
+            "are never included in a settings file.",
             "JSON files (*.json);;All files (*)")
         if not path:
             return

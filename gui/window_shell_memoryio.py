@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -23,6 +22,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from .design_system.dialogs import HudDialog
 from PySide6.QtCore import (
     QEvent,
     QRectF,
@@ -61,9 +62,13 @@ class ShellMemoryIOMixin:
             self.mem_export_label.setText(f"Couldn't read memory: {e}")
             self.mem_export_label.setVisible(True)
             return
-        path, _sel = QFileDialog.getSaveFileName(
-            self, "Export memory", "visor-memory.json",
-            "JSON files (*.json)")
+        # P9: the export picker is an in-theme preamble now.
+        path = HudDialog.pick_file(
+            self, "Export memory",
+            "Choose where to save your remembered facts as a "
+            "JSON file.",
+            "JSON files (*.json)", save=True,
+            initial="visor-memory.json")
         if not path:
             return
         payload = {
@@ -112,8 +117,10 @@ class ShellMemoryIOMixin:
         the §7 export's missing other half."""
         import json as _json
 
-        path, _sel = QFileDialog.getOpenFileName(
-            self, "Import memory", "",
+        # P9: the import picker is an in-theme preamble now.
+        path = HudDialog.pick_file(
+            self, "Import memory",
+            "Choose a memory export file to bring facts in from.",
             "JSON files (*.json);;All files (*)")
         if not path:
             return
@@ -254,6 +261,7 @@ class ShellMemoryIOMixin:
         if not facts:
             return
         restored = 0
+        leftovers = 0
         for fact in facts:
             category = str(fact.get("category") or "general")
             key = str(fact.get("key") or "")
@@ -276,14 +284,26 @@ class ShellMemoryIOMixin:
             new_id = fact.get("_rename_new_id")
             if new_id is not None:
                 try:
-                    _memory_store().delete_fact(new_id)
+                    removed = bool(
+                        _memory_store().delete_fact(new_id))
                 except Exception:  # noqa: BLE001
-                    pass
+                    removed = False
+                if not removed:
+                    # 10b F1: the old fact was restored, but the
+                    # renamed copy could not be removed — both
+                    # rows are now stored; say so below instead
+                    # of presenting a clean undo.
+                    leftovers += 1
         self._refresh_memories()
         if restored:
-            self._notify(
-                f"Restored {restored} memor"
-                f"{'y' if restored == 1 else 'ies'}.")
+            note = (f"Restored {restored} memor"
+                    f"{'y' if restored == 1 else 'ies'}.")
+            if leftovers:
+                note += (f" ({leftovers} renamed "
+                         "cop{'y' if leftovers == 1 else 'ies'} "
+                         "could not be removed, so both versions "
+                         "are stored.)")
+            self._notify(note)
         else:
             self._notify(
                 "Couldn't restore those memories — "

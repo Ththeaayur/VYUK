@@ -446,8 +446,7 @@ def build_report_problem_dialog(parent=None, *, turn_text=None):
         QButtonGroup,
         QCheckBox,
         QDialog,
-        QFileDialog,
-        QGroupBox,
+            QGroupBox,
         QHBoxLayout,
         QLabel,
         QPlainTextEdit,
@@ -557,9 +556,13 @@ def build_report_problem_dialog(parent=None, *, turn_text=None):
         prepared = state["prepared"]
         if prepared is None:
             return
-        path, _filter = QFileDialog.getSaveFileName(
-            dlg, "Export problem bundle", "vyuk-problem-report.json",
-            "JSON files (*.json)")
+        # P9: the export picker is an in-theme preamble now.
+        path = HudDialog.pick_file(
+            dlg, "Export problem bundle",
+            "Choose where to save the problem bundle — a JSON "
+            "file with the diagnostics for this report.",
+            "JSON files (*.json)", save=True,
+            initial="vyuk-problem-report.json")
         if not path:
             return
         result = export_frozen_report(prepared, path)

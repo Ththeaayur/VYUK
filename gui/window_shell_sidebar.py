@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -65,6 +64,17 @@ from PySide6.QtGui import QIcon
 from voice_assistant.core.gui_facade import config
 from .icons import make_icon
 from .design_system.palette import parse_color
+
+
+# UI P6 (D-NAV, plan §6.1): every stack page's owning primary
+# (sidebar button index). Chat (button 1) owns no stack page —
+# it is stack 0 in chat mode, handled in _nav_button_for_page.
+_NAV_PRIMARY_FOR_PAGE = {
+    1: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2, 11: 2, 13: 2,  # Activity
+    2: 3, 10: 3, 12: 3,  # Memory (Contacts, Notes as tabs)
+    3: 4,  # Skills
+    4: 5, 14: 5,  # Settings (Devices as a group)
+}
 
 
 class ShellSidebarMixin:
@@ -256,20 +266,23 @@ class ShellSidebarMixin:
         # — nav labels mangled ("Activitv"), wake button clipped,
         # privacy card squeezed to an empty frame (title/body at
         # 0 px). The chrome (220 px frame, background, border)
-        # is unchanged; the column content now lives in a
-        # vertical scroll area inside the frame, so at short
-        # heights the footer scrolls into view instead of
-        # crushing. At normal heights no bar shows and the
-        # stretch below the nav keeps the footer pinned down.
+        # is unchanged; the NAV now lives in a vertical scroll
+        # area inside the frame, so at short heights the nav
+        # scrolls instead of crushing. P2 (§5.1): the footer
+        # (Settings, wake toggle, privacy card) is pinned OUTSIDE
+        # the scroll area, below it — always reachable, never
+        # scrolled out of view. At normal heights no bar shows
+        # and the stretch below the nav keeps the footer pinned
+        # down.
         shell_layout = QVBoxLayout(sidebar)
         shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
         sidebar_scroll = QScrollArea()
         sidebar_scroll.setWidgetResizable(True)
         sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        # UI Phase 5: fifteen buttons overflow the sidebar at
-        # short heights — _show_page scrolls the checked button
-        # into view through this area, so the selected workspace
+        # UI Phase 5: six buttons fit the sidebar at every
+        # height — _show_page still scrolls the checked button
+        # into view through this area, so the selected primary
         # is never half-cut below the fold.
         self._sidebar_scroll = sidebar_scroll
         sidebar_scroll.setHorizontalScrollBarPolicy(
@@ -281,17 +294,20 @@ class ShellSidebarMixin:
         # frame's own background.
         inner.setAutoFillBackground(False)
         sidebar_scroll.viewport().setAutoFillBackground(False)
-        shell_layout.addWidget(sidebar_scroll)
+        shell_layout.addWidget(sidebar_scroll, stretch=1)
         layout = QVBoxLayout(inner)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(4)
         self._sidebar_inner_layout = layout
 
         brand = QHBoxLayout()
-        mark = QLabel("V")
-        mark.setObjectName("brandMark")
-        mark.setFixedSize(30, 30)
-        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # P2 (§5.1): the brand mark is the orb mark, not a typed
+        # "V" — one mark, three sizes (orb mark in chrome, orb in
+        # chat, mini-orb in header). OrbMark paints itself from
+        # the resolved theme, so it needs no refresh hook.
+        from .orb_mark import OrbMark
+
+        mark = OrbMark(30)
         name = QLabel(config.assistant_name)
         name.setObjectName("brandName")
         self._sidebar_brand_name = name
@@ -301,80 +317,45 @@ class ShellSidebarMixin:
         layout.addLayout(brand)
         layout.addSpacing(24)
 
-        # Chat pass (2026-11-17, owner ruling: the sidebar is
-        # v6.3 exactly): the section labels are back and the
-        # Skills button is out — the block below is v6.3 verbatim.
-        # UI Slice 1 (2026-10-30, complexity doc CX-01,
-        # owner-approved): primary navigation is Home / Activity
-        # / Memory; Settings lives in the footer below the
-        # stretch; System Pulse, Senses, and Doctor live
-        # under a "SYSTEM" section (restore 2026-11-01: the
-        # §9.2 CORE / MISSION / ARCHIVE / SYSTEM labels, inside
-        # this same 220 px sidebar — see below). Stack indices
+        # UI P6 (D-NAV, plan §6.1): six primaries only — Home,
+        # Chat, Activity, Memory, Skills, Settings. The other
+        # nine pages are grouped under them (see
+        # _NAV_PRIMARY_FOR_PAGE below: Pulse / Senses / Doctor /
+        # Calendar / Inbox / Calls / Finance under Activity,
+        # Contacts / Notes under Memory, Devices under
+        # Settings) and reachable via Ctrl+K; no page is
+        # sidebar-only and none is unreachable. Stack indices
         # NEVER change (0 Home, 1 Activity, 2 Memory, 3 Skills,
         # 4 Settings, 5 System Pulse, 6 Senses, 7 Doctor,
         # 8 Calendar, 9 Inbox, 10 Contacts, 11 Calls, 12 Notes,
-        # 13 Finance, 14 Devices) —
-        # _show_page keeps stack-index semantics and
-        # the checked state is computed through
-        # _nav_page_indices (see window_chat._show_page).
-        # 15 nav buttons, 15 pages: Skills (stack 3) has its
-        # own button under CAPABILITIES since UI Phase 2
-        # (before that it was palette-only, S1 pin).
-        # UI Phase 5 (2026-11-27): Notes / Finance / Devices join
-        # as workspace buttons under WORKSPACES (stack 12–14);
-        # Settings stays the footer button, last in the list.
-        # Internal names are NOT renamed (CX-06
-        # renames are held for user testing); they only move
-        # under Advanced. Doctor's button is new in S1 (it was
-        # buttonless since the v5.57 owner override); its
-        # Settings-card, tray, and palette routes are unchanged.
-        # The four views (Stage 0 features batch
-        # 1) use the closest existing glyphs the same way: a grid
-        # for the Calendar month, "send" for Inbox mail, an
-        # address book for Contacts, a phone handset for Calls
-        # (voice calls). INTENTIONAL (world-view removal,
-        # 2026-11-05): the Globe button is gone, so its "globe"
-        # icon leaves this list with it; the icon template
-        # itself stays in gui/icons.py as part of the inline
-        # template set (the honest fallback for names the
-        # Phosphor bundle does not cover — B-R1-6).
-        # UI Phase 2 (2026-11-24): Doctor takes
-        # the Phosphor "heartbeat" (a pulse line in a heart —
-        # the old "check" inline template read as a tick, not a
-        # clinic), Contacts takes "address-book" (the old
-        # "square" read as a blank card), Calls takes
-        # "phone-call" (the old "mic" duplicated the wake
-        # button's mic), and Skills takes "shapes" (the
-        # catalogue mark). All four are Phosphor Duotone SVGs
-        # in the bundle (same pinned commit, same MIT —
-        # see gui/assets/icons/phosphor/BUNDLE_RECORD.md).
-        self._nav_icon_names = ["spark", "clock", "database",
-                                "shapes", "pulse", "senses",
-                                "heartbeat", "grid", "send",
-                                "address-book", "phone-call",
-                                "note", "currency-dollar", "house",
-                                "sliders"]
-        self._nav_page_indices = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 4]
+        # 13 Finance, 14 Devices) — _show_page keeps
+        # stack-index semantics and the checked state is
+        # computed through _nav_button_for_page (see
+        # window_chat_nav._show_page), not through
+        # _nav_page_indices (kept only for the badge lookup
+        # in gui/sidebar_badges.py).
+        # Chat has no stack page of its own: it is the
+        # conversation on Home (stack 0) with the composer
+        # focused. A stage-hidden full-width Chat needs a
+        # HUD-pin exemption in window_home_hud.py (P2-owned,
+        # frozen — _apply_breakpoint_tier fixes the chat width
+        # on every resize); recorded as a P9 follow-up, not
+        # fought with timers here. Chat is a real primary
+        # regardless: its own button, its own checked state,
+        # its own Ctrl+K row.
+        self._nav_icon_names = ["spark", "chat", "clock",
+                                "database", "shapes", "sliders"]
+        self._nav_page_indices = [0, 0, 1, 2, 3, 4]
         self.nav_buttons: list[QPushButton] = []
-        # (label, icon, stack page) in VISUAL order: the primary
-        # three, the Capabilities one, the Advanced four, the
-        # Views four, then the footer Settings.
-        # _nav_page_indices above is aligned to this same order.
+        # (label, icon, stack page) in VISUAL order: the five
+        # primaries, then the footer Settings. _nav_page_indices
+        # above is aligned to this same order (Chat shares
+        # stack 0 with Home).
         _nav_defs = [("Home", "spark", 0),
+                     ("Chat", "chat", 0),
                      ("Activity", "clock", 1),
                      ("Memory", "database", 2),
                      ("Skills", "shapes", 3),
-                     ("System Pulse", "pulse", 5),
-                     ("Senses", "senses", 6),
-                     ("Doctor", "heartbeat", 7),
-                     ("Calendar", "grid", 8),
-                     ("Inbox", "send", 9),
-                     ("Contacts", "address-book", 10),
-                     ("Calls", "phone-call", 11),
-                     ("Notes", "note", 12),
-                     ("Finance", "currency-dollar", 13),
-                     ("Devices", "house", 14),
                      ("Settings", "sliders", 4)]
         for label, icon, page in _nav_defs:
             btn = QPushButton(label)
@@ -386,103 +367,63 @@ class ShellSidebarMixin:
             btn.setAccessibleDescription(f"Show the {label} page")
             btn.setIcon(make_icon(icon, TEXT_MUTED))
             btn.setIconSize(QSize(18, 18))
-            btn.clicked.connect(lambda _=False, idx=page: self._show_page(idx))
+            if label == "Chat":
+                btn.clicked.connect(
+                    lambda _=False: self._show_chat_page())
+            elif label == "Home":
+                btn.clicked.connect(
+                    lambda _=False: self._show_home_page())
+            else:
+                btn.clicked.connect(
+                    lambda _=False, idx=page: self._show_page(idx))
             self.nav_buttons.append(btn)
-        # UI Phase 2 (D-P2-11): the two sidebar badges — Activity
-        # (pending approvals) and Inbox (unread mail). Created
-        # here as children of their buttons (nav_buttons[1] and
-        # [8] in the visual order above); refreshed by
-        # _refresh_sidebar_badges on every _show_page. The pills
-        # are display-only — tapping the button navigates.
+        # UI Phase 2 (D-P2-11) + UI P6: the two sidebar badges —
+        # Activity (pending approvals) and Inbox (unread mail).
+        # Both ride the Activity button now (plan §6.1: the
+        # unread badge is preserved on the Activity nav item);
+        # _separate_activity_badges stacks the unread pill
+        # below the approvals pill so they never overlap. The
+        # pills are display-only — tapping the button navigates.
         from .sidebar_badges import make_badge
 
-        self._badge_activity = make_badge(self.nav_buttons[1])
-        self._badge_inbox = make_badge(self.nav_buttons[8])
+        self._badge_activity = make_badge(self.nav_buttons[2])
+        self._badge_inbox = make_badge(self.nav_buttons[2])
         self._nav_labels = [label for label, _, _ in _nav_defs]
-        # Restore (2026-11-01, owner-delegated): the §9.2
-        # section labels inside the EXISTING 220 px sidebar —
-        # labels only. Same buttons, same order, same stack
-        # indices, same navigation behaviour. CORE groups Home,
-        # MISSION groups Activity, ARCHIVE groups Memory, SYSTEM
-        # groups System Pulse / Senses / Doctor
-        # (replacing the "Advanced / Explore" label). Stage 0
-        # features batch 1 adds VIEWS for Calendar / Inbox /
-        # Contacts / Calls (stack 8–11). UI Phase 2 adds
-        # CAPABILITIES for Skills (stack 3) — the Centre's
-        # button, after Memory.
-        _core_label = QLabel("CORE")
-        _core_label.setObjectName("muted")
-        self._sidebar_section_labels.append(_core_label)
-        layout.addWidget(_core_label)
-        layout.addWidget(self.nav_buttons[0])
-        layout.addSpacing(12)
-        _mission_label = QLabel("MISSION")
-        _mission_label.setObjectName("muted")
-        self._sidebar_section_labels.append(_mission_label)
-        layout.addWidget(_mission_label)
-        layout.addWidget(self.nav_buttons[1])
-        layout.addSpacing(12)
-        _archive_label = QLabel("ARCHIVE")
-        _archive_label.setObjectName("muted")
-        self._sidebar_section_labels.append(_archive_label)
-        layout.addWidget(_archive_label)
-        layout.addWidget(self.nav_buttons[2])
-        layout.addSpacing(12)
-        _capabilities_label = QLabel("CAPABILITIES")
-        _capabilities_label.setObjectName("muted")
-        self._sidebar_section_labels.append(_capabilities_label)
-        layout.addWidget(_capabilities_label)
-        layout.addWidget(self.nav_buttons[3])
-        layout.addSpacing(12)
-        _system_label = QLabel("SYSTEM")
-        _system_label.setObjectName("muted")
-        self._sidebar_section_labels.append(_system_label)
-        layout.addWidget(_system_label)
-        for btn in self.nav_buttons[4:7]:
+        # UI P6: six primaries need no section labels — the
+        # rail is five buttons (Settings lives in the footer
+        # below), then a stretch. _sidebar_section_labels
+        # stays as the empty list the compact-rail code
+        # iterates, so the rail hides nothing it should not.
+        for btn in self.nav_buttons[:5]:
             layout.addWidget(btn)
-        layout.addSpacing(12)
-        # UI Phase 3 (D-P3-12): the workspace buttons
-        # (Calendar / Inbox / Contacts / Calls, stack 8–11, plus
-        # Notes / Finance / Devices, stack 12–14, since UI Phase 5)
-        # sit under a WORKSPACES section at the VIEWS position. The
-        # VIEWS label is retired — the section is empty otherwise,
-        # and an empty section label is a lie. Relative order and
-        # stack indices are unchanged.
-        _views_label = QLabel("WORKSPACES")
-        _views_label.setObjectName("muted")
-        self._sidebar_section_labels.append(_views_label)
-        layout.addWidget(_views_label)
-        for btn in self.nav_buttons[7:14]:
-            layout.addWidget(btn)
-        # UI Phase 5: the three new workspaces carry a fuller
-        # accessible description (what the page holds), not just
-        # its name — the loop above sets "Show the X page".
-        self.nav_buttons[11].setAccessibleDescription(
-            "Show the Notes page — your notes, on this machine")
-        self.nav_buttons[12].setAccessibleDescription(
-            "Show the Finance page — money you record yourself")
-        self.nav_buttons[13].setAccessibleDescription(
-            "Show the Devices page — your home hub, on your network")
         layout.addSpacing(12)
         self.nav_buttons[0].setChecked(True)
         self._refresh_nav_icons(0)
 
         layout.addStretch()
+        # P2 (§5.1): the footer is pinned outside the scroll area,
+        # so the wake toggle and the privacy card are always
+        # reachable — at short heights the NAV scrolls, never the
+        # footer. (The D5 scroll area above holds nav only now.)
+        footer = QWidget()
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(16, 0, 16, 16)
+        footer_layout.setSpacing(4)
         # Footer: Settings lives here, not in the primary list.
-        layout.addWidget(self.nav_buttons[14])
+        footer_layout.addWidget(self.nav_buttons[5])
 
         wake_label = QLabel("Wake word")
         wake_label.setObjectName("muted")
         self._sidebar_wake_label = wake_label
-        layout.addWidget(wake_label)
+        footer_layout.addWidget(wake_label)
         self.btn_wake = QPushButton("Off — click to enable")
         self.btn_wake.setAccessibleDescription(
             "Turn the wake word on or off")
         self.btn_wake.setObjectName("chipBtn")
         self.btn_wake.setCheckable(True)
         self.btn_wake.clicked.connect(self._toggle_wake_word)
-        layout.addWidget(self.btn_wake)
-        layout.addSpacing(12)
+        footer_layout.addWidget(self.btn_wake)
+        footer_layout.addSpacing(12)
 
         # UI Phase 1 (Home plan §2): the sidebar privacy card is
         # ONE muted line — "Private by design" — at the foot of
@@ -502,7 +443,8 @@ class ShellSidebarMixin:
         p_title.setToolTip(privacy_copy.PRIVACY_PROMISE)
         p_layout.addWidget(p_title)
         self._sidebar_privacy_card = privacy
-        layout.addWidget(privacy)
+        footer_layout.addWidget(privacy)
+        shell_layout.addWidget(footer)
         return sidebar
 
     def _apply_sidebar_compact(self, compact: bool) -> None:
@@ -585,31 +527,71 @@ class ShellSidebarMixin:
             from .sidebar_badges import reposition_sidebar_badges
 
             reposition_sidebar_badges(self)
+            # UI P6: the two pills share the Activity button —
+            # re-stack them after the tier re-anchor.
+            try:
+                self._separate_activity_badges()
+            except Exception:  # noqa: BLE001 — badges never break nav
+                pass
         except Exception:  # noqa: BLE001 — floors are a nicety
             pass
 
+    def _nav_button_for_page(self, index: int):
+        """UI P6: the sidebar button that owns a stack page, or
+        None when the page has no primary (every page 0–14 is
+        mapped, so None only guards a future page). Stack 0 is
+        Home — or Chat when chat mode is on."""
+        try:
+            idx = int(index)
+        except Exception:  # noqa: BLE001 — a bad index owns nothing
+            return None
+        if idx == 0:
+            return 1 if getattr(self, "_chat_mode", False) else 0
+        return _NAV_PRIMARY_FOR_PAGE.get(idx)
+
+    def _separate_activity_badges(self):
+        """UI P6: both sidebar badges ride the Activity button
+        (plan §6.1 — the Inbox unread badge is preserved on the
+        Activity nav item). The module anchors each badge to its
+        button's icon corner, so two badges on one button would
+        overlap — the unread pill sits directly below the
+        approvals pill, or at the icon anchor when the approvals
+        pill is hidden. Never raises."""
+        try:
+            from .sidebar_badges import position_badge
+
+            inbox = getattr(self, "_badge_inbox", None)
+            activity = getattr(self, "_badge_activity", None)
+            buttons = getattr(self, "nav_buttons", []) or []
+            button = buttons[2] if len(buttons) > 2 else None
+            if inbox is None or button is None:
+                return
+            if not inbox.isVisible():
+                return
+            if activity is not None and activity.isVisible():
+                inbox.move(activity.x(),
+                           activity.y() + activity.height() + 2)
+            else:
+                position_badge(
+                    inbox, button,
+                    bool(getattr(self, "_sidebar_compact", False)))
+        except Exception:  # noqa: BLE001 — badges never break nav
+            pass
+
     def _refresh_nav_icons(self, active: int):
-        # `active` is a STACK page index. Nav buttons map through
-        # _nav_page_indices (visual order, NOT stack order), so
-        # the highlighted button is the one whose page matches,
-        # not the button at position `active`. Skills (stack 3)
-        # highlights its CAPABILITIES button since UI Phase 2.
-        # Look-fix 2026-11-24: the icon colours follow the
-        # resolved theme (the house TEXT is near-white — the
-        # active glyph was invisible on Light — and the house
-        # TEXT_MUTED is pale). The theme pass calls this too, so
-        # a theme change re-makes the icons with the page that
-        # is currently active.
+        # `active` is a STACK page index. UI P6: the active glyph
+        # follows the owning primary — a grouped page lights its
+        # primary (Calendar lights Activity), and stack 0 lights
+        # Chat in chat mode.
         _resolved = getattr(self, "_resolved_theme", None) or {}
         if isinstance(_resolved, dict):
             _text = _resolved.get("text", TEXT)
             _muted = _resolved.get("text_muted", TEXT_MUTED)
         else:
             _text, _muted = TEXT, TEXT_MUTED
-        _pages = getattr(self, "_nav_page_indices", None)
+        _primary = self._nav_button_for_page(active)
         for i, btn in enumerate(self.nav_buttons):
-            _page = _pages[i] if _pages and i < len(_pages) else i
-            color = _text if _page == active else _muted
+            color = _text if i == _primary else _muted
             btn.setIcon(make_icon(self._nav_icon_names[i], color))
 
     def _refresh_sidebar_badges(self):
@@ -625,5 +607,11 @@ class ShellSidebarMixin:
         from .sidebar_badges import refresh_sidebar_badges
 
         refresh_sidebar_badges(self)
+        # UI P6: the two pills share the Activity button — stack
+        # them instead of overlapping (see _separate_activity_badges).
+        try:
+            self._separate_activity_badges()
+        except Exception:  # noqa: BLE001 — badges never break nav
+            pass
 
 

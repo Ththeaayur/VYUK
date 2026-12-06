@@ -451,15 +451,23 @@ def render_today_text(view) -> str:
             lines.append("Spend today: not yet available — "
                          + str(spend.get("error") or ""))
         else:
+            # P4: real currency formatting — 2 decimals, never the
+            # old 4-decimal $0.0000 dump.
+            def _usd(value):
+                try:
+                    return f"${float(value or 0):,.2f}"
+                except (TypeError, ValueError):
+                    return "$0.00"
+
             lines.append(
-                f"Spend today: ${spend.get('today_usd', 0):.4f} "
-                f"(this month: ${spend.get('month_usd', 0):.4f})")
+                f"Spend today: {_usd(spend.get('today_usd', 0))} "
+                f"(this month: {_usd(spend.get('month_usd', 0))})")
             for row in spend.get("by_brain") or []:
                 lines.append(
                     f"  {row.get('brain', '')} · "
                     f"{row.get('model', '')}: "
                     f"{row.get('turns', 0)} turn(s), "
-                    f"${row.get('cost_usd') or 0:.4f}")
+                    f"{_usd(row.get('cost_usd') or 0)}")
         lines.append("")
         # Confirmations: present only with records.
         confs = view.get("confirmations") or {}
@@ -526,27 +534,40 @@ def render_today_text(view) -> str:
 
 
 def build_today_dialog(parent=None, db_path=None):
-    """The Today dialog: the rendered view plus one Undo button
-    per PENDING undo id (from pending_undo_ids() — never a
-    spent undo, never a feed entry id, never a single "undo
-    routine" button). Read-only apart from the undo buttons,
-    whose verdicts come from the executors themselves."""
+    """The Today dialog: a real dashboard, not a bare QListWidget
+    log dump (§5.5, P4). Date hero + hero numbers (actions today,
+    spend today, kill-chain state) + cards for Actions, Spend,
+    Confirmations and Kill chain — each with its own empty state
+    instead of a blank gap. Read-only apart from the undo buttons,
+    whose verdicts come from the executors themselves. Returns
+    (dialog, widgets) without exec()ing; ``widgets`` keeps the old
+    keys (``status``, ``view``, ``refresh``, ``close``, ``fill``,
+    ``undo_label``, ``undo_box``, ``do_undo``) — ``view`` is now
+    the cards container, not the QListWidget.
+    """
     from PySide6.QtWidgets import (
         QDialog,
         QHBoxLayout,
         QLabel,
-        QListWidget,
         QPushButton,
+        QScrollArea,
         QVBoxLayout,
         QWidget,
     )
+    from voice_assistant.gui.design_system.cards import (
+        Card,
+        HeroCard,
+        format_usd,
+    )
+    from voice_assistant.gui.design_system.empty import EmptyState
+    from voice_assistant.gui.design_system.error_state import ErrorState
     from voice_assistant.gui.style import DIALOG_STYLE
     from voice_assistant.gui.window_activity import perform_undo
 
     dlg = QDialog(parent)
     dlg.setWindowTitle("Today")
     dlg.setStyleSheet(DIALOG_STYLE)
-    dlg.resize(720, 560)
+    dlg.resize(760, 600)
     lay = QVBoxLayout(dlg)
     lay.setContentsMargins(20, 20, 20, 16)
     lay.setSpacing(10)
@@ -554,14 +575,82 @@ def build_today_dialog(parent=None, db_path=None):
     status.setObjectName("muted")
     status.setWordWrap(True)
     lay.addWidget(status)
-    view = QListWidget()
-    lay.addWidget(view, stretch=1)
+
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(0)
+    view = QWidget()
+    content = QVBoxLayout(view)
+    content.setContentsMargins(0, 0, 0, 0)
+    content.setSpacing(16)
+    scroll.setWidget(view)
+    lay.addWidget(scroll, stretch=1)
+
+    hero_row = QHBoxLayout()
+    hero_row.setSpacing(10)
+    hero_date = HeroCard(value="", label="Today")
+    hero_row.addWidget(hero_date, stretch=1)
+    hero_actions = HeroCard(value="0", label="Actions today")
+    hero_row.addWidget(hero_actions, stretch=1)
+    hero_spend = HeroCard(value="$0.00", label="Spend today")
+    hero_row.addWidget(hero_spend, stretch=1)
+    hero_kill = HeroCard(value="Ready", label="Kill chain")
+    hero_row.addWidget(hero_kill, stretch=1)
+    content.addLayout(hero_row)
+
+    actions_card = Card(title="Actions today")
+    actions_body = QVBoxLayout()
+    actions_body.setContentsMargins(0, 0, 0, 0)
+    actions_body.setSpacing(8)
+    actions_card.content_layout().addLayout(actions_body)
+    actions_empty = EmptyState(
+        headline="Nothing recorded yet",
+        sentence="Ask VYUK to do something and it will show up "
+                 "here, with what it cost and what can be undone.")
+    actions_card.content_layout().addWidget(actions_empty)
+    content.addWidget(actions_card)
+
+    spend_card = Card(title="Spend")
+    spend_body = QVBoxLayout()
+    spend_body.setContentsMargins(0, 0, 0, 0)
+    spend_body.setSpacing(4)
+    spend_card.content_layout().addLayout(spend_body)
+    content.addWidget(spend_card)
+
+    conf_card = Card(title="Confirmations asked today")
+    conf_body = QVBoxLayout()
+    conf_body.setContentsMargins(0, 0, 0, 0)
+    conf_body.setSpacing(4)
+    conf_card.content_layout().addLayout(conf_body)
+    content.addWidget(conf_card)
+
+    kill_card = Card(title="Kill chain")
+    kill_label = QLabel("")
+    kill_label.setWordWrap(True)
+    kill_card.content_layout().addWidget(kill_label)
+    content.addWidget(kill_card)
+
     undo_label = QLabel("Undoable actions:")
     undo_box = QWidget()
     undo_layout = QVBoxLayout(undo_box)
     undo_layout.setContentsMargins(0, 0, 0, 0)
-    lay.addWidget(undo_label)
-    lay.addWidget(undo_box)
+    undo_layout.setSpacing(8)
+    content.addWidget(undo_label)
+    content.addWidget(undo_box)
+
+    coverage_label = QLabel("")
+    coverage_label.setObjectName("muted")
+    coverage_label.setWordWrap(True)
+    content.addWidget(coverage_label)
+    error = ErrorState(
+        headline="Today is not available right now",
+        sentence="VYUK couldn't read today's record. Nothing was "
+                 "lost — try refreshing.",
+        fix_label="Try again")
+    error.hide()
+    content.addWidget(error)
+    content.addStretch(1)
+
     btn_row = QHBoxLayout()
     btn_row.addStretch(1)
     btn_refresh = QPushButton("Refresh")
@@ -571,14 +660,112 @@ def build_today_dialog(parent=None, db_path=None):
     btn_close.setDefault(True)
     lay.addLayout(btn_row)
 
+    def _clear_layout(layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
     def _fill():
         result = today_view(db_path=db_path)
+        try:
+            day = datetime.date.fromisoformat(
+                result.get("date", "") or "")
+            hero_date.set_value(day.strftime("%A, %d %B %Y"))
+        except ValueError:
+            hero_date.set_value(result.get("date", ""))
         status.setText(
             f"Today — {result.get('date', '')} (Asia/Kolkata). "
             f"{result.get('coverage', '')}")
-        view.clear()
-        for line in render_today_text(result).splitlines():
-            view.addItem(line)
+        coverage_label.setText(
+            f"{result.get('coverage', '')} "
+            f"{result.get('known_gap', '')}")
+        actions = result.get("actions") or {}
+        entries = actions.get("entries") or [] if actions.get("available") \
+            else []
+        hero_actions.set_value(str(len(entries)))
+        _clear_layout(actions_body)
+        actions_empty.setVisible(not entries)
+        for entry in entries[:10]:
+            row = QLabel(
+                f"{entry.get('when', '')} — {entry.get('title', '')}")
+            row.setWordWrap(True)
+            actions_body.addWidget(row)
+        if len(entries) > 10:
+            more = QLabel(f"… and {len(entries) - 10} more")
+            more.setObjectName("muted")
+            actions_body.addWidget(more)
+        spend = result.get("spend") or {}
+        if spend.get("available"):
+            hero_spend.set_value(
+                format_usd(spend.get("today_usd", 0)))
+            hero_spend.set_sub(
+                f"This month {format_usd(spend.get('month_usd', 0))}")
+        else:
+            hero_spend.set_value("$0.00")
+            hero_spend.set_sub("Spend not available yet")
+        _clear_layout(spend_body)
+        if not spend.get("available"):
+            spend_body.addWidget(QLabel(
+                "Spend today: not yet available — "
+                + str(spend.get("error") or "")))
+        else:
+            spend_body.addWidget(QLabel(
+                f"Today {format_usd(spend.get('today_usd', 0))} · "
+                f"this month {format_usd(spend.get('month_usd', 0))}"))
+            for row in spend.get("by_brain") or []:
+                spend_body.addWidget(QLabel(
+                    f"{row.get('brain', '')} · {row.get('model', '')}: "
+                    f"{row.get('turns', 0)} turn(s), "
+                    f"{format_usd(row.get('cost_usd') or 0)}"))
+        confs = result.get("confirmations") or {}
+        conf_entries = confs.get("entries") or []
+        _clear_layout(conf_body)
+        if conf_entries:
+            for entry in conf_entries:
+                conf_body.addWidget(QLabel(
+                    f"{entry.get('tool', '')} — "
+                    f"{entry.get('verdict', '')}"
+                    + (f" ({entry.get('reason', '')})"
+                       if entry.get("reason") else "")))
+        else:
+            conf_body.addWidget(QLabel(
+                "No confirmations recorded today."))
+        kill = result.get("kill_chain") or {}
+        if not kill.get("available"):
+            kill_label.setText("Kill chain: not yet available — "
+                               + str(kill.get("error") or ""))
+            hero_kill.set_value("Unknown")
+        else:
+            frozen = []
+            if kill.get("tools_frozen"):
+                frozen.append("tools frozen")
+            if kill.get("egress_frozen"):
+                frozen.append("egress frozen")
+            if kill.get("brain_frozen"):
+                frozen.append("brain frozen")
+            state = (f"rung {kill.get('rung', 0)} "
+                     f"({kill.get('name', '')})")
+            if frozen:
+                state += " — " + ", ".join(frozen)
+            if kill.get("reason"):
+                state += f" — {kill.get('reason')}"
+            kill_label.setText(f"Kill chain: {state}")
+            hero_kill.set_value(
+                "Stopped" if kill.get("stopped") else "Ready")
+            hero_kill.set_edge(
+                "danger" if kill.get("stopped") else "line")
+        verified = result.get("chain_verified")
+        if verified is False:
+            error.set_headline("Record chain mismatch")
+            error.set_sentence(
+                "The record chain did not verify — records may "
+                "have been tampered with. Ask VYUK to check the "
+                "record before trusting today's numbers.")
+            error.show()
+        else:
+            error.hide()
         while undo_layout.count():
             item = undo_layout.takeAt(0)
             widget = item.widget()
@@ -600,6 +787,7 @@ def build_today_dialog(parent=None, db_path=None):
         _fill()
         return result
 
+    error.fix_requested.connect(_fill)
     btn_refresh.clicked.connect(_fill)
     btn_close.clicked.connect(dlg.accept)
     _fill.latest = None

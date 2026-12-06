@@ -180,10 +180,10 @@ class CommandPalette(QDialog):
         if win is None:
             return commands
 
-        def go(idx, label):
+        def go(idx, label, description=""):
             return {"label": label,
                     "action": (lambda i=idx: win._show_page(i)),
-                    "kind": "PAGE", "description": "",
+                    "kind": "PAGE", "description": description,
                     "action_id": f"page_{idx}", "consequential": False}
 
         def _go_reminders_scheduled():
@@ -198,6 +198,17 @@ class CommandPalette(QDialog):
         # S1 alias: the pre-S1 "Assistant" label still finds the
         # same page (stack 0) — no route is lost in the rename.
         commands.append(go(0, "Go to Assistant"))
+        # UI P6 (D-NAV): Chat is a primary — the conversation on
+        # Home with the composer focused (win._show_chat_page).
+        # The action is a lambda, like every other row: the
+        # palette is also built against stub parents (the a11y
+        # + audit suites), and an eager attribute read would
+        # raise there.
+        commands.append({"label": "Go to Chat",
+                         "action": (lambda: win._show_chat_page()),
+                         "kind": "PAGE", "description": "",
+                         "action_id": "page_chat",
+                         "consequential": False})
         commands.append(go(1, "Go to Activity"))
         commands.append({"label": "Go to Reminders",
                          "action": _go_reminders_scheduled,
@@ -225,33 +236,88 @@ class CommandPalette(QDialog):
                          "action_id": "page_3_browse",
                          "consequential": False})
         commands.append(go(4, "Go to Settings"))
-        commands.append(go(5, "Go to Pulse"))
-        commands.append(go(6, "Go to Senses"))
-        commands.append(go(7, "Go to Doctor"))
+        # UI P6: the grouped pages keep their "Go to" rows — the
+        # description names the owning primary (plan §6.1), so
+        # the palette teaches the grouping while it routes.
+        commands.append(go(5, "Go to Pulse", "in Activity"))
+        commands.append(go(6, "Go to Senses", "in Activity"))
+        commands.append(go(7, "Go to Doctor",
+                           "in Activity · Diagnostics"))
         # Stage 0 features batch 1 (Group D): the views — stack
         # 8–11, same "Go to" shape as the other pages.
-        commands.append(go(8, "Go to Calendar"))
-        commands.append(go(9, "Go to Inbox"))
-        commands.append(go(10, "Go to Contacts"))
-        commands.append(go(11, "Go to Calls"))
+        commands.append(go(8, "Go to Calendar", "in Activity · Today"))
+        commands.append(go(9, "Go to Inbox",
+                           "in Activity · unread mail"))
+        commands.append(go(10, "Go to Contacts", "in Memory · People"))
+        commands.append(go(11, "Go to Calls",
+                           "in Activity · call history"))
         # UI Phase 5 (2026-11-27): the three new workspaces —
         # stack 12–14, same "Go to" shape.
-        commands.append(go(12, "Go to Notes"))
-        commands.append(go(13, "Go to Finance"))
-        commands.append(go(14, "Go to Devices"))
-        # Settings cards, in page order (derived, not hardcoded,
-        # so a rename can never strand a palette row).
+        commands.append(go(12, "Go to Notes", "in Memory · Notes"))
+        commands.append(go(13, "Go to Finance",
+                           "in Activity · Spending"))
+        commands.append(go(14, "Go to Devices", "in Settings"))
+        # UI P6: conversation days — the newest days, newest
+        # first, opening that day's window through the same
+        # path the Conversations dialog uses. A missing helper
+        # or an empty store is zero rows, never a broken
+        # palette; a day's rows are the stored rows, so the
+        # open is the real history window, not a prefill.
         try:
-            content = getattr(win, "settings_content", None)
-            if content is not None:
-                for lbl in content.findChildren(QLabel, "sectionTitle"):
-                    title = lbl.text()
+            _days_fn = getattr(win, "_chat_conversation_days", None)
+            if callable(_days_fn):
+                for _day in _days_fn(limit=10):
+                    _rows = _day.get("rows") or []
+                    if not _rows:
+                        continue
+                    _label = (f"{_day.get('label', '')} — "
+                              f"{_day.get('title', '')}").strip(" —")
+                    _key = _day.get("key") or ""
                     commands.append(
-                        {"label": title,
-                         "action": (lambda t=title: win.show_settings_card(t)),
-                         "kind": "SETTING", "description": "",
-                         "action_id": "setting_card",
+                        {"label": _label,
+                         "action": (lambda r=_rows:
+                                    win._chat_open_history_day(r)),
+                         "kind": "CHAT",
+                         "description":
+                             f"Conversation · {_day.get('count', 0)} "
+                             "messages",
+                         "action_id": ("chat_day_" + _key
+                                       if _key else "chat_day"),
                          "consequential": False})
+        except Exception:  # noqa: BLE001 — conversation rows optional
+            pass
+        # Settings cards, in page order (derived, not hardcoded,
+        # so a rename can never strand a palette row). UI P6:
+        # derived from the card map (_settings_card_texts), not
+        # from settings_content — Settings is sectioned now, so
+        # the content widget holds only the shown section while
+        # the map holds every card. The settings_content path
+        # stays as the fallback for a bare window without the
+        # map.
+        _settings_titles: list[str] = []
+        try:
+            _card_texts = getattr(win, "_settings_card_texts", None)
+            if isinstance(_card_texts, dict) and _card_texts:
+                for _card in _card_texts:
+                    _title = ""
+                    for _lbl in _card.findChildren(
+                            QLabel, "sectionTitle"):
+                        _title = _lbl.text()
+                        break
+                    if _title:
+                        _settings_titles.append(_title)
+            if not _settings_titles:
+                content = getattr(win, "settings_content", None)
+                if content is not None:
+                    for lbl in content.findChildren(QLabel, "sectionTitle"):
+                        _settings_titles.append(lbl.text())
+            for _title in _settings_titles:
+                commands.append(
+                    {"label": _title,
+                     "action": (lambda t=_title: win.show_settings_card(t)),
+                     "kind": "SETTING", "description": "",
+                     "action_id": "setting_card",
+                     "consequential": False})
         except Exception:  # noqa: BLE001
             pass
         # Setting actions — the existing toggles, via real clicks

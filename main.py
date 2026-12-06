@@ -98,6 +98,23 @@ from voice_assistant.gui.style import load_bundled_fonts
 
 
 def main():
+    # Commercial Phase 3 (extension-first): the installer runs
+    # `vyuk.exe --register-browser-host` after install to write
+    # the native-messaging host manifest + registry keys before
+    # first run. It registers and exits — no window, no Qt app —
+    # so it runs before anything else constructs. A failure
+    # exits non-zero (the installer treats it as best-effort);
+    # VYUK re-registers on every normal start anyway.
+    if "--register-browser-host" in sys.argv:
+        try:
+            from voice_assistant.core.browser import (
+                install_register as _reg)
+            ok, message = _reg.register_browser_host()
+            print(f"[browser] register: ok={ok} {message}")
+            return 0 if ok else 1
+        except Exception as exc:  # noqa: BLE001 — report, exit 1
+            print(f"[browser] register failed: {exc}")
+            return 1
     # Auto-update (v5.2): apply an update staged by a previous run
     # BEFORE anything else constructs. Guarded end to end — the
     # updater reports outcomes as state dicts and logs them to
@@ -110,6 +127,22 @@ def main():
         updater.apply_staged()
     except Exception as exc:  # noqa: BLE001 — startup survives the updater
         print(f"[updater] apply_staged failed, starting normally: {exc}")
+
+    # Second person (Phase 15, 15.5): point the stores at the
+    # active profile's data root BEFORE anything constructs one.
+    # apply_active_profile reads profiles/active.json, sets the
+    # disk index's data dir, and clears the in-run switch record;
+    # the other stores consult the same resolver at call time.
+    # Guarded end to end — a profiles failure must never stop
+    # VYUK from starting, and the resolver falls back to the
+    # single data dir on its own.
+    try:
+        from voice_assistant.core import profiles as _profiles
+
+        _profile_root = _profiles.apply_active_profile()
+        print(f"[profiles] data root: {_profile_root}")
+    except Exception as exc:  # noqa: BLE001 — startup survives profiles
+        print(f"[profiles] apply_active_profile failed, starting normally: {exc}")
 
     # Install-tree integrity (v5.47, programme item 10): verify the
     # program files on disk against the signed install manifest
@@ -199,6 +232,23 @@ def main():
     except Exception as exc:  # noqa: BLE001 — startup survives
         print(f"[safe-mode] check failed, starting normally: {exc}")
 
+    # Browser extension (commercial Phase 3, extension-first):
+    # register the native host (re-written every start), start
+    # the localhost channel so the rendezvous file exists, and
+    # register the extension route probe so click_anywhere sees
+    # the route live. Guarded end to end — a failure never stops
+    # the launch; the route simply stays unavailable until its
+    # host lands, and the connect widget says so.
+    try:
+        from voice_assistant.core.browser import (
+            extension_route as _ext_route)
+        _ext = _ext_route.ensure_browser_extension()
+        print(f"[browser] host: {_ext['host_message']}; "
+              f"channel: {_ext['channel_message']}")
+    except Exception as exc:  # noqa: BLE001 — startup survives
+        print(f"[browser] extension wiring failed, starting "
+              f"normally: {exc}")
+
     # Capability probes (v5.54, Wave 0 — EY-H1's report-only
     # leg): a few seconds after startup, probe the bundled
     # capabilities for ACTUALLY working (the OCR legs here; the
@@ -259,18 +309,72 @@ def main():
     # the microphone and the local-brain port — point at the running
     # one and exit quietly instead. The lock object must stay
     # referenced for the life of the process, hence storing it on app.
+    # Phase 19 item 11 (D2): "Send to VYUK" — a file path on the
+    # command line is a handover, not a second launch. When VYUK is
+    # already running, the paths go to the send-to inbox and this
+    # launch exits; the running instance polls the inbox and picks
+    # them up as current-file context.
+    sent_files = [a for a in sys.argv[1:] if os.path.isfile(a)]
     instance_lock = presence.acquire_single_instance()
     if instance_lock is None:
-        HudDialog.information(
-            None,
-            "VYUK",
-            "VYUK is already running — check your tray/mini orb.",
-        )
+        if sent_files:
+            try:
+                from voice_assistant.core.file_qa import (
+                    deliver_to_running_instance)
+                deliver_to_running_instance(sent_files)
+            except Exception:  # noqa: BLE001 — handoff never raises
+                pass
+            HudDialog.information(
+                None,
+                "VYUK",
+                "VYUK is already running — your file was handed to "
+                "it. Ask it about the file by voice.",
+            )
+        else:
+            HudDialog.information(
+                None,
+                "VYUK",
+                "VYUK is already running — check your tray/mini orb.",
+            )
         return
     app.nova_instance_lock = instance_lock
 
+    if sent_files:
+        try:
+            from voice_assistant.core.file_qa import set_current_files
+            set_current_files(sent_files)
+        except Exception:  # noqa: BLE001 — a failed handover never
+            pass  # blocks startup; the user can hand the file again.
+
     window = MainWindow(service_host=ServiceHost())
     window.show()
+
+    # 10g (F8): warm the Whisper model on its own daemon thread,
+    # right after first paint — the first voice turn then starts
+    # warm instead of paying the model load mid-turn. A separate
+    # thread (not the deferred-startup-checks thread below): a
+    # model load there would delay the integrity check behind it.
+    # Guarded end to end; never breaks launch. On a first launch
+    # without the model this triggers the same bounded download
+    # first use would have triggered, just earlier.
+    try:
+        import threading as _threading
+
+        def _warm_whisper_model():
+            try:
+                from voice_assistant.core.voice import asr as _asr
+
+                _status = _asr.warm_whisper_model()
+                print(f"[STT] Whisper warm-up: {_status['status']} "
+                      f"({_status.get('model') or 'default'})")
+            except Exception as exc:  # noqa: BLE001 — never breaks launch
+                print(f"[STT] Whisper warm-up failed: {exc}")
+
+        _threading.Thread(target=_warm_whisper_model,
+                          name="vyuk-whisper-warmup",
+                          daemon=True).start()
+    except Exception:  # noqa: BLE001 — startup survives
+        pass
 
     # Corrupt memory DB (round-3 C3-F2): if the memory store found
     # data/assistant.db damaged at import, it quarantined the file

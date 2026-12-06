@@ -1,77 +1,69 @@
 # Refactor Phase 1 step 5: moved verbatim from gui/window_widgets.py (split by family).
+# P3 (UI master plan §4.2): the bubble is rebuilt — distinct user /
+# assistant treatments, a 32px orb avatar on assistant bubbles, 15px
+# body at 150% leading, real markdown, real code blocks, a streaming
+# caret, a hover action bar ABOVE the bubble, timestamps on
+# hover/focus, and no dimming of old messages ever again.
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
-    QPlainTextEdit,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 from PySide6.QtCore import (
     Property,
-    QElapsedTimer,
     QEvent,
-    QObject,
     QPoint,
-    QParallelAnimationGroup,
-    QPauseAnimation,
-    QPropertyAnimation,
-    QSequentialAnimationGroup,
     QSize,
     Qt,
     QTimer,
-    Signal,
 )
 from PySide6.QtGui import (
-    QColor,
-    QFont,
     QFontMetrics,
     QGuiApplication,
     QImage,
-    QPainter,
-    QPainterPath,
-    QPen,
     QPixmap,
-    QRadialGradient,
 )
 import datetime
+import html as _html
+import re as _re
 
-from .window_widgets_chatbits import _CodeBlock
-from .window_widgets_helpers import _md_lite
+from .design_system.palette import with_alpha
+from .icons import make_icon
+from .style_tokens import (
+    ACCENT,
+    AMBER,
+    DISPLAY_FONT_STACK,
+    MONO_FONT_STACK,
+    TEXT,
+    TEXT_MUTED,
+)
+from .window_widgets_chatbits import (
+    MiniEq,
+    _CodeBlock,
+    _orb_avatar_widget,
+    _painted_icon,
+)
 from .window_widgets_helpers import _rendered_plain
-from .window_widgets_helpers import _split_segments
 from .window_widgets_helpers import strip_markdown_plain
-from .style_tokens import MONO_FONT_STACK, first_font_family
 
 
-
-
-# v5.51 item 12: hover-action geometry. The generic QPushButton
-# sheet (gui/style.py) pads buttons 8px vertical / 16px horizontal
-# with a 1px border; the actions row derives its button sizes from
-# those numbers plus each button's OWN font metrics at placement
-# time, so a label fits under whatever metrics are current — never
-# a size frozen at construction (the v5.16 failure class, this
-# time inside the actions row itself).
+# v5.51 item 12: hover-action geometry. (Kept as module constants:
+# gui/window_widgets.py re-exports them, and the actions bar still
+# sizes its buttons from the generic button sheet. P3 moves the bar
+# above the bubble as a layout item, so the placement constants
+# below are retained for that re-export, not for positioning.)
 _ACTION_PAD_X = 16
 
 _ACTION_PAD_Y = 8
 
 _ACTION_BORDER = 1
 
-# The sender line sits at the content layouts' top margin (12px
-# on both bubble kinds); the row hangs below it, clear of its
-# rect — the old fixed y=6 corner slot always overlapped it, and
-# under scaled metrics the row rode up over the bubble's top edge.
 _ACTIONS_TOP_MARGIN = 12
 
 _ACTIONS_WHO_GAP = 3
@@ -82,109 +74,387 @@ _ACTIONS_BOTTOM_INSET = 4
 
 _ACTIONS_MIN_TOP = 2
 
-# Chat UI (2026-11-16): restored previous-day messages render
-# slightly muted — the live reply is the only thing that should
-# read at full strength. The fade-in ends at this opacity for a
-# dimmed bubble and its finish re-installs the dim effect.
+# P3: the 60% rule is deleted. Old messages are NEVER dimmed — the
+# dimming read as broken, and day dividers are what separate old
+# from new. set_dimmed() is a no-op kept for the call sites; the
+# constant stays so the bubbles mixin import does not break.
 _DIMMED_OPACITY = 0.6
 
-class ChatBubble(QFrame):
-    """One conversation message — user right, VYUK left, fade-in on arrival.
+# P3: the assistant avatar is a 32px orb mark; the user bubble
+# carries no avatar — its accent tint is the identity.
+_AVATAR_SIZE = 32
+_AVATAR_GAP = 8
+# P3: bubble cap 720px (was 560); the transcript's viewport cap in
+# the bubbles mixin still applies on top.
+_BUBBLE_MAX_W = 720
 
-    U6 (visual channel): a bubble may also carry an image — a diagram
-    the tutor drew, or a figure from a course file he supplied — with
-    its caption and source attribution. The image is keyword-only
-    (``image`` a QPixmap/QImage, ``caption``/``source`` already
-    gold-guarded by ``visual_channel.build_image_message``); the
-    bubble never sees the gold."""
+
+def _split_segments_full(text: str):
+    """Like helpers._split_segments but keeps the fence language:
+    (kind, lang, seg) triples — ("prose", "", text) or
+    ("code", "python", code). The language tag is a single word on
+    the fence line, exactly the rule the helper uses to strip it."""
+    parts = str(text or "").split("```")
+    out = []
+    for i, part in enumerate(parts):
+        if i % 2 == 1:
+            lang = ""
+            code = part
+            if "\n" in code:
+                first, rest = code.split("\n", 1)
+                if first.strip() and " " not in first.strip() \
+                        and len(first.strip()) <= 12:
+                    lang = first.strip()
+                    code = rest
+            out.append(("code", lang, code.strip("\n")))
+        elif part.strip():
+            out.append(("prose", "", part.strip("\n")))
+    return out or [("prose", "", str(text or ""))]
+
+
+def _md_inline(text: str) -> str:
+    """Inline markdown on one already-escaped line: `code` (guarded
+    first, so markers inside code never format), [text](url) links,
+    bare-URL autolinks, **bold**, *italic*, ~~strike~~."""
+    codes = {}
+
+    def _stash(m):
+        key = f"\x00CODE{len(codes)}\x00"
+        codes[key] = (
+            '<span style="font-family:' + MONO_FONT_STACK + ';'
+            f'background-color:{with_alpha(TEXT, 20)};'
+            'padding:2px 4px">'
+            + m.group(1) + '</span>')
+        return key
+
+    text = _re.sub(r"`([^`\n]+)`", _stash, text)
+    text = _re.sub(
+        r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
+        r'<a href="\2">\1</a>', text)
+
+    def _link(m):
+        url = m.group(0)
+        trail = ""
+        while url and url[-1] in ".,!?":
+            trail = url[-1] + trail
+            url = url[:-1]
+        if url.endswith(")") and "(" not in url:
+            trail = ")" + trail
+            url = url[:-1]
+        return f'<a href="{url}">{url}</a>{trail}'
+
+    # The lookbehind keeps a URL that is already a link's href
+    # from being linkified a second time.
+    text = _re.sub(r'(?<!href=")https?://[^\s<]+', _link, text)
+    # Emphasis content must hug its markers (start/end non-space),
+    # so arithmetic like "2 * 3 * 4" never turns into italics.
+    text = _re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"<b>\1</b>", text)
+    text = _re.sub(r"(?<!\*)\*(\S(?:[^*\n]*?\S)?)\*(?!\*)",
+                    r"<i>\1</i>", text)
+    text = _re.sub(r"~~(\S(?:.*?\S)?)~~", r"<s>\1</s>", text)
+    for key, span in codes.items():
+        text = text.replace(key, span)
+    return text
+
+
+def _is_table_sep(line: str) -> bool:
+    """A markdown table separator row: | --- | --- | (colons for
+    alignment are allowed)."""
+    cells = [c.strip() for c in line.strip().strip("|").split("|")]
+    return bool(cells) and all(
+        _re.fullmatch(r":?-{3,}:?", c) for c in cells)
+
+
+def _md_table(rows) -> str:
+    """One markdown table: first row is the header, the rest body.
+    Cell text is inline-formatted."""
+    def _cells(row):
+        return [c.strip() for c in row.strip().strip("|").split("|")]
+
+    head = _cells(rows[0])
+    parts = ["<tr>" + "".join(
+        f"<th>{_md_inline(c)}</th>" for c in head) + "</tr>"]
+    for row in rows[1:]:
+        parts.append("<tr>" + "".join(
+            f"<td>{_md_inline(c)}</td>" for c in _cells(row)) + "</tr>")
+    return ('<table border="1" cellpadding="4" cellspacing="0">'
+            + "".join(parts) + "</table>")
+
+
+def _md_full(text: str) -> str:
+    """Real markdown for bubble bodies (P3 §4.2): headings with
+    real sizes (H1 20px Orbitron, H2 16px, H3 13px), tables,
+    blockquotes (accent bar + muted text), task lists (real
+    checkbox characters), strikethrough, HR, [text](url) links and
+    bare-URL autolinks, bold/italic/inline code. The text is
+    HTML-escaped BEFORE any markup is applied, so nothing a model,
+    a web page, or a pasted page produced can inject tags — the
+    only tags in the output are inserted here. (The core
+    markdown-it renderer needs markdown-it-py, which is not
+    installed, and drives the off-screen v564 document, not the
+    on-screen bubbles — so the bubble renderer lives here.)"""
+    esc = _html.escape(text or "", quote=True)
+    lines = esc.split("\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        s = ln.lstrip()
+        # Table: header row + separator row, then body rows.
+        if (s.startswith("|") and i + 1 < len(lines)
+                and _is_table_sep(lines[i + 1])):
+            rows = [ln]
+            i += 2
+            while i < len(lines) \
+                    and lines[i].lstrip().startswith("|"):
+                rows.append(lines[i])
+                i += 1
+            out.append(_md_table(rows))
+            continue
+        if s.startswith("#"):
+            head = s.lstrip("#")
+            if head.startswith(" ") and head.strip():
+                level = len(s) - len(s.lstrip("#"))
+                body = _md_inline(head[1:].strip())
+                if level == 1:
+                    out.append(
+                        f'<div style="font-family:{DISPLAY_FONT_STACK};'
+                        f'font-size:20px;font-weight:600">{body}</div>')
+                elif level == 2:
+                    out.append(
+                        '<div style="font-size:16px;font-weight:600">'
+                        f'{body}</div>')
+                else:
+                    out.append(
+                        '<div style="font-size:13px;font-weight:600">'
+                        f'{body}</div>')
+                i += 1
+                continue
+        if _re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s.strip() or " "):
+            out.append("<hr/>")
+            i += 1
+            continue
+        # Blockquote: "> " lines — note the text was HTML-escaped
+        # above, so the marker is "&gt; " (5 chars), not "> ".
+        if s.startswith("&gt; "):
+            parts = []
+            while i < len(lines) \
+                    and lines[i].lstrip().startswith("&gt; "):
+                parts.append(lines[i].lstrip()[5:])
+                i += 1
+            body = "<br/>".join(_md_inline(p) for p in parts)
+            out.append(
+                '<table cellpadding="0" cellspacing="0"><tr>'
+                f'<td width="4" style="background-color:{ACCENT}">'
+                ' </td>'
+                f'<td style="padding-left:8px;color:{TEXT_MUTED}">'
+                f'{body}</td></tr></table>')
+            continue
+        m = _re.match(r"^[-•] \[( |x|X)\] (.*)$", s)
+        if m:
+            box = "☑" if m.group(1).strip().lower() == "x" else "☐"
+            out.append(box + " " + _md_inline(m.group(2)))
+            i += 1
+            continue
+        if s.startswith("- ") or s.startswith("• "):
+            out.append("&nbsp;&nbsp;• " + _md_inline(s[2:]))
+            i += 1
+            continue
+        if _re.match(r"\d+\.\s", s):
+            out.append("&nbsp;&nbsp;" + _md_inline(s))
+            i += 1
+            continue
+        out.append(_md_inline(ln) if ln.strip() else "")
+        i += 1
+    return "<br/>".join(out)
+
+
+def system_line_widget(text: str, kind: str = "day"):
+    """One system line, four distinct treatments (P3 §4.2):
+
+    - "day": a day divider — centred mono caps, 1px rules either
+      side (a row widget: rule, label, rule).
+    - "new": "New since" — an accent pill.
+    - "error": an inline error (danger wash + danger text).
+    - "stopped": "Stopped." — a muted pill.
+    The transcript builders (window_chat_bubbles.py) create plain
+    centred labels today; they switch to this factory when they
+    pass the kind — the QSS rules land with this change."""
+    if kind == "day":
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 8, 0, 8)
+        lay.setSpacing(8)
+        left = QFrame()
+        left.setObjectName("chatDividerRule")
+        left.setFixedHeight(1)
+        lay.addWidget(left, 1)
+        lbl = QLabel(text)
+        lbl.setObjectName("chatDivider")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(lbl)
+        right = QFrame()
+        right.setObjectName("chatDividerRule")
+        right.setFixedHeight(1)
+        lay.addWidget(right, 1)
+        return row
+    lbl = QLabel(text)
+    lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    lbl.setWordWrap(True)
+    if kind == "new":
+        lbl.setObjectName("newSincePill")
+    elif kind == "error":
+        lbl.setObjectName("systemLineError")
+    elif kind == "stopped":
+        lbl.setObjectName("systemLineStopped")
+    else:
+        lbl.setObjectName("chatDivider")
+    return lbl
+
+
+def _repolish(widget):
+    """Re-apply the stylesheet after a dynamic property or
+    objectName change (QSS does not re-evaluate on its own)."""
+    try:
+        style = widget.style()
+        style.unpolish(widget)
+        style.polish(widget)
+        widget.update()
+    except Exception:  # noqa: BLE001 — cosmetics never break chat
+        pass
+
+class ChatBubble(QFrame):
+    """One message in the transcript (P3 §4.2).
+
+    The outer frame is a transparent wrapper — it is what the
+    transcript sizes and fades — holding, in order, the hover action
+    bar (a layout item ABOVE the bubble, so it never covers text)
+    and a row of [32px orb avatar | bubble frame]. The inner frame
+    (``bubbleUser`` / ``bubbleNova``) carries the sender label, the
+    body, the image, the quote, the foot rows, and the timestamp.
+
+    Speaker: user = accent-tint fill, no avatar; assistant = L1
+    fill with a 32px orb mark on the group head. Sender label only
+    on the first message of a run. Body 15px Sora at 150% leading.
+    Max width 720px. Grouping: 4px gap inside a run, 16px on a
+    speaker change (the transcript sets the gaps; this file keeps
+    the widths consistent with the avatar). Old messages are NEVER
+    dimmed — see set_dimmed()."""
 
     def __init__(self, who: str, text: str, is_user: bool,
                  time_str: str | None = None,
                  image=None, caption=None, source=None,
                  spoken: bool = False):
         super().__init__()
-        self.setObjectName("bubbleUser" if is_user else "bubbleNova")
-        # UI a11y foundations (2026-10-30): bubbles are keyboard
-        # stops, so their hover actions are reachable without a
-        # mouse. Focus shows the row exactly like hover does;
-        # focus leaving the bubble subtree hides it again (see
-        # focusInEvent/focusOutEvent/_maybe_hide_actions below).
-        # A focused bubble also carries its sender as its
-        # accessible name; the body text stays readable as labels.
+        self.setObjectName("chatBubble")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName(f"Message from {who}")
-        self.setMaximumWidth(560)
-        self._plain_text = text
         self._is_user = is_user
-        # Chat UI (2026-11-16): the window sets these after
-        # construction — the transcript-tree id this bubble
-        # renders, and the callback every action reports to.
-        # (Actions report a kind string; the window owns the
-        # behaviour. Copy stays local: it needs no window.)
-        self._chat_msg_id = None
-        self._on_chat_action = None
-        # Chat UI (2026-11-16): a streaming bubble is a live
-        # reply still arriving; a dimmed bubble is a restored
-        # previous-day message. Both are set after construction
-        # by the window, never by the bubble itself.
+        self._plain_text = text or ""
         self._stream_lbl = None
-        self._chat_dimmed = False
+        self._stream_html = ""
+        self._caret_timer = None
+        self._caret_on = True
+        self._msg_label = None
+        self._lbl0 = None
+        self._body_widgets = []
+        self._segments = []
+        self._quote_btn = None
         self._status_row = None
         self._status_lbl = None
         self._status_retry = None
         self._version_row = None
         self._version_lbl = None
         self._version_note = None
-        self._quote_btn = None
-        self._body_widgets = []
-        # UI rethink Build 1: the diamond chip is removed — her
-        # bubbles use the same single-column layout as the user's.
-        # The chip was a v5.45 F8 avatar column; the sender label
-        # (10.5 mono caps, group head only) names the speaker now,
-        # and the bubble's width is the text's, not the chip's.
-        # Padding is 10 px vertical / 12 px horizontal (§6.2).
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(2)
-        # Chat UI (2026-11-16): the content layout is where body
-        # widgets, the quote anchor, and the foot rows live — kept
-        # so set_text can rebuild the body in place.
-        self._content_layout = layout
+        self._pinned = False
+        # Chat UI (2026-11-16): the window sets these after
+        # construction — the transcript-tree id this bubble
+        # renders, and the callback every action reports to.
+        self._chat_msg_id = None
+        self._on_chat_action = None
+        self._chat_dimmed = False
+        self._spoken = bool(spoken)
+        self._hovered = False
+        self._time_visible = True
+        self._group_head = True  # first message of a run (default)
+        self._find_query = None
+        self._eq_row = None
+        self._eq = None
+        self._content_w = 0
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # Hover action bar — a layout item above the bubble (P3
+        # §4.2): Copy, Regenerate (assistant) / Edit (user), Read
+        # aloud (assistant), More. Hidden until hover/focus.
+        self._actions_bar = QWidget()
+        self._actions_bar.setObjectName("bubbleActions")
+        self._actions_bar.setFixedHeight(32)
+        self._actions_bar.setVisible(False)
+        bar = QHBoxLayout(self._actions_bar)
+        bar.setContentsMargins(4, 2, 4, 2)
+        bar.setSpacing(6)
+        self._action_buttons = []
+        self._btn_overflow = None
+        # Buttons sit right for the user bubble, centred for VYUK.
+        bar.addStretch()
+        self._make_action_button(
+            _painted_icon("copy", TEXT_MUTED, 16),
+            "Copy message", "Copy this message to the clipboard",
+            self._copy_text)
+        if is_user:
+            self._make_action_button(
+                make_icon("pencil", TEXT_MUTED, 16),
+                "Edit message", "Edit and resend this message",
+                lambda: self._emit_action("edit"))
+        else:
+            self._make_action_button(
+                _painted_icon("regenerate", TEXT_MUTED, 16),
+                "Regenerate answer", "Ask VYUK to answer again",
+                lambda: self._emit_action("regenerate"))
+            self._make_action_button(
+                make_icon("volume", TEXT_MUTED, 16),
+                "Read aloud", "Hear this message spoken",
+                self._read_aloud)
+        self._btn_overflow = self._make_action_button(
+            _painted_icon("dots", TEXT_MUTED, 16),
+            "More actions", "More actions for this message",
+            self._show_overflow_menu)
+        if not is_user:
+            bar.addStretch()
+        outer.addWidget(self._actions_bar)
+
+        # Row: [avatar | bubble frame]. The avatar exists only on
+        # assistant group heads (set_group_head toggles it).
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(_AVATAR_GAP)
+        self._avatar = None
+        if not is_user:
+            self._avatar = _orb_avatar_widget(_AVATAR_SIZE)
+            row.addWidget(self._avatar, 0, Qt.AlignmentFlag.AlignTop)
+        self._bubble_frame = QFrame()
+        self._bubble_frame.setObjectName(
+            "bubbleUser" if is_user else "bubbleNova")
+        row.addWidget(self._bubble_frame, 1, Qt.AlignmentFlag.AlignTop)
+        outer.addLayout(row)
+
+        self._content_layout = QVBoxLayout(self._bubble_frame)
+        self._content_layout.setContentsMargins(16, 12, 16, 12)
+        self._content_layout.setSpacing(2)
+
         # UI rethink Build 1: the sender label is caps in the mono
         # face (see QLabel#bubbleWho) — the name, not a sentence.
         # The "· spoken" qualifier stays as-is; it is a note, not
-        # the name. The accessible name above keeps the plain word.
-        who_lbl = QLabel(who.upper() + (" · spoken" if spoken else ""))
-        who_lbl.setObjectName("bubbleWho")
-        self.who_lbl = who_lbl
-        self._spoken = bool(spoken)
-        # Chat UI (2026-11-16): the body is rebuilt in place by
-        # set_text (version flip / edit), so construction goes
-        # through the same builder and the layout is kept for
-        # re-insertion. Prose-only messages — the common case —
-        # are exactly the old single label.
-        segments = _split_segments(text)
-        self._msg_label = None
-        body_widgets = self._build_body_widgets(segments)
-        self._body_widgets = body_widgets
-        self.time_lbl = QLabel(
-            time_str if time_str is not None
-            else datetime.datetime.now().strftime("%H:%M")
-        )
-        self.time_lbl.setObjectName("chatMsgTime")
-        self.time_lbl.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        layout.addWidget(who_lbl)
-        for _bw in body_widgets:
-            layout.addWidget(_bw)
-        # U6 (visual channel): an image message — a diagram the
-        # tutor drew, or a figure from a course file he supplied
-        # (D-T2). The pixmap is shown scaled to the bubble width
-        # with its guarded caption and source attribution. The
-        # caption/source strings arrive already gold-guarded
-        # (visual_channel.build_image_message); the bubble never
-        # sees the gold and never guards anything itself.
+        # the name. The accessible name below keeps the plain word.
+        self.who_lbl = QLabel(
+            who.upper() + (" · spoken" if spoken else ""))
+        self.who_lbl.setObjectName("bubbleWho")
+        self._content_layout.addWidget(self.who_lbl)
+
+        self._build_body_widgets(_split_segments_full(text))
+
         self.image_lbl = None
         self.caption_lbl = None
         self.source_lbl = None
@@ -197,629 +467,327 @@ class ChatBubble(QFrame):
                 pixmap = QPixmap.fromImage(image)
             if pixmap is not None and not pixmap.isNull():
                 scaled = pixmap.scaledToWidth(
-                    520, Qt.TransformationMode.SmoothTransformation)
+                    320, Qt.TransformationMode.SmoothTransformation)
                 self.image_lbl = QLabel()
                 self.image_lbl.setObjectName("bubbleImage")
                 self.image_lbl.setPixmap(scaled)
                 self.image_lbl.setAlignment(
                     Qt.AlignmentFlag.AlignCenter)
-                layout.addWidget(self.image_lbl)
+                self._content_layout.addWidget(self.image_lbl)
                 self._image_w = scaled.width()
             if caption:
                 self.caption_lbl = QLabel(caption)
                 self.caption_lbl.setObjectName("bubbleCaption")
                 self.caption_lbl.setWordWrap(True)
-                layout.addWidget(self.caption_lbl)
+                self._content_layout.addWidget(self.caption_lbl)
                 self._plain_text = self._plain_text + "\n" + caption
             if source:
                 self.source_lbl = QLabel(f"Source: {source}")
                 self.source_lbl.setObjectName("bubbleSource")
                 self.source_lbl.setWordWrap(True)
-                layout.addWidget(self.source_lbl)
-        # Chat UI (2026-11-16): the hover row earns three
-        # actions — Copy on every bubble, Regenerate on VYUK's,
-        # Edit on the user's. Everything else (Read aloud, Pin,
-        # Delete, Copy as plain text, Quote / Reply) lives behind
-        # one overflow ("⋯") menu, not on the row. The row is
-        # built from a button list so _fit_actions_row /
-        # _place_actions / _tab_tail all follow the same list
-        # instead of a fixed copy/speak pair.
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
-        # v5.51 item 12: the row is an overlay chip, not a layout
-        # citizen — zero margins so its size is exactly its buttons
-        # plus spacing, with no phantom 9px frame inflating it.
-        actions.setContentsMargins(0, 0, 0, 0)
-        self.time_lbl.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                self._content_layout.addWidget(self.source_lbl)
+
+        # Speaking equaliser — created lazily by set_speaking(),
+        # inserted before the timestamp.
+        # Timestamp: mono 10.5px, bottom-right, shown only on the
+        # group tail AND on hover/focus (P3 §4.2).
+        self.time_lbl = QLabel(
+            time_str if time_str is not None
+            else datetime.datetime.now().strftime("%H:%M")
         )
-        actions.addWidget(self.time_lbl)
-        self._time_dot = QLabel("·")
-        self._time_dot.setObjectName("muted")
-        actions.addWidget(self._time_dot)
-        self._action_buttons = []
-        # Narrow-bubble hide order (see _place_actions): the
-        # earned row action goes first — a one-word reply rarely
-        # needs regenerating — the overflow stays, because it
-        # gates five actions and is the smaller button.
-        self._hideable_buttons = []
-        self._btn_copy = self._make_action_button(
-            "Copy", "Copy message",
-            "Copy this message to the clipboard", self._copy_text)
-        actions.addWidget(self._btn_copy)
-        self._btn_regen = None
-        self._btn_edit = None
-        if not is_user:
-            self._btn_regen = self._make_action_button(
-                "Regenerate", "Regenerate answer",
-                "Ask for a different answer to the same message",
-                lambda: self._emit_action("regenerate"))
-            actions.addWidget(self._btn_regen)
-            self._hideable_buttons.append(self._btn_regen)
-        else:
-            self._btn_edit = self._make_action_button(
-                "Edit", "Edit message",
-                "Fix this message and get a new answer",
-                lambda: self._emit_action("edit"))
-            actions.addWidget(self._btn_edit)
-            self._hideable_buttons.append(self._btn_edit)
-        self._btn_overflow = self._make_action_button(
-            "⋯", "More actions",
-            "More actions for this message",
-            self._show_overflow_menu)
-        actions.addWidget(self._btn_overflow)
-        self._hideable_buttons.append(self._btn_overflow)
-        self._pinned = False
-        actions.addStretch()
-        self._actions_row = QWidget(self)
-        # v5.51 item 12: the QSS chip rule (QWidget#bubbleActions,
-        # gui/style.py) gives the row its opaque background.
-        self._actions_row.setObjectName("bubbleActions")
-        self._actions_row.setLayout(actions)
-        # Phase 2 (chatbox #11): the actions OVERLAY the bubble's
-        # top-right corner instead of living in its layout — they
-        # appear on hover without growing the bubble or shoving
-        # the conversation down, and bubbles stay compact.
-        self._actions_row.setVisible(False)
-        self._actions_row.adjustSize()
-        # Focus changes on the row's buttons route through the
-        # bubble's event filter so the row hides once focus
-        # leaves the bubble subtree (see _maybe_hide_actions).
-        for _btn in self._action_buttons:
-            _btn.installEventFilter(self)
-        # Deterministic width from the text itself — see
-        # _refit_width (re-run whenever the body, the quote, or
-        # a foot row changes, so a version flip or an edit
-        # re-measures instead of keeping a stale width).
+        self.time_lbl.setObjectName("chatMsgTime")
+        self.time_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self._content_layout.addWidget(self.time_lbl)
+
+        self.setAccessibleName(f"Message from {who}")
+        self.setMaximumWidth(_BUBBLE_MAX_W)
         self._refit_width()
+        self._update_time_visibility()
+        self.setProperty("content_w", self._content_w)
 
-    def _make_action_button(self, text, acc_name, acc_desc, slot):
-        """One hover-row button — same sheet, cursor, and
-        accessible labelling for every row action, so the row
-        never grows a one-off button with a missing name."""
-        btn = QPushButton(text)
-        btn.setObjectName("bubbleAction")
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setAccessibleName(acc_name)
-        btn.setAccessibleDescription(acc_desc)
-        btn.clicked.connect(slot)
-        self._action_buttons.append(btn)
-        return btn
-
-    def _emit_action(self, kind: str):
-        """Report a row/overflow/foot action to the window.
-        Copy and Copy-as-plain-text stay local (they need no
-        window); everything else is the window's behaviour."""
-        try:
-            cb = getattr(self, "_on_chat_action", None)
-            if cb is not None:
-                cb(kind, self)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _show_overflow_menu(self):
-        """The one overflow menu: Read aloud (VYUK's only),
-        Pin / Unpin, Delete, Copy as plain text, Quote / Reply.
-        Built fresh on every open so Pin reads the current
-        state instead of a stale label."""
-        try:
-            menu = QMenu(self)
-            if not self._is_user:
-                menu.addAction("Read aloud",
-                               self._read_aloud)
-            menu.addAction("Unpin" if self._pinned else "Pin",
-                           lambda: self._emit_action("unpin"
-                                                     if self._pinned
-                                                     else "pin"))
-            menu.addAction("Delete",
-                           lambda: self._emit_action("delete"))
-            menu.addAction("Copy as plain text",
-                           self._copy_plain_text)
-            menu.addAction("Quote / Reply",
-                           lambda: self._emit_action("quote"))
-            menu.exec(self._btn_overflow.mapToGlobal(
-                QPoint(0, self._btn_overflow.height())))
-        except Exception:  # noqa: BLE001
-            pass
-
-    def set_pinned_state(self, pinned: bool):
-        """The window keeps the pin in the thread model; the
-        bubble only mirrors it for the overflow menu label."""
-        self._pinned = bool(pinned)
-
-    # ------------------------------------------------- hover actions
-    def _fit_actions_row(self):
-        """(Re)size the actions row from its buttons' live font
-        metrics — v5.51 item 12. The construction-time adjustSize()
-        froze whatever metrics were current before the app font /
-        theme finished applying; when metrics later grew (the
-        user's scaled Windows setup, a Settings font-scale change)
-        the frozen row clipped its labels centre-first ("Conv").
-        Fitting here — at placement time, fonts final — makes the
-        measured size the rendered size."""
-        for btn in self._action_buttons:
-            if btn is None:
-                continue
-            fm = QFontMetrics(btn.font())
-            need_w = (fm.horizontalAdvance(btn.text())
-                      + 2 * (_ACTION_PAD_X + _ACTION_BORDER))
-            need_h = (fm.height()
-                      + 2 * (_ACTION_PAD_Y + _ACTION_BORDER))
-            hint = btn.sizeHint()
-            btn.setFixedWidth(max(hint.width(), need_w))
-            btn.setFixedHeight(max(hint.height(), need_h))
-        row = self._actions_row
-        row.adjustSize()
-        row.setFixedSize(row.sizeHint())
-
-    def _place_actions(self):
-        row = self._actions_row
-        self._fit_actions_row()
-        # v5.57.1 (item 11a), generalised (chat UI, 2026-11-16):
-        # in a narrow bubble the row can exceed the bubble width;
-        # x then clamps to 6 and Qt clips the row's right side at
-        # the bubble edge. Hide the hideable buttons in priority
-        # order (Regenerate / Edit first, then the overflow) and
-        # restore them whenever they fit again — timestamp + Copy
-        # alone fit inside the 150 px floor. Every caller of this
-        # method (resize, enter, font/style change) re-runs the
-        # check, so a button never stays hidden after a widen.
-        avail = self.width() - 6 - _ACTIONS_RIGHT_INSET
-        for btn in self._hideable_buttons:
-            if btn is not None and btn.isHidden():
-                btn.show()
-        self._fit_actions_row()
-        for btn in self._hideable_buttons:
-            if btn is None or btn.isHidden():
-                continue
-            if row.width() <= avail:
-                break
-            btn.hide()
-            self._fit_actions_row()
-        # v5.51 item 12: hang the row BELOW the sender line, never
-        # over it. who_lbl spans the full content width, so the old
-        # y=6 slot always intersected its rect, and under scaled
-        # metrics the row escaped the bubble's top edge entirely.
-        # The sender slot stays reserved even when grouping hides
-        # the label, so the row's home is identical on every
-        # bubble; the bottom clamp keeps it inside short bubbles.
-        who_h = self.who_lbl.height()
-        if who_h <= 0:
-            who_h = QFontMetrics(self.who_lbl.font()).height()
-        who_top = self.who_lbl.y()
-        if who_top <= 0:
-            who_top = _ACTIONS_TOP_MARGIN
-        top = who_top + who_h + _ACTIONS_WHO_GAP
-        max_top = (self.height() - row.height()
-                   - _ACTIONS_BOTTOM_INSET)
-        if max_top >= _ACTIONS_MIN_TOP:
-            top = min(top, max_top)
-        row.move(max(6, self.width() - row.width()
-                     - _ACTIONS_RIGHT_INSET),
-                 max(_ACTIONS_MIN_TOP, top))
-        row.raise_()
-
-    def resizeEvent(self, event):  # noqa: N802 (Qt naming)
-        super().resizeEvent(event)
-        try:
-            self._place_actions()
-        except Exception:  # noqa: BLE001
-            pass
-
-    def enterEvent(self, event):  # noqa: N802 (Qt naming)
-        try:
-            self._place_actions()
-            self._actions_row.setVisible(True)
-        except Exception:  # noqa: BLE001
-            pass
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):  # noqa: N802 (Qt naming)
-        try:
-            # The mouse leaving must not hide a row whose button
-            # currently holds keyboard focus — that would strand
-            # the focused button invisible mid-task.
-            fw = QApplication.focusWidget()
-            if fw is None or (fw is not self
-                              and not self.isAncestorOf(fw)):
-                self._actions_row.setVisible(False)
-        except Exception:  # noqa: BLE001
-            pass
-        super().leaveEvent(event)
-
-    def eventFilter(self, watched, event):  # noqa: N802 (Qt naming)
-        if (event.type() == QEvent.Type.FocusOut
-                and watched in self._action_buttons):
-            self._schedule_hide_actions()
-        return super().eventFilter(watched, event)
-
-    def focusInEvent(self, event):  # noqa: N802 (Qt naming)
-        try:
-            self._place_actions()
-            self._actions_row.setVisible(True)
-        except Exception:  # noqa: BLE001
-            pass
-        super().focusInEvent(event)
-
-    def focusOutEvent(self, event):  # noqa: N802 (Qt naming)
-        self._schedule_hide_actions()
-        super().focusOutEvent(event)
-
-    def _tab_tail(self):
-        """Last focusable widget of this bubble — the Tab chain's
-        anchor for the next bubble / composer. The foot rows
-        (status Retry, version flip) come after the hover row in
-        tab order when visible, so a visible foot row's last
-        button is the tail instead. The hover row itself is NOT
-        visibility-scanned: the row is hidden until the bubble
-        takes focus, and the chain is built while it is hidden —
-        scanning it would return the Copy button and strand the
-        Regenerate / Edit / overflow buttons after the composer,
-        out of the keyboard user's reach. Qt skips hidden widgets
-        while tabbing, so row order is the right tail whether the
-        row is showing or not."""
-        for row in (getattr(self, "_version_row", None),
-                    getattr(self, "_status_row", None)):
-            if row is not None and row.isVisible():
-                btns = [w for w in row.findChildren(QPushButton)
-                        if w.isVisible()]
-                if btns:
-                    return btns[-1]
-        for btn in reversed(self._action_buttons):
-            if btn is not None:
-                return btn
-        return self._btn_copy
-
-    def _schedule_hide_actions(self):
-        # Focus moves before FocusOut is delivered, but the new
-        # focus widget is not guaranteed readable inside the
-        # event itself — re-check on the next event-loop turn.
-        QTimer.singleShot(0, self._maybe_hide_actions)
-
-    def _maybe_hide_actions(self):
-        try:
-            fw = QApplication.focusWidget()
-        except Exception:  # noqa: BLE001
-            fw = None
-        if fw is None or (fw is not self
-                          and not self.isAncestorOf(fw)):
-            try:
-                self._actions_row.setVisible(False)
-            except Exception:  # noqa: BLE001
-                pass
-
-    def changeEvent(self, event):  # noqa: N802 (Qt naming)
-        super().changeEvent(event)
-        try:
-            if (getattr(self, "_actions_row", None) is not None
-                    and event.type() in (QEvent.Type.FontChange,
-                                         QEvent.Type.StyleChange,
-                                         QEvent.Type.PaletteChange)):
-                # v5.51 item 12: fonts and themes change under
-                # live bubbles (Settings font scale, theme
-                # switch) — refit and re-place so the row never
-                # keeps metrics from before the change.
-                self._place_actions()
-        except Exception:  # noqa: BLE001
-            pass
-
-    # ------------------------------------------------- grouping (#7)
-    def set_group_head(self, head: bool):
-        """Only the first bubble of a same-speaker run carries
-        the name row."""
-        self.who_lbl.setVisible(bool(head))
-
-    def set_time_visible(self, visible: bool):
-        """Only the last bubble of a run carries the timestamp."""
-        self.time_lbl.setVisible(bool(visible))
-        # v5.57 (redo): the dot separators the timestamp from Copy
-        # in the hover row — it hides with the timestamp.
-        dot = getattr(self, "_time_dot", None)
-        if dot is not None:
-            dot.setVisible(bool(visible))
-
-    def _copy_text(self):
-        try:
-            QGuiApplication.clipboard().setText(self._plain_text)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _copy_plain_text(self):
-        """Copy as plain text: the words, without the markdown
-        markers — a pasted quote should read clean."""
-        try:
-            QGuiApplication.clipboard().setText(
-                strip_markdown_plain(self._plain_text))
-        except Exception:  # noqa: BLE001
-            pass
-
-    # ------------------------------------------------- chat UI: body
-    def _build_body_widgets(self, segments):
-        """Build the body widgets for a text — prose renders
-        markdown-lite (escaped first, so model or web text can
-        never inject markup of its own; links are clickable),
-        fenced code gets a real monospace block with its own
-        Copy button. The first prose label becomes _msg_label
-        (Read aloud reads a selection from it)."""
-        widgets = []
-        for kind, seg in segments:
-            if kind == "code":
-                widgets.append(_CodeBlock(seg))
-            else:
-                lbl = QLabel()
-                lbl.setObjectName("bubbleText")
-                lbl.setTextFormat(Qt.TextFormat.RichText)
-                # #20: roomier leading for reading.
-                lbl.setText('<div style="line-height: 140%">'
-                            + _md_lite(seg) + "</div>")
-                lbl.setWordWrap(True)
-                lbl.setTextInteractionFlags(
-                    Qt.TextInteractionFlag.TextBrowserInteraction)
-                lbl.setOpenExternalLinks(True)
-                widgets.append(lbl)
-                if self._msg_label is None:
-                    self._msg_label = lbl
-        return widgets
-
+    # -- body -------------------------------------------------
     def _body_index(self):
-        """Where body widgets sit in the content layout: after
-        the sender line, and after the quote anchor when one is
-        shown."""
+        """Index in the content layout of the first body widget:
+        after the sender label, and after the quote when present."""
         return 1 + (1 if self._quote_btn is not None else 0)
 
-    def _refit_width(self):
-        """Deterministic width from the text itself: a wrapped
-        QLabel inside a stretchy row otherwise collapses to its
-        minimum width whenever a sibling toggles visibility.
-        (Caught by render-check.) Re-run whenever the body, the
-        quote, or a foot row changes, so a version flip, an edit,
-        or a growing live reply re-measures instead of keeping a
-        stale width. The window caps it against the live
-        viewport width in _fit_chat_item."""
-        segments = _split_segments(self._plain_text)
-        body_widgets = self._body_widgets
-        _lbl0 = next((x for x in body_widgets
-                      if isinstance(x, QLabel)), None)
-        fm = QFontMetrics(
-            _lbl0.font() if _lbl0 is not None else self.font())
-        text_w = 0
-        for kind, seg in segments:
+    def _build_body_widgets(self, segments):
+        self._segments = list(segments)
+        self._rebuild_body()
+
+    def _rebuild_body(self, highlight=None):
+        """Remove the current body widgets and rebuild them from
+        self._segments — used by set_text() and by the find
+        highlight (the highlight re-renders the prose labels with
+        the match washed in amber; code blocks are never
+        highlighted, their text is not a prose label)."""
+        for w in self._body_widgets:
+            self._content_layout.removeWidget(w)
+            w.deleteLater()
+        self._body_widgets = []
+        self._msg_label = None
+        self._lbl0 = None
+        idx = self._body_index()
+        for kind, lang, seg in self._segments:
             if kind == "code":
-                # B-R1-7: code segments render in the mono stack
-                # (Share Tech Mono first), so the width calc must
-                # measure that face — measuring Consolas (narrower)
-                # under-measures the width and the bubble clips
-                # the code it claims to show.
-                cfm = QFontMetrics(
-                    QFont(first_font_family(MONO_FONT_STACK), 12))
-                text_w = max(text_w, max(
-                    cfm.horizontalAdvance(ln)
-                    for ln in seg.split("\n")))
+                w = _CodeBlock(seg, language=lang)
             else:
-                text_w = max(
-                    text_w, fm.horizontalAdvance(_rendered_plain(seg)))
-        # U6: an image bubble hugs the image width too.
-        if self._image_w:
-            text_w = max(text_w, self._image_w)
-        who_w = QFontMetrics(self.who_lbl.font()).horizontalAdvance(
-            self.who_lbl.text())
-        time_w = QFontMetrics(self.time_lbl.font()).horizontalAdvance(
-            self.time_lbl.text()
-        )
-        # Foot rows (status, versions) must fit too — a short
-        # reply with a "1 of 2" footer is as wide as the footer.
-        for row in (self._status_row, self._version_row):
-            if row is not None and row.isVisible():
-                text_w = max(text_w, row.sizeHint().width())
-        # UI rethink Build 1: no chip to budget anymore — the width
-        # is the text's (plus the 12 + 12 horizontal padding and a
-        # little slack), capped at 560. The window's viewport cap
-        # in _fit_chat_item still applies on top, unchanged.
-        self._content_w = max(150, min(560, max(text_w, who_w,
-                                               time_w) + 30))
-        self.setProperty("content_w", self._content_w)
-        self.setFixedWidth(self._content_w)
+                body_html = _md_full(seg)
+                if highlight:
+                    body_html = _apply_highlight(body_html, highlight)
+                w = QLabel(
+                    '<div style="line-height:150%">' + body_html
+                    + '</div>')
+                w.setWordWrap(True)
+                w.setTextInteractionFlags(
+                    Qt.TextInteractionFlag.TextSelectableByMouse
+                    | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+                w.setOpenExternalLinks(True)
+                w.setObjectName("bubbleText")
+                w.setTextFormat(Qt.TextFormat.RichText)
+                if self._msg_label is None:
+                    self._msg_label = w
+            self._content_layout.insertWidget(idx, w)
+            self._body_widgets.append(w)
+            idx += 1
+            if self._lbl0 is None and kind == "prose":
+                self._lbl0 = w
+        if self._lbl0 is None and self._body_widgets:
+            self._lbl0 = self._body_widgets[0]
 
-    def set_text(self, new_text: str):
-        """Replace the body in place (version flip / edit) and
-        re-measure. The quote anchor, status row, and version
-        footer are untouched — they sit outside the body slot."""
-        try:
-            self._plain_text = new_text
-            for w in list(self._body_widgets):
-                self._content_layout.removeWidget(w)
-                w.deleteLater()
-            self._msg_label = None
-            segments = _split_segments(new_text)
-            widgets = self._build_body_widgets(segments)
-            self._body_widgets = widgets
-            idx = self._body_index()
-            for w in widgets:
-                w.setVisible(True)
-                self._content_layout.insertWidget(idx, w)
-                idx += 1
-            self._refit_width()
-        except Exception:  # noqa: BLE001
-            pass
+    def _refit_width(self):
+        """Width for the widest body segment (plain text), the
+        sender label, the image, or the timestamp row — whichever
+        is widest — clamped to 720px. Assistant group heads add
+        the avatar's 40px (32px mark + 8px gap) so the text area
+        stays the same width as a user bubble with the same text.
+        The sender/timestamp/avatar widths are computed from the
+        grouping FLAGS, not isVisible() — at construction the
+        window is not shown yet, so isVisible() is False for
+        everything and would under-measure by up to 40px.
+        Returns the computed width."""
+        font = self._lbl0.font() if self._lbl0 is not None \
+            else self.font()
+        fm = QFontMetrics(font)
+        text_w = 0
+        for kind, _lang, seg in self._segments:
+            plain = _rendered_plain(seg)
+            for ln in plain.split("\n"):
+                text_w = max(text_w, fm.horizontalAdvance(ln))
+        who_w = 0
+        if self._group_head:
+            who_w = QFontMetrics(self.who_lbl.font()).horizontalAdvance(
+                self.who_lbl.text())
+        time_w = 0
+        if self._time_visible:
+            time_w = QFontMetrics(
+                self.time_lbl.font()).horizontalAdvance(
+                self.time_lbl.text())
+        text_w = max(text_w, self._image_w)
+        avatar_w = 0
+        if self._avatar is not None and self._group_head:
+            avatar_w = _AVATAR_SIZE + _AVATAR_GAP
+        w = max(150, min(_BUBBLE_MAX_W,
+                         max(text_w, who_w, time_w) + 38 + avatar_w))
+        self._content_w = w
+        self.setFixedWidth(w)
+        self.setProperty("content_w", w)
+        return w
 
-    # ------------------------------------------------- chat UI: live reply
+    @Property(int)
+    def content_w(self):
+        return self._content_w
+
+    # -- text -------------------------------------------------
+    def set_text(self, new_text):
+        """Replace the message body (edit / regenerate) and refit."""
+        self._plain_text = new_text or ""
+        self._build_body_widgets(_split_segments_full(new_text))
+        self._refit_width()
+
+    def highlight_match(self, query):
+        """Highlight every occurrence of the find query in this
+        bubble's body, in place (P3 §4.2/A16h): the matching text
+        gets an amber wash, the rest of the message is untouched.
+        Code blocks are skipped; a streaming bubble is skipped
+        (its label is replaced by the finished body)."""
+        if not query or self._stream_lbl is not None:
+            return
+        self._find_query = query
+        self._rebuild_body(highlight=query)
+
+    def clear_highlight(self):
+        """Remove a find highlight, restoring the plain body."""
+        if self._find_query is None:
+            return
+        self._find_query = None
+        self._rebuild_body()
+
+    # -- streaming --------------------------------------------
     def start_streaming(self):
-        """A live reply begins: the (empty) segment body hides
-        and a single streaming label takes its place. Words land
-        here as they arrive — update_stream, never a timer."""
-        try:
-            if self._stream_lbl is not None:
-                return
-            for w in self._body_widgets:
-                w.setVisible(False)
-            lbl = QLabel()
-            lbl.setObjectName("bubbleText")
-            lbl.setTextFormat(Qt.TextFormat.RichText)
-            lbl.setWordWrap(True)
-            lbl.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextBrowserInteraction)
-            lbl.setOpenExternalLinks(True)
-            self._stream_lbl = lbl
-            self._content_layout.insertWidget(self._body_index(), lbl)
-        except Exception:  # noqa: BLE001
-            pass
+        """Replace the body with the live stream label and start
+        the caret blink (2px accent bar, blinking well under 3Hz)
+        plus a gentle opacity shimmer on the in-progress line."""
+        for w in self._body_widgets:
+            w.setVisible(False)
+        if self._stream_lbl is None:
+            self._stream_lbl = QLabel()
+            self._stream_lbl.setWordWrap(True)
+            self._stream_lbl.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+                | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            self._stream_lbl.setOpenExternalLinks(True)
+            self._stream_lbl.setObjectName("bubbleText")
+            self._stream_lbl.setTextFormat(Qt.TextFormat.RichText)
+            self._content_layout.insertWidget(
+                self._body_index(), self._stream_lbl)
+            effect = QGraphicsOpacityEffect(self._stream_lbl)
+            effect.setOpacity(1.0)
+            self._stream_lbl.setGraphicsEffect(effect)
+            self._caret_timer = QTimer(self)
+            self._caret_timer.setInterval(350)
+            self._caret_timer.timeout.connect(self._blink_caret)
+            self._caret_timer.start()
+        self._stream_lbl.setVisible(True)
+        self._update_time_visibility()
 
-    def update_stream(self, html: str, plain_text: str):
-        """One more real chunk: render the revealed words (the
-        current word lit by the caller) and re-measure, so the
-        bubble grows with the reply up to its cap."""
-        try:
-            if self._stream_lbl is None:
-                self.start_streaming()
-            self._plain_text = plain_text
-            self._stream_lbl.setText(
-                '<div style="line-height: 140%">' + html + "</div>")
-            self._refit_width()
-        except Exception:  # noqa: BLE001
-            pass
+    def _caret_html(self):
+        """The streaming caret: a 2px-ish accent bar at the end of
+        the in-progress line (a narrow space with an accent
+        background — Qt rich text has no 2px border on a span)."""
+        return ('<span style="background-color:' + ACCENT
+                + ';color:' + ACCENT + ';font-size:8px">'
+                + '&nbsp;</span>')
+
+    def _blink_caret(self):
+        """Caret blink + shimmer tick: the caret toggles, and the
+        in-progress line breathes between full and 88% opacity —
+        about 1.4Hz, well under the 3Hz ceiling."""
+        if self._stream_lbl is None:
+            return
+        self._caret_on = not self._caret_on
+        html = self._stream_html
+        if self._caret_on:
+            html = html + self._caret_html()
+        self._stream_lbl.setText(
+            '<div style="line-height:150%">' + html + '</div>')
+        effect = self._stream_lbl.graphicsEffect()
+        if effect is not None:
+            effect.setOpacity(1.0 if self._caret_on else 0.88)
+
+    def update_stream(self, html, plain_text):
+        if self._stream_lbl is None:
+            self.start_streaming()
+        self._plain_text = plain_text
+        self._stream_html = html
+        # P3: the last-word cyan tint is deleted — the in-progress
+        # line is shown plain, with the caret + shimmer carrying
+        # the "still going" state.
+        display = html + (self._caret_html() if self._caret_on else "")
+        self._stream_lbl.setText(
+            '<div style="line-height:150%">' + display + '</div>')
 
     def finish_stream(self, final_text: str):
         """The reply is done (or stopped): the streaming label
         goes and the full text renders through the normal
-        segment pipeline — markdown, code blocks, everything."""
-        try:
-            if self._stream_lbl is not None:
-                self._content_layout.removeWidget(self._stream_lbl)
-                self._stream_lbl.deleteLater()
-                self._stream_lbl = None
-            for w in self._body_widgets:
-                w.setVisible(True)
-            self.set_text(final_text)
-        except Exception:  # noqa: BLE001
-            pass
+        segment pipeline — markdown, code blocks, everything.
+        P3 keeps the caret timer stop here (the caret is a
+        streaming-only affordance)."""
+        if self._stream_lbl is not None:
+            if self._caret_timer is not None:
+                self._caret_timer.stop()
+                self._caret_timer = None
+            self._content_layout.removeWidget(self._stream_lbl)
+            self._stream_lbl.deleteLater()
+            self._stream_lbl = None
+            self._stream_html = ""
+        for w in self._body_widgets:
+            w.setVisible(True)
+        self.set_text(final_text)
+        self._refit_width()
+        self._update_time_visibility()
 
     def set_streaming_done(self):
-        """A streaming bubble whose final text never arrives
-        (a stopped reply with nothing yet said): drop the
-        streaming label and show the empty body again."""
-        try:
-            if self._stream_lbl is not None:
-                self._content_layout.removeWidget(self._stream_lbl)
-                self._stream_lbl.deleteLater()
-                self._stream_lbl = None
+        """Compatibility path (kept for callers): finish the stream
+        without rebuilding from stored text."""
+        if self._stream_lbl is not None:
+            if self._caret_timer is not None:
+                self._caret_timer.stop()
+                self._caret_timer = None
+            self._content_layout.removeWidget(self._stream_lbl)
+            self._stream_lbl.deleteLater()
+            self._stream_lbl = None
+            self._stream_html = ""
             for w in self._body_widgets:
                 w.setVisible(True)
-        except Exception:  # noqa: BLE001
-            pass
-
-    # ------------------------------------------------- chat UI: foot rows
-    def _foot_row(self):
-        """A foot row (status / versions): a quiet row at the
-        bubble's foot, appended after the body and any image."""
-        row = QWidget(self)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(6)
-        self._content_layout.addWidget(row)
-        return row, layout
-
-    def set_status(self, kind: str, text: str, show_retry: bool):
-        """The stopped / failed line under a reply: plain words
-        about what happened, with a Retry beside it when the
-        turn can be tried again. ``kind`` is "stopped" or
-        "failed"; ``text`` is the plain-words line. Passing an
-        empty text clears the row."""
-        try:
-            if not text:
-                if self._status_row is not None:
-                    self._status_row.setVisible(False)
-                return
-            if self._status_row is None:
-                row, layout = self._foot_row()
-                lbl = QLabel()
-                lbl.setObjectName("muted")
-                lbl.setWordWrap(True)
-                layout.addWidget(lbl, 1)
-                retry = QPushButton("Retry")
-                retry.setObjectName("bubbleAction")
-                retry.setCursor(Qt.CursorShape.PointingHandCursor)
-                retry.setAccessibleName("Retry this reply")
-                retry.clicked.connect(
-                    lambda: self._emit_action("retry"))
-                layout.addWidget(retry)
-                self._status_row = row
-                self._status_lbl = lbl
-                self._status_retry = retry
-            self._status_lbl.setText(text)
-            self._status_retry.setVisible(bool(show_retry))
-            self._status_row.setVisible(True)
-            # A failed reply has no body to show — hide the
-            # empty prose label so the row is the bubble.
-            if kind == "failed" and not self._plain_text.strip():
-                for w in self._body_widgets:
-                    w.setVisible(False)
             self._refit_width()
-        except Exception:  # noqa: BLE001
-            pass
+            self._update_time_visibility()
 
-    def set_versions(self, count: int, active: int, note: str = ""):
-        """The flip control: "‹ 1 of 2 ›" with a plain-words
-        note ("Edited — new answer", "Regenerated") when the
-        active version is not the original. Hidden when there
-        is only one version — nothing to flip between."""
-        try:
-            if count <= 1:
-                if self._version_row is not None:
-                    self._version_row.setVisible(False)
-                return
-            if self._version_row is None:
-                row, layout = self._foot_row()
-                prev = QPushButton("‹")
-                prev.setObjectName("bubbleAction")
-                prev.setCursor(Qt.CursorShape.PointingHandCursor)
-                prev.setAccessibleName("Previous version")
-                prev.clicked.connect(
-                    lambda: self._emit_action("flip_prev"))
-                layout.addWidget(prev)
-                lbl = QLabel()
-                lbl.setObjectName("muted")
-                layout.addWidget(lbl)
-                nxt = QPushButton("›")
-                nxt.setObjectName("bubbleAction")
-                nxt.setCursor(Qt.CursorShape.PointingHandCursor)
-                nxt.setAccessibleName("Next version")
-                nxt.clicked.connect(
-                    lambda: self._emit_action("flip_next"))
-                layout.addWidget(nxt)
-                note_lbl = QLabel()
-                note_lbl.setObjectName("muted")
-                layout.addWidget(note_lbl, 1)
-                self._version_row = row
-                self._version_lbl = lbl
-                self._version_note = note_lbl
-            self._version_lbl.setText(f"{active + 1} of {count}")
-            self._version_note.setText(note or "")
-            self._version_note.setVisible(bool(note))
-            self._version_row.setVisible(True)
-            self._refit_width()
-        except Exception:  # noqa: BLE001
-            pass
+    # -- grouping / identity ----------------------------------
+    def set_group_head(self, head):
+        """Only the first message of a run shows the sender label
+        — and, for the assistant, the 32px orb avatar. Hiding the
+        avatar narrows the bubble by 40px (always safe against the
+        viewport cap); showing it re-fits to the full width."""
+        self.who_lbl.setVisible(bool(head))
+        self._group_head = bool(head)
+        if self._avatar is not None:
+            self._avatar.setVisible(bool(head))
+        self._refit_width()
 
+    def set_time_visible(self, visible):
+        """Only the last message of a run shows a timestamp — and
+        then only on hover/focus (see _update_time_visibility)."""
+        self._time_visible = bool(visible)
+        self._update_time_visibility()
+
+    def _update_time_visibility(self):
+        """Timestamps are mono 10.5px, bottom-right, shown only
+        when this bubble is the group tail AND the pointer is
+        over it or it has focus."""
+        if self.time_lbl is None:
+            return
+        show = self._time_visible and (
+            self._hovered or self.hasFocus())
+        self.time_lbl.setVisible(show)
+
+    def set_dimmed(self, dimmed):
+        """P3: a no-op, kept for the call sites. Old messages are
+        NEVER dimmed — the 60% rule is deleted, and _chat_dimmed
+        stays False so the transcript fade-in always ends at full
+        opacity."""
+        self._chat_dimmed = False
+
+    # -- speaking equaliser ------------------------------------
+    def set_speaking(self, active):
+        """Show the speaking equaliser inside this bubble while
+        VYUK is speaking it (P3 §4.2). The feed is wired by the
+        speech services (outside P3's files): the bubble being
+        spoken gets set_speaking(True) + set_eq_data() on each
+        telemetry tick, and set_speaking(False) when she stops."""
+        if active and self._eq_row is None:
+            row = QWidget()
+            row.setObjectName("bubbleEqRow")
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 2, 0, 2)
+            lay.setSpacing(6)
+            self._eq = MiniEq()
+            self._eq.setFixedHeight(20)
+            lay.addWidget(self._eq)
+            lay.addStretch()
+            self._content_layout.insertWidget(
+                self._content_layout.count() - 1, row)
+            self._eq_row = row
+        if self._eq_row is not None:
+            self._eq_row.setVisible(bool(active))
+
+    def set_eq_data(self, energy, bands):
+        """One speaking-telemetry tick (0..1 energy + per-band
+        magnitudes) for the in-bubble equaliser."""
+        if self._eq is not None:
+            self._eq.set_data(energy, bands)
+
+    # -- quote / status / versions ------------------------------
     def set_quote(self, quote_text: str):
         """The quote anchor: one quiet line above the body —
         the first line of the message being answered, in quotes.
@@ -851,39 +819,281 @@ class ChatBubble(QFrame):
         except Exception:  # noqa: BLE001
             pass
 
-    def set_dimmed(self, dimmed: bool):
-        """A restored previous-day message renders slightly
-        muted — the live reply is the only thing that should
-        read at full strength. The flag is what _fade_in reads:
-        the fade ends at the dimmed opacity and its finish
-        re-installs the dim effect, so the dimming survives the
-        entrance animation instead of being undone by it."""
-        self._chat_dimmed = bool(dimmed)
+    def set_status(self, kind: str, text: str, show_retry: bool = False):
+        """The stopped / failed line under a reply: plain words
+        about what happened, with a Retry beside it when the
+        turn can be tried again. ``kind`` is "stopped", "failed"
+        or "queued"; ``text`` is the plain-words line. Passing
+        an empty text clears the row.
+        P3 (§4.2): the kind picks the treatment — the label
+        carries bubbleStatusStopped (muted pill) or
+        bubbleStatusFailed (inline danger) so the sheet styles
+        it; other kinds keep the plain muted line."""
         try:
-            if dimmed:
-                effect = self.graphicsEffect()
-                if not isinstance(effect, QGraphicsOpacityEffect):
-                    effect = QGraphicsOpacityEffect(self)
-                    self.setGraphicsEffect(effect)
-                effect.setOpacity(_DIMMED_OPACITY)
+            if not text:
+                if self._status_row is not None:
+                    self._status_row.setVisible(False)
+                return
+            if self._status_row is None:
+                self._status_row = self._foot_row()
+                self._status_lbl = QLabel()
+                self._status_lbl.setWordWrap(True)
+                self._status_row.layout().addWidget(self._status_lbl, 1)
+                self._status_retry = QPushButton("Retry")
+                self._status_retry.setObjectName("bubbleAction")
+                self._status_retry.setCursor(
+                    Qt.CursorShape.PointingHandCursor)
+                self._status_retry.setAccessibleName("Retry this reply")
+                self._status_retry.clicked.connect(
+                    lambda: self._emit_action("retry"))
+                self._status_row.layout().addWidget(self._status_retry)
+            if kind == "stopped":
+                self._status_lbl.setObjectName("bubbleStatusStopped")
+            elif kind == "failed":
+                self._status_lbl.setObjectName("bubbleStatusFailed")
             else:
-                self.setGraphicsEffect(None)
+                self._status_lbl.setObjectName("muted")
+            _repolish(self._status_lbl)
+            self._status_lbl.setText(text)
+            self._status_retry.setVisible(bool(show_retry))
+            self._status_row.setVisible(True)
+            # A failed reply has no body to show — hide the
+            # empty prose label so the row is the bubble.
+            if kind == "failed" and not self._plain_text.strip():
+                for w in self._body_widgets:
+                    w.setVisible(False)
+            self._refit_width()
         except Exception:  # noqa: BLE001
             pass
 
-    def _read_aloud(self):
-        # v5.17 (Mouth M16): a selection inside the bubble is spoken
-        # instead of the whole message — "speak this" for the part
-        # the user actually picked out.
+    def set_versions(self, count: int, active: int, note: str = ""):
+        """The flip control: "‹ 1 of 2 ›" with a plain-words
+        note ("Edited — new answer", "Regenerated") when the
+        active version is not the original. Hidden when there
+        is only one version — nothing to flip between."""
         try:
-            from ..core.gui_facade import speak_text
-            selected = ""
-            label = getattr(self, "_msg_label", None)
-            if label is not None:
-                try:
-                    selected = (label.selectedText() or "").strip()
-                except Exception:  # noqa: BLE001
-                    selected = ""
-            speak_text(selected if selected else self._plain_text)
+            if count <= 1:
+                if self._version_row is not None:
+                    self._version_row.setVisible(False)
+                return
+            if self._version_row is None:
+                self._version_row = self._foot_row()
+                lay = self._version_row.layout()
+                prev = QPushButton("‹")
+                prev.setObjectName("bubbleAction")
+                prev.setCursor(Qt.CursorShape.PointingHandCursor)
+                prev.setAccessibleName("Previous version")
+                prev.clicked.connect(
+                    lambda: self._emit_action("flip_prev"))
+                lay.addWidget(prev)
+                self._version_lbl = QLabel()
+                self._version_lbl.setObjectName("muted")
+                lay.addWidget(self._version_lbl)
+                nxt = QPushButton("›")
+                nxt.setObjectName("bubbleAction")
+                nxt.setCursor(Qt.CursorShape.PointingHandCursor)
+                nxt.setAccessibleName("Next version")
+                nxt.clicked.connect(
+                    lambda: self._emit_action("flip_next"))
+                lay.addWidget(nxt)
+                self._version_note = QLabel()
+                self._version_note.setWordWrap(True)
+                self._version_note.setObjectName("muted")
+                lay.addWidget(self._version_note, 1)
+            self._version_lbl.setText(f"{active + 1} of {count}")
+            self._version_note.setText(note or "")
+            self._version_note.setVisible(bool(note))
+            self._version_row.setVisible(True)
+            self._refit_width()
         except Exception:  # noqa: BLE001
             pass
+
+    def _foot_row(self):
+        """A row inside the bubble frame, inserted above the
+        timestamp (which stays the bottom-most line)."""
+        row = QFrame()
+        row.setObjectName("bubbleFootRow")
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        # The timestamp is the last item in the content layout;
+        # foot rows go immediately above it.
+        self._content_layout.insertWidget(
+            self._content_layout.count() - 1, row)
+        return row
+
+    def _copy_text(self):
+        if self._plain_text:
+            QGuiApplication.clipboard().setText(self._plain_text)
+
+    def _copy_plain_text(self):
+        if self._plain_text:
+            QGuiApplication.clipboard().setText(
+                strip_markdown_plain(self._plain_text))
+
+    def _read_aloud(self):
+        if self._msg_label is not None:
+            self._msg_label.setProperty("spoken", True)
+            self._spoken = True
+            if self._on_chat_action is not None:
+                self._on_chat_action("read_aloud", self)
+
+    # -- hover action bar --------------------------------------
+    def _make_action_button(self, icon, acc_name, acc_desc, slot):
+        """One 28px icon button in the hover action bar (P3 §4.2):
+        icon only, no text — the accessible name + tooltip carry
+        the label, and the bar sits above the bubble so it never
+        covers the message text."""
+        btn = QPushButton()
+        btn.setObjectName("bubbleAction")
+        btn.setIcon(icon)
+        btn.setIconSize(QSize(16, 16))
+        btn.setFixedSize(28, 28)
+        btn.setAccessibleName(acc_name)
+        btn.setToolTip(acc_desc)
+        btn.clicked.connect(slot)
+        btn.installEventFilter(self)
+        self._actions_bar.layout().addWidget(btn)
+        self._action_buttons.append(btn)
+        return btn
+
+    def _show_actions(self):
+        """Show the bar above the bubble on hover/focus."""
+        if not self._actions_bar.isVisible():
+            self._actions_bar.setVisible(True)
+
+    def _hide_actions(self):
+        """Hide the bar again — unless a bar button has focus
+        (the user is tabbing through it)."""
+        if self._actions_bar.isVisible():
+            self._actions_bar.setVisible(False)
+
+    def _maybe_hide_actions(self):
+        """Hide the bar unless focus is on one of its buttons, or
+        on the bubble itself."""
+        fw = QApplication.focusWidget()
+        if fw is self or fw in self._action_buttons:
+            return
+        self._hide_actions()
+        self._update_time_visibility()
+
+    def _schedule_hide_actions(self):
+        """Defer the hide — the mouse can move onto the bar
+        (a layout item, so the bar stays visible while the
+        pointer is inside the message unit) and the focus check
+        above guards tabbing."""
+        QTimer.singleShot(0, self._maybe_hide_actions)
+
+    def _fit_actions_row(self):
+        """Kept for callers that still place the actions row —
+        the bar is a layout item now, so there is nothing to
+        place."""
+        return
+
+    def _place_actions(self):
+        """Kept for callers that still place the actions row —
+        the bar is a layout item now, so there is nothing to
+        place."""
+        return
+
+    def _show_overflow_menu(self):
+        menu = QMenu(self)
+        copy_plain = menu.addAction("Copy as plain text")
+        copy_plain.triggered.connect(self._copy_plain_text)
+        if not self._is_user:
+            read_aloud = menu.addAction("Read aloud")
+            read_aloud.triggered.connect(self._read_aloud)
+        quote_act = menu.addAction("Quote")
+        quote_act.triggered.connect(lambda: self._emit_action("quote"))
+        if self._pinned:
+            pin_act = menu.addAction("Unpin message")
+            pin_act.triggered.connect(
+                lambda: self._emit_action("unpin"))
+        else:
+            pin_act = menu.addAction("Pin message")
+            pin_act.triggered.connect(
+                lambda: self._emit_action("pin"))
+        if self._is_user:
+            edit_act = menu.addAction("Edit message")
+            edit_act.triggered.connect(lambda: self._emit_action("edit"))
+        if self._btn_overflow is not None:
+            pos = self._btn_overflow.mapToGlobal(
+                QPoint(0, self._btn_overflow.height()))
+        else:
+            pos = self.mapToGlobal(QPoint(0, 0))
+        menu.exec(pos)
+
+    def set_pinned_state(self, pinned):
+        self._pinned = bool(pinned)
+
+    def _tab_tail(self):
+        """Return the last focusable in this message unit
+        (for the transcript's tab chain)."""
+        if self._status_retry is not None \
+                and self._status_retry.isVisible():
+            return self._status_retry
+        return self._action_buttons[-1] \
+            if self._action_buttons else self
+
+    def _emit_action(self, action):
+        if self._on_chat_action is not None:
+            self._on_chat_action(action, self)
+
+    # -- events -------------------------------------------------
+    def enterEvent(self, event):
+        self._hovered = True
+        self._show_actions()
+        self._update_time_visibility()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._maybe_hide_actions()
+        self._update_time_visibility()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        self._show_actions()
+        self._update_time_visibility()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._maybe_hide_actions()
+        self._update_time_visibility()
+        super().focusOutEvent(event)
+
+    def changeEvent(self, event):
+        if event.type() in (QEvent.Type.FontChange,
+                            QEvent.Type.StyleChange):
+            self._refit_width()
+        super().changeEvent(event)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.FocusOut:
+            self._schedule_hide_actions()
+            self._update_time_visibility()
+        return super().eventFilter(obj, event)
+
+
+def _apply_highlight(html_body: str, query: str) -> str:
+    """Wrap every case-insensitive occurrence of the find query in
+    the rendered body HTML in an amber wash (P3 §4.2/A16h). The
+    query is escaped first, so a query containing markup can
+    never break the document; queries containing markup
+    characters are skipped outright (the bubble is still found
+    by the transcript — only the in-place highlight is skipped)."""
+    if not query or any(c in query for c in "<>&\""):
+        return html_body
+    escaped = _html.escape(query, quote=True)
+    pattern = _re.compile(_re.escape(escaped), _re.IGNORECASE)
+    wash = with_alpha(AMBER, 64)
+    return pattern.sub(
+        lambda m: (f'<span style="background-color:{wash};'
+                   f'color:{TEXT}">{m.group(0)}</span>'),
+        html_body)
+
+
+__all__ = [
+    "ChatBubble",
+    "system_line_widget",
+]

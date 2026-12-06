@@ -19,6 +19,12 @@ from voice_assistant.core.gui_facade import audio_manager
 from voice_assistant.core.gui_facade import live_session  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 import threading
 from .style import ACCENT, BG, LINE_STRONG, TYPE_CARD_TITLE
+from .style_tokens import (
+    HOME_AMBIENT_FILL,
+    HOME_AMBIENT_FILL_LIGHT,
+    HOME_AMBIENT_VIGNETTE,
+    HOME_AMBIENT_VIGNETTE_LIGHT,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -99,12 +105,55 @@ class BridgeSignals(QObject):
     # a worker thread (attach can take ~10 s); the result dict lands
     # here as a JSON string — same bridge pattern as world_status.
     browser_enable_completed = Signal(str)
+    # Build Phase 1 (Ask about my screen): the typed-chat
+    # screen-Q&A answer runs on a worker thread (capture + OCR
+    # block); the answer lands here as plain text — same bridge
+    # pattern as browser_enable_completed.
+    screen_qa_completed = Signal(str)
+    # Build Phase 2 (Ask about my files): the typed-chat
+    # file-Q&A answer runs on a worker thread (index search +
+    # file reads block); the answer lands here as plain text —
+    # same bridge pattern as screen_qa_completed.
+    file_qa_completed = Signal(str)
+    # Build Phase 4 (Meeting copilot, live layer): the typed-chat
+    # mid-meeting answer runs on a worker thread (it reads the
+    # live transcript store); the answer lands here as plain
+    # text — same bridge pattern as file_qa_completed.
+    meeting_qa_completed = Signal(str)
+    # Build Phase 5 (Study buddy wiring): the typed-chat
+    # study answer runs on a worker thread (ingest + grounding
+    # block); the answer lands here as plain text — same bridge
+    # pattern as meeting_qa_completed.
+    study_qa_completed = Signal(str)
+    # Build Phase 8 (Phone Link calling): the typed-chat
+    # "call X on my phone" turn runs on a worker thread
+    # (resolve + preconditions block); the payload lands here
+    # as a JSON string — {"kind": "resolved"|"final"|"refusal",
+    # ...} — same bridge pattern as study_qa_completed. The
+    # GUI-thread slot asks the confirm dialog for a resolved
+    # call before any dial happens.
+    phone_link_completed = Signal(str)
+    # Build Phase 9b (Composition + voice): the typed-chat
+    # "play Minesweeper" turn resolves on a worker thread; the
+    # payload lands here as a JSON string — {"kind":
+    # "resolved"|"final"|"refusal", ...} — same bridge pattern
+    # as phone_link_completed. The GUI-thread slot asks the
+    # confirm dialog for a resolved start before any session
+    # starts. game_play_status carries the session's live
+    # progress lines (start / every-10-moves summary / win /
+    # lose / halt / stop) as plain text from the session
+    # driver's report callback.
+    game_play_completed = Signal(str)
+    game_play_status = Signal(str)
     # Cloud connect fix (v3.2): the Settings "Test key" check runs on a
     # worker thread (a real Google metadata call); the verdict lands
     # here as (kind, raw message) — kinds per core.live_client.
     key_test_completed = Signal(str, str)
     # v5.15: the Groq "Test key" verdict lands here the same way.
     groq_key_test_completed = Signal(str, str)
+    # Wave 2 Track A (Phase 11, 11-7): the BYOK "Test key"
+    # verdict lands here as (provider, kind, raw message).
+    byok_key_test_completed = Signal(str, str, str)
     # Round-3 OAuth build: the Settings "Continue with Google" /
     # "Test sign-in" verdict lands here the same way.
     gemini_signin_completed = Signal(str, str)
@@ -296,8 +345,8 @@ class AppShell(QWidget):
         # edges; the orb's own teal glow (set_glow, centred on the
         # orb) is the radial gradient. Off on every other page.
         self._home_bg = False
-        self._home_fill = QColor("#0D161B")
-        self._home_vignette = QColor("#0F2027")
+        self._home_fill = QColor(HOME_AMBIENT_FILL)
+        self._home_vignette = QColor(HOME_AMBIENT_VIGNETTE)
 
     @staticmethod
     def _make_noise() -> QPixmap:
@@ -364,14 +413,15 @@ class AppShell(QWidget):
         reference's ambient background and the paint pass adds
         the subtle vignette; the orb's teal glow is the radial
         gradient (set_glow, centred on the orb). The fill is
-        theme-aware — teal-black (#0D161B) on a dark theme, a
-        light teal tint (#E9F3F3) on a light theme (base_hex
-        luminance decides). Disabled: the fill returns to the
-        theme base (base_hex, or the house BG) and the vignette
-        goes away. No grid, no scanlines on Home."""
+        theme-aware — teal-black (HOME_AMBIENT_FILL) on a dark
+        theme, a light teal tint (HOME_AMBIENT_FILL_LIGHT) on a
+        light theme (base_hex luminance decides). Disabled: the
+        fill returns to the theme base (base_hex, or the house
+        BG) and the vignette goes away. No grid, no scanlines
+        on Home."""
         self._home_bg = bool(enabled)
         if enabled:
-            base = base_hex or "#04090E"
+            base = base_hex or BG
             try:
                 c = QColor(base)
                 lum = (0.299 * c.red() + 0.587 * c.green()
@@ -379,11 +429,11 @@ class AppShell(QWidget):
             except Exception:  # noqa: BLE001
                 lum = 0.0
             if lum > 0.5:
-                self._fill = QColor("#E9F3F3")
-                self._home_vignette = QColor("#C9DCDC")
+                self._fill = QColor(HOME_AMBIENT_FILL_LIGHT)
+                self._home_vignette = QColor(HOME_AMBIENT_VIGNETTE_LIGHT)
             else:
-                self._fill = QColor("#0D161B")
-                self._home_vignette = QColor("#0F2027")
+                self._fill = QColor(HOME_AMBIENT_FILL)
+                self._home_vignette = QColor(HOME_AMBIENT_VIGNETTE)
         elif base_hex:
             try:
                 self._fill = QColor(base_hex)

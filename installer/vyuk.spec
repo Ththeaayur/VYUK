@@ -16,22 +16,46 @@ derives both from its own location, so it works from any cwd as
 long as the folder name is right; the checklist stages it so.
 
 Datas — placed where the FROZEN code actually looks, not where the
-source tree keeps them (verified against the source, 2026-10-25):
+source tree keeps them (verified against the source, 2026-10-25).
 
-* assets/ -> 'assets' (dist root): core/voice/local_assets.py's frozen
-  branch resolves bundled assets as <exe_dir>/assets, and the OCR
-  tessdata lives under assets/ocr/.
-* gui/assets/ -> '_internal/gui/assets': gui/style.py and
-  gui/sounds.py resolve gui assets from Path(__file__).parent /
+PyInstaller 6 onedir layout (verified with PyInstaller 6.22.3,
+the version the workflow installs): EVERY datas entry lands
+under dist/vyuk/_internal/<dest> — the dest is relative to
+_internal, not to the dist root. A dest of "_internal/..." would
+therefore double up to _internal/_internal/... (builds #4 and #5
+failed step 12 on exactly that: the OAuth codes landed at
+_internal/_internal/vyuk_oauth_codes.json). So dests here are
+written relative to _internal:
+
+* assets/ -> 'assets' (=> _internal/assets after the freeze):
+  core/voice/local_assets.py's frozen branch resolves bundled
+  assets as <exe_dir>/assets, and installer/vyuk.iss ships
+  dist/vyuk/assets — so the workflow moves _internal/assets out
+  to dist/vyuk/assets right after the freeze (see the
+  "Relayout frozen bundle" step). The OCR tessdata lives under
+  assets/ocr/.
+* gui/assets/ -> 'gui/assets' (=> _internal/gui/assets): gui/style.py
+  and gui/sounds.py resolve gui assets from Path(__file__).parent /
   'assets', and under a frozen onedir build gui modules live in
   _internal/gui/. (If a future PyInstaller changes the frozen
   module layout, the Windows smoke check — fonts actually load —
   catches it; see the checklist.)
-* plugins/ -> '_internal/plugins': core/plugin_loader.py resolves
-  PLUGINS_DIR from its own file's parent's parent, i.e. _internal
-  when frozen. Shipping the whole directory carries the two plugin
-  .py files AND plugins_hashes.json + .sig beside them, which the
-  loader's hash verification requires.
+* plugins/ -> 'plugins' (=> _internal/plugins):
+  core/plugin_loader.py resolves PLUGINS_DIR from its own file's
+  parent's parent, i.e. _internal when frozen. Shipping the whole
+  directory carries the two plugin .py files AND
+  plugins_hashes.json + .sig beside them, which the loader's hash
+  verification requires.
+* vyuk_oauth_codes.json -> '.' (=> _internal/vyuk_oauth_codes.json):
+  core/packaged_oauth.py reads it there, and the workflow's
+  verify step checks that path.
+* install_manifest.json(.sig) -> '.' (=> _internal/...):
+  core/health/integrity.py looks for it under _internal; the
+  workflow also copies it to the dist root for vyuk.iss.
+* browser_extension/ -> 'browser_extension'
+  (=> _internal/browser_extension after the freeze): the workflow
+  moves it out to dist/vyuk/browser_extension, which vyuk.iss
+  ships as {app}/browser_extension.
 
 Deliberately NOT bundled:
 
@@ -53,11 +77,65 @@ the app. upx=False: UPX is not a guaranteed build-box tool, and a
 missing UPX must not fail the freeze.
 """
 
+import json
 import os
 
-SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+# PyInstaller 6 executes the spec with exec() and does NOT define
+# __file__ in the spec namespace — build #2 failed here in 1s with
+# NameError: name '__file__' is not defined (PyInstaller 6.22.3,
+# building/build_main.py exec(code, spec_namespace)). It DOES
+# provide SPECPATH (the directory holding this spec file) and SPEC.
+# Use SPECPATH first; fall back to __file__ (older PyInstaller /
+# plain-python exec) and then to cwd/installer.
+try:
+    SPEC_DIR = os.path.abspath(SPECPATH)
+except NameError:
+    try:
+        SPEC_DIR = os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        SPEC_DIR = os.path.join(os.getcwd(), "installer")
 TREE_DIR = os.path.dirname(SPEC_DIR)
 BUILD_DIR = os.path.dirname(TREE_DIR)
+
+# Commercial Phase 0 (2026-12-02) — OAuth codes injection.
+# "Continue with Google" was dead in every build because nothing
+# ever injected VYUK's own OAuth client codes. The freeze reads
+# GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET from the
+# BUILD machine's environment (its own secret store — never
+# committed, never in this repo) and writes them into
+# installer/vyuk_oauth_codes.json, which rides into the
+# frozen bundle as _internal/vyuk_oauth_codes.json where
+# core/packaged_oauth.py reads it at runtime. The generated file
+# MUST be named vyuk_oauth_codes.json: PyInstaller datas copy a
+# file to <dest-dir>/<basename>, so a differently-named generated
+# file would land as _internal/<other-name>.json and the runtime
+# would never find it (build #4 failed step 12 on exactly this).
+# When the codes are absent from the environment, no file is
+# written and the frozen app simply has no bundled codes (source
+# runs are unaffected).
+# When VYUK_REQUIRE_OAUTH_CODES=1 (release builds — set it in
+# the checklist / CI), a missing code FAILS THE FREEZE loudly
+# instead of shipping a dead sign-in button. The generated file
+# is gitignored; it holds a desktop client secret, which is
+# extractable from any desktop binary by design (Google's
+# desktop-app model), not a user secret.
+_OAUTH_ID = os.environ.get("GEMINI_OAUTH_CLIENT_ID", "").strip()
+_OAUTH_SECRET = os.environ.get("GEMINI_OAUTH_CLIENT_SECRET", "").strip()
+_OAUTH_GENERATED = os.path.join(SPEC_DIR, "vyuk_oauth_codes.json")
+_OAUTH_CODES_DATA = []
+if _OAUTH_ID and _OAUTH_SECRET:
+    with open(_OAUTH_GENERATED, "w", encoding="utf-8") as _f:
+        json.dump({"client_id": _OAUTH_ID,
+                   "client_secret": _OAUTH_SECRET}, _f)
+    _OAUTH_CODES_DATA = [(_OAUTH_GENERATED, ".")]
+elif os.environ.get("VYUK_REQUIRE_OAUTH_CODES", "").strip() == "1":
+    raise SystemExit(
+        "VYUK_REQUIRE_OAUTH_CODES=1 but GEMINI_OAUTH_CLIENT_ID / "
+        "GEMINI_OAUTH_CLIENT_SECRET are not both set on this build "
+        "machine — refusing the freeze, or the release ships a dead "
+        "'Continue with Google' button. Set them from the build "
+        "machine's secret store (never committed) and re-run; "
+        "installer/check_oauth_codes.py --require checks this first.")
 
 a = Analysis(
     [os.path.join(TREE_DIR, "main.py")],
@@ -66,15 +144,26 @@ a = Analysis(
     datas=[
         (os.path.join(TREE_DIR, "assets"), "assets"),
         (os.path.join(TREE_DIR, "gui", "assets"),
-         os.path.join("_internal", "gui", "assets")),
+         os.path.join("gui", "assets")),
         (os.path.join(TREE_DIR, "plugins"),
-         os.path.join("_internal", "plugins")),
+         os.path.join("plugins")),
         # Gate B (WIR-07): the install integrity manifest + its
         # detached signature ride with the frozen bundle so a
         # packaged app can verify itself (core/health/integrity.py).
         # Spec-only: no frozen build exists to verify against yet.
         (os.path.join(TREE_DIR, "install_manifest.json"), "."),
         (os.path.join(TREE_DIR, "install_manifest.json.sig"), "."),
+        # Commercial Phase 3 (extension-first): the browser
+        # extension + native host ride with the frozen bundle so
+        # the installer can ship them (installer/vyuk.iss) and
+        # VYUK can register the host at startup
+        # (core/browser/extension_route.ensure_browser_extension).
+        # The store/ subdir (submission docs) rides along — a few
+        # KB of text, and the build script lives with the files
+        # it describes. Spec-only: no frozen build exists to
+        # verify against yet.
+        (os.path.join(TREE_DIR, "browser_extension"),
+         "browser_extension"),
         # GAPS-23 (F-V7): the gui/skills_catalog_data.py datas entry
         # is REMOVED — nothing reads that file as data anymore. The
         # catalogue tables live in core/catalogue_groups_data.py
@@ -86,7 +175,7 @@ a = Analysis(
         # core/catalogue_snapshot.py and logs loudly; the snapshot
         # is fallback-only, never the primary source. Spec-only:
         # no frozen build exists to verify against yet.
-    ],
+    ] + _OAUTH_CODES_DATA,
     # Packaging batch (WIR-01): every module the frozen app can
     # reach ONLY through a dynamic import (importlib.import_module
     # with a string, __import__ with a variable/f-string, or a
@@ -104,6 +193,7 @@ a = Analysis(
     # no frozen build exists to verify against yet.
     hiddenimports=[
         "aiohappyeyeballs",
+        "keyring",  # Wave 2 Track A (Phase 11, 11-7; Q-01): core/desktop/keyring_store.py imports it lazily, so PyInstaller static analysis never sees it — a frozen build would silently lack keyring and every BYOK key save would fall back to the envelope
         "diskcache",
         "pymonctl",  # B-D1 (2026-11-09): PyWinCtl's monitor dependency — core/desktop/pywinctl_wrapper.py imports it dynamically; must be in the frozen build
         "pywinctl",  # B-D1 (2026-11-09): window control — core/desktop/pywinctl_wrapper.py imports it dynamically; must be in the frozen build
@@ -119,6 +209,9 @@ a = Analysis(
         "voice_assistant.core.config",
         "voice_assistant.core.desktop.control",  # Phase 3 D4a INTENTIONAL: control hub moved to core/desktop/
         "voice_assistant.core.google_services",
+        "voice_assistant.core.google_services_token",  # Phase 21 neighbour catch (pre-existing drift since the Wave 3 load-bearing fix-up): doctor.py dynamically imports it (import_module, token-clause check) — must be in the frozen build
+        "voice_assistant.core.phone_link",  # Phase 21 neighbour catch (pre-existing drift since the Wave 3 load-bearing fix-up): the tools_handlers pack loop dynamically imports it (__import__ over the wave-3 tuple) — must be in the frozen build; Phase 21 §2 reads 2FA codes through it
+        "voice_assistant.core.packaged_oauth",  # Commercial Phase 0: doctor.py dynamically imports it (import_module) — must be in the frozen build
         "voice_assistant.core.desktop.hotkeys",  # Phase 3 D3 INTENTIONAL: moved to core/desktop/
         "voice_assistant.core.health.integrity",  # Phase 3 H1: moved to core/health/
         "voice_assistant.core.memory.learning",

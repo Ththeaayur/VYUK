@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reflex clicker — Phase 12 proof R-2 test page</title>
+<style>
+  body { margin: 0; background: #888; }
+  #field { position: relative; width: 400px; height: 300px;
+           background: #808080; overflow: hidden; }
+  #target { position: absolute; width: 20px; height: 20px;
+            background: #fff; }
+</style>
+</head>
+<body>
+<div id="field"><div id="target"></div></div>
+<script>
+  // A moving target for the R-2 proof (Phase 12 §8b). This is a
+  // TEST page in the repo's fixtures, not an app feature.
+  // The target appears at a random position inside the field,
+  // moves at a known speed, and must be clicked before it
+  // leaves. The appearance timestamp is written into the DOM
+  // (data-appeared-at) so the brain loop can measure
+  // sense->click latency with no rule-quality confound.
+  // window.__hits records every click inside the target's
+  // bounds; window.__clicks records every click anywhere.
+  window.__hits = [];
+  window.__clicks = [];
+  var field = document.getElementById('field');
+  var target = document.getElementById('target');
+  var SPEED_PX_S = 120;
+  var x = 50, y = 100, dx = 1;
+  var last = performance.now();
+  function appear() {
+    x = 40 + Math.random() * 320;
+    y = 40 + Math.random() * 220;
+    target.dataset.appearedAt = String(performance.now());
+    target.dataset.x = String(x);
+    target.dataset.y = String(y);
+  }
+  appear();
+  function tick(now) {
+    var dt = (now - last) / 1000;
+    last = now;
+    x += dx * SPEED_PX_S * dt;
+    if (x > 370 || x < 10) { dx = -dx; }
+    target.style.left = x + 'px';
+    target.style.top = y + 'px';
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+  field.addEventListener('click', function (ev) {
+    var r = target.getBoundingClientRect();
+    var f = field.getBoundingClientRect();
+    var cx = ev.clientX - f.left, cy = ev.clientY - f.top;
+    var hit = cx >= r.left - f.left && cx <= r.right - f.left &&
+              cy >= r.top - f.top && cy <= r.bottom - f.top;
+    window.__clicks.push({x: cx, y: cy, at: performance.now()});
+    if (hit) {
+      window.__hits.push({x: cx, y: cy,
+                          at: performance.now(),
+                          appearedAt: target.dataset.appearedAt});
+      appear();
+    }
+  });
+</script>
+</body>
+</html>

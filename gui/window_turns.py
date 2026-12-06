@@ -211,6 +211,47 @@ class TurnSurfacesMixin:
             prompt = f"Just to check — shall I {action} {target}?"
         return {"shape": shape, "prompt": prompt, "kind": kind}
 
+    # -- Turn machine + directedness stats (Phase 14, 14e) ------------
+    def turn_voice_stats(self, session=None) -> dict:
+        """The live voice session's turn-machine + directedness
+        tallies (C-14e-1: the owner can see why interruptions
+        behave as they do — the false-barge tally is the number
+        the field check measures against the ≤1/hour budget).
+
+        `session` is the engine (a LocalLiveSession /
+        LiteLiveSession / GroqSession) when the caller has it;
+        otherwise the live session's inner engine is read. No
+        session → both halves are None, never a raise.
+
+        Note the two gates: this mixin's own
+        ``_turn_directedness`` (built in _turn_surfaces_init)
+        is UNCONSULTED — decide() has no caller in gui/ — and
+        the LIVE gate is the engine's (wired in 14e-1, same
+        attribute name on the engine). This method reads the
+        engine's, because that is the tally that happened."""
+        engine = session
+        if engine is None:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    live_session as _live)
+            except Exception:  # noqa: BLE001 — install-root style
+                try:
+                    from core.gui_facade import live_session as _live
+                except Exception:  # noqa: BLE001 — no live session
+                    _live = None
+            engine = (getattr(_live, "_inner", None)
+                      if _live is not None else None)
+        machine = (getattr(engine, "_turn_state_machine", None)
+                   if engine is not None else None)
+        gate = (getattr(engine, "_turn_directedness", None)
+                if engine is not None else None)
+        return {
+            "machine": (machine.stats()
+                        if machine is not None else None),
+            "directedness": (gate.stats()
+                             if gate is not None else None),
+        }
+
     # -- Spoken diagnostic notice (v5.57.1 gate) -------------------------
     def spoken_diagnostic_notice_status(self) -> dict:
         """Why the diagnostic notice stays chat-only. This is

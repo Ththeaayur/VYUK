@@ -172,6 +172,18 @@ def _is_fatal_error(raw: str) -> bool:
         # human waits (or turns on billing), the app does not retry.
         "live_quota", "quota", "429", "resource_exhausted",
         "resource exhausted", "rate limit", "rate_limit",
+        # Phase 18 §5b (N-1): a dead OAuth sign-in must never
+        # burn the auto-reconnect episode either — the client
+        # is disabled or the token revoked, and retrying it
+        # only fails the same way. The brain side already
+        # falls back to local on these (brain_session_core
+        # _auth_fallback_warranted); this is the GUI side of
+        # the same rule, for a drop the brain did not catch.
+        # The markers are the OAuth vocabulary the tree
+        # emits (invalid_grant, unauthenticated,
+        # unauthorized); a Groq-style 401 already reads as
+        # fatal via "api key" above.
+        "invalid_grant", "unauthenticated", "unauthorized",
     )):
         return True
     return "model" in low and "not" in low
@@ -261,8 +273,26 @@ def _friendly_error(raw: str) -> str:
 def _friendly_fallback(reason: str) -> str:
     """v5.17: one plain sentence for the brain proxy's cloud→local
     fallback — why the cloud brain didn't connect, and what she did
-    about it (switched to the on-device brain instead of dying)."""
+    about it (switched to the on-device brain instead of dying).
+
+    Commercial Phase 4: a quota fallback carries its own
+    sentence — the free cloud allowance ran out, and the
+    on-device brain serves until it resets at midnight Pacific.
+    It is checked FIRST (a quota reason also contains words
+    other branches would claim) and it reuses the proxy's
+    exact sentence, so the chat line and the Settings truth
+    line can never disagree."""
     low = (reason or "").lower()
+    if any(w in low for w in (
+            "live_quota", "quota", "429", "resource_exhausted",
+            "resource exhausted", "rate limit", "rate_limit",
+            "free cloud allowance")):
+        return (
+            "The free cloud allowance is used up; on-device brain "
+            "until it resets at midnight Pacific. I've switched to "
+            "the on-device brain so you can keep talking — I'll "
+            "try the cloud again tomorrow."
+        )
     if "missing_api_key" in low or "missing api key" in low:
         why = "no API key is saved for the cloud brain"
     elif "model_rejected" in low:
