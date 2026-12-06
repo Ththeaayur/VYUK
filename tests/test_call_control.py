@@ -355,6 +355,38 @@ class TestAnswerCall(_EngineGate):
             cc.make_invitation("bob", kind="sms",
                                clock=self.clock)
 
+    def test_offer_less_invitation_refuses_plainly(self):
+        """10b ruling #28a: the make/answer contract does NOT
+        change — make_invitation() creates offer-less
+        invitations by design (pure, no backend; the offer is
+        created live by the caller's peer connection). The
+        real backend must therefore refuse an offer-less
+        invitation in plain words (_validate_offer) instead of
+        dying on None['sdp'] (TypeError). The fake backend
+        never reads the offer, so answering a fresh invitation
+        still works (test_answer_before_expiry) — this pins
+        the guard itself, which the real _connect answer
+        branch now calls before setRemoteDescription. Fails
+        on pristine: no _validate_offer exists there."""
+        invite = cc.make_invitation("bob", clock=self.clock)
+        self.assertIsNone(invite["offer"])
+        offer, err = cc._validate_offer(invite)
+        self.assertIsNone(offer)
+        self.assertIn("no offer", err)
+        self.assertNotIn("TypeError", err)
+        offer, err = cc._validate_offer(
+            {**invite, "offer": {"sdp": "v=0 fake", "sdp_type": "offer"}})
+        self.assertIsNone(err)
+        self.assertEqual(offer["sdp"], "v=0 fake")
+        offer, err = cc._validate_offer(
+            {**invite, "offer": {"sdp": "  ", "sdp_type": "offer"}})
+        self.assertIsNone(offer)
+        self.assertIn("no session description", err)
+        offer, err = cc._validate_offer(
+            {**invite, "offer": {"sdp": "v=0 fake"}})
+        self.assertIsNone(offer)
+        self.assertIn("no session description type", err)
+
 
 class TestMediaCheck(_EngineGate):
     def test_connected_without_audio_is_a_failure(self):

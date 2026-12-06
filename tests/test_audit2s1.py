@@ -125,13 +125,15 @@ class TestSlice1StaticPins(unittest.TestCase):
         # screen-share hides below the 400 px default panel now,
         # so the composer input keeps room for the placeholder) —
         # that is the dock screen-share rule, not the chat floor.
+        # P3 (§4.1, 2026-12-05): mic and send are the SAME size
+        # inside the pill — both 42 — so setFixedSize(44, 44)
+        # (old send) and setFixedSize(56, 56) (old mic) are gone
+        # from the shell by design; (42, 42) is the mic+send pin.
         for pin in ("setFixedWidth(220)",
                     "setMinimumSize(*WINDOW_MINIMUM)",
                     "setMinimumWidth(420)",
                     "setMinimumWidth(300)",
                     "_DOCK_NARROW_WIDTH = 420",
-                    "setFixedSize(44, 44)",
-                    "setFixedSize(56, 56)",
                     "setFixedSize(42, 42)"):
             self.assertIn(pin, src, f"missing inventory pin {pin}")
 
@@ -391,7 +393,16 @@ class TestSlice1StaticPins(unittest.TestCase):
         # quality-targets label it sits under). One new site
         # styles one new widget; no widget is styled twice. The
         # cap still binds above 204.
-                                        self.assertLessEqual(_count_font_size_outside_style(), 204)
+        # 10b #27 (2026-12-05): 204 -> 208. Net +4, proven with
+        # the test's own gui/*.py method on both trees (204 on
+        # the aa5f85e base, 208 on 73b4859 and on this branch):
+        # the delta is exactly one file — gui/hands_free_widget.py
+        # +4 (Phase 7, commit 783930b): the switch badge (12 px),
+        # the wake line, the badge label and the button, each one
+        # site on one widget; three of the four take their size
+        # from the widget's own spec (font_pt) rather than a
+        # literal. The cap still binds above 208.
+                                        self.assertLessEqual(_count_font_size_outside_style(), 208)
 
     def test_setstylesheet_total_does_not_grow(self):
         # INTENTIONAL: 110 setStyleSheet calls at v5.97
@@ -607,7 +618,15 @@ class TestSlice1StaticPins(unittest.TestCase):
         # label's own sheet). One new site styles one new widget;
         # no widget is styled twice. The cap still binds
         # above 307.
-        self.assertLessEqual(_count_setstylesheet(), 307)
+        # 10b #27 (2026-12-05): 307 -> 313. Net +6, proven with
+        # the test's own gui/*.py method on both trees (308 on
+        # the aa5f85e base, 313 on 73b4859 and on this branch):
+        # +5 is the Phase 7 hands-free widget
+        # (gui/hands_free_widget.py, commit 783930b), +1 was
+        # already present at the base — see
+        # test_scifi_activity.py::test_setstylesheet_count_still_313
+        # for the full attribution. The cap still binds above 313.
+        self.assertLessEqual(_count_setstylesheet(), 313)
 
     def test_200pct_fit_pinned_not_fitting(self):
         # INTENTIONAL UPDATE (UI breakpoints slice, 2026-10-30):
@@ -868,7 +887,9 @@ class TestSlice1Geometry(unittest.TestCase):
             return QFontMetrics(f).horizontalAdvance(text)
 
         # Sidebar nav button: 220 - 32 margins - 47 chrome = ~141.
-        self.assertLess(px("System Pulse", 13, 1.2), 141)
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): the longest
+        # primary label is "Activity" / "Settings" now.
+        self.assertLess(px("Activity", 13, 1.2), 141)
         # Time/port inputs: 90 - frame/padding = ~78 room.
         self.assertLess(px("23:59", 13, 1.2), 78)
         self.assertLess(px("65535", 13, 1.2), 78)

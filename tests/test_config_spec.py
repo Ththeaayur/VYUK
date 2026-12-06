@@ -65,9 +65,14 @@ class SpecShapeTests(unittest.TestCase):
         # UI Phase 1: 113 -> 115 fields, 108 -> 110 env-backed —
         # home_city (VYUK_HOME_CITY) + hud_profile
         # (VYUK_HUD_PROFILE).
-        self.assertEqual(len(fields), 115)
+        # Wave 2 Track A (Phase 11, BYOK): 115 -> 137 fields,
+        # 110 -> 132 env-backed — one key + model + fast model +
+        # monthly cap per BYOK provider (openai/claude/xai/mistral/
+        # deepseek × 4 = 20) + groq_fast_model and
+        # groq_monthly_cap_usd.
+        self.assertEqual(len(fields), 137)
         env_backed = [f for f in fields if "env" in f.metadata]
-        self.assertEqual(len(env_backed), 110)
+        self.assertEqual(len(env_backed), 132)
         names = {f.name for f in fields}
         self.assertIn("version", names)
         self.assertIn("browser_allow_history_read", names)
@@ -77,16 +82,22 @@ class SpecShapeTests(unittest.TestCase):
     def test_secrets_are_repr_false(self):
         fields = {f.name: f for f in dataclasses.fields(cs.ConfigSpec)}
         for name in ("api_key", "groq_api_key", "google_client_secret",
-                     "rustic_password", "gemini_oauth_client_secret"):
+                     "rustic_password", "gemini_oauth_client_secret",
+                     # Wave 2 Track A (Phase 11, BYOK): the new
+                     # provider keys follow the same rule.
+                     "openai_api_key", "claude_api_key", "xai_api_key",
+                     "mistral_api_key", "deepseek_api_key"):
             self.assertTrue(fields[name].metadata.get("secret"), name)
             self.assertFalse(fields[name].repr, name)
         spec = cs.build_spec({})
         spec.api_key = "sk-test-secret"
         spec.groq_api_key = "gsk-test-secret"
         spec.gemini_oauth_client_secret = "oauth-test-secret"
+        spec.openai_api_key = "sk-test-openai-secret"
         self.assertNotIn("sk-test-secret", repr(spec))
         self.assertNotIn("gsk-test-secret", repr(spec))
         self.assertNotIn("oauth-test-secret", repr(spec))
+        self.assertNotIn("sk-test-openai-secret", repr(spec))
 
     def test_env_keys_are_unique(self):
         keys = [f.metadata["env"] for f in dataclasses.fields(cs.ConfigSpec)
@@ -135,6 +146,17 @@ class EnvExplicitTests(unittest.TestCase):
             cs.env("NOPE_KEY", {})
         with self.assertRaises(KeyError):
             cs.explicit("NOPE_KEY", {})
+
+    def test_env_unregistered_never_raises(self):
+        # Phase 18 §4e: registry-driven env names (a BYOK
+        # provider's key env) are not spec keys — env() and
+        # explicit() raise on them, so the key self-test reads
+        # through env_unregistered(), which returns the raw value
+        # or None and never raises.
+        self.assertEqual(cs.env_unregistered(
+            "OPENAI_API_KEY", {"OPENAI_API_KEY": "sk-x"}), "sk-x")
+        self.assertIsNone(cs.env_unregistered("OPENAI_API_KEY", {}))
+        self.assertIsNone(cs.env_unregistered("NOPE_KEY", {}))
 
     def test_env_refuses_aliases_naming_the_canonical_key(self):
         with self.assertRaises(KeyError) as cm:

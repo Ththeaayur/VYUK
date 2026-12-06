@@ -2,11 +2,11 @@
 v6.3 exactly, plus the chip-row freeze fix.
 
 The owner ruled the v6.3 look is the baseline and only decluttering
-was ever wanted: the sidebar is v6.3 (fifteen buttons since UI
-Phase 5 — Notes / Finance / Devices under WORKSPACES — section
-labels CORE/MISSION/ARCHIVE/CAPABILITIES/SYSTEM/WORKSPACES,
-Skills with its own button under CAPABILITIES since UI Phase 2,
-the privacy card),
+was ever wanted: the sidebar is v6.3 (six primaries since UI P6 —
+Home / Chat / Activity / Memory / Skills, plus Settings in the
+footer; the other nine pages live grouped under them or in Ctrl+K,
+never unreachable; the section labels are gone and the privacy
+card stays),
 the chat panel's floor is 300 again (Build 1's raise to 380 and its
 compact tier are gone), and the docked strip Build 3 added stays.
 The chip row froze at 4 px tall in v6.3 itself (fit_chips resized
@@ -76,7 +76,7 @@ def _assign_value(func_node, name):
 
 
 class TestChatPassSidebarSource(unittest.TestCase):
-    def test_nav_defs_are_the_workspaces_fifteen(self):
+    def test_nav_defs_are_the_six_primaries(self):
         # Stage 0 features batch 1 (Group D): the v6.3 seven plus
         # the four views — Calendar / Inbox / Contacts / Calls
         # (stack 8–11), before the footer Settings. UI Phase 2
@@ -87,70 +87,56 @@ class TestChatPassSidebarSource(unittest.TestCase):
         # UI Phase 5 (2026-11-27): Notes / Finance / Devices
         # join as workspace buttons (stack 12–14), before the
         # footer Settings — fifteen buttons now.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries
+        # (D-NAV) — Home, Chat, Activity, Memory, Skills,
+        # Settings. Chat shares Home's stack (0) and routes
+        # through _show_chat_page (the conversation on Home,
+        # composer focused); the other nine pages live grouped
+        # under Activity / Memory / Skills / Settings or in
+        # Ctrl+K, never unreachable. No section labels.
         src = _gui_source("window_shell_sidebar.py")
         tree = ast.parse(src)
         func = _func(tree, "_build_sidebar")
         defs = ast.literal_eval(_assign_value(func, "_nav_defs"))
         self.assertEqual(defs, [("Home", "spark", 0),
+                                ("Chat", "chat", 0),
                                 ("Activity", "clock", 1),
                                 ("Memory", "database", 2),
                                 ("Skills", "shapes", 3),
-                                ("System Pulse", "pulse", 5),
-                                ("Senses", "senses", 6),
-                                ("Doctor", "heartbeat", 7),
-                                ("Calendar", "grid", 8),
-                                ("Inbox", "send", 9),
-                                ("Contacts", "address-book", 10),
-                                ("Calls", "phone-call", 11),
-                                ("Notes", "note", 12),
-                                ("Finance", "currency-dollar", 13),
-                                ("Devices", "house", 14),
                                 ("Settings", "sliders", 4)])
         indices = [e.value for e in
                    _assign_value(func, "_nav_page_indices").elts
                    if isinstance(e, ast.Constant)]
-        self.assertEqual(indices, [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11,
-                                   12, 13, 14, 4])
+        self.assertEqual(indices, [0, 0, 1, 2, 3, 4])
         labels = [label for label, _, _ in defs]
         self.assertIn("Skills", labels,
                       "Skills must have a sidebar button since UI Phase 2")
+        self.assertIn("Chat", labels,
+                      "Chat must have a sidebar button since UI P6")
 
-    def test_section_labels_present_in_order(self):
+    def test_no_section_labels_in_order(self):
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries
+        # need no section labels — the rail is five buttons
+        # (Settings lives in the footer below), then a stretch.
+        # The old CORE / MISSION / ARCHIVE / CAPABILITIES /
+        # SYSTEM / WORKSPACES labels are gone; the compact-rail
+        # code iterates the empty _sidebar_section_labels list.
         src = _gui_source("window_shell_sidebar.py")
         tree = ast.parse(src)
         func = _func(tree, "_build_sidebar")
         segment = ast.get_source_segment(src, func)
-        order = ['_core_label = QLabel("CORE")',
-                 "layout.addWidget(self.nav_buttons[0])",
-                 '_mission_label = QLabel("MISSION")',
-                 "layout.addWidget(self.nav_buttons[1])",
-                 '_archive_label = QLabel("ARCHIVE")',
-                 "layout.addWidget(self.nav_buttons[2])",
-                 # UI Phase 2 (2026-11-25): CAPABILITIES for Skills.
-                 '_capabilities_label = QLabel("CAPABILITIES")',
-                 "layout.addWidget(self.nav_buttons[3])",
-                 '_system_label = QLabel("SYSTEM")',
-                 "for btn in self.nav_buttons[4:7]:",
-                 # Stage 0 features batch 1 (Group D): VIEWS.
-                 # INTENTIONAL UPDATE (UI Phase 3, 2026-11-25): the
-                 # section is WORKSPACES now — the four views are
-                 # usable workspaces, not read-only views.
-                 # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): the
-                 # section holds seven workspace buttons now
-                 # (nav_buttons[7:14]); Settings is the footer at
-                 # nav_buttons[14].
-                 '_views_label = QLabel("WORKSPACES")',
-                 "for btn in self.nav_buttons[7:14]:",
+        order = ["for btn in self.nav_buttons[:5]:",
+                 "layout.addSpacing(12)",
                  "layout.addStretch()",
-                 "layout.addWidget(self.nav_buttons[14])"]
+                 "footer_layout.addWidget(self.nav_buttons[5])"]
         positions = [segment.index(marker) for marker in order]
         self.assertEqual(positions, sorted(positions),
-                         "sidebar order is not CORE -> MISSION -> "
-                         "ARCHIVE -> CAPABILITIES -> SYSTEM -> "
-                         "WORKSPACES -> stretch -> footer Settings")
+                         "sidebar order is not five primaries -> "
+                         "spacing -> stretch -> footer Settings")
         for label in ("CORE", "MISSION", "ARCHIVE", "CAPABILITIES",
                       "SYSTEM", "WORKSPACES"):
-            self.assertIn(f'QLabel("{label}")', segment)
+            self.assertNotIn(f'QLabel("{label}")', segment)
+        self.assertIn("_sidebar_section_labels", segment)
 
     def test_privacy_card_present_not_a_line(self):
         src = _gui_source("window_shell_sidebar.py")
@@ -169,23 +155,25 @@ class TestChatPassSidebarSource(unittest.TestCase):
 
 class TestChatPassChatGeometrySource(unittest.TestCase):
     def test_breakpoints_are_v63_three_tiers(self):
-        # Stage 0 features batch 5 supersedes the old two-tier
-        # pin: the compact tier below 908 exists now (sidebar
-        # rail 64, stage 240, hero 240, chat floor 240) — the
-        # Build 1 leftovers it used to assert gone are the
-        # compact tier's own names. Comfort/narrow behaviour
-        # is unchanged.
+        # P2 supersedes the old three-tier pin: the one table
+        # (boundaries 1600/1152/962/770) replaces the shell
+        # 908/1008 system — the compact tier is below 770
+        # (sidebar rail 64, stage 176, hero 176, chat floor
+        # 240), the rail starts below 962.
         self.assertEqual(BP.CHAT_FLOOR, 300)
         self.assertEqual(BP.CHAT_FLOOR_COMPACT, 240)
-        self.assertEqual(BP.COMPACT_WIDTH, 908)
-        self.assertEqual(BP.COMFORT_WIDTH, 1008)
+        self.assertEqual(BP.COMPACT_WIDTH, 770)
+        self.assertEqual(BP.RAIL_WIDTH, 962)
+        self.assertFalse(hasattr(BP, "COMFORT_WIDTH"))
         self.assertTrue(callable(BP.chat_floor_for))
-        self.assertEqual(BP.tier_for(907), "compact")
-        self.assertEqual(BP.tier_for(908), "narrow")
-        self.assertEqual(BP.tier_for(1007), "narrow")
-        self.assertEqual(BP.tier_for(1008), "comfort")
+        self.assertEqual(BP.tier_for(769), "compact")
+        self.assertEqual(BP.tier_for(770), "narrow")
+        self.assertEqual(BP.tier_for(961), "narrow")
+        self.assertEqual(BP.tier_for(962), "standard")
+        self.assertEqual(BP.tier_for(1151), "standard")
+        self.assertEqual(BP.tier_for(1152), "wide")
         self.assertEqual(BP.chat_target(720, 400, 1008), 300)
-        self.assertEqual(BP.chat_target(508, 300, 640), 268)
+        self.assertEqual(BP.chat_target(508, 300, 640), 300)
 
     def test_chat_panel_floor_is_300_in_source(self):
         src = _gui_source("window_shell_assistant.py")
@@ -251,34 +239,36 @@ class TestChatPassWindow(WindowBase):
         # INTENTIONAL UPDATE (UI Phase 5, 2026-11-27): fifteen
         # buttons — Notes, Finance and Devices join as first-class
         # workspaces before Settings under the WORKSPACES section.
+        # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries —
+        # Home, Chat, Activity, Memory, Skills, Settings (the
+        # last in the footer). No section labels; the privacy
+        # card stays.
         self._show_home()
         labels = [b.text() for b in self.window.nav_buttons]
-        self.assertEqual(labels, ["Home", "Activity", "Memory",
-                                  "Skills", "System Pulse", "Senses",
-                                  "Doctor", "Calendar", "Inbox",
-                                  "Contacts", "Calls", "Notes",
-                                  "Finance", "Devices", "Settings"])
+        self.assertEqual(labels, ["Home", "Chat", "Activity", "Memory",
+                                  "Skills", "Settings"])
         from PySide6.QtWidgets import QLabel, QFrame
 
         inner = self.window.nav_buttons[0].parentWidget()
         seen = {lbl.text() for lbl in inner.findChildren(QLabel)}
         for label in ("CORE", "MISSION", "ARCHIVE", "CAPABILITIES",
                       "SYSTEM", "WORKSPACES"):
-            self.assertIn(label, seen,
-                          "a v6.3 section label is missing")
+            self.assertNotIn(label, seen,
+                             "a pre-P6 section label survives")
         card = self.window.findChild(QFrame, "privacyCard")
         self.assertIsNotNone(card, "the v6.3 privacy card is missing")
         texts = {lbl.text() for lbl in card.findChildren(QLabel)}
         self.assertIn("Private by design", texts)
         self.assertIsNone(getattr(self.window, "privacy_lock", None))
 
-    def test_chat_panel_minimum_width_is_230(self):
-        # UI upgrade Phase 1 §5 (screenshot-size ruling,
-        # 2026-11-24): the chat is no longer frozen at 400/300 —
-        # at 1280 it is ~230 px (sidebar 170, HUD 868, chat 230),
-        # so the panel minimum is 230.
+    def test_chat_panel_minimum_width_is_400(self):
+        # Wide-chat (2026-12-02, branch home-chat-wide): the §5
+        # table is re-balanced so the chat is wide, like the
+        # owner's screenshot 2 — at 1280 it is 400 px (sidebar
+        # 170, HUD 698, chat 400), pinned fixed, not a floor.
         self._show_home()
-        self.assertEqual(self.window.chat_panel.minimumWidth(), 230)
+        self.assertEqual(self.window.chat_panel.minimumWidth(), 400)
+        self.assertEqual(self.window.chat_panel.maximumWidth(), 400)
 
     def test_starter_chips_paint(self):
         # The freeze regression: on an empty conversation the

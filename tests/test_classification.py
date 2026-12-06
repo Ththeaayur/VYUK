@@ -132,5 +132,101 @@ class ClassificationCompletenessTests(unittest.TestCase):
             self.assertIn(name, set(_declared_names()))
 
 
+class TierCompletenessTests(unittest.TestCase):
+    """Phase 18 section 3 (risk ladder): the tier column.
+
+    Every classified tool has a static tier with a one-line
+    reason; _CONFIRM_GATE_TOOLS is a projection of the tier
+    table (T2/T3/T4 members), never a hand-kept list; and the
+    batch/allowlist bars read the tier, not just set membership.
+    """
+
+    def test_every_classified_tool_has_a_static_tier(self):
+        from core.funnel.tool_classification import (
+            CLASSIFICATION, tool_tier_static)
+        self.assertTrue(CLASSIFICATION, "no classification table")
+        for name, static in sorted(CLASSIFICATION.items()):
+            with self.subTest(tool=name):
+                tier, reason = tool_tier_static(name)
+                self.assertIn(tier, ("T0", "T1", "T2", "T3"),
+                              f"{name} has no static tier")
+                self.assertTrue(str(reason).strip(),
+                                f"{name} has an empty tier reason")
+                if static == "confirm":
+                    self.assertIn(tier, ("T2", "T3"),
+                                  f"confirm tool {name} tiers {tier}")
+                elif static == "read":
+                    self.assertEqual(tier, "T0",
+                                     f"read tool {name} tiers {tier}")
+                elif static == "free":
+                    self.assertEqual(tier, "T1",
+                                     f"free tool {name} tiers {tier}")
+
+    def test_confirm_gate_tools_are_the_tier_projection(self):
+        from core.funnel.tool_classification import _TIER_TABLE
+        projected = frozenset(
+            name for name, (tier, _reason) in _TIER_TABLE.items()
+            if tier in ("T2", "T3", "T4"))
+        self.assertEqual(tools_mod._CONFIRM_GATE_TOOLS, projected,
+                         "the confirm set is a projection of the tier "
+                         "table — the two can never drift apart")
+        self.assertEqual(len(tools_mod._CONFIRM_GATE_TOOLS), 228,  # INTENTIONAL — Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props)
+                         "the confirm set is 173 tools")
+        t3 = sorted(name for name, (tier, _r) in _TIER_TABLE.items()
+                    if tier == "T3")
+        self.assertEqual(t3, [
+            "agent_call", "audio_localise", "billing",
+            "cancel_calendar_event", "create_calendar_event",
+            "invoice", "media_chat", "phone_link_call",
+            "prompt_tune",
+            "reschedule_calendar_event", "send_email",
+            "social_send", "translations", "voice_agent",
+            "wake_on_lan",
+        ], "the T3 set is the 15 tools that leave the machine")  # INTENTIONAL — Wave 3 load-bearing fix-up (2026-12-05): census 783/2174/389/394/175/219 -> 784/2175/389/395/176/219 — phone_link_call (T3, effectful, 1 prop)
+
+    def test_tier_table_reasons_are_one_liners(self):
+        from core.funnel.tool_classification import _TIER_TABLE
+        for name, (tier, reason) in sorted(_TIER_TABLE.items()):
+            with self.subTest(tool=name):
+                self.assertTrue(str(reason).strip(),
+                                f"{name} has an empty tier reason")
+                self.assertFalse(str(reason).endswith("..."),
+                                 f"{name} reason is truncated: {reason!r}")
+                self.assertLessEqual(len(reason), 200,
+                                     f"{name} reason is not one line")
+
+    def test_every_declared_tool_has_a_deliberate_static_tier(self):
+        # A declared tool tiering via the "unlisted" fallback is
+        # a completeness bug, exactly like an unclassified tool.
+        from core.funnel.tool_classification import tool_tier_static
+        fallback = [n for n in _declared_names()
+                    if tool_tier_static(n)[1].startswith("unlisted")]
+        self.assertEqual(fallback, [],
+                         "declared tools with no deliberate tier")
+
+    def test_batch_exemption_covers_per_call_t2(self):
+        from core.confirm_gate_helpers import _is_batch_exempt_tool
+        # A window_control close is T2 per-call (not a set
+        # member) and must never batch; a minimize is T1 and may.
+        self.assertTrue(_is_batch_exempt_tool(
+            "window_control", {"action": "close"}))
+        self.assertFalse(_is_batch_exempt_tool(
+            "window_control", {"action": "minimize"}))
+        self.assertTrue(_is_batch_exempt_tool(
+            "send_email", {"to": "a@b.c"}))
+        self.assertFalse(_is_batch_exempt_tool(
+            "mouse_control", {"x": 1, "y": 2}))
+
+    def test_allowlist_base_bars_t2_tools(self):
+        from core.confirm_gate_allowlist import _in_allowlistable_base
+        self.assertTrue(_in_allowlistable_base("mouse_control"))
+        self.assertTrue(_in_allowlistable_base("type_text"))
+        # paste_text is T2 (always asks untainted) — a standing
+        # grant must never cover it, whatever set it sits in.
+        self.assertFalse(_in_allowlistable_base("paste_text"))
+        self.assertFalse(_in_allowlistable_base("write_file"))
+        self.assertFalse(_in_allowlistable_base("send_email"))
+
+
 if __name__ == "__main__":
     unittest.main()

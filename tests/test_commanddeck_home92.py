@@ -48,8 +48,12 @@ class DockChromeTests(unittest.TestCase):
         # (2026-11-20): shortened from "Type, or hold the mic to
         # speak" (195 px — it wrapped and read "Type, or" at every
         # width); the mic instruction survives in "hold mic".
+        # P3 (§4.1, 2026-12-05): the invitation is "Talk to VYUK…"
+        # — the composer invites the user to talk to VYUK, and the
+        # HUD sync still overwrites it at runtime (steady state
+        # "Ask anything", see test_r3ef103_placeholder.py).
         shell = _src("gui/window_shell_assistant.py")
-        self.assertIn("Type, or hold mic", shell)
+        self.assertIn("Talk to VYUK…", shell)
 
     def test_square_transport_buttons(self):
         # INTENTIONAL (refactor P1 step 5): shell method moved verbatim to its panel mixin. Assertion unchanged.
