@@ -233,7 +233,7 @@ class TestDoctorPageWiring(unittest.TestCase):
                             "gui", "doctor_page.py")
         with open(os.path.normpath(path), encoding="utf-8") as handle:
             source = handle.read()
-        for needle in (
+        for needle in (  # Wave 2 wiring fix (2026-12-06): audit needles re-pinned to the live census 863/413/450/228/378 — stop_goal (needles were frozen at the 808/786-era census)
             "resilience_label",
             "btn_resilience_rearm",
             "btn_undo_last",
