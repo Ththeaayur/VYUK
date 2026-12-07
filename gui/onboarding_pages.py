@@ -57,7 +57,6 @@ from .style import (
     load_bundled_fonts,
 )
 from .visualizer import OrbVisualizer
-from .selftest_checks import run_first_run_self_tests
 from .onboarding_widgets import _ChoiceCard, _MicSegments
 
 
@@ -202,6 +201,27 @@ def mac_first_run_guide_lines() -> list[str]:
 
 class PagesMixin:
     """Page builders for OnboardingDialog (GUI split #13 batch 1)."""
+
+    # Phase 2 (installer-wizard plan §1.6 disposition, executed here):
+    # KEPT as wizard pages: _page_language, _page_welcome, _page_hello
+    # (Step 1), _page_choice, _page_signin (Step 2, Google services
+    # merged in), _page_mic (Step 3, incl. voice picker + first spoken
+    # test), _page_voice (Step 3 pointer), _page_setup (non-blocking
+    # status only). _page_done is REMOVED (Phase 4): the Done moment
+    # lives on Home (first_task_done_card, gui/window_home_hud.py),
+    # not in the wizard. _page_ask stays as a reusable just-in-time
+    # helper, not a wizard page.
+    # CUT from the wizard (builders deleted, new homes):
+    # tool profile -> auto-filled / Settings (D-INST-07); theme ->
+    # Settings -> Appearance; home city -> Settings ->
+    # Privacy/region; browser / camera / screen / files ->
+    # just-in-time via _page_ask; home devices -> cut entirely,
+    # capability does not exist; permissions summary + Take back ->
+    # Settings -> Privacy (slice C); self-test -> folded into Step 3,
+    # diagnostics in Doctor/Diagnostics (selftest_checks untouched);
+    # first try (reminder form) -> cut, replaced by the Step 4 guided
+    # voice task on Home (Phase 4). The Done record is set on task
+    # success, never here.
 
     def _page_welcome(self) -> QWidget:
         page = QWidget()
@@ -391,186 +411,34 @@ class PagesMixin:
              "Needs internet for the sharpest brain"],
             recommended=True), stretch=1)
         layout.addLayout(cards, stretch=1)
+        # Phase 2 (§2.5 Step 2): the free cloud + on-PC "Both" card
+        # is the pre-selected brain — first-run already stages
+        # brain_choice="both" before this page is built, so Continue
+        # is never silently disabled. This only mirrors the staged
+        # choice onto the cards (the _select_profile shape — no
+        # _sync_nav call: the nav buttons do not exist yet at build
+        # time). A choice-only dialog with no choice yet leaves
+        # every card unpicked and the gate stands.
+        if self.brain_choice in ("local", "cloud", "both"):
+            for _name, _card in self.choice_cards.items():
+                _card.set_selected(_name == self.brain_choice)
+                _marker = self._card_markers.get(_name)
+                if _marker is not None:
+                    _marker.setVisible(_name == self.brain_choice)
         # E-F302 option D: the switch note moved to the dialog
         # chrome (see _switch_note in onboarding.py) — it sat
         # below the fold at the bottom of this scrolling page.
         return page
 
-    def _profile_card(self, profile: str, title: str, tagline: str,
-                      pros: list, cons: list,
-                      recommended: bool = False) -> _ChoiceCard:
-        """A brain-choice-shaped card for a tool profile — same
-        _ChoiceCard widget, its own registry (profile_cards), so
-        the two choices never entangle."""
-        card = _ChoiceCard()
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 10, 16, 10)
-        lay.setSpacing(3)
-        header = QHBoxLayout()
-        t = QLabel(title)
-        t.setStyleSheet(f"font-size: {TYPE_BODY}px; font-weight: 600;"
-                        " background: transparent; border: none;")
-        header.addWidget(t)
-        header.addStretch()
-        marker = QLabel("✓ Selected")
-        marker.setStyleSheet(f"color: {OK}; font-size: {TYPE_CAPTION}px;"
-                             " font-weight: 600; background: transparent;"
-                             " border: none;")
-        marker.setVisible(False)
-        header.addWidget(marker)
-        lay.addLayout(header)
-        lay.addLayout(self._pill_row(recommended))
-        tag = QLabel(tagline)
-        tag.setObjectName("muted")
-        tag.setWordWrap(True)
-        tag.setStyleSheet(f"font-size: {TYPE_CAPTION}px;"
-                          " background: transparent; border: none;")
-        lay.addWidget(tag)
-        for text in pros:
-            lay.addWidget(self._choice_row("✓", OK, text))
-        for text in cons:
-            lay.addWidget(self._choice_row("—", AMBER, text, dim=True))
-        lay.addStretch()
-        card.clicked.connect(lambda p=profile: self._select_profile(p))
-        self.profile_cards[profile] = card
-        self._profile_markers[profile] = marker
-        return card
-
-    def _page_profile(self) -> QWidget:
-        # v5.49 (programme item 34 completion): which tools she
-        # keeps at hand. Phase G: advanced setup — the page never
-        # gates Continue (the pending choice starts at the
-        # configured profile, so doing nothing is a real choice:
-        # the desktop default).
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        layout.addWidget(self._title_block(
-            "What should she keep at hand?",
-            "The tools loaded and ready the moment she connects. "
-            "Anything not loaded stays one ask away through her "
-            "tool router — this only chooses what she leads with."))
-        cards = QHBoxLayout()
-        cards.setSpacing(12)
-        cards.addWidget(self._profile_card(
-            "desktop", "Desktop",
-            "Best for controlling the PC.",
-            ["Mouse, keyboard, windows and clicking — ready instantly",
-             "Screenshot, screen-reading and browser tools at hand",
-             "File and clipboard tools loaded in full detail"],
-            ["Everyday chat and knowledge tools ride the router "
-             "instead — one extra beat when she fetches them"],
-            recommended=True), stretch=1)
-        cards.addWidget(self._profile_card(
-            "assistant", "Assistant",
-            "The everyday all-rounder.",
-            ["The classic everyday tool set, ready instantly",
-             "A lighter, chattier starting kit"],
-            ["PC-control tools ride the router — a beat slower "
-             "when she reaches for the mouse or a window"]),
-            stretch=1)
-        cards.addWidget(self._profile_card(
-            "full", "Full",
-            "Absolutely everything, loaded at once.",
-            ["Every single tool loaded — nothing to fetch",
-             "No router step, ever"],
-            ["Uses the most context — her thinking room shrinks",
-             "Heaviest start of the three"]),
-            stretch=1)
-        layout.addLayout(cards, stretch=1)
-        # E-F302 option D: the switch note moved to the dialog
-        # chrome (see _switch_note in onboarding.py) — it sat
-        # below the fold at the bottom of this scrolling page.
-        self._select_profile(self.profile_choice)
-        return page
-
-    def _theme_card(self, name: str, theme: dict) -> _ChoiceCard:
-        """One theme swatch card — a _ChoiceCard (the same
-        selectable frame the brain/profile pages use) with the
-        theme's two accents as a swatch bar. The swatch is
-        painted through QPalette, not a stylesheet, and the
-        title/marker are bold through their font — so the
-        stylesheet ceiling does not move."""
-        card = _ChoiceCard()
-        card.theme_name = name
-        # A real Qt property too (not just the Python attribute):
-        # suites and the repro read it with .property("theme_name").
-        card.setProperty("theme_name", name)
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 10, 14, 10)
-        lay.setSpacing(6)
-        header = QHBoxLayout()
-        t = QLabel(name)
-        _t_font = t.font()
-        _t_font.setBold(True)
-        t.setFont(_t_font)
-        header.addWidget(t)
-        header.addStretch()
-        marker = QLabel("✓ Selected")
-        _m_font = marker.font()
-        _m_font.setBold(True)
-        marker.setFont(_m_font)
-        marker.setVisible(False)
-        header.addWidget(marker)
-        lay.addLayout(header)
-        swatch_row = QHBoxLayout()
-        swatch_row.setSpacing(4)
-        for key in ("accent", "accent_2"):
-            # QWidget, not QFrame: the card's own stylesheet is
-            # a `QFrame { background: ... }` rule, which cascades
-            # onto QFrame children and paints over their palette
-            # — the bars rendered as the card's dark glass. A
-            # plain QWidget matches no background rule (the house
-            # QWidget rule sets font/colour only), so the palette
-            # fill below is what paints.
-            swatch = QWidget()
-            swatch.setFixedHeight(12)
-            pal = QPalette()
-            pal.setColor(QPalette.ColorRole.Window,
-                         QColor(str(theme.get(key) or TEXT_MUTED)))
-            swatch.setAutoFillBackground(True)
-            swatch.setPalette(pal)
-            swatch_row.addWidget(swatch, stretch=1)
-        lay.addLayout(swatch_row)
-        card.clicked.connect(
-            lambda _n=name: self._select_theme(_n))
-        self._theme_markers[name] = marker
-        return card
-
-    def _page_theme(self) -> QWidget:
-        """Round-3 wizard expansion: pick a colour — the 11
-        built-in themes (gui/style.py THEMES), as swatch cards
-        in a grid. The pick stages until Finish (like the
-        profile pick) and then sets the same "theme" QSettings
-        key Settings writes (see _persist_theme_choice); the
-        main window re-applies it after the dialog closes. Skip
-        records nothing — Cyan, the shipped default, stands."""
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        layout.addWidget(self._title_block(
-            "Pick a colour",
-            "Her accent, the orb's glow, the highlights — one "
-            "colour for the whole app. You can change it any "
-            "time in Settings → Appearance."))
-        try:
-            from .style import THEMES as _THEMES
-        except Exception:  # noqa: BLE001 — no themes, no picker
-            _THEMES = {}
-        self.ob_theme_buttons: list[_ChoiceCard] = []
-        grid = QGridLayout()
-        grid.setSpacing(12)
-        for idx, (name, theme) in enumerate(_THEMES.items()):
-            card = self._theme_card(name, theme)
-            self.theme_cards[name] = card
-            self.ob_theme_buttons.append(card)
-            grid.addWidget(card, idx // 3, idx % 3)
-        layout.addLayout(grid, stretch=1)
-        layout.addStretch()
-        self._select_theme(getattr(self, "theme_choice", "Cyan"))
-        return page
+    def _google_signin_is_available(self) -> bool:
+        """D1 presentational flag (Phase 2): True when the Google
+        sign-in button may open a real consent. Slice A owns the
+        flag: the dialog sets `self._google_signin_available`
+        (False while the app is in Testing/unpublished, True for
+        the private beta and once verification passes); unset
+        reads True, so a dialog built before the flag exists
+        behaves as today."""
+        return bool(getattr(self, "_google_signin_available", True))
 
     def _refresh_signin_page(self):
         """Syncs the sign-in page with the stored sign-in: the
@@ -582,8 +450,8 @@ class PagesMixin:
         without the freeze-time injection) — a button that can
         only return _NO_CODES is a dead button.
         Commercial Phase 1: the codes check is the merged
-        sign-in's (core/google_signin.py) — the same consent
-        the Google-services page runs."""
+        sign-in's (core/google_signin.py) — the one consent this
+        page runs."""
         try:
             from voice_assistant.core.gui_facade import (
                 google_signin as _signin)
@@ -617,6 +485,23 @@ class PagesMixin:
         signin = getattr(self, "ob_btn_signin", None)
         if signin is not None:
             signin.setVisible(signed_in or codes)
+        # Phase 2 (D1 gate): while Google verification is still in
+        # Testing, the sign-in button never opens a real consent
+        # that fails for non-test users — it reads "coming soon"
+        # instead. A signed-in test user is untouched (the button
+        # keeps working for them); the skip button stays live.
+        if (signin is not None and not signed_in
+                and not self._google_signin_is_available()):
+            signin.setVisible(True)
+            signin.setEnabled(False)
+            signin.setText("Google sign-in — coming soon")
+            if status is not None:
+                status.setText(
+                    "Google sign-in is coming soon — the app is "
+                    "still waiting on Google's verification, so "
+                    "sign-in is open to test users only for now. "
+                    "The on-PC brain works without it.")
+                status.setStyleSheet(f"color: {TEXT_MUTED};")
         signout = getattr(self, "ob_btn_signout", None)
         if signout is not None:
             signout.setVisible(signed_in)
@@ -631,12 +516,13 @@ class PagesMixin:
             skip.setVisible(not signed_in)
 
     def _skip_signin(self):
-        """P5: "Continue without signing in" — arms the skip and
-        walks the normal _next() path, so the flow records the
-        Google decline and advances (see
-        FlowMixin._advance_from_signin_page)."""
-        self._signin_skip_armed = True
-        self._next()
+        """P5: "Continue without signing in" — the canonical
+        flow-side path (FlowMixin._advance_without_signin):
+        records the durable Google + Gmail + Calendar declines,
+        states the consequence on the status line, and advances.
+        Phase 2 coordinator integration fix: the old body armed
+        the one-shot handoff directly and bypassed that path."""
+        self._advance_without_signin()
 
     def _confirm_account_replacement(self) -> bool:
         """True when a Google sign-in may proceed (A10). When an
@@ -672,7 +558,11 @@ class PagesMixin:
         Google consent (core/google_signin.py) — the cloud brain
         AND the calendar/mail sending, in one consent. The
         validation below still checks the Gemini token only;
-        the Google-services page reports the calendar side."""
+        this page reports the calendar side."""
+        # Phase 2 (D1 gate): coming soon — never opens a real
+        # Google consent while verification is pending.
+        if not self._google_signin_is_available():
+            return
         if getattr(self, "_ob_signin_running", False):
             return
         # A10: warn BEFORE starting the flow (on the GUI thread):
@@ -810,6 +700,7 @@ class PagesMixin:
         layout.addWidget(self._title_block(
             "Sign in with Google",
             "One tap, no key to copy: VYUK thinks with your Google account. "
+            "One sign-in covers the cloud brain, Gmail and Calendar. "
             "Your sign-in is stored only on this device, never anywhere else."))
         self.ob_signin_status = QLabel("")
         self.ob_signin_status.setObjectName("muted")
@@ -855,6 +746,18 @@ class PagesMixin:
             "Continue without signing in")
         self.ob_btn_signin_skip.clicked.connect(self._skip_signin)
         layout.addWidget(self.ob_btn_signin_skip)
+        # Phase 2 (§2.5 Step 2): the skip states its consequence on
+        # the page — the on-PC brain until sign-in, and where to
+        # sign in later. The flow records the Google decline when
+        # this button advances (see _advance_from_signin_page).
+        skip_consequence = QLabel(
+            "You'll use the on-PC brain until you sign in — "
+            "Settings → Your world to sign in later.")
+        skip_consequence.setObjectName("muted")
+        skip_consequence.setWordWrap(True)
+        skip_consequence.setAccessibleName(
+            "Continue without signing in consequence")
+        layout.addWidget(skip_consequence)
         # Round-3 wizard expansion: the middle of this page was
         # dead space at 1280/1920 — three honest lines on what the
         # sign-in unlocks, through the existing _choice_row helper
@@ -916,220 +819,6 @@ class PagesMixin:
         layout.addStretch()
         self._refresh_signin_page()
         return page
-
-    def _page_google_services(self) -> QWidget:
-        """Round-3 wizard expansion: Gmail + Calendar, offered
-        in the wizard for the first time — through the EXISTING
-        google_services_token machinery (core/google_services.py
-        connect(), separate token data/google_token.json), the
-        same flow Settings → Your world uses. No new OAuth stack,
-        and the Gemini sign-in flow is untouched (its token is a
-        different file, its scopes a different set). A skip is a
-        clean skip: nothing is recorded, and the briefing card
-        stays honest about the missing connection.
-        Commercial Phase 1 (2026-12-03): this page runs the SAME
-        one consent as the sign-in page (core/google_signin.py)
-        — there is one "Connect Google" in the product, not two
-        buttons that do different things. The button below
-        signs in once for the calendar and mail sending; the
-        Gemini token lands at the same time, so the cloud brain
-        comes with it. Mail reading is not part of the free
-        product. A skip is a clean skip: nothing is recorded,
-        and the briefing card stays honest about the missing
-        connection.
-        Commercial Phase 0 (2026-12-02): when no client codes
-        are configured, the Connect button is HIDDEN, not live —
-        a button that can only return _NO_CODES is a dead button,
-        and dead buttons do not ship. The status line says the
-        connection is coming in a release update; Skip is the
-        path forward until Phase 1 ships the one-tap VYUK
-        sign-in."""
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        # L-32 (loophole batch 8): the subtitle lives in
-        # core/privacy_copy.py (GOOGLE_SERVICES_SUBTITLE). "Only
-        # ever on your say-so" hid who can say so; the shared
-        # approval route says it plainly.
-        from voice_assistant.core.gui_facade import privacy_copy
-        layout.addWidget(self._title_block(
-            "Your calendar and mail",
-            privacy_copy.GOOGLE_SERVICES_SUBTITLE))
-        self._google_status = QLabel("")
-        self._google_status.setObjectName("muted")
-        self._google_status.setWordWrap(True)
-        layout.addWidget(self._google_status)
-        page._google_status = self._google_status
-        self._google_connect_btn = QPushButton(
-            "Connect Google")
-        self._google_connect_btn.setObjectName("primaryBtn")
-        self._google_connect_btn.setMinimumHeight(34)
-        self._google_connect_btn.setAccessibleName(
-            "Connect Google — calendar and mail sending")
-        self._google_connect_btn.clicked.connect(
-            self._connect_google_services)
-        layout.addWidget(self._google_connect_btn)
-        page._google_connect_btn = self._google_connect_btn
-        self._google_skip_btn = QPushButton("Not now")
-        self._google_skip_btn.setObjectName("chipBtn")
-        self._google_skip_btn.setAccessibleName(
-            "Skip Gmail and Calendar")
-        self._google_skip_btn.clicked.connect(
-            lambda _checked=False: self._on_google_services_skipped())
-        layout.addWidget(self._google_skip_btn)
-        page._google_skip_btn = self._google_skip_btn
-        note = QLabel(
-            "Skipping is fine — your briefing simply says what's "
-            "missing instead of sitting empty, and you can connect "
-            "any time in Settings → Your world.")
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch()
-        self._refresh_google_page()
-        return page
-
-    def _refresh_google_page(self):
-        """Syncs the Google-services page with the stored
-        connection: the status line, and whether Connect is
-        live. Read-only — showing the page never connects
-        anyone. Commercial Phase 0: the Connect button is
-        hidden when no client codes are configured — a button
-        that can only return _NO_CODES is a dead button.
-        Commercial Phase 1: the codes check is the merged
-        sign-in's (core/google_signin.py) — the same consent
-        the sign-in page runs."""
-        try:
-            from voice_assistant.core.gui_facade import (
-                google_services as _gs)
-            from voice_assistant.core.gui_facade import (
-                google_signin as _signin)
-
-            connected = bool(_gs.is_connected())
-            codes = bool(_signin.client_available())
-        except Exception:  # noqa: BLE001 — no state = not connected
-            connected = False
-            codes = True  # unknown: keep the old visible button
-        status = getattr(self, "_google_status", None)
-        if status is not None:
-            # The label stays muted-styled; the text carries the
-            # state (no new stylesheet literal — the ceiling
-            # holds). The connected line names what is on.
-            if connected:
-                status.setText(
-                    "Connected — your calendar is on and VYUK can "
-                    "send mail when you approve it. Mail reading "
-                    "isn't part of the free product.")
-            elif not codes:
-                status.setText(
-                    "Google connection isn't set up in this build "
-                    "yet — one-tap sign-in with VYUK's own Google "
-                    "app comes with the release build. Skipping is "
-                    "fine; your briefing will say what's missing "
-                    "instead of sitting empty.")
-            else:
-                status.setText("Not connected yet.")
-        btn = getattr(self, "_google_connect_btn", None)
-        if btn is not None:
-            btn.setVisible(not connected and codes)
-
-    def _connect_google_services(self):
-        """Connect Google on a worker thread (the flow opens the
-        browser and waits for consent), reporting back on
-        google_services_completed so the verdict lands on the
-        GUI thread. A second click while a flow runs is a no-op.
-        Commercial Phase 1: this is the ONE consent
-        (core/google_signin.py) — the same flow the sign-in
-        page runs. When no client codes are configured,
-        connect_all() returns _NO_CODES at once — no browser
-        opens (see the OAuth spike's no-codes leg)."""
-        if getattr(self, "_ob_google_running", False):
-            return
-        # A10: same pre-flow replacement warning as _signin_google
-        # above — this is the second onboarding entry point to the
-        # ONE consent, and it warned no more than the first did.
-        if not self._confirm_account_replacement():
-            return
-        self._ob_google_running = True
-        btn = getattr(self, "_google_connect_btn", None)
-        if btn is not None:
-            btn.setEnabled(False)
-            btn.setText("Waiting for Google…")
-        label = getattr(self, "_google_status", None)
-        if label is not None:
-            label.setText(
-                "Your browser should have opened Google's sign-in — "
-                "approve it there, then come back here.")
-
-        def run():
-            try:
-                from voice_assistant.core.gui_facade import (
-                    google_signin as _signin)
-
-                result = _signin.connect_all()
-            except Exception as exc:  # noqa: BLE001
-                result = f"Couldn't connect: {exc}"
-            self.google_services_completed.emit(str(result))
-
-        threading.Thread(target=run, daemon=True).start()
-
-    def _on_google_services_completed(self, message: str):
-        self._ob_google_running = False
-        btn = getattr(self, "_google_connect_btn", None)
-        if btn is not None:
-            btn.setEnabled(True)
-            btn.setText("Connect Google")
-        self._refresh_google_page()
-        label = getattr(self, "_google_status", None)
-        if label is None:
-            return
-        try:
-            from voice_assistant.core.gui_facade import (
-                google_signin as _signin)
-
-            no_codes = str(getattr(_signin, "_NO_CODES", "") or "")
-        except Exception:  # noqa: BLE001 — the message stands as-is
-            no_codes = ""
-        if message == no_codes and no_codes:
-            # No client codes in this build: connect_all()
-            # returned at once with no browser opened. Say so
-            # honestly — the release build injects VYUK's codes;
-            # a user with their own Google Cloud project can
-            # still connect from Settings → Your world →
-            # Advanced. (Phase 0 hides the button in this state,
-            # so this branch is the belt-and-braces path.)
-            label.setText(
-                message + " Nothing was opened; nothing was recorded. "
-                "The release build includes VYUK's sign-in codes — "
-                "or connect with your own Google Cloud project in "
-                "Settings → Your world → Advanced.")
-        elif not str(message or "").strip():
-            label.setText("Couldn't connect — try again, or skip for now.")
-        else:
-            label.setText(str(message))
-
-    def _on_google_services_skipped(self):
-        """A clean skip: nothing is recorded, the status says so,
-        and Continue moves on — the briefing card stays honest
-        about the missing connection.
-        Loophole batch 7 (#18): skipping IS the explicit decline
-        of the Gmail + Calendar pieces — recorded durably, so the
-        Home card stops naming them (it only ever returns for
-        the pieces still open). The skip itself stays clean: no
-        token is stored, no grant is written."""
-        label = getattr(self, "_google_status", None)
-        if label is not None:
-            label.setText(
-                "Skipped — no Gmail or Calendar. Your briefing will "
-                "say what's missing instead of sitting empty.")
-        try:
-            from voice_assistant.core.gui_facade import (
-                setup_pieces as _sp)
-
-            _sp.record_declines({"gmail", "calendar"})
-        except Exception:  # noqa: BLE001 — the skip stands
-            pass
 
     def _page_mic(self) -> QWidget:
         # First-run onboarding (2026-11-16, D8): the mic ask moved
@@ -1263,6 +952,20 @@ class PagesMixin:
         self_test_note.setObjectName("muted")
         self_test_note.setWordWrap(True)
         layout.addWidget(self_test_note)
+        # Phase 2 (§2.5 Step 3): the first spoken test — mic meter
+        # + hear-back + voice pick + one spoken command, on this
+        # page. No separate self-test page: this check IS it.
+        self._build_spoken_test(layout)
+        # Phase 2 (D-INST-05): the download is a background status,
+        # not a wizard page — one honest line, real numbers only,
+        # refreshed whenever the mic page is shown.
+        self._download_status = QLabel("")
+        self._download_status.setObjectName("muted")
+        self._download_status.setWordWrap(True)
+        self._download_status.setAccessibleName(
+            "Background download status")
+        self._download_status.setVisible(False)
+        layout.addWidget(self._download_status)
         layout.addStretch()
         self.mic_state = "unknown"
         self._refresh_mic_page()
@@ -1323,8 +1026,8 @@ class PagesMixin:
             if off_note is not None:
                 off_note.setText(
                     "The microphone is switched off. Switch it on "
-                    "in Settings → Permissions, then come back to "
-                    "test it.")
+                    "in Settings → Privacy → Microphone, then come back "
+                    "to test it.")
                 off_note.setVisible(True)
             if settings_btn is not None:
                 settings_btn.setVisible(True)
@@ -1333,6 +1036,7 @@ class PagesMixin:
                 off_note.setVisible(False)
             if settings_btn is not None:
                 settings_btn.setVisible(False)
+        self._refresh_download_status()
 
     def _show_mic_note(self, message: str) -> None:
         """The save-did-not-stick note for the mic ask (the
@@ -1513,8 +1217,9 @@ class PagesMixin:
             layout.addWidget(rb)
         # Settings redesign §4a: hear a sample of the picked
         # voice. The only always-available speaker is the PC's
-        # own voice (pyttsx3) — the label says that honestly;
-        # the cloud voice is heard properly on the first Connect.
+        # own voice (pyttsx3) — the label says that honestly: it
+        # is a stand-in until the real voice is ready; the cloud
+        # voice is heard properly on the first Connect.
         self._voice_sample_btn = QPushButton("Hear a sample")
         self._voice_sample_btn.setAccessibleName("Hear a voice sample")
         self._voice_sample_btn.clicked.connect(self._play_voice_sample)
@@ -1533,9 +1238,11 @@ class PagesMixin:
         layout.setSpacing(8)
         layout.addWidget(self._title_block(
             "Pick a voice",
-            "These are Google's voices, for the cloud brain — you'll hear the voice properly "
-            "on your first Connect. The on-device voice is chosen with the language, "
-            "and either can be changed any time in Settings."))
+            "These are Google's voices, for the cloud brain. The sample "
+            "plays in the PC's voice — a stand-in until the real voice "
+            "is ready; you'll hear the picked voice properly on your "
+            "first Connect. The on-device voice is chosen with the "
+            "language, and either can be changed any time in Settings."))
         # P5: the picker lives on the mic page (step 3) now — this
         # deferred page only ever shows it when the mic page did
         # not build first (a bare page, a test). Otherwise it
@@ -1595,13 +1302,313 @@ class PagesMixin:
                     "properly on your first Connect.")
             elif picked:
                 label.setText(
-                    f"Playing a sample in the PC's voice — you picked "
-                    f"{picked}, and you'll hear the cloud voice "
-                    f"properly on your first Connect.")
+                    f"Playing a sample in the PC's voice — a stand-in "
+                    f"for {picked} until the real voice is ready. "
+                    f"You'll hear {picked} properly on your first "
+                    f"Connect.")
             else:
                 label.setText(
-                    "Playing a sample in the PC's voice — you'll hear "
-                    "the cloud voice properly on your first Connect.")
+                    "Playing a sample in the PC's voice — a stand-in "
+                    "until the real voice is ready. You'll hear the "
+                    "cloud voice properly on your first Connect.")
+
+    def _persist_voice_choice(self) -> None:
+        """D-INST-08 (L-12): Finish makes the voice pick durable —
+        one save_env_setting("VOICE_NAME") in .env, matching
+        core/config_spec.py:187 — plus the in-process config field
+        so this run agrees. Called by the flow's Finish step (see
+        FlowMixin._next); the page itself only stages the pick, so
+        Skip/close loses it like every other staged pick. No pick
+        (no radios built) records nothing."""
+        picked = None
+        for rb in getattr(self, "ob_voice_buttons", []) or []:
+            try:
+                if rb.isChecked():
+                    picked = rb.text()
+                    break
+            except Exception:  # noqa: BLE001 — an unreadable radio
+                continue
+        if not picked:
+            return
+        try:
+            from voice_assistant.core.gui_facade import save_env_setting
+
+            save_env_setting("VOICE_NAME", picked)
+        except Exception:  # noqa: BLE001 — the in-process pick stands
+            pass
+        try:
+            config.voice_name = picked
+        except Exception:  # noqa: BLE001 — the .env write stands
+            pass
+
+    def _build_spoken_test(self, layout) -> None:
+        """Phase 2 (§2.5 Step 3): the first spoken test — one
+        spoken command, answered by voice when the voice is ready,
+        in text while it is still downloading. The mic meter +
+        hear-back above are the ears check; this is the turn
+        check. Built once, on the mic page."""
+        head = QLabel("Try speaking")
+        _font = head.font()
+        _font.setBold(True)
+        head.setFont(_font)
+        layout.addWidget(head)
+        prompt = QLabel(
+            "Say \u201cWhat can you do?\u201d — VYUK answers by voice "
+            "when the voice is ready, or in text while the voice is "
+            "still downloading.")
+        prompt.setObjectName("muted")
+        prompt.setWordWrap(True)
+        layout.addWidget(prompt)
+        self._spoken_test_btn = QPushButton("Listen and answer")
+        self._spoken_test_btn.setObjectName("chipBtn")
+        self._spoken_test_btn.setAccessibleName("Try speaking")
+        self._spoken_test_btn.clicked.connect(self._run_spoken_test)
+        layout.addWidget(self._spoken_test_btn)
+        self._spoken_test_status = QLabel("")
+        self._spoken_test_status.setObjectName("muted")
+        self._spoken_test_status.setWordWrap(True)
+        self._spoken_test_status.setAccessibleName("Spoken test result")
+        layout.addWidget(self._spoken_test_status)
+
+    @staticmethod
+    def _voice_downloading_line() -> str:
+        """The honest fallback when the voice is not ready yet —
+        the lite _getting_ready_line() pattern, extended to the
+        wizard: the CURRENT pack stage named in plain words +
+        real byte counts from pack_progress(), never a percentage
+        that isn't known. Falls back to a plain line when the
+        pack cannot be read."""
+        try:
+            from voice_assistant.core.gui_facade import local_assets
+
+            progress = local_assets.pack_progress()
+        except Exception:  # noqa: BLE001 — the plain line stands
+            return ("Voice is still downloading — VYUK answers in "
+                    "text until it lands.")
+        by_stage = {s.get("stage"): s for s in progress.get("stages", [])}
+        for stage, plain in (("ears", "ears (speech recognition)"),
+                             ("voice", "voice"),
+                             ("brain", "brain")):
+            info = by_stage.get(stage) or {}
+            if info.get("state") in ("downloading", "partial"):
+                try:
+                    from voice_assistant.core.gui_facade import format_bytes
+
+                    done_b = int(info.get("done_bytes") or 0)
+                    total = info.get("total_bytes")
+                    if total:
+                        return (f"Voice is still downloading — the {plain} "
+                                f"is {format_bytes(done_b)} of "
+                                f"{format_bytes(int(total))} so far. VYUK "
+                                "answers in text until it lands.")
+                    if done_b:
+                        return (f"Voice is still downloading — the {plain} "
+                                f"is {format_bytes(done_b)} in so far. "
+                                "VYUK answers in text until it lands.")
+                except Exception:  # noqa: BLE001 — the plain stage line
+                    pass
+                return (f"Voice is still downloading — the {plain} is "
+                        "still landing. VYUK answers in text until it "
+                        "lands.")
+        return ("Voice is still downloading — VYUK answers in text "
+                "until it lands.")
+
+    def _voice_ready_for_test(self) -> bool:
+        """True when a spoken reply can actually be spoken: the
+        on-device voice is ready, or the cloud voice is (signed
+        in with Google). Neither is a playback proof — playback
+        is the reply's job, and a failed playback says so in
+        text instead of pretending."""
+        try:
+            from voice_assistant.core.gui_facade import local_assets
+
+            if local_assets.voice_ready():
+                return True
+        except Exception:  # noqa: BLE001 — fall through to the cloud
+            pass
+        try:
+            from voice_assistant.core.gui_facade import (
+                gemini_oauth as _oauth)
+
+            return bool(_oauth.is_signed_in())
+        except Exception:  # noqa: BLE001 — unreadable reads as unready
+            return False
+
+    @staticmethod
+    def _spoken_test_reply(heard: str) -> str:
+        """The spoken test's answer: the capabilities line for
+        "what can you do", a plain acknowledgement otherwise.
+        Never a fake transcript — `heard` is the real STT text."""
+        low = (heard or "").lower()
+        if "what can you do" in low:
+            return ("I can open apps, read your screen, handle files, "
+                    "check your mail and calendar, and answer questions "
+                    "— just talk to me.")
+        return (f"Heard you — \u201c{heard}\u201d. Say \u201cWhat can you "
+                "do?\u201d and I'll show you what I can do.")
+
+    def _run_spoken_test(self) -> str:
+        """One spoken test turn. Returns the branch taken ("heard" |
+        "downloading" | "nothing-heard" | "unheard" | "mic-off") so
+        tests can pin it without a microphone. The status label
+        always carries the same words the return names.
+
+        Mic off -> the exact fix path. Ears or voice not ready ->
+        the answer in text plus the downloading line (never
+        silence, never a fake voice). Both ready -> transcribe
+        what the mic heard recently and speak the reply; nothing
+        heard, or nothing understood, says so and invites another
+        try. The transcription runs synchronously on this button
+        press (a few seconds of audio, one Whisper pass) — the
+        status says so first, so the pause is never a dead UI."""
+        status = getattr(self, "_spoken_test_status", None)
+
+        def _say(text: str, result: str) -> str:
+            if status is not None:
+                status.setText(text)
+            return result
+
+        if getattr(self, "mic_state", "unknown") not in (
+                "granted", "session"):
+            return _say(
+                "The microphone is switched off. Switch it on in "
+                "Settings → Privacy → Microphone, then try again.",
+                "mic-off")
+        try:
+            from voice_assistant.core.gui_facade import local_assets
+
+            ears_ready = bool(local_assets.whisper_ready())
+        except Exception:  # noqa: BLE001 — unready reads as downloading
+            ears_ready = False
+        if not ears_ready or not self._voice_ready_for_test():
+            reply = self._spoken_test_reply("What can you do?")
+            return _say(reply + " " + self._voice_downloading_line(),
+                        "downloading")
+        if status is not None:
+            status.setText("Listening — transcribing what you said…")
+            try:
+                from PySide6.QtWidgets import QApplication
+
+                QApplication.processEvents()
+            except Exception:  # noqa: BLE001 — the label stands anyway
+                pass
+        try:
+            chunks = audio_manager.get_recent_mic_audio(seconds=5.0)
+        except Exception:  # noqa: BLE001 — a dead mic read is "nothing"
+            chunks = []
+        pcm = b""
+        try:
+            import numpy as np
+
+            mono = []
+            for chunk in chunks or []:
+                arr = np.asarray(chunk)
+                if arr.ndim == 2:
+                    arr = arr[:, 0]
+                mono.append(arr.astype(np.int16))
+            if mono:
+                pcm = np.concatenate(mono).tobytes()
+        except Exception:  # noqa: BLE001 — no audio, no transcript
+            pcm = b""
+        if not pcm or not any(pcm):
+            return _say(
+                "Nothing heard yet — press Test microphone, speak, "
+                "then try again.",
+                "nothing-heard")
+        try:
+            from voice_assistant.core.voice import asr as _asr
+
+            heard = _asr.transcribe_text(pcm).strip()
+        except Exception:  # noqa: BLE001 — an unheard turn says so
+            heard = ""
+        if not heard:
+            return _say(
+                "Couldn't make out what was said — speak a little "
+                "louder, then try again.",
+                "unheard")
+        reply = self._spoken_test_reply(heard)
+        try:
+            from voice_assistant.core.gui_facade import speak_text as _speak
+
+            result = _speak(reply)
+        except Exception:  # noqa: BLE001 — the text reply stands
+            result = ""
+        low = str(result or "").lower()
+        spoken = not any(w in low for w in (
+            "isn't available", "not available", "failed",
+            "couldn't confirm"))
+        if spoken:
+            return _say(f"Heard: \u201c{heard}\u201d — {reply}", "heard")
+        return _say(
+            f"Heard: \u201c{heard}\u201d — {reply} (Spoken aloud isn't "
+            "available right now, so the reply is in text.)",
+            "heard")
+
+    def _refresh_download_status(self) -> None:
+        """D-INST-05: the one-line background-download status on
+        Step 3 — real stage + real byte counts from
+        pack_progress(), never a fake percentage. Hidden when the
+        pack is complete (nothing downloading) or unreadable."""
+        label = getattr(self, "_download_status", None)
+        if label is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import local_assets
+
+            progress = local_assets.pack_progress()
+        except Exception:  # noqa: BLE001 — hidden, never a stale line
+            label.setVisible(False)
+            return
+        if progress.get("complete"):
+            label.setVisible(False)
+            return
+        # Installer Phase 3 (F3): the wake word ("Hey VYUK")
+        # needs the Vosk model, which lands with the voice stage
+        # of this same download — until it does, the mic button
+        # is the way to talk, and this status line says so. The
+        # note is one grounded sentence from core/degradation
+        # (arriving / paused / didn't-finish, or "" when there
+        # is nothing honest to say); a failure to read it never
+        # hides the download status itself.
+        try:
+            from voice_assistant.core.gui_facade import (
+                degradation as _degradation)
+
+            wake_note = _degradation.wake_word_note()
+        except Exception:  # noqa: BLE001 — status stands without it
+            wake_note = ""
+        by_stage = {s.get("stage"): s for s in progress.get("stages", [])}
+        for stage, plain in (("ears", "ears"), ("voice", "voice"),
+                             ("brain", "brain")):
+            info = by_stage.get(stage) or {}
+            if info.get("state") in ("downloading", "partial"):
+                try:
+                    from voice_assistant.core.gui_facade import format_bytes
+
+                    done_b = int(info.get("done_bytes") or 0)
+                    total = info.get("total_bytes")
+                    if total:
+                        text = (f"Downloading in the background — {plain}: "
+                                f"{format_bytes(done_b)} of "
+                                f"{format_bytes(int(total))}.")
+                    elif done_b:
+                        text = (f"Downloading in the background — {plain}: "
+                                f"{format_bytes(done_b)} so far.")
+                    else:
+                        text = (f"Downloading in the background — "
+                                f"{plain} still landing.")
+                except Exception:  # noqa: BLE001 — the plain stage line
+                    text = (f"Downloading in the background — {plain} "
+                            "still landing.")
+                if wake_note:
+                    text += " " + wake_note
+                label.setText(text)
+                label.setVisible(True)
+                return
+        label.setText("Downloading in the background — the one-time "
+                      "setup is still landing."
+                      + (f" {wake_note}" if wake_note else ""))
+        label.setVisible(True)
 
     def _build_language_radios(self, layout) -> None:
         """P5: the language picker controls — the radios and the
@@ -1651,9 +1658,9 @@ class PagesMixin:
         layout.addWidget(self.ob_language_scope_note)
 
     def _page_language(self) -> QWidget:
-        # v5.41: the home-language step. The pick becomes her
-        # home — its curated Kokoro voice (core/languages) becomes
-        # hers and she answers in that language by default.
+        # v5.41: the home-language step. The pick becomes the home
+        # language — its curated Kokoro voice (core/languages)
+        # becomes the voice VYUK answers in by default.
         # Round-3 wizard expansion: this is the FIRST page of the
         # main flow, not a detour page — and the pick applies to
         # the session at once (apply_language_session sets the
@@ -1674,10 +1681,10 @@ class PagesMixin:
         layout.setSpacing(6)
         layout.addWidget(self._title_block(
             "Which language do you prefer?",
-            "Her home language: the voice she speaks with, and the "
-            "language she answers in by default. When a reply comes "
-            "out in another language she switches voices on her own "
-            "— and you can change this any time in Settings."))
+            "The language VYUK speaks and answers in by default. "
+            "When a reply comes out in another language, VYUK "
+            "switches voices on its own — and you can change this "
+            "any time in Settings."))
         self._build_language_radios(layout)
         layout.addStretch()
         return page
@@ -1760,53 +1767,24 @@ class PagesMixin:
         pick) and then persists as USER_NAME in .env (see
         _persist_name_choice); the Home greeting and the
         briefing header read config.user_name. Leaving it blank
-        records nothing — she greets you without a name, and
+        records nothing — VYUK greets you without a name, and
         you can add it any time in Settings."""
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         # L-31 (loophole batch 8): the subtitle lives in
-        # core/privacy_copy.py (NAME_PAGE_SUBTITLE). "She never
-        # shares it anywhere" was false: the name rides the
+        # core/privacy_copy.py (NAME_PAGE_SUBTITLE). "The name is
+        # never shared anywhere" was false: the name rides the
         # memory block and the briefing tool result in a cloud turn.
         from voice_assistant.core.gui_facade import privacy_copy
         layout.addWidget(self._title_block(
-            "What should she call you?",
+            "What should VYUK call you?",
             privacy_copy.NAME_PAGE_SUBTITLE))
         self._build_name_field(layout)
-        # UI Phase 1 (H-11): the home-city ask — the same one-field
-        # pattern as the name (staged in _pending_home_city until
-        # Finish, persisted to the one canonical store: ConfigSpec
-        # home_city + QSettings home/city + .env VYUK_HOME_CITY).
-        # Optional and skippable: blank records nothing, and the
-        # Home weather shows the honest "set your city" prompt.
-        city_title = QLabel("Where is home?")
-        city_title.setObjectName("muted")
-        layout.addWidget(city_title)
-        self._home_city_edit = QLineEdit()
-        self._home_city_edit.setObjectName("wizardHomeCity")
-        self._home_city_edit.setPlaceholderText(
-            "Your home city (for the weather)")
-        self._home_city_edit.setAccessibleName("Your home city")
-        try:
-            stored_city = str(
-                getattr(config, "home_city", "") or "").strip()
-        except Exception:  # noqa: BLE001
-            stored_city = ""
-        if stored_city:
-            self._home_city_edit.setText(stored_city)
-            self._pending_home_city = stored_city
-        self._home_city_edit.textChanged.connect(
-            lambda text: setattr(
-                self, "_pending_home_city", str(text or "").strip()))
-        layout.addWidget(self._home_city_edit)
-        city_note = QLabel(
-            "Optional — the weather on Home uses it. Leave it blank "
-            "and you can set it any time from Home or Settings.")
-        city_note.setObjectName("muted")
-        city_note.setWordWrap(True)
-        layout.addWidget(city_note)
+        # Phase 2: the home-city field is gone from this step —
+        # it lives in Settings → Privacy/region now. The wizard
+        # never asks for it, and no dead field is left behind.
         layout.addStretch()
         return page
 
@@ -1842,60 +1820,6 @@ class PagesMixin:
         layout.addStretch()
         return page
 
-    def _page_browser(self) -> QWidget:
-        """The Browser ask page — the one-tap connect widget, as
-        a wizard page (scope §3, D1/D5/D7). The widget is the
-        flow; the page is only its container. The widget is kept
-        on the page as ``page.widget`` for the suite."""
-        from .browser_connect_widget import BrowserConnectWidget
-
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
-        widget = BrowserConnectWidget(page)
-        layout.addWidget(widget)
-        layout.addStretch()
-        page.widget = widget
-        page.ask_result = "unanswered"
-        # Build 5 (§9.1 step 0): "Not now" records the skip and
-        # nothing else about the connection — the browser stays
-        # unknown, so a later browser use still asks again. The
-        # widget already shows the confirm line and hides its
-        # buttons; Continue moves on from here, as after the
-        # other asks' Skip. Loophole batch 7 (#18): the skip IS
-        # the explicit decline of the browser piece for the Home
-        # card (recorded durably); it changes nothing about the
-        # connection itself.
-        def _on_browser_not_now():
-            page.ask_result = "skipped"
-            try:
-                from voice_assistant.core.gui_facade import (
-                    setup_pieces as _sp)
-
-                _sp.record_declines({"browser"})
-            except Exception:  # noqa: BLE001 — the skip stands
-                pass
-
-        widget.not_now_requested.connect(_on_browser_not_now)
-        # Rethink Build 6: a connected browser in this walk is a
-        # walk grant — the permissions page's browser row offers
-        # Take back for it.
-        widget.connect_result.connect(self._on_browser_connected)
-        return page
-
-    # Rethink Build 6 (§6.9): the ask pages whose grants this
-    # walk can take back, and the wizard page each one asks on.
-    # Round-3 wizard expansion: home_devices joins them.
-    _ASK_PAGE_ATTRS = {
-        "microphone": "_mic_page",
-        "browser": "_browser_page",
-        "camera": "_camera_page",
-        "screen": "_screen_page",
-        "files": "_files_page",
-        "home_devices": "_home_devices_page",
-    }
-
     def _record_walk_grant(self, pid: str, kind: str) -> None:
         """Note a grant made during this walk (pid -> "durable" |
         "session") for the permissions page's Take back."""
@@ -1905,49 +1829,18 @@ class PagesMixin:
             self._walk_grants = grants
         grants[str(pid)] = kind
 
-    def _on_browser_connected(self, payload: str) -> None:
-        """Record a browser connect in this walk as a walk grant."""
-        try:
-            import json as _json
-
-            from .browser_connect_widget import _CONNECTED_STATES
-
-            result = _json.loads(payload) if payload else {}
-            state = str((result or {}).get("state", ""))
-        except Exception:  # noqa: BLE001 — no grant recorded
-            return
-        if state in _CONNECTED_STATES:
-            self._record_walk_grant("browser", "durable")
-            page = getattr(self, "_browser_page", None)
-            if page is not None:
-                page.ask_result = "granted"
-
-    def _page_camera(self) -> QWidget:
-        return self._page_ask("camera")
-
-    def _page_screen(self) -> QWidget:
-        return self._page_ask("screen")
-
-    def _page_files(self) -> QWidget:
-        return self._page_ask("files")
-
-    def _page_home_devices(self) -> QWidget:
-        """Round-3 wizard expansion: the home-devices ask — the
-        sixth permission id, asked up front like the other five.
-        The copy (core/first_run_asks.py) is honest about the
-        D10 honest-empty: no home-device tools exist yet, so
-        saying yes changes nothing today."""
-        return self._page_ask("home_devices")
-
     def _page_ask(self, permission_id: str) -> QWidget:
-        """One first-run ask page (camera / screen / files).
+        """One just-in-time ask page (camera / screen / files).
+
+        Phase 2: no longer a wizard page — the ask fires when the
+        feature first needs it, through this same helper.
 
         One ask, one Yes, one Skip. The Yes writes through the
         Settings-only path (apply_permission_changes /
         add_folder with via="settings") on the tap — never on
         page entry. Skip writes nothing: the permission stays
-        undecided (files: she asks each time instead; camera /
-        screen: stays off until switched on in Settings). The
+        undecided (files: VYUK asks each time instead; camera /
+        screen: stay off until switched on in Settings). The
         page carries ``ask_result`` ("unanswered" until answered)
         and ``chosen_folder`` (files only). Field-check #11: a
         page whose permission is already decided (an explicit
@@ -2029,18 +1922,12 @@ class PagesMixin:
                     "on any time in Settings → Permissions.")
         if permission_id == "screen":
             if state == "granted":
-                return ("Done — VYUK can already keep what she sees. "
+                return ("Done — VYUK can already keep what is on screen. "
                         "You can switch it off any time in Settings → "
                         "Permissions.")
-            return ("Keeping what she sees is switched off. You can "
-                    "switch it on any time in Settings → Permissions.")
-        if permission_id == "home_devices":
-            if state == "granted":
-                return ("Done — your home devices are already "
-                        "connected. You can switch them off any time "
-                        "in Settings → Permissions.")
-            return ("Home devices are switched off. You can switch "
-                    "them on any time in Settings → Permissions.")
+            return ("Keeping what is on screen is switched off. "
+                    "You can switch it on any time in Settings → "
+                    "Permissions.")
         if state == "granted":
             return ("Done — VYUK can already use your files. You can "
                     "add more folders later in Settings → Permissions.")
@@ -2071,7 +1958,7 @@ class PagesMixin:
         if answer == "skip":
             page.ask_result = "skipped"
             if permission_id == "files":
-                _say("Not now — skipped. She'll ask you each time "
+                _say("Not now — skipped. VYUK will ask you each time "
                      "instead.")
             else:
                 _say("Not now — skipped. You can switch it on any "
@@ -2083,7 +1970,7 @@ class PagesMixin:
             if not folder:
                 # Picker cancelled — a skip, not a grant.
                 page.ask_result = "skipped"
-                _say("No folder picked — skipped. She'll ask you "
+                _say("No folder picked — skipped. VYUK will ask you "
                      "each time instead.")
                 self._hide_ask_buttons(page)
                 return "skipped"
@@ -2145,388 +2032,13 @@ class PagesMixin:
             _say("Done — the camera is on. You can switch it off "
                  "any time in Settings → Permissions.")
         elif permission_id == "screen":
-            _say("Done — VYUK can keep what she sees. You can "
+            _say("Done — VYUK can keep what is on screen. You can "
                  "switch it off any time in Settings → Permissions.")
         else:
             _say("Done — switched on. You can switch it off any "
                  "time in Settings → Permissions.")
         self._hide_ask_buttons(page)
         return "granted"
-
-    def _page_permissions(self) -> QWidget:
-        # Rethink Build 6 (§6.9): the permissions page is a status
-        # list, not explainers. One row per permission — name (13
-        # semibold) + state word (13) + one action button — plus the
-        # sounds opt-in as a row of its own. Diagnostics live behind
-        # "Details" per row; the page shows state, it never flips
-        # anything (D8: read + tap-to-ask, never a silent flip).
-        # Rows granted earlier in this walk show "Take back" on the
-        # spot, so a grant made two pages ago can be undone without
-        # leaving the wizard. The Memory / Cloud explainers are
-        # gone: they are not permissions — Memory's switch lives on
-        # the Memory page (and the memory permission row in
-        # Always-allow), Cloud's in Settings → How VYUK thinks.
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        # Wizard polish: the page used to jump straight from its
-        # title into the rows. The one-line body names what the
-        # list is — the same title block every other wizard page
-        # uses, so the page no longer reads as the odd one out.
-        layout.addWidget(self._title_block(
-            "Permissions — your call",
-            "One row per permission — what's on, what's off, and "
-            "what you've never decided."))
-        self._perm_rows: dict[str, dict] = {}
-        try:
-            from .pf_permissions import permissions_model
-
-            entries = permissions_model()
-        except Exception:  # noqa: BLE001 — rows build with "—"
-            entries = []
-        for entry in entries:
-            self._build_perm_row(layout, entry)
-        self._build_sounds_row(layout)
-        self._perm_status = QLabel("")
-        self._perm_status.setObjectName("muted")
-        self._perm_status.setWordWrap(True)
-        self._perm_status.setVisible(False)
-        layout.addWidget(self._perm_status)
-        layout.addStretch()
-        self._refresh_permissions_page()
-        return page
-
-    def _build_perm_row(self, layout, entry) -> None:
-        """One status row + its hidden Details panel.
-
-        The mic row's Details panel holds the live state lines
-        (B6: the row reads the same state the Permissions page
-        reads, VYUK-side and Windows-side separately, plus the
-        diagnosis). It never grants, flips, or pops the first-use
-        ask: the ask fires on the wizard's Microphone page (D8)
-        and at a human Connect, and the switch lives in Settings
-        (D8). The panel's three labels keep their pinned attribute
-        names (_ob_mic_vyuk / _ob_mic_os / _ob_mic_diag) and are
-        filled by _refresh_onboarding_mic.
-        """
-        pid = entry.permission_id
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(8)
-        name = QLabel(entry.title)
-        name.setStyleSheet("font-size: 13px; font-weight: 600;")
-        row_layout.addWidget(name)
-        row_layout.addStretch(1)
-        state = QLabel("—")
-        state.setStyleSheet("font-size: 13px;")
-        row_layout.addWidget(state)
-        action = QPushButton("Details")
-        action.setObjectName("chipBtn")
-        # Wizard polish: every row action the same width
-        # ("Details" / "Ask me" / "Turn on" / "Take back" size
-        # differently by text, which left the state column's
-        # right edge ragged). 96 covers the widest label,
-        # "Take back" (90 on the lab metrics), so the column
-        # lines up on every row.
-        action.setMinimumWidth(96)
-        action.clicked.connect(
-            lambda _checked=False, p=pid: self._on_perm_row_action(p))
-        row_layout.addWidget(action)
-        layout.addWidget(row)
-        details = QWidget()
-        d_layout = QVBoxLayout(details)
-        d_layout.setContentsMargins(12, 2, 0, 6)
-        d_layout.setSpacing(4)
-        detail_line = QLabel("")
-        detail_line.setObjectName("muted")
-        detail_line.setWordWrap(True)
-        d_layout.addWidget(detail_line)
-        os_line = QLabel("")
-        os_line.setObjectName("muted")
-        os_line.setWordWrap(True)
-        d_layout.addWidget(os_line)
-        diag_line = QLabel("")
-        diag_line.setObjectName("muted")
-        diag_line.setWordWrap(True)
-        d_layout.addWidget(diag_line)
-        wayback = QLabel("Change it in Settings → Permissions.")
-        wayback.setObjectName("muted")
-        wayback.setWordWrap(True)
-        d_layout.addWidget(wayback)
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(8)
-        if pid == "microphone":
-            self._ob_mic_refresh = QPushButton("Check again")
-            self._ob_mic_refresh.setObjectName("chipBtn")
-            self._ob_mic_refresh.setAccessibleName(
-                "Check microphone state again")
-            self._ob_mic_refresh.clicked.connect(
-                self._refresh_onboarding_mic)
-            btn_row.addWidget(self._ob_mic_refresh)
-        settings_btn = QPushButton("Open Settings → Permissions")
-        settings_btn.setObjectName("chipBtn")
-        settings_btn.setAccessibleName(
-            "Open Settings Permissions page")
-        settings_btn.clicked.connect(
-            self._open_onboarding_mic_settings)
-        btn_row.addWidget(settings_btn)
-        btn_row.addStretch()
-        d_layout.addLayout(btn_row)
-        details.setVisible(False)
-        layout.addWidget(details)
-        if pid == "microphone":
-            self._ob_mic_vyuk = detail_line
-            self._ob_mic_os = os_line
-            self._ob_mic_diag = diag_line
-            self._ob_mic_settings = settings_btn
-        self._perm_rows[pid] = {
-            "row": row, "name": name, "state": state,
-            "action": action, "details": details,
-            "detail_line": detail_line, "os_line": os_line,
-            "diag_line": diag_line,
-        }
-
-    def _build_sounds_row(self, layout) -> None:
-        """The sounds opt-in as a status row (D12).
-
-        Sounds is a QSettings opt-in the page owns, not a grant —
-        its row flips the opt-in, and the hidden checkbox stays the
-        single source _persist_sound_choice reads at Finish.
-        """
-        try:
-            checked = bool(qsettings_get("sounds_enabled")) \
-                if qsettings_contains("sounds_enabled") else False
-        except Exception:  # noqa: BLE001 — unchecked is the safe read
-            checked = False
-        self._sound_checkbox = QCheckBox(
-            "Play sounds (earcons and voice feedback)")
-        self._sound_checkbox.setAccessibleName("Play sounds opt-in")
-        self._sound_checkbox.setChecked(checked)
-        self._sound_checkbox.setVisible(False)
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(8)
-        name = QLabel("Sounds")
-        name.setStyleSheet("font-size: 13px; font-weight: 600;")
-        row_layout.addWidget(name)
-        row_layout.addStretch(1)
-        self._sounds_state = QLabel("")
-        self._sounds_state.setStyleSheet("font-size: 13px;")
-        row_layout.addWidget(self._sounds_state)
-        self._sounds_action = QPushButton("Turn on")
-        self._sounds_action.setObjectName("chipBtn")
-        # Wizard polish: the same fixed width as the permission
-        # rows' actions, so the Sounds row lines up with them.
-        self._sounds_action.setMinimumWidth(96)
-        self._sounds_action.clicked.connect(self._on_sounds_toggle)
-        row_layout.addWidget(self._sounds_action)
-        layout.addWidget(row)
-        self._refresh_sounds_row()
-
-    def _on_sounds_toggle(self) -> None:
-        checkbox = getattr(self, "_sound_checkbox", None)
-        if checkbox is None:
-            return
-        checkbox.setChecked(not checkbox.isChecked())
-        self._refresh_sounds_row()
-
-    def _refresh_sounds_row(self) -> None:
-        checkbox = getattr(self, "_sound_checkbox", None)
-        label = getattr(self, "_sounds_state", None)
-        action = getattr(self, "_sounds_action", None)
-        if checkbox is None or label is None or action is None:
-            return
-        on = bool(checkbox.isChecked())
-        label.setText("On" if on else "Off")
-        action.setText("Turn off" if on else "Turn on")
-
-    @staticmethod
-    def _perm_state_word(pid: str, entry) -> str:
-        """The row's one state word: On / Off / Never decided /
-        This session only. Order matters, and two readings in the
-        store lie about the decision:
-
-        * A durable grant wins over a session grant: "Always
-          allow" opens the mic for this session too, so the
-          session grant is present alongside the durable one —
-          the row must read "On", not "This session only".
-        * A missing record reads as "denied" for the fail-closed
-          ids (microphone, camera) — that is the funnel's safe
-          default, not a decision. The never-decided check must
-          therefore come BEFORE the denied branch, or a true
-          fresh install reads "Off" for the mic.
-        * A decided-unknown record (explicit "unknown" in the
-          store) reads "Off" — nothing is granted — and its
-          Details panel carries the exact sentence.
-        A missing entry reads as unknown, never as granted.
-        """
-        if entry is None:
-            return "—"
-        if entry.state == "granted":
-            return "On"
-        try:
-            if permission_grants.has_session_grant(pid):
-                return "This session only"
-        except Exception:  # noqa: BLE001 — fall through to the store
-            pass
-        try:
-            never = permission_grants.permission_never_decided(pid)
-        except Exception:  # noqa: BLE001 — unknown reads undecided
-            never = True
-        if never:
-            return "Never decided"
-        return "Off"
-
-    def _refresh_permissions_page(self) -> None:
-        """Re-read every row's state word and action (Build 6).
-
-        Called at build and on every show of the page (_sync_nav),
-        so a grant made on an earlier wizard page is visible here
-        the moment the user arrives — the fix #29 hook, widened
-        from the mic row to the whole list. Reads only; never
-        writes, never pops an ask, never flips anything.
-        """
-        self._refresh_onboarding_mic()
-        self._refresh_sounds_row()
-        try:
-            from .pf_permissions import permissions_model
-
-            entries = permissions_model()
-        except Exception:  # noqa: BLE001 — keep the old words
-            entries = []
-        by_id = {e.permission_id: e for e in entries}
-        walk = getattr(self, "_walk_grants", None) or {}
-        for pid, widgets in getattr(self, "_perm_rows", {}).items():
-            entry = by_id.get(pid)
-            widgets["state"].setText(
-                self._perm_state_word(pid, entry))
-            action = widgets["action"]
-            if pid in walk:
-                action.setText("Take back")
-            elif pid == "microphone":
-                # The mic's diagnostics are the point of its row —
-                # its Details panel carries the Windows state and
-                # the probe result, which no other row has.
-                action.setText("Details")
-            elif pid in self._ASK_PAGE_ATTRS:
-                try:
-                    never = permission_grants.permission_never_decided(
-                        pid)
-                except Exception:  # noqa: BLE001 — ask, don't hide
-                    never = True
-                action.setText("Ask me" if never else "Details")
-            else:
-                action.setText("Details")
-            if pid != "microphone" and entry is not None:
-                widgets["detail_line"].setText(entry.state_line())
-                os_text = entry.os_state_line()
-                widgets["os_line"].setText(os_text)
-                widgets["os_line"].setVisible(bool(os_text))
-                diag = entry.diagnosis or ""
-                widgets["diag_line"].setText(diag)
-                widgets["diag_line"].setVisible(bool(diag))
-
-    def _on_perm_row_action(self, pid: str) -> None:
-        """The row's one action button: Take back, Ask me, Details."""
-        widgets = getattr(self, "_perm_rows", {}).get(pid)
-        if widgets is None:
-            return
-        action = widgets["action"].text()
-        if action == "Take back":
-            self._on_take_back_permission(pid)
-            return
-        if action == "Ask me":
-            target = self._ASK_PAGE_ATTRS.get(pid)
-            page = getattr(self, target, None) if target else None
-            if page is not None:
-                self.pages.setCurrentWidget(page)
-                self._sync_nav()
-            return
-        details = widgets["details"]
-        details.setVisible(not details.isVisible())
-
-    def _on_take_back_permission(self, pid: str) -> None:
-        """Undo a grant made earlier in this walk (Build 6).
-
-        The permission returns to never-decided, so the next use
-        asks again. A durable grant is withdrawn through the
-        store's take-back (the record is deleted, not flipped to
-        a denial); a session-only grant is revoked; a files grant
-        also removes the folder the walk added. "Always allow"
-        also opened this session's mic, so a taken-back durable
-        grant must not leave a session grant behind.
-        """
-        walk = getattr(self, "_walk_grants", None) or {}
-        kind = walk.get(pid)
-        ok = False
-        if kind == "session":
-            try:
-                ok = bool(permission_grants.revoke_session_grant(pid))
-            except Exception:  # noqa: BLE001 — reported below
-                ok = False
-        elif kind == "durable":
-            try:
-                ok = bool(permission_grants.clear_permission_decision(
-                    pid, via="settings", how="first-run setup"))
-            except Exception:  # noqa: BLE001 — reported below
-                ok = False
-            try:
-                permission_grants.revoke_session_grant(pid)
-            except Exception:  # noqa: BLE001 — the durable write stands
-                pass
-            if ok and pid == "files":
-                page = getattr(self, "_files_page", None)
-                folder = getattr(page, "chosen_folder", "") or ""
-                if folder:
-                    try:
-                        permission_grants.remove_folder(
-                            folder, via="settings")
-                    except Exception:  # noqa: BLE001 — grant is back
-                        pass
-        status = getattr(self, "_perm_status", None)
-        if ok:
-            walk.pop(pid, None)
-            if status is not None:
-                status.setVisible(False)
-            self._refresh_permissions_page()
-        elif status is not None:
-            status.setText(
-                "Couldn't take that back — try Settings → "
-                "Permissions.")
-            status.setVisible(True)
-
-    def _refresh_onboarding_mic(self) -> None:
-        """Re-read the live mic state into the onboarding row.
-
-        A read failure is shown honestly (unknown, not a
-        denial) — the row never keeps a stale state and never
-        invents one."""
-        state = onboarding_mic_state()
-        vyuk = getattr(self, "_ob_mic_vyuk", None)
-        os_lbl = getattr(self, "_ob_mic_os", None)
-        diag = getattr(self, "_ob_mic_diag", None)
-        if vyuk is None:
-            return
-        if state is None:
-            vyuk.setText(
-                "Microphone state couldn't be read — unknown, "
-                "not a denial.")
-            if os_lbl is not None:
-                os_lbl.setText("")
-            if diag is not None:
-                diag.setText(
-                    "Check it in Settings → Permissions, or when "
-                    "you press Connect for the first time.")
-            return
-        vyuk.setText(state["vyuk_line"])
-        if os_lbl is not None:
-            os_lbl.setText(state["os_line"])
-        if diag is not None:
-            diag.setText(state["diagnosis"])
 
     def _open_onboarding_mic_settings(self) -> None:
         """User-pressed path to the Permissions page (B6).
@@ -2547,149 +2059,6 @@ class PagesMixin:
             self.accept()
         except Exception:  # noqa: BLE001 — never break onboarding
             pass
-
-    def _page_selftest(self) -> QWidget:
-        # Phase G stage 4, first half: the real self-test. The
-        # page auto-runs when opened (showEvent) and re-runs on
-        # Run again — one runner, off the GUI thread (see
-        # gui/selftest_page.py). It never runs at construction:
-        # the old build-time run went stale whenever the wizard
-        # navigated back to this page, and it blocked the GUI
-        # thread while the checks ran.
-        from .selftest_page import _SelfTestPage
-
-        return _SelfTestPage(
-            self._title_block(
-                "Self-test",
-                "Real checks, run now. A FAULT line names what failed "
-                "— the full Doctor with fixes lives in Diagnostics."),
-            run_first_run_self_tests,
-            on_done=self._on_selftest_done)
-
-    def _on_selftest_done(self, results) -> None:
-        """Round-3 wizard expansion (parent ruling): a self-test
-        failure is pinned to Home as a fix-it card until it
-        passes. The failing check names go to QSettings
-        ``firstrun/selftest_faults`` (documented in QSETTINGS_FIELDS,
-        like ``firstrun/stage/*``); an all-pass run clears it. The
-        Home card reads the key
-        (see window_shell_assistant._refresh_setup_cards)."""
-        try:
-            names = [str(name) for name, ok, _detail in (results or [])
-                     if not ok]
-        except Exception:  # noqa: BLE001 — nothing to record
-            names = []
-        try:
-            from voice_assistant.core.gui_facade import qsettings_set
-
-            if names:
-                qsettings_set("firstrun/selftest_faults",
-                              "; ".join(names))
-            else:
-                qsettings_set("firstrun/selftest_faults", "")
-        except Exception:  # noqa: BLE001 — the pin is a nicety
-            pass
-
-    def _page_first_try(self) -> QWidget:
-        """Round-3 wizard expansion: the guided first try — one
-        small REAL thing before the wizard ends (the first
-        mission was a self-test only). Set your first reminder:
-        it persists through scheduler.add_reminder (the same call
-        the Memory page uses), fires on schedule, and shows in
-        the morning briefing card. The Done page names what was
-        just set (see _sync_nav); skipping leaves the default
-        first-mission suggestion."""
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        layout.addWidget(self._title_block(
-            "Try her out — set your first reminder",
-            "One small real thing before you finish: ask her to "
-            "remind you of something. She'll tell you when it "
-            "fires — and it'll show in your morning briefing."))
-        self._first_try_edit = QLineEdit()
-        self._first_try_edit.setPlaceholderText(
-            "What should she remind you of?")
-        self._first_try_edit.setAccessibleName("First reminder")
-        layout.addWidget(self._first_try_edit)
-        page._first_try_edit = self._first_try_edit
-        self._first_try_when = QComboBox()
-        self._first_try_when.setAccessibleName("When to be reminded")
-        self._first_try_when.addItem("In 5 minutes", 5)
-        self._first_try_when.addItem("In 1 hour", 60)
-        self._first_try_when.addItem("Tomorrow at 9:00", "tomorrow9")
-        layout.addWidget(self._first_try_when)
-        page._first_try_when = self._first_try_when
-        self._first_try_set_btn = QPushButton("Set the reminder")
-        self._first_try_set_btn.setObjectName("primaryBtn")
-        self._first_try_set_btn.setAccessibleName("Set the reminder")
-        self._first_try_set_btn.clicked.connect(
-            self._set_first_try_reminder)
-        layout.addWidget(self._first_try_set_btn)
-        page._first_try_set_btn = self._first_try_set_btn
-        self._first_try_status = QLabel("")
-        self._first_try_status.setObjectName("muted")
-        self._first_try_status.setWordWrap(True)
-        self._first_try_status.setAccessibleName("First reminder status")
-        layout.addWidget(self._first_try_status)
-        page._first_try_status = self._first_try_status
-        layout.addStretch()
-        return page
-
-    def _set_first_try_reminder(self):
-        """Set the first-try reminder through the scheduler (the
-        same add_reminder call the Memory page uses). A set
-        reminder disables its own button — one first try, not a
-        pile of them — and records the Done-page line."""
-        msg = str(getattr(self, "_first_try_edit", None) and
-                  self._first_try_edit.text() or "").strip()
-        status = getattr(self, "_first_try_status", None)
-
-        def _say(text: str) -> None:
-            if status is not None:
-                status.setText(text)
-
-        if not msg:
-            _say("Type the reminder first — e.g. “Call the lab”.")
-            return
-        mode = self._first_try_when.currentData()
-        now = datetime.datetime.now()
-        if mode == "tomorrow9":
-            fire_at = now.replace(hour=9, minute=0, second=0,
-                                  microsecond=0)
-            if fire_at <= now:
-                fire_at += datetime.timedelta(days=1)
-            when_text = ("today at 9:00"
-                         if fire_at.date() == now.date()
-                         else "tomorrow at 9:00")
-        else:
-            try:
-                minutes = int(mode)
-            except (TypeError, ValueError):
-                minutes = 5
-            fire_at = now + datetime.timedelta(minutes=minutes)
-            when_text = ("in 1 hour" if minutes == 60
-                         else f"in {minutes} minutes")
-        label = f"first_try_{msg[:60]}"
-        try:
-            from voice_assistant.core.gui_facade import scheduler as _sched
-
-            _sched.add_reminder(label=label, fire_at=fire_at,
-                                message=msg, repeat=False)
-        except ValueError:
-            _say("That time has already passed — pick a later one.")
-            return
-        except Exception:  # noqa: BLE001 — a failed set says so
-            _say("Couldn't set the reminder — try again, or skip "
-                 "this step.")
-            return
-        self._first_try_line = f"reminder “{msg}” {when_text}"
-        _say(f"Done — she'll remind you {when_text}: “{msg}”. "
-             "It'll show in your morning briefing.")
-        btn = getattr(self, "_first_try_set_btn", None)
-        if btn is not None:
-            btn.setEnabled(False)
 
     @staticmethod
     def _pack_incomplete() -> bool:
@@ -2765,6 +2134,15 @@ class PagesMixin:
         self.setup_body.setObjectName("muted")
         self.setup_body.setWordWrap(True)
         layout.addWidget(self.setup_body)
+        # Phase 2: this page is a status view, not a wait — the
+        # download runs in the background and the app opens
+        # either way.
+        setup_note = QLabel(
+            "Downloading in the background — this is a status view, "
+            "not a wait. VYUK already works while it finishes.")
+        setup_note.setObjectName("muted")
+        setup_note.setWordWrap(True)
+        layout.addWidget(setup_note)
         self._setup_rows = {}
         for stage, name in (("ears", "Ears — speech recognition"),
                             ("voice", "Voice"),
@@ -2937,32 +2315,16 @@ class PagesMixin:
             pass
         self._refresh_setup_page()
 
-    def _page_done(self) -> QWidget:
-        # P5 (D-ONBOARD, A16k): the Done moment is an orb moment
-        # — the orb, one line, one button ("Start talking", the
-        # nav button). No brain recap, no greeting line, no
-        # mission line, no W9 proof widget: the guided first task
-        # lives on Home (first_task_card), and the brain truth
-        # lives on the sign-in status line and the Settings
-        # brain-truth line.
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
-        layout.addWidget(self._title_block(
-            "You're all set — just talk",
-            "Your first task is waiting on Home — try it, or just "
-            "say anything. The orb is listening."))
-        try:
-            from .visualizer import OrbVisualizer
-
-            orb = OrbVisualizer(page)
-            orb.set_state("IDLE")
-            orb.setMinimumSize(170, 170)
-            orb.setMaximumSize(240, 240)
-            layout.addWidget(orb, alignment=Qt.AlignmentFlag.AlignCenter)
-            self._done_orb = orb
-        except Exception:  # noqa: BLE001 — the line stands without it
-            self._done_orb = None
-        layout.addStretch()
-        return page
+    # Phase 4: _page_done was here (Step 4 orb moment). REMOVED —
+    # the Done moment lives on Home now (first_task_done_card in
+    # gui/window_home_hud.py), set on first-task success, not in
+    # the wizard. The Wave-9 first-run proof widget was already
+    # absent from the Done page (P5 removed it — Phase 2 log §2):
+    # there was no widget remnant to remove here. The only W9
+    # remnant in this file is the _w9_mic_peak counter in
+    # _update_mic_level (mic page) — proof-run evidence
+    # collection, not a widget, and it stays. Do not re-add a
+    # Done page here: the wizard ends at Step 3 (voice), and the
+    # integration that drops the first_task step from
+    # gui/onboarding.py / gui/onboarding_flow.py owns the step
+    # map (see the Phase 4 slice-A report).

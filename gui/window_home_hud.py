@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import datetime
 import re
+import time
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -78,6 +79,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QToolButton,
@@ -97,6 +99,7 @@ from .design_system.backdrop import HudBackdrop
 from .design_system.panels import HudPanel
 from .design_system.progress import SegmentBar
 from .design_system.statusstrip import StatusStrip
+from .firstrun_g import is_first_task_done, record_first_task_done
 from .room_home import BOOT_PLAYED, countdown_text
 from .style import ACCENT, AMBER, DANGER, OK
 from .style_theme import _luminance, _resolve_theme
@@ -110,6 +113,99 @@ from voice_assistant.core.gui_facade import (
 # 9 Inbox, 10 Contacts, 11 Calls, 12 Notes, 13 Finance,
 # 14 Devices). Named here so a reorder only touches one place.
 _SETTINGS_PAGE_INDEX = 4
+
+# Phase 2 (D-INST-05): the ears stage declares no total (the
+# Whisper weights fetch carries no Content-Length), so its row
+# shows the bytes landed plus this measured total — about
+# 484 MB (installer plan Phase 0) — never a fake percentage.
+_HOME_DL_WHISPER_APPROX_BYTES = 484 * 1024 * 1024
+
+# Phase 4 (installer plan §2.5 Step 4, §2.6): the guided first
+# task on Home. One local, reliable command — it cannot fail for
+# quota, network, or model reasons, because Notepad is local.
+# The command runs through the EXISTING funnel (the typed-chat
+# send, _send_home_command) — no new execution path. The three
+# Chat-page suggestion chips are Chat's
+# (gui/window_chat_nav.py _refresh_chip_row) and stay there;
+# Home gets its OWN first-task chip (see
+# HomeHUDMixin._ensure_first_task_chip), which sends exactly
+# this command. The Done moment is the plan's line, verbatim.
+FIRST_TASK_COMMAND = "Open Notepad and type my name"
+FIRST_TASK_DONE_LINE = "You're all set — press Connect, then just talk."
+FIRST_TASK_BODY_READY = (
+    "Say \u201cOpen Notepad and type my name\u201d out loud, or tap "
+    "the chip below \u2014 VYUK opens Notepad and types your name, "
+    "right where you can see it.")
+
+
+def latest_first_run_answer(entries, task=FIRST_TASK_COMMAND):
+    """The latest I4 first-run answer ("yes" / "not_quite") for
+    the guided task, or None when no answer for it exists.
+
+    ``entries`` is newest-first, as returned by
+    record_family.read_events("first-run-feedback"): each row's
+    ``data`` holds ``answer`` + ``task``. A row for another task
+    never counts; an unrecognised answer reads as "not_quite"
+    (record_first_run_feedback's own rule — an unrecognised
+    answer is not a yes). Never raises."""
+    try:
+        wanted = str(task or "").strip().casefold()
+    except Exception:  # noqa: BLE001 — an unmatchable task matches nothing
+        return None
+    for entry in entries or []:
+        try:
+            if not isinstance(entry, dict):
+                continue
+            data = entry.get("data") or {}
+            if not isinstance(data, dict):
+                data = entry
+            if str(data.get("task") or "").strip().casefold() != wanted:
+                continue
+            answer = str(data.get("answer") or "").strip().lower()
+            return "yes" if answer == "yes" else "not_quite"
+        except Exception:  # noqa: BLE001 — a bad row is skipped, never fatal
+            continue
+    return None
+
+
+def first_task_home_state(*, onboarded, guided_done, done,
+                          can_serve, serve_reason=""):
+    """The pure visibility/copy decision for the Home first-task
+    card and the Done moment. No Qt, no reads — the caller
+    supplies the inputs (see HomeHUDMixin._refresh_first_task_done).
+
+    - ``done`` (the §2.6 record, set on task success only) wins:
+      the task card hides and the Done moment shows.
+    - Otherwise the task card shows only while the user is
+      onboarded and the offer is neither done nor dismissed/
+      answered (``guided_done`` is the Phase 18
+      ``first_run/guided_task_done`` flag — set by dismiss and by
+      any I4 answer). Not onboarded shows nothing: the wizard is
+      the way back there.
+    - ``can_serve`` is True (the funnel can serve), False (it
+      positively cannot — the body then names the reason and the
+      fix instead of pretending), or None (unknown — no claim
+      either way, the ready body stands).
+
+    Returns {"show_task_card", "show_done_moment", "task_body",
+    "can_serve"}. The Done moment's lifetime (once-only) is
+    instance state on the window, not part of this decision."""
+    if done:
+        return {"show_task_card": False, "show_done_moment": True,
+                "task_body": FIRST_TASK_BODY_READY,
+                "can_serve": can_serve}
+    if not onboarded or guided_done:
+        return {"show_task_card": False, "show_done_moment": False,
+                "task_body": FIRST_TASK_BODY_READY,
+                "can_serve": can_serve}
+    if can_serve is False and str(serve_reason or "").strip():
+        body = ("Not ready yet \u2014 %s. Fix it in Settings \u2192 "
+                "Brain, then try again."
+                % str(serve_reason).strip())
+    else:
+        body = FIRST_TASK_BODY_READY
+    return {"show_task_card": True, "show_done_moment": False,
+            "task_body": body, "can_serve": can_serve}
 
 # -- theme helpers -------------------------------------------------------
 # All HUD stylesheets are built from the resolved theme, never from
@@ -377,6 +473,30 @@ class HomeHudMixin:
                     stage_layout.addWidget(_card)
         except Exception:  # noqa: BLE001 — banner never breaks boot
             pass
+        # -- 4c. Pack-download status card (Phase 2, D-INST-05) -----
+        # The Home card for the first-run pack download: real
+        # size/speed/ETA + working Cancel/Retry, from
+        # pack_progress() byte counts. Built here (stage level,
+        # above the columns, beside the setup cards) — the
+        # centre column has no room (see §4b). Hidden until a
+        # pack download is wanted and incomplete; the wizard
+        # shows only a one-line "downloading in the background"
+        # handoff, and this card is where the download lives.
+        try:
+            self._build_home_download_card(stage, stage_layout, th)
+        except Exception:  # noqa: BLE001 — card never breaks boot
+            pass
+        # -- 4d. Done-moment card (Phase 4, §2.6) ------------------
+        # The Home Done moment: one line + one button ("Start
+        # talking"), beside the setup/download cards at stage
+        # level. Built here like the download card (§4c); hidden
+        # until the Done moment is live (see
+        # _refresh_first_task_done). The orb moment itself is the
+        # Home orb's ack flare, not a second orb.
+        try:
+            self._build_first_task_done_card(stage, stage_layout, th)
+        except Exception:  # noqa: BLE001 — card never breaks boot
+            pass
         # -- 5. Composer pill + mic ring (wraps the existing dock) -----
         self._build_home_composer(th)
         # -- 5b. Pin the chat splitter (wide-chat, 2026-12-02) ---------
@@ -396,6 +516,473 @@ class HomeHudMixin:
         self._fix_chat_width(first=True)
         self._refresh_home()
         self._ensure_icon_button_tooltips()
+
+    # -- pack-download status card (Phase 2, D-INST-05) ---------------
+    def _build_home_download_card(self, stage, stage_layout, th):
+        """Build the Home pack-download status card (stage level,
+        above the columns, beside the setup cards — §4b/§4c).
+        Hidden until a pack download is wanted and incomplete
+        (see _refresh_home_download_card). Real size/speed/ETA
+        from pack_progress() byte counts; Cancel pauses at the
+        next chunk boundary (partials stay, Retry resumes)."""
+        card = QFrame(stage)
+        card.setObjectName("homeDownloadCard")
+        card.setStyleSheet(
+            "background: %s; border: 1px solid %s; border-radius: 8px;"
+            % (_rgba(th["surface_2"], 0.85), _rgba(th["text"], 0.12)))
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(4)
+        title = QLabel("Setting VYUK up")
+        title.setObjectName("homeDownloadTitle")
+        title.setStyleSheet(
+            "color: %s; font-size: 13px; font-weight: 600;"
+            " background: transparent; border: none;" % th["text"])
+        lay.addWidget(title)
+        self._home_dl_title = title
+        stage_label = QLabel("Setting VYUK up…")
+        stage_label.setObjectName("homeDownloadStage")
+        stage_label.setWordWrap(True)
+        stage_label.setStyleSheet(
+            "color: %s; font-size: 12px; background: transparent;"
+            " border: none;" % th["text"])
+        lay.addWidget(stage_label)
+        self._home_dl_stage_label = stage_label
+        detail = QLabel("")
+        detail.setObjectName("homeDownloadDetail")
+        detail.setWordWrap(True)
+        detail.setStyleSheet(
+            "color: %s; font-family: Share Tech Mono, monospace;"
+            " font-size: 12px; background: transparent; border: none;"
+            % th["text_muted"])
+        lay.addWidget(detail)
+        self._home_dl_detail_label = detail
+        bar = QProgressBar()
+        bar.setObjectName("homeDownloadBar")
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(6)
+        bar.setStyleSheet(
+            "QProgressBar { background: %s; border: none;"
+            " border-radius: 3px; }"
+            "QProgressBar::chunk { background: %s;"
+            " border-radius: 3px; }"
+            % (_rgba(th["surface_2"], 0.9), ACCENT))
+        lay.addWidget(bar)
+        self._home_dl_bar = bar
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("chipBtn")
+        cancel.setAccessibleName("Cancel the download")
+        cancel.setToolTip(
+            "Stops the download here. What is already downloaded "
+            "stays on this PC, and Retry picks up where it left off.")
+        cancel.clicked.connect(self._on_home_download_cancel)
+        btn_row.addWidget(cancel)
+        self._home_dl_cancel_btn = cancel
+        retry = QPushButton("Retry")
+        retry.setObjectName("chipBtn")
+        retry.setAccessibleName("Retry the download")
+        retry.setToolTip(
+            "Starts the download again — it resumes from what is "
+            "already downloaded.")
+        retry.clicked.connect(self._on_home_download_retry)
+        btn_row.addWidget(retry)
+        self._home_dl_retry_btn = retry
+        btn_row.addStretch()
+        lay.addLayout(btn_row)
+        card.setVisible(False)
+        cols = getattr(self, "_home_columns_widget", None)
+        if cols is not None:
+            try:
+                stage_layout.insertWidget(
+                    stage_layout.indexOf(cols), card)
+            except Exception:  # noqa: BLE001 — append instead
+                stage_layout.addWidget(card)
+        else:
+            stage_layout.addWidget(card)
+        self.home_download_card = card
+        self._home_dl_prev = None
+        self._home_dl_timer = None
+
+    def _hide_home_download_card(self):
+        """Hide the download card, stop its 1 s timer, and drop
+        the speed sample (a stale sample would fake a speed on
+        the next download). Never raises."""
+        try:
+            timer = getattr(self, "_home_dl_timer", None)
+            if timer is not None:
+                timer.stop()
+        except Exception:  # noqa: BLE001 — teardown is best-effort
+            pass
+        try:
+            self._home_dl_prev = None
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            card = getattr(self, "home_download_card", None)
+            if card is not None:
+                card.setVisible(False)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # -- Done-moment card (Phase 4, §2.6) --------------------------
+    def _build_first_task_done_card(self, stage, stage_layout, th):
+        """Build the Home Done-moment card (stage level, above
+        the columns, beside the setup/download cards — §4b/§4c
+        pattern). One line + one button ("Start talking"); the
+        orb moment itself is the Home orb's ack flare (see
+        _refresh_first_task_done), not a second orb. Hidden
+        until the Done moment is live."""
+        card = QFrame(stage)
+        card.setObjectName("firstTaskDoneCard")
+        card.setStyleSheet(
+            "background: %s; border: 1px solid %s; border-radius: 8px;"
+            % (_rgba(th["surface_2"], 0.85), _rgba(th["text"], 0.12)))
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(4)
+        line = QLabel(FIRST_TASK_DONE_LINE)
+        line.setObjectName("firstTaskDoneLine")
+        line.setWordWrap(True)
+        line.setStyleSheet(
+            "color: %s; font-size: 13px; font-weight: 600;"
+            " background: transparent; border: none;" % th["text"])
+        lay.addWidget(line)
+        self._first_task_done_line = line
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        start = QPushButton("Start talking")
+        start.setObjectName("primaryBtn")
+        start.setAccessibleName("Start talking")
+        start.setToolTip(
+            "Press Connect, then just talk.")
+        start.clicked.connect(self._on_first_task_done_start)
+        btn_row.addWidget(start)
+        self._first_task_done_btn = start
+        btn_row.addStretch()
+        lay.addLayout(btn_row)
+        card.setVisible(False)
+        cols = getattr(self, "_home_columns_widget", None)
+        if cols is not None:
+            try:
+                stage_layout.insertWidget(
+                    stage_layout.indexOf(cols), card)
+            except Exception:  # noqa: BLE001 — append instead
+                stage_layout.addWidget(card)
+        else:
+            stage_layout.addWidget(card)
+        self.first_task_done_card = card
+        self._first_task_done_moment_live = False
+
+    @staticmethod
+    def _home_dl_format_eta(seconds: float) -> str:
+        """'about 2 min 30 s left' / 'about 45 s left'."""
+        try:
+            total = int(seconds)
+        except Exception:  # noqa: BLE001 — no ETA, plainly
+            return ""
+        if total < 0:
+            return ""
+        if total < 60:
+            return "about %d s left" % total
+        minutes, secs = divmod(total, 60)
+        if minutes >= 60:
+            hours, minutes = divmod(minutes, 60)
+            return "about %d h %d min left" % (hours, minutes)
+        if secs:
+            return "about %d min %d s left" % (minutes, secs)
+        return "about %d min left" % minutes
+
+    @staticmethod
+    def _home_dl_whisper_note(model_name):
+        """The honest ears total for the Home card (Phase 3).
+        Only `small` has a measured size — about 484 MB
+        (483,546,902 bytes, Phase 0). Turbo / custom have no
+        measured size (faster-whisper reports none), so the
+        note claims no total rather than repeating small's
+        number for a different model. Returns "" when there is
+        nothing honest to claim."""
+        try:
+            name = str(model_name or "").strip()
+        except Exception:  # noqa: BLE001 — no claim, plainly
+            return ""
+        if name == "small":
+            return "about 484 MB in total"
+        return ""
+
+    def _refresh_home_download_card(self):
+        """Repaint the Home download card from pack_progress().
+
+        Visible only while the pack is incomplete AND wanted
+        (local engine, or a local-including brain ever chosen)
+        — never for a cloud-only user. Hidden at the narrow
+        tier, like the other conditional cards. Speed is a
+        measured delta of overall bytes over the 1 s refresh
+        (never a guess); ETA is remaining / speed when both
+        are known, else 'calculating…'. The ears stage has no
+        total, so its row shows bytes landed + 'about 484 MB'
+        and an indeterminate bar — never a fake percentage.
+        A 1 s timer keeps it live while visible. Never
+        raises — a broken read hides the card, never Home."""
+        card = getattr(self, "home_download_card", None)
+        if card is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                local_assets as _la)
+            progress = _la.pack_progress()
+        except Exception:  # noqa: BLE001 — a broken read hides the card
+            self._hide_home_download_card()
+            return
+        try:
+            if progress.get("complete"):
+                self._hide_home_download_card()
+                return
+            engine = "gemini"
+            try:
+                fn = getattr(self, "_brain_engine", None)
+                if callable(fn):
+                    engine = str(fn() or "gemini")
+            except Exception:  # noqa: BLE001 — cloud-only read
+                pass
+            wanted = engine == "local"
+            try:
+                wfn = getattr(self, "_local_pack_wanted", None)
+                if callable(wfn):
+                    wanted = bool(wfn()) or wanted
+            except Exception:  # noqa: BLE001 — the engine read stands
+                pass
+            try:
+                narrow = self.width() <= 770
+            except Exception:  # noqa: BLE001 — width unknown, show it
+                narrow = False
+            if not wanted or narrow:
+                self._hide_home_download_card()
+                return
+            try:
+                from voice_assistant.core.gui_facade import (
+                    format_bytes as _fb)
+
+                def _fmt(n):
+                    try:
+                        return str(_fb(int(n)))
+                    except Exception:  # noqa: BLE001 — plain MB fallback
+                        try:
+                            return "%.1f MB" % (
+                                float(n) / (1024 * 1024))
+                        except Exception:  # noqa: BLE001
+                            return "?"
+            except Exception:  # noqa: BLE001 — plain MB fallback
+                def _fmt(n):
+                    try:
+                        return "%.1f MB" % (float(n) / (1024 * 1024))
+                    except Exception:  # noqa: BLE001
+                        return "?"
+            stage_names = {
+                "ears": "her ears (speech recognition)",
+                "voice": "her voice",
+                "brain": "her brain",
+            }
+            by_stage = {s.get("stage"): s
+                        for s in progress.get("stages", [])}
+            current = progress.get("current_stage") or "brain"
+            info = by_stage.get(current) or {}
+            what = stage_names.get(current, "her brain")
+            failed = (progress.get("state") in ("failed", "error")
+                      or bool(info.get("error")))
+            paused = (progress.get("state") == "paused"
+                      or info.get("state") == "paused")
+            total = info.get("total_bytes")
+            done = int(info.get("done_bytes") or 0)
+            pct = info.get("pct")
+            # The real failure, not a generic line (Phase 3): the
+            # stage error is already trimmed to 200 chars by the
+            # tracker, and it carries the preflight need-vs-free
+            # numbers and the metered refusal when those are what
+            # stopped the download.
+            refusal = (info.get("error")
+                       or progress.get("last_error") or "")
+            if failed:
+                stage_text = f"Couldn't download {what}"
+                if refusal:
+                    stage_text += f" — {refusal}"
+                else:
+                    stage_text += (" — check your connection and "
+                                   "try again")
+            elif paused:
+                stage_text = (
+                    f"Setup paused — {what} still to download")
+                if refusal:
+                    stage_text += f" — {refusal}"
+            else:
+                stage_text = (
+                    f"Setting VYUK up — downloading {what}")
+                if total:
+                    stage_text += (
+                        f" · {_fmt(done)} of {_fmt(int(total))}")
+                    if pct is not None:
+                        stage_text += f" ({int(pct)}%)"
+                elif current == "ears":
+                    # No byte counts from faster-whisper: cache-dir
+                    # size + the measured total — but only for the
+                    # model the measurement belongs to (small).
+                    # Any other model claims no total at all.
+                    try:
+                        _model = _la.effective_whisper_model_name()
+                    except Exception:  # noqa: BLE001 — no claim
+                        _model = None
+                    _note = self._home_dl_whisper_note(_model)
+                    stage_text += (
+                        f" · {_fmt(done)} downloaded so far")
+                    if _note:
+                        stage_text += f" · {_note}"
+                    else:
+                        stage_text += (
+                            " · total size not reported by "
+                            "faster-whisper")
+            overall_total = progress.get("overall_total_bytes")
+            overall_done = int(
+                progress.get("overall_done_bytes") or 0)
+            overall_pct = progress.get("overall_pct")
+            detail_parts = []
+            if overall_total:
+                overall_text = (
+                    f"{_fmt(overall_done)} of "
+                    f"{_fmt(int(overall_total))} overall")
+                if overall_pct is not None:
+                    overall_text += f" ({int(overall_pct)}%)"
+                detail_parts.append(overall_text)
+            else:
+                detail_parts.append(
+                    f"{_fmt(overall_done)} downloaded so far")
+            # Speed + ETA from measured byte deltas (1 s cadence).
+            now = time.monotonic()
+            speed = None
+            prev = getattr(self, "_home_dl_prev", None)
+            if prev is not None:
+                prev_t, prev_done = prev
+                dt = now - prev_t
+                if dt >= 0.5 and overall_done >= prev_done:
+                    speed = (overall_done - prev_done) / dt
+            self._home_dl_prev = (now, overall_done)
+            if speed is not None and speed > 0:
+                detail_parts.append(f"{_fmt(speed)}/s")
+                if overall_total:
+                    remaining = int(overall_total) - overall_done
+                    if remaining > 0:
+                        eta = self._home_dl_format_eta(
+                            remaining / speed)
+                        if eta:
+                            detail_parts.append(eta)
+                    else:
+                        detail_parts.append("almost done")
+                else:
+                    detail_parts.append("calculating…")
+            else:
+                detail_parts.append("calculating…")
+            # Metered honesty (Phase 3, D-INST-13 (a)): when the
+            # stop was the metered gate, say what the detector
+            # can and cannot tell — never let a pause read as
+            # full metered protection.
+            if refusal and "metered" in str(refusal).lower():
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        power_policy as _pp)
+                    detail_parts.append(_pp.metered_honesty_line())
+                except Exception:  # noqa: BLE001 — the error stands
+                    pass
+            bar = getattr(self, "_home_dl_bar", None)
+            stage_label = getattr(
+                self, "_home_dl_stage_label", None)
+            detail_label = getattr(
+                self, "_home_dl_detail_label", None)
+            if stage_label is not None:
+                stage_label.setText(stage_text)
+            if detail_label is not None:
+                detail_label.setText(" · ".join(detail_parts))
+            if bar is not None:
+                bar_pct = pct if pct is not None else overall_pct
+                if bar_pct is None:
+                    bar.setRange(0, 0)  # indeterminate — honestly unknown
+                else:
+                    bar.setRange(0, 100)
+                    bar.setValue(max(0, min(100, int(bar_pct))))
+            try:
+                from voice_assistant.core.gui_facade import (
+                    downloads as _dl)
+                running = bool(_dl.is_running())
+            except Exception:  # noqa: BLE001 — buttons read as idle
+                running = False
+            cancel = getattr(self, "_home_dl_cancel_btn", None)
+            retry = getattr(self, "_home_dl_retry_btn", None)
+            if cancel is not None:
+                cancel.setEnabled(running)
+            if retry is not None:
+                retry.setEnabled(not running)
+            card.setVisible(True)
+            timer = getattr(self, "_home_dl_timer", None)
+            if timer is None:
+                try:
+                    timer = QTimer(self)
+                    timer.setInterval(1000)
+                    timer.timeout.connect(
+                        self._refresh_home_download_card)
+                    self._home_dl_timer = timer
+                except Exception:  # noqa: BLE001 — refresh still runs
+                    timer = None
+            if timer is not None and not timer.isActive():
+                try:
+                    timer.start()
+                except Exception:  # noqa: BLE001 — refresh still runs
+                    pass
+        except Exception:  # noqa: BLE001 — a broken refresh hides the card
+            try:
+                self._hide_home_download_card()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_home_download_cancel(self):
+        """Cancel the pack download: the DownloadManager's
+        cancel pauses at the next chunk boundary; the partial
+        files stay on disk as resume state, so Retry picks up
+        where it left off. Never raises."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                downloads as _dl)
+            _dl.cancel()
+        except Exception:  # noqa: BLE001 — the label still says so
+            pass
+        try:
+            label = getattr(self, "_home_dl_stage_label", None)
+            if label is not None:
+                label.setText(
+                    "Cancelling — what is already downloaded "
+                    "stays on this PC.")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._refresh_home_download_card()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_home_download_retry(self):
+        """Retry the pack download through the same seam the
+        Brain card and the setup banner use (_setup_local_brain):
+        the DownloadManager resumes from the partial files
+        instead of starting over. Never raises."""
+        try:
+            fn = getattr(self, "_setup_local_brain", None)
+            if callable(fn):
+                fn()
+        except Exception:  # noqa: BLE001 — the refresh still runs
+            pass
+        try:
+            self._refresh_home_download_card()
+        except Exception:  # noqa: BLE001
+            pass
 
     # -- header ----------------------------------------------------------
     def _build_home_header(self, stage, stage_layout, keep, th):
@@ -1691,6 +2278,7 @@ class HomeHudMixin:
                 self._refresh_home_now,
                 self._refresh_home_vitals,
                 self._refresh_home_banner,
+                self._refresh_home_download_card,
                 self._refresh_home_update_line,
                 self._refresh_home_capability_tiles,
                 self._refresh_home_previews,
@@ -2970,12 +3558,32 @@ class HomeHudMixin:
             pending = _updater.pending_update()
         except Exception:  # noqa: BLE001 — unreadable: no line
             offer, pending = None, None
+        # Brain track Phase 2 (2b): the allowance indicator — the
+        # ledger's cloud_request_status(), read here on Home
+        # refresh (never by a background thread) and passed to the
+        # pure content decision in room_home.update_line_for. A
+        # missing/unreadable ledger is no allowance line, never a
+        # crash and never an invented number.
+        try:
+            try:
+                from ..core.cost_ledger import CostLedger as _CostLedger
+            except ImportError:
+                from voice_assistant.core.cost_ledger import (
+                    CostLedger as _CostLedger)
+            _led = _CostLedger.from_env()
+            try:
+                allowance = _led.cloud_request_status()
+            finally:
+                _led.close()
+        except Exception:  # noqa: BLE001 — unreadable: no allowance line
+            allowance = None
         try:
             from . import room_home as _rh
         except ImportError:
             from voice_assistant.gui import room_home as _rh
         shown = _rh.update_line_for(
-            offer, pending, whats_new=self._whats_new_entries())
+            offer, pending, whats_new=self._whats_new_entries(),
+            allowance=allowance)
         text = shown.get("text") or ""
         if not shown.get("visible") or not text:
             line.setVisible(False)
@@ -3761,20 +4369,309 @@ class HomeHudMixin:
             except Exception:  # noqa: BLE001
                 continue
 
+    # -- guided first task + Done moment (Phase 4, §2.5 Step 4, §2.6) --
+    def _first_task_can_serve(self):
+        """Can the funnel serve the guided task right now?
+
+        Returns (can_serve, reason): True/False per
+        engine_health.can_serve_configured for the current brain
+        engine, or (None, "") when the check itself is
+        unreadable — unknown stays unknown, never a claim either
+        way. A local engine with no model yet still serves
+        (the lite session), so only a positive cannot-serve
+        turns the card honest. Never raises."""
+        try:
+            engine = "gemini"
+            fn = getattr(self, "_brain_engine", None)
+            if callable(fn):
+                try:
+                    engine = str(fn() or "gemini")
+                except Exception:  # noqa: BLE001 — engine read stands
+                    pass
+            from voice_assistant.core.brain.engine_health import (
+                can_serve_configured)
+
+            result = can_serve_configured(engine)
+            if not isinstance(result, dict):
+                return None, ""
+            return bool(result.get("ok")), str(result.get("reason") or "")
+        except Exception:  # noqa: BLE001 — unknown stays unknown
+            return None, ""
+
+    def _first_task_is_connected(self) -> bool:
+        """Whether a live session is connected — the Connect
+        button toggles, so "Start talking" must not press it
+        twice. The live session's is_connected is a method on
+        some sessions and a plain attribute on others, so a
+        callable is called and anything else is read as a bool.
+        Unknown reads as not connected (a press then connects,
+        never disconnects). Never raises."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                live_session as _live)
+
+            flag = getattr(_live, "is_connected", False)
+            if callable(flag):
+                flag = flag()
+            return bool(flag)
+        except Exception:  # noqa: BLE001 — fall back to the window flag
+            pass
+        try:
+            return bool(getattr(self, "_connected", False))
+        except Exception:  # noqa: BLE001 — unknown reads as not connected
+            return False
+
+    def _send_first_task_command(self):
+        """Send the guided command through the EXISTING funnel:
+        the typed-chat send (_send_home_command), exactly as if
+        the user had typed it. No new execution path, no direct
+        tool call — read → decide → act → verify happens in the
+        funnel. Never raises."""
+        try:
+            send = getattr(self, "_send_home_command", None)
+            if callable(send):
+                send(FIRST_TASK_COMMAND)
+                return
+        except Exception:  # noqa: BLE001 — fall through to the pattern
+            pass
+        try:
+            composer = getattr(self, "input_cmd", None)
+            if composer is not None:
+                composer.setText(FIRST_TASK_COMMAND)
+            typed = getattr(self, "_send_typed_message", None)
+            if callable(typed):
+                typed()
+        except Exception:  # noqa: BLE001 — a tap never breaks Home
+            pass
+
+    def _ensure_first_task_chip(self):
+        """Insert Home's OWN first-task chip into the first-task
+        card (once). The chip carries the command itself —
+        "Open Notepad and type my name" — and sends it through
+        the existing funnel on tap; the card body beside it is
+        the spoken prompt ("say it out loud"). The three
+        Chat-page suggestion chips are Chat's
+        (window_chat_nav._refresh_chip_row) and are untouched.
+        The card itself is built by window_shell_assistant
+        (Phase 18); this only adds the chip, so a missing or
+        differently-built card degrades to no chip, never a
+        broken Home. Never raises."""
+        if getattr(self, "_first_task_chip", None) is not None:
+            return
+        card = getattr(self, "first_task_card", None)
+        if card is None:
+            return
+        try:
+            layout = card.layout()
+        except Exception:  # noqa: BLE001 — no layout, no chip
+            layout = None
+        if layout is None:
+            return
+        try:
+            chip = QPushButton(FIRST_TASK_COMMAND)
+        except Exception:  # noqa: BLE001 — no chip, never a broken Home
+            return
+        try:
+            chip.setObjectName("chipBtn")
+            chip.setAccessibleName(
+                "Try the first task: open Notepad and type my name")
+            chip.setToolTip(
+                "Sends \u201cOpen Notepad and type my name\u201d through "
+                "the usual chat send \u2014 the same path as typing it.")
+            chip.clicked.connect(
+                lambda _=False: self._send_first_task_command())
+            try:
+                layout.insertWidget(2, chip)
+            except Exception:  # noqa: BLE001 — append instead
+                layout.addWidget(chip)
+            self._first_task_chip = chip
+        except Exception:  # noqa: BLE001 — a half-built chip is dropped
+            try:
+                chip.deleteLater()
+            except Exception:  # noqa: BLE001 — teardown is best-effort
+                pass
+
+    def _on_first_task_done_start(self):
+        """The Done moment's one button: press Connect (unless
+        already connected — Connect toggles, so a second press
+        would disconnect), then the composer owns the turn. The
+        moment ends here: the card hides and the moment is over,
+        but the Done RECORD stays — the user is never asked to
+        onboard again. Never raises."""
+        try:
+            self._first_task_done_moment_live = False
+        except Exception:  # noqa: BLE001 — the hide below still runs
+            pass
+        try:
+            card = getattr(self, "first_task_done_card", None)
+            if card is not None:
+                card.setVisible(False)
+        except Exception:  # noqa: BLE001 — the Connect press still runs
+            pass
+        try:
+            connected = self._first_task_is_connected()
+        except Exception:  # noqa: BLE001 — unknown reads as not connected
+            connected = False
+        if not connected:
+            try:
+                btn = getattr(self, "btn_connect", None)
+                if btn is not None:
+                    btn.click()
+                else:
+                    toggle = getattr(self, "_toggle_connection", None)
+                    if callable(toggle):
+                        toggle()
+            except Exception:  # noqa: BLE001 — the focus below still runs
+                pass
+        try:
+            composer = getattr(self, "input_cmd", None)
+            if composer is not None:
+                composer.setFocus()
+        except Exception:  # noqa: BLE001 — focus is a nicety
+            pass
+
+    def _refresh_first_task_done(self, _feedback_entries=None,
+                                 _done_store=None, _guided_done=None,
+                                 _onboarded=None, _can_serve=None):
+        """Phase 4: the Home first-task refresh — the funnel
+        test's live end. One pass, in order:
+
+        1. Ensure Home's first-task chip (idempotent).
+        2. Read the latest I4 answer for the guided task (the
+           user's Yes on the VISIBLE result — Notepad open, the
+           name typed). A "yes" records Done, verified, and
+           ONLY a "yes" does: navigation, dismiss, and "not
+           quite" never write the record.
+        3. Apply the pure visibility/copy decision (the task
+           card's body is the spoken prompt, or the honest
+           cannot-serve line when the funnel positively cannot
+           serve).
+        4. On the Done transition only, flare the Home orb to
+           full glow (ack_flare — the additive, state-preserving
+           pulse; the orb's state belongs to the live session
+           and is never rewritten here) and show the Done card.
+           The moment is once-only in the session: a later
+           launch finds Done already recorded and shows no card.
+
+        The underscored parameters are the test seams (live
+        reads when None): the I4 chain entries, the Done-record
+        store, the Phase 18 guided_task_done flag, the onboarded
+        flag, and the (can_serve, reason) pair. Never raises —
+        a broken read leaves the cards as they are, never Home."""
+        try:
+            self._ensure_first_task_chip()
+        except Exception:  # noqa: BLE001 — the refresh still runs
+            pass
+        try:
+            done_before = is_first_task_done(_done_store)
+        except Exception:  # noqa: BLE001 — unreadable reads as not done
+            done_before = False
+        if _feedback_entries is None:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    record_family as _rf)
+
+                entries = _rf.read_events("first-run-feedback", limit=10)
+            except Exception:  # noqa: BLE001 — no entries, no record
+                entries = []
+        else:
+            entries = _feedback_entries
+        try:
+            answer = latest_first_run_answer(entries)
+        except Exception:  # noqa: BLE001 — no answer, no record
+            answer = None
+        done = done_before
+        transition = False
+        if answer == "yes" and not done_before:
+            try:
+                if record_first_task_done(_done_store, verified=True):
+                    done = True
+                    transition = True
+            except Exception:  # noqa: BLE001 — unwritten is not Done
+                pass
+        if _onboarded is None:
+            try:
+                onboarded = bool(qsettings_get("onboarded"))
+            except Exception:  # noqa: BLE001 — unreadable reads as fresh
+                onboarded = False
+        else:
+            onboarded = bool(_onboarded)
+        if _guided_done is None:
+            try:
+                guided_done = bool(qsettings_get(
+                    "first_run/guided_task_done"))
+            except Exception:  # noqa: BLE001 — unreadable reads as not done
+                guided_done = False
+        else:
+            guided_done = bool(_guided_done)
+        if _can_serve is None:
+            try:
+                can_serve, serve_reason = self._first_task_can_serve()
+            except Exception:  # noqa: BLE001 — unknown stays unknown
+                can_serve, serve_reason = None, ""
+        else:
+            can_serve, serve_reason = _can_serve
+        if transition:
+            try:
+                self._first_task_done_moment_live = True
+            except Exception:  # noqa: BLE001 — the card still shows
+                pass
+            try:
+                vis = getattr(self, "visualizer", None)
+                if vis is not None:
+                    flare = getattr(vis, "ack_flare", None)
+                    if callable(flare):
+                        flare()
+            except Exception:  # noqa: BLE001 — the card still shows
+                pass
+        try:
+            state = first_task_home_state(
+                onboarded=onboarded, guided_done=guided_done, done=done,
+                can_serve=can_serve, serve_reason=serve_reason)
+        except Exception:  # noqa: BLE001 — hide both, never a stale card
+            state = {"show_task_card": False, "show_done_moment": False,
+                     "task_body": FIRST_TASK_BODY_READY}
+        try:
+            body = getattr(self, "_first_task_body", None)
+            if body is not None and state.get("task_body"):
+                if body.text() != state["task_body"]:
+                    body.setText(state["task_body"])
+        except Exception:  # noqa: BLE001 — the body is copy, not state
+            pass
+        try:
+            moment_live = bool(getattr(
+                self, "_first_task_done_moment_live", False))
+        except Exception:  # noqa: BLE001 — no moment, no card
+            moment_live = False
+        try:
+            card = getattr(self, "first_task_done_card", None)
+            if card is not None:
+                card.setVisible(bool(state.get("show_done_moment")
+                                     and moment_live))
+        except Exception:  # noqa: BLE001 — the card keeps its state
+            pass
+
     def _refresh_setup_cards(self):
         """The base setup/self-test cards, then the narrow-tier
         rule: at 640 the conditional cards hide (the 640 HUD is
         orb + greeting + status line only — leg 16). The base
         decides whether they SHOULD show; this only suppresses
-        them on the narrow tier."""
+        them on the narrow tier. Phase 4: the first-task refresh
+        runs between the two — it records Done on a Yes answer
+        and shows the Done moment — and the Done card joins the
+        narrow-tier hide list."""
         try:
             super()._refresh_setup_cards()
         except Exception:  # noqa: BLE001
             pass
         try:
+            self._refresh_first_task_done()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             if self.width() <= 770:
                 for name in ("setup_card", "selftest_card",
-                             "first_task_card"):
+                             "first_task_card", "first_task_done_card"):
                     card = getattr(self, name, None)
                     if card is not None:
                         card.hide()

@@ -56,10 +56,11 @@ their result):
   https://formulae.brew.sh/api/formula/tesseract.json; the
   workflow re-reads that API and fails if the pinned hash
   moved). There is NO x86_64 macOS bottle for 5.5.5 (same
-  API response — arm64 only), so the Intel slice is built
-  from source on an Intel runner (`brew install
-  --build-from-source tesseract`) and the two slices are
-  lipo'd into one universal2 binary, same for the dylibs.
+  API response — arm64 only), so the Intel slice comes from
+  conda-forge (tesseract 5.5.5 osx-64, fetched with
+  micromamba --platform=osx-64 on the arm64 runner) and the
+  two slices are lipo'd into one universal2 binary, same for
+  the dylibs.
   The bottle's binary links Homebrew dylibs by absolute
   path, so staging ALSO copies lib/*.dylib to
   assets/ocr/lib/ and rewrites the load commands with
@@ -319,7 +320,7 @@ def check_mac_pack(assets_dir: str | Path,
                      f"{' (fat/universal)' if magic in (bytes.fromhex('CAFEBABE'), bytes.fromhex('CAFEBABF')) else ''}")
         # Wave 4d (W-63): on macOS the gate requires BOTH slices
         # — the merge step lipo's the arm64 bottle with the Intel
-        # slice from the build-intel-tesseract job, and a thin
+        # slice from the conda-forge osx-64 package, and a thin
         # binary must fail here, never ship. Off macOS (Linux lab
         # runs of this script, and its tests) there is no lipo to
         # ask, so the magic check above is the whole gate — the

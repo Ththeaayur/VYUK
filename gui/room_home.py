@@ -437,7 +437,24 @@ def briefing_summary_for(schedule_text):
 # anywhere.
 # ------------------------------------------------------------------
 
-def update_line_for(offer, pending, whats_new=None):
+def _first_sentence(text):
+    """The first sentence of a warning ("..." up to the first
+    ". "), or None when there is none. Brain track Phase 2
+    (2b): the allowance line shows the shared cap-hit sentence
+    verbatim from the status warning — never a rebuilt
+    paraphrase, never the honest-limit note that follows it."""
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if ". " in stripped:
+        first = stripped.split(". ", 1)[0].strip()
+        return first + "." if first and not first.endswith(".") else first
+    return stripped
+
+
+def update_line_for(offer, pending, whats_new=None, allowance=None):
     """The Home update line for an offer and a staged update.
 
     ``offer`` is the dict from data/update_offer.json (or None);
@@ -457,6 +474,17 @@ def update_line_for(offer, pending, whats_new=None):
     unmarked while an offer is showing and surface once it
     clears; the full list is always in Settings → Advanced
     "What's new".
+
+    Brain track Phase 2 (2b): ``allowance`` is the ledger's
+    cloud_request_status() dict (or None) — the allowance
+    indicator. It shows only when the update line has nothing
+    to say: a staged update, an offer, or what's-new all
+    outrank it. The allowance shows when the count is near the
+    cap ("warn": the turns left today, from the status's own
+    numbers — never an invented number) or at it ("over": the
+    shared cap-hit sentence, first sentence of the status
+    warning). A comfortable count ("ok") has nothing to say
+    and the line hides.
     """
     if isinstance(pending, dict) and pending.get("version"):
         version = str(pending.get("version") or "").strip()
@@ -484,6 +512,25 @@ def update_line_for(offer, pending, whats_new=None):
         if version and text:
             return {"text": (f"New in VYUK {version}: {text}"),
                     "visible": True, "action": "whats_new"}
+    if isinstance(allowance, dict):
+        action = str(allowance.get("action") or "").strip().lower()
+        if action == "over":
+            sentence = _first_sentence(allowance.get("warning"))
+            if sentence:
+                return {"text": sentence, "visible": True,
+                        "action": "settings_about"}
+        elif action == "warn":
+            try:
+                requests = int(allowance.get("requests_today"))
+                budget = int(allowance.get("budget"))
+            except (TypeError, ValueError):
+                requests = budget = None
+            if requests is not None and budget:
+                left = max(0, budget - requests)
+                return {"text": (f"Cloud brain: {requests} of "
+                                f"{budget} cloud turns used today — "
+                                f"{left} left until midnight Pacific"),
+                        "visible": True, "action": "settings_about"}
     return {"text": None, "visible": False, "action": None}
 
 

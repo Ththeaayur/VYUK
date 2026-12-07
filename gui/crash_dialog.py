@@ -11,21 +11,40 @@ recorded locally either way). The dialog decides nothing itself:
 it returns the chosen outcome and the caller resolves it. An
 empty/no-crash build shows the clean-shutdown state, never a bare
 sentence.
+
+Installer Phase 4 (I1) — the first-run variant (``first_run=True``):
+when the crash happened during setup, the dialog offers a third
+choice, "Start fresh": forget the crash and restart setup from
+the beginning (the caller resets the wizard stages). "Send crash
+report" appears only when a signature exists — a marker-only
+unclean exit (``unclean=True``, no signature) has nothing to
+send, so the dialog offers only Start fresh / Continue and says
+"didn't shut down cleanly", never "crashed". The normal
+(post-onboarding) dialog is unchanged: Send / Continue, no
+Start fresh — restarting setup makes no sense once setup is done.
 """
 
 from __future__ import annotations
 
 
-def build_crash_dialog(window, signature=None, *, data_dir=None):
+def build_crash_dialog(window, signature=None, *, data_dir=None,
+                       first_run: bool = False,
+                       unclean: bool = False):
     """Build the crash dialog (no exec — testable).
 
     ``signature`` is the pending crash record from
     ``core/crash_dialog.pending_crash`` (or None for the
-    clean-shutdown state). The dialog carries ``_crash_signature``,
+    clean-shutdown state). ``first_run`` is the Phase 4 first-run
+    variant (the crash happened during setup): the dialog gains
+    a "Start fresh" button (outcome "fresh") and its text names
+    that offer. ``unclean`` is a marker-only unclean exit (no
+    signature): the text says the last run didn't shut down
+    cleanly and no Send button is offered — there is nothing to
+    send. The dialog carries ``_crash_signature``,
     ``_crash_prepared`` (the frozen bundle + preview + sha256 for
     the Send path, or None) and ``_crash_outcome`` ("send" |
-    "continue" | None). Raises on a build failure (the caller
-    treats that as "no dialog", never as a decision).
+    "fresh" | "continue" | None). Raises on a build failure (the
+    caller treats that as "no dialog", never as a decision).
     """
     from PySide6.QtWidgets import QHBoxLayout, QPushButton
 
@@ -33,16 +52,29 @@ def build_crash_dialog(window, signature=None, *, data_dir=None):
 
     from voice_assistant.core import crash_dialog as _cd
 
-    if signature is None:
+    if signature is None and not unclean:
         try:
             signature = _cd.pending_crash()
         except Exception:  # noqa: BLE001 — no pending crash, clean state
             signature = None
-    dlg = HudDialog(window, title="VYUK — crashed last time",
-                    severity="warning")
-    dlg.add_title("VYUK crashed last time",
-                  eyebrow="CRASH — NOTHING YOU SAID WAS RECORDED")
-    dlg.add_body(_cd.crash_dialog_text(signature))
+    if first_run and signature is None and unclean:
+        title = "VYUK didn't shut down cleanly"
+        heading = "VYUK didn't shut down cleanly"
+        eyebrow = "LAST RUN ENDED UNCLEANLY — NOTHING YOU SAID WAS RECORDED"
+        body = _cd.unclean_exit_text()
+    elif first_run and signature is not None:
+        title = "VYUK — crashed last time"
+        heading = "VYUK crashed last time"
+        eyebrow = "CRASH — NOTHING YOU SAID WAS RECORDED"
+        body = _cd.crash_dialog_text(signature, first_run=True)
+    else:
+        title = "VYUK — crashed last time"
+        heading = "VYUK crashed last time"
+        eyebrow = "CRASH — NOTHING YOU SAID WAS RECORDED"
+        body = _cd.crash_dialog_text(signature)
+    dlg = HudDialog(window, title=title, severity="warning")
+    dlg.add_title(heading, eyebrow=eyebrow)
+    dlg.add_body(body)
     prepared = None
     if signature is not None:
         try:
@@ -74,6 +106,10 @@ def build_crash_dialog(window, signature=None, *, data_dir=None):
         btn_send = QPushButton("Send crash report")
         btn_send.clicked.connect(lambda: _choose("send"))
         row.addWidget(btn_send)
+    if first_run:
+        btn_fresh = QPushButton("Start fresh")
+        btn_fresh.clicked.connect(lambda: _choose("fresh"))
+        row.addWidget(btn_fresh)
     btn_continue = QPushButton("Continue")
     btn_continue.clicked.connect(lambda: _choose("continue"))
     row.addWidget(btn_continue)
@@ -84,21 +120,27 @@ def build_crash_dialog(window, signature=None, *, data_dir=None):
     return dlg
 
 
-def present_crash_dialog(window, signature=None, *, data_dir=None):
+def present_crash_dialog(window, signature=None, *, data_dir=None,
+                         first_run: bool = False,
+                         unclean: bool = False):
     """Show the crash dialog, GUI thread only.
 
     Returns ("send", prepared) for an explicit Send (the caller
-    asks for a save path and exports the frozen preview), or
-    ("continue", None) for Continue / window close / dialog
-    failure. This function presents ONLY — the caller acknowledges
-    the crash (``core/crash_dialog.acknowledge_pending``) and
+    asks for a save path and exports the frozen preview),
+    ("fresh", None) for Start fresh (the caller resets setup and
+    restarts it), or ("continue", None) for Continue / window
+    close / dialog failure. This function presents ONLY — the
+    caller acknowledges the crash (``core/crash_dialog.
+    acknowledge_pending`` + ``clear_unclean_marker``) and
     resolves the choice.
     """
     from PySide6.QtWidgets import QDialog
 
     try:
         dlg = build_crash_dialog(window, signature=signature,
-                                 data_dir=data_dir)
+                                 data_dir=data_dir,
+                                 first_run=first_run,
+                                 unclean=unclean)
     except Exception:  # noqa: BLE001 — a broken popup decides nothing
         return ("continue", None)
     try:
@@ -109,4 +151,6 @@ def present_crash_dialog(window, signature=None, *, data_dir=None):
     outcome = getattr(dlg, "_crash_outcome", None)
     if outcome == "send":
         return ("send", getattr(dlg, "_crash_prepared", None))
+    if outcome == "fresh":
+        return ("fresh", None)
     return ("continue", None)

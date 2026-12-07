@@ -54,6 +54,16 @@ from .motion import (
     EASE_DIALOG,
 )
 
+# Phase 2 (installer wizard, D-INST-09 orb unification): the splash
+# mark reads the one orb triple (gui/orb_palette.orb_triple), like
+# the main orb and the mini orb — never a second palette copy.
+# The import is guarded like gui/orb_mark.py: without it the mark
+# falls back to the style tokens it used before.
+try:
+    from .orb_palette import orb_triple as _orb_triple
+except Exception:  # noqa: BLE001 — token fallback below
+    _orb_triple = None
+
 
 class _SlideOffset(QObject):
     """Animated offset for a layout-managed widget.
@@ -101,12 +111,36 @@ class _SplashOrbMark(QWidget):
 
     Driven by a single float ``ignition`` property (0..1) animated
     by the splash; the paint pass only reads it.
+
+    Phase 2: the colours come from the one orb triple
+    (``gui/orb_palette.orb_triple``) for the given theme — the
+    default (None) is the house Cyan triple, the teal the splash
+    always wore. ``theme`` may be a theme name, a theme dict, or
+    a Theme object; anything unresolvable falls back to the style
+    tokens, never a second hard-coded palette.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, theme=None):
         super().__init__(parent)
         self.setFixedSize(132, 132)
         self._ignition = 0.0
+        self._highlight, self._mid, self._edge = self._resolve_triple(
+            theme)
+
+    @staticmethod
+    def _resolve_triple(theme):
+        """(highlight, mid, edge) as QColors from orb_triple()."""
+        try:
+            if _orb_triple is not None:
+                hi, mid, edge = _orb_triple(theme)
+                return (QColor(hi), QColor(mid), QColor(edge))
+        except Exception:  # noqa: BLE001 — token fallback below
+            pass
+        _ar, _ag, _ab, _aa = parse_color(ACCENT)
+        _br, _bg, _bb, _ba = parse_color(ACCENT_2)
+        _tr, _tg, _tb, _ta = parse_color(TEXT)
+        return (QColor(_tr, _tg, _tb), QColor(_ar, _ag, _ab),
+                QColor(_br, _bg, _bb))
 
     def _get_ignition(self) -> float:
         return self._ignition
@@ -122,11 +156,9 @@ class _SplashOrbMark(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         cx, cy = self.width() / 2.0, self.height() / 2.0
         t = self._ignition
-        _ar, _ag, _ab, _aa = parse_color(ACCENT)
-        accent = QColor(_ar, _ag, _ab)
-        _br, _bg, _bb, _ba = parse_color(ACCENT_2)
-        teal = QColor(_br, _bg, _bb)
-        _tr, _tg, _tb, _ta = parse_color(TEXT)
+        accent = self._mid
+        teal = self._edge
+        core_col = self._highlight
         # Glow bloom — grows and brightens with ignition.
         glow_r = 18 + 46 * t
         glow = QRadialGradient(cx, cy, glow_r + 22)
@@ -155,7 +187,8 @@ class _SplashOrbMark(QWidget):
         # Core — blooms from a point.
         core_r = 4 + 11 * t
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(_tr, _tg, _tb, 60 + int(195 * t)))
+        painter.setBrush(QColor(core_col.red(), core_col.green(),
+                                core_col.blue(), 60 + int(195 * t)))
         painter.drawEllipse(int(cx - core_r), int(cy - core_r),
                             int(2 * core_r), int(2 * core_r))
         painter.end()
@@ -242,12 +275,30 @@ class SplashIgnition(QWidget):
     never modal and never blocks construction — it is shown, and
     the window builds behind it while the event loop is still
     the caller's. Once per launch: the caller creates it once.
+
+    Phase 2 (installer wizard): this is the first paint. The
+    old BootScreen overlay is retired as first paint, so the
+    splash carries what it used to: a visible Skip button (Skip
+    means "take me to Home now", never "skip the wizard" — the
+    wizard is a separate step that follows) and a Details
+    affordance — a small "Details" link that shows the 10 boot
+    stages as text (from the boot report, via set_boot_report)
+    for the user who wants them and for support. Opening
+    Details pauses the auto-dismiss timers: the splash stays
+    until the user closes Details, presses Skip, or clicks a
+    key away. The orb mark reads the one orb triple
+    (gui/orb_palette.orb_triple) for ``theme``; None is the
+    house Cyan triple.
     """
 
     TOTAL_MS = 1200
     HARD_CAP_MS = 2000
+    BASE_WIDTH = 440
+    BASE_HEIGHT = 352
+    DETAILS_HEIGHT = 560
 
-    def __init__(self, parent=None, reduced_motion: bool = False):
+    def __init__(self, parent=None, reduced_motion: bool = False,
+                 theme=None):
         super().__init__(None)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -255,18 +306,21 @@ class SplashIgnition(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(440, 320)
+        self.setFixedSize(self.BASE_WIDTH, self.BASE_HEIGHT)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._reduced = bool(reduced_motion)
         self._dismissing = False
         self._closed = False
         self._anims: list = []
+        self._skip_callback = None
+        self._details_open = False
+        self._boot_details = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 28, 24, 24)
         layout.setSpacing(6)
         layout.addStretch()
-        self.orb_mark = _SplashOrbMark(self)
+        self.orb_mark = _SplashOrbMark(self, theme=theme)
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(self.orb_mark)
@@ -306,6 +360,47 @@ class SplashIgnition(QWidget):
             layout.addWidget(_lbl)
             self._check_labels[_name] = _lbl
         layout.addStretch()
+        # Phase 2: the boot diagnostics live behind Details —
+        # the 10 boot stages as text (set_boot_report fills
+        # them in from the boot report). Hidden until asked.
+        self._details_label = QLabel("")
+        self._details_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._details_label.setWordWrap(True)
+        try:
+            from PySide6.QtGui import QFont as _QFont
+            _mono = _QFont(self.font())
+            _mono.setFamily("Share Tech Mono")
+            _mono.setPixelSize(11)
+            self._details_label.setFont(_mono)
+        except Exception:  # noqa: BLE001 — the default font stands
+            pass
+        self._details_label.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-size: 11px;"
+            " background: transparent;")
+        self._details_label.setVisible(False)
+        layout.addWidget(self._details_label)
+        # Phase 2: a visible Skip (not Escape-only) + the Details
+        # toggle, on one bottom row. Skip means "take me to Home
+        # now"; it never means "skip the wizard".
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self._details_toggle = QPushButton("Details")
+        self._details_toggle.setObjectName("chipBtn")
+        self._details_toggle.setCheckable(True)
+        self._details_toggle.setAccessibleName("Boot details")
+        self._details_toggle.setToolTip(
+            "Show the boot checks — the 10 stages, for support.")
+        self._details_toggle.toggled.connect(self._on_details_toggled)
+        bottom.addWidget(self._details_toggle)
+        bottom.addStretch()
+        self._skip_btn = QPushButton("Skip")
+        self._skip_btn.setObjectName("chipBtn")
+        self._skip_btn.setAccessibleName("Skip the boot screen")
+        self._skip_btn.setToolTip("Take me to Home now.")
+        self._skip_btn.clicked.connect(self._on_skip_pressed)
+        bottom.addWidget(self._skip_btn)
+        layout.addLayout(bottom)
 
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)
@@ -416,6 +511,102 @@ class SplashIgnition(QWidget):
             self.dismiss()
         else:
             QTimer.singleShot(self.TOTAL_MS - int(elapsed), self.dismiss)
+
+    def set_skip_callback(self, callback) -> None:
+        """The Skip button's extra step: called (guarded) when
+        Skip is pressed, before the splash dismisses. The shell
+        wires its own boot-skip path here, so Skip ends the boot
+        sequence cleanly and the report records the skip. A
+        plain click/key dismiss does not call it — that path is
+        unchanged. Never raises."""
+        try:
+            self._skip_callback = callback if callable(callback) else None
+        except Exception:  # noqa: BLE001 — no callback, plain dismiss
+            self._skip_callback = None
+
+    def set_boot_report(self, report) -> None:
+        """Feed the boot report in for the Details view: the 10
+        boot stages as text (gui/boot_lines.boot_lines), in
+        order, greeting last. Never raises; without a report
+        the Details view says the checks are still running."""
+        try:
+            from .boot_lines import boot_lines as _boot_lines
+
+            lines = _boot_lines(report)
+            text = "\n".join(t for t, _kind in lines) if lines else ""
+        except Exception:  # noqa: BLE001 — Details says so, plainly
+            text = ""
+        try:
+            self._boot_details = text or (
+                "No boot detail yet — the checks are still running.")
+            if self._details_open:
+                self._details_label.setText(self._boot_details)
+        except Exception:  # noqa: BLE001 — Details is a nicety
+            pass
+
+    def boot_details_text(self) -> str:
+        """The Details text as last fed (for tests)."""
+        return self._boot_details
+
+    def _on_details_toggled(self, checked: bool) -> None:
+        """Details open: pause the auto-dismiss timers (the
+        splash stays until the user closes Details, presses
+        Skip, or clicks/keys away) and grow to fit the stages.
+        Details closed: shrink back and resume the timers from
+        the elapsed time — past the target, dismiss at once."""
+        try:
+            self._details_open = bool(checked)
+            self._details_toggle.setText(
+                "Hide details" if checked else "Details")
+            if checked:
+                try:
+                    self._auto_timer.stop()
+                    self._watchdog.stop()
+                except Exception:  # noqa: BLE001 — timers are best-effort
+                    pass
+                self._details_label.setText(
+                    self._boot_details
+                    or "No boot detail yet — the checks are still "
+                    "running.")
+                self._details_label.setVisible(True)
+                self.setFixedSize(self.BASE_WIDTH, self.DETAILS_HEIGHT)
+            else:
+                self._details_label.setVisible(False)
+                self.setFixedSize(self.BASE_WIDTH, self.BASE_HEIGHT)
+                if self._closed or self._dismissing:
+                    return
+                try:
+                    elapsed = (self._elapsed.elapsed()
+                               if self._elapsed is not None
+                               else self.TOTAL_MS)
+                except Exception:  # noqa: BLE001
+                    elapsed = self.TOTAL_MS
+                if elapsed >= self.TOTAL_MS:
+                    self.dismiss()
+                else:
+                    try:
+                        self._auto_timer.start(
+                            self.TOTAL_MS - int(elapsed))
+                        self._watchdog.start(
+                            max(0, self.HARD_CAP_MS - int(elapsed)))
+                    except Exception:  # noqa: BLE001 — dismiss path stands
+                        pass
+        except Exception:  # noqa: BLE001 — Details never breaks boot
+            pass
+
+    def _on_skip_pressed(self) -> None:
+        """The visible Skip: run the shell's skip callback when
+        one is wired (the same clean end the Escape shortcut
+        gives — the sequence ends and the report records the
+        skip), then dismiss. Skip means "take me to Home now";
+        it never means "skip the wizard". Never raises."""
+        try:
+            callback = self._skip_callback
+            if callable(callback):
+                callback()
+        except Exception:  # noqa: BLE001 — dismiss still happens
+            pass
+        self.dismiss()
 
     def show_ignition(self, checks=None):
         """Show the splash and start the ignition sequence.
@@ -546,5 +737,14 @@ class SplashIgnition(QWidget):
         event.accept()
 
     def keyPressEvent(self, event):  # noqa: N802 (Qt naming)
+        # Tab moves focus between the Details toggle and Skip —
+        # it must not dismiss the splash under the keyboard user.
+        try:
+            key = event.key()
+        except Exception:  # noqa: BLE001 — dismiss as before
+            key = None
+        if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            event.ignore()
+            return
         self.dismiss()
         event.accept()

@@ -1795,26 +1795,115 @@ class MemoryActivityMixin:
         except Exception:  # noqa: BLE001 — a failed mark retries
             pass  # next launch (the dialog shows again, honestly)
         if outcome == "send" and prepared is not None:
+            self._export_crash_report(prepared)
+        return 1
+
+    def _export_crash_report(self, prepared) -> None:
+        """Export a prepared crash report — the opt-in Send path
+        (installer plan Phase 4, I1: REUSED, not rebuilt). The
+        user picks the save path in an in-theme picker
+        (``HudDialog.pick_file``) and the frozen preview is
+        written there via ``export_frozen_report``. Nothing is
+        sent anywhere: the export is a file the user can read or
+        share. Never raises: an unsaved report stays recorded
+        locally; nothing was sent."""
+        try:
             try:
-                try:
-                    from .design_system.dialogs import HudDialog
-                except ImportError:
-                    from voice_assistant.gui.design_system.dialogs import (  # type: ignore
-                        HudDialog)
-                from voice_assistant.gui.window_trust import (
-                    export_frozen_report)
-                # P9: the export picker is an in-theme preamble now,
-                # not a bare native dialog.
-                path = HudDialog.pick_file(
-                    self, "Save crash report",
-                    "Choose where to save the crash report. It is a "
-                    "plain JSON file you can read or share.",
-                    file_filter="JSON (*.json)", save=True,
-                    initial="vyuk-crash-report.json")
-                if path:
-                    export_frozen_report(prepared, path)
-            except Exception:  # noqa: BLE001 — an unsaved report
-                pass  # stays recorded locally; nothing was sent
+                from .design_system.dialogs import HudDialog
+            except ImportError:
+                from voice_assistant.gui.design_system.dialogs import (  # type: ignore
+                    HudDialog)
+            from voice_assistant.gui.window_trust import (
+                export_frozen_report)
+            # P9: the export picker is an in-theme preamble now,
+            # not a bare native dialog.
+            path = HudDialog.pick_file(
+                self, "Save crash report",
+                "Choose where to save the crash report. It is a "
+                "plain JSON file you can read or share.",
+                file_filter="JSON (*.json)", save=True,
+                initial="vyuk-crash-report.json")
+            if path:
+                export_frozen_report(prepared, path)
+        except Exception:  # noqa: BLE001 — an unsaved report
+            pass  # stays recorded locally; nothing was sent
+
+    def _run_first_run_crash_check(self) -> int:
+        """First-run crash check (installer Phase 4, I1): when VYUK
+        crashed — or simply vanished — during a previous first
+        run, tell the owner BEFORE the wizard resumes. The dialog
+        is the first paint; setup then resumes (Continue) or
+        restarts from the beginning (Start fresh). The tell is
+        either a recorded signature (the opt-in path — what
+        happened, when) or only the unclean-exit marker (the
+        last run did not shut down cleanly — the text never
+        claims a crash it cannot prove). "Send crash report"
+        appears only when a signature exists: a marker alone is
+        nothing to send, and no report is ever sent without the
+        user choosing it. Returns 1 when the dialog was shown,
+        0 when there was nothing to tell (already onboarded —
+        the 900 ms startup check owns that case — no pending
+        signature and a clean previous exit). Never raises, never
+        breaks startup: a broken dialog is a silent next-launch
+        retry (the marker and signature stay unacknowledged
+        until told). Called from _run_onboarding, before the
+        Terms gate and the wizard."""
+        try:
+            from voice_assistant.core import crash_dialog as _cd
+            state = _cd.first_run_crash_state()
+        except Exception:  # noqa: BLE001 — no dialog, no break
+            return 0
+        pending = state.get("signature")
+        unclean = bool(state.get("unclean"))
+        if pending is None and not unclean:
+            return 0
+        try:
+            from voice_assistant.core.gui_facade import qsettings_get
+            if bool(qsettings_get(
+                    "onboarded",
+                    settings=getattr(self, "settings", None))):
+                return 0
+        except Exception:  # noqa: BLE001 — an unreadable onboarded
+            pass  # flag reads as a first run still ahead; show it
+        try:
+            from voice_assistant.core.gui_facade import speak_text
+            if pending is not None:
+                speak_text(_cd.crash_dialog_text(
+                    pending, first_run=True))
+            else:
+                speak_text(_cd.unclean_exit_text())
+        except Exception:  # noqa: BLE001 — the dialog still shows
+            pass
+        try:
+            from voice_assistant.gui.crash_dialog import (
+                present_crash_dialog)
+            outcome, prepared = present_crash_dialog(
+                self, pending, first_run=True, unclean=unclean)
+        except Exception:  # noqa: BLE001 — a broken popup is Continue
+            outcome, prepared = "continue", None
+        # Told either way: Continue, Send and Start fresh all end
+        # the tell, so the next launch does not show the same
+        # crash again.
+        try:
+            _cd.acknowledge_pending()
+            _cd.clear_unclean_marker()
+        except Exception:  # noqa: BLE001 — a failed mark retries
+            pass  # next launch (the dialog shows again, honestly)
+        if outcome == "fresh":
+            # Start fresh: setup restarts from the beginning —
+            # the four wizard stages go back to open, so
+            # FirstRunProgress resumes at hello. Nothing else is
+            # reset: a brain choice already made stays made.
+            try:
+                from voice_assistant.core.gui_facade import (
+                    qsettings_set)
+                for _stage in ("hello", "signin", "voice",
+                               "first_task"):
+                    qsettings_set(f"firstrun/stage/{_stage}", "open")
+            except Exception:  # noqa: BLE001 — setup resumes as-is
+                pass
+        elif outcome == "send" and prepared is not None:
+            self._export_crash_report(prepared)
         return 1
 
     def _update_journal_reconcile_btn(self):

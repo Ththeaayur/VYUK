@@ -844,6 +844,16 @@ class SettingsAdvCardsMixin:
         self.btn_activity = QPushButton("Recent activity")
         self.btn_activity.clicked.connect(self._show_recent_activity)
         about_row.addWidget(self.btn_activity)
+        # Installer Phase 4 (I3): the in-app Help entry — the
+        # support page with the app version prefilled (the
+        # version comes from the real constant, never typed).
+        self.btn_help = QPushButton("Get help")
+        self.btn_help.setAccessibleName("Get help")
+        self.btn_help.setToolTip(
+            "Get help — opens the support page with your VYUK "
+            f"version ({VERSION}) already filled in.")
+        self.btn_help.clicked.connect(self._on_help_clicked)
+        about_row.addWidget(self.btn_help)
         about_row.addStretch()
         about.addLayout(about_row)
         self._update_info: dict | None = None
@@ -904,6 +914,22 @@ class SettingsAdvCardsMixin:
                 self._on_uninstall_clicked)
             about.addWidget(self.btn_uninstall_mac)
         self._refresh_update_buttons()
+
+    def _on_help_clicked(self):
+        """About card → Get help (installer Phase 4, I3): open the
+        support page with the app version prefilled
+        (core/support_link — the version comes from the real
+        constant). A failed open is silent — Help must never
+        break Settings."""
+        try:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            from voice_assistant.core import support_link as _sl
+
+            QDesktopServices.openUrl(QUrl(_sl.support_url()))
+        except Exception:  # noqa: BLE001 — Help never breaks Settings
+            pass
 
     # ------------------------------------------------- UI Phase 5 Home hub
     # (D-P5-15): the ONE place a hub is configured. Host in .env,

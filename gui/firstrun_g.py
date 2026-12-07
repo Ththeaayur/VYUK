@@ -10,11 +10,12 @@ Three pieces, each honest by construction:
   FAULT with its reason; nothing here invents an OK, performs
   network I/O, downloads, or repairs anything.
 
-* First-run stage progress (the guide's four required stages:
-  interaction, brain, permissions, first real mission) is pure
+* First-run stage progress (Phase 2: the four steps hello,
+  signin, voice, first_task — FIRST_RUN_STEP_IDS below) is pure
   logic over a dict-like store: a stage is done, skipped, or
   open; resuming returns the first open stage. Skipping never
-  blocks — it records the skip and moves on.
+  blocks — it records the skip and moves on. FIRST_RUN_STAGES is
+  the legacy map, kept only for the choice-only dialog.
 
 * The coach-mark overlay draws corner brackets around a real
   target widget and shows one card with Next / Back / Dismiss.
@@ -189,6 +190,26 @@ STAGE_TITLES: dict[str, str] = {
     "first_mission": "4 · First mission",
 }
 
+# Phase 2 (§2.5): the first-run steps — hello, sign in, voice,
+# first task. FirstRunProgress is stage-agnostic (the dialog
+# constructs it with these ids; see gui/onboarding.py
+# _FIRST_RUN_STEPS, the other home of this map). FIRST_RUN_STAGES
+# above is the LEGACY map, kept only for the choice-only
+# (brain-only) dialog, whose flow still walks those stage names.
+FIRST_RUN_STEP_IDS: tuple[str, ...] = (
+    "hello",
+    "signin",
+    "voice",
+    "first_task",
+)
+
+STEP_TITLES: dict[str, str] = {
+    "hello": "1 · Say hello",
+    "signin": "2 · Sign in",
+    "voice": "3 · Voice",
+    "first_task": "4 · First task",
+}
+
 
 @dataclass
 class FirstRunProgress:
@@ -244,7 +265,7 @@ def setup_incomplete(store=None) -> bool:
     """Round-3 wizard expansion (parent ruling: skip-everything):
     True only for a first run that was SKIPPED without choosing a
     brain — onboarded is set (the dialog ran and closed) but no
-    setup/brain_choice was ever stored, so she runs the local
+    setup/brain_choice was ever stored, so VYUK runs the local
     default with nothing the user picked. A fresh install that
     never ran the wizard reads False (the wizard itself is the
     way back there, at launch), and any install with a stored
@@ -278,6 +299,80 @@ def setup_incomplete(store=None) -> bool:
     except Exception:  # noqa: BLE001 — unreadable reads as unset
         choice = None
     return not (isinstance(choice, str) and choice.strip())
+
+
+# ------------------------------------------------------------ Done record
+# Phase 4 (installer plan §2.6): the Done record — the durable flag
+# for the guided first task. It is the FirstRunProgress
+# "first_task" stage (registered QSettings key
+# "firstrun/stage/first_task", core/config_spec.py) — no new key,
+# no spec change. It is set ONLY on a verified first-task success
+# (d): never on navigation, never on dismiss, never on a "not
+# quite". The wizard's (a)–(c) — brain chosen, mic heard, voice
+# answered — are established in the wizard itself; (d) is the
+# trigger recorded here. The wizard's Finish path must NOT mark
+# this stage (it marks the other steps, never first_task — see
+# gui/onboarding_flow.py _next, the Done branch): the only writer
+# is the Home success path below. After Done, resume_stage() has
+# no first open step left (once the other steps are done), so the
+# user is never asked to onboard again.
+
+FIRST_TASK_DONE_STAGE = "first_task"
+
+
+def _first_task_progress(store) -> FirstRunProgress:
+    return FirstRunProgress(store, FIRST_RUN_STEP_IDS)
+
+
+def is_first_task_done(store=None) -> bool:
+    """Whether the guided first task is DONE (§2.6 record).
+
+    ``store`` is a dict-like store (a plain dict in tests); with
+    no store the live QSettings are read, one key, the same
+    pattern as setup_incomplete(). Unreadable reads as not done.
+    Never raises."""
+    if store is None:
+        try:
+            from voice_assistant.core.gui_facade import (
+                config_spec as _cs)
+
+            store = {"firstrun/stage/first_task":
+                     _cs.qsettings_get("firstrun/stage/first_task")}
+        except Exception:  # noqa: BLE001 — unreadable reads as not done
+            return False
+    try:
+        return (_first_task_progress(store).state(
+            FIRST_TASK_DONE_STAGE) == "done")
+    except Exception:  # noqa: BLE001 — unreadable reads as not done
+        return False
+
+
+def record_first_task_done(store=None, *, verified: bool) -> bool:
+    """Record the Done record — ONLY when ``verified`` is True.
+
+    ``verified`` means a visible first-task success was confirmed
+    (Home: the user answered Yes to "Did VYUK just do what you
+    asked?" after the guided command ran — the I4 answer on the
+    visible result). With ``verified`` False nothing is written
+    and the current state is returned: navigation, dismiss, and
+    "not quite" must never set Done. Returns True iff the flag
+    is done afterwards. Never raises."""
+    if not verified:
+        return is_first_task_done(store)
+    if store is None:
+        try:
+            from voice_assistant.core.gui_facade import (
+                config_spec as _cs)
+
+            _cs.qsettings_set("firstrun/stage/first_task", "done")
+        except Exception:  # noqa: BLE001 — an unwritten record is not Done
+            return False
+        return True
+    try:
+        _first_task_progress(store).mark_done(FIRST_TASK_DONE_STAGE)
+    except Exception:  # noqa: BLE001 — an unwritten record is not Done
+        return False
+    return is_first_task_done(store)
 
 
 # ------------------------------------------------------------ coach overlay
@@ -322,9 +417,9 @@ def resolve_coach_target(window, target_id: str):
 
 # ------------------------------------------------------- coach sequence
 # The guide's Phase G coach marks: one short pointer each for the
-# orb, the composer, and the voice chip, shown ONCE after a full
-# first run (the onboarding done page names them, so the overlay
-# after Finish is never a surprise). The driver is pure sequence
+# orb, the composer, and the voice chip, shown ONCE after the Done
+# moment — after the guided first task on Home succeeds — never as
+# a substitute for it (Phase 2 §2.5 Step 4). The driver is pure sequence
 # logic over injected callables, so it is testable without a
 # MainWindow: the window supplies targets, the settings pair
 # supplies the once-only flag, the overlay class supplies the
