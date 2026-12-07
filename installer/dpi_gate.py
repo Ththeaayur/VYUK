@@ -69,6 +69,28 @@ def manifest_has_permonitorv2(xml_text: str) -> bool:
     return False
 
 
+def manifest_has_common_controls_v6(xml_text: str) -> bool:
+    """True iff some <assemblyIdentity> names
+    Microsoft.Windows.Common-Controls at version 6.0.0.0.
+
+    Without this dependency Windows loads comctl32.dll v5, and
+    anything importing LoadIconMetric (ordinal 380, v6-only)
+    fails at launch with "The ordinal 380 could not be located"
+    — the message misleadingly names the exe itself. Malformed
+    XML is False, never an exception.
+    """
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return False
+    for element in root.iter():
+        if _local_name(element.tag) == "assemblyIdentity":
+            if element.get("name") == "Microsoft.Windows.Common-Controls":
+                if (element.get("version") or "").strip() == "6.0.0.0":
+                    return True
+    return False
+
+
 def check_manifest_file(path: str) -> tuple[bool, str]:
     """Check a manifest file on disk. Returns (ok, plain message)."""
     if not os.path.isfile(path):
@@ -82,15 +104,24 @@ def check_manifest_file(path: str) -> tuple[bool, str]:
         ET.fromstring(text)
     except ET.ParseError as exc:
         return False, f"FAIL: manifest is not well-formed XML: {exc}"
-    if manifest_has_permonitorv2(text):
-        return True, (
-            f"PASS: {path} declares "
-            f"<dpiAwareness>{DPI_AWARENESS_VALUE}</dpiAwareness>"
+    if not manifest_has_permonitorv2(text):
+        return (
+            False,
+            f"FAIL: {path} does not declare "
+            f"<dpiAwareness>{DPI_AWARENESS_VALUE}</dpiAwareness>",
         )
-    return (
-        False,
-        f"FAIL: {path} does not declare "
-        f"<dpiAwareness>{DPI_AWARENESS_VALUE}</dpiAwareness>",
+    if not manifest_has_common_controls_v6(text):
+        return (
+            False,
+            f"FAIL: {path} does not declare "
+            "Microsoft.Windows.Common-Controls 6.0.0.0 "
+            "(without it the app fails at launch: ordinal 380, "
+            "LoadIconMetric, comctl32 v5 instead of v6)",
+        )
+    return True, (
+        f"PASS: {path} declares "
+        f"<dpiAwareness>{DPI_AWARENESS_VALUE}</dpiAwareness> and "
+        "Microsoft.Windows.Common-Controls 6.0.0.0"
     )
 
 
@@ -137,12 +168,13 @@ def check_embedded_exe(path: str) -> tuple[bool, str]:
         if ok:
             return True, (
                 f"PASS: embedded manifest in {path} declares "
-                f"<dpiAwareness>{DPI_AWARENESS_VALUE}</dpiAwareness>"
+                f"<dpiAwareness>{DPI_AWARENESS_VALUE}</dpiAwareness> "
+                "and Microsoft.Windows.Common-Controls 6.0.0.0"
             )
         return (
             False,
-            f"FAIL: embedded manifest in {path} does not declare "
-            f"<dpiAwareness>{DPI_AWARENESS_VALUE}</dpiAwareness>",
+            f"FAIL: embedded manifest in {path}: "
+            f"{message[len('FAIL: '):]}",
         )
 
 

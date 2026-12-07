@@ -411,6 +411,33 @@ class InstallerDataCase(unittest.TestCase):
         self.assertIn("install_manifest.json", iss)
         self.assertIn("install_manifest.json.sig", iss)
 
+    def test_exe_manifest_declares_common_controls_v6(self):
+        # Regression: the run #21 installer installed fine, but
+        # vyuk.exe would not start on a real PC — "The ordinal 380
+        # could not be located". Ordinal 380 is LoadIconMetric,
+        # which exists only in comctl32.dll v6; without a manifest
+        # dependency on Microsoft.Windows.Common-Controls 6.0.0.0
+        # Windows loads v5 instead. The message names the exe, but
+        # the missing piece is the v6 library. The workflow embeds
+        # this manifest into the exe with mt.exe, so the dependency
+        # must be declared here.
+        import xml.etree.ElementTree as ET
+
+        text = (self.tree / "installer" / "vyuk.exe.manifest").read_text(
+            encoding="utf-8")
+        root = ET.fromstring(text)
+        found = any(
+            el.get("name") == "Microsoft.Windows.Common-Controls"
+            and (el.get("version") or "").strip() == "6.0.0.0"
+            for el in root.iter()
+            if el.tag.rsplit("}", 1)[-1] == "assemblyIdentity"
+        )
+        self.assertTrue(
+            found,
+            "vyuk.exe.manifest must declare "
+            "Microsoft.Windows.Common-Controls 6.0.0.0",
+        )
+
     def test_installer_copies_bundle_root_assets_beside_executable(self):
         spec = (self.tree / "installer" / "vyuk.spec").read_text(
             encoding="utf-8")
