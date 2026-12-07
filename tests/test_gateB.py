@@ -424,26 +424,42 @@ class InstallerDataCase(unittest.TestCase):
             iss)
 
     def test_version_agreement(self):
-        self.assertEqual(updater.VERSION, "6.3.0")
+        self.assertEqual(updater.VERSION, "1.0.0")
         iss = (self.tree / "installer" / "vyuk.iss").read_text(
             encoding="utf-8")
         app_version = re.search(r"^AppVersion=(.+)$", iss, re.M).group(1)
-        self.assertEqual(app_version, "6.3.0")
+        self.assertEqual(app_version, "1.0.0")
         app_ver_name = re.search(r"^AppVerName=VYUK (.+)$", iss, re.M).group(1)
-        self.assertEqual(app_ver_name, "6.3.0")
+        self.assertEqual(app_ver_name, "1.0.0")
         out_name = re.search(r"^OutputBaseFilename=VYUK-Setup-(.+)$",
                              iss, re.M).group(1)
-        self.assertEqual(out_name, "6.3.0")
+        self.assertEqual(out_name, "1.0.0")
         exe_manifest = (self.tree / "installer" / "vyuk.exe.manifest").read_text(
             encoding="utf-8")
         exe_version = re.search(
             r'<assemblyIdentity version="([^"]+)"', exe_manifest).group(1)
-        self.assertEqual(exe_version, "6.3.0.0")
+        self.assertEqual(exe_version, "1.0.0.0")
         # The checklist is a Wave 10 record, bannered as historical.
         checklist = (self.tree / "installer" / "WINDOWS_BUILD_CHECKLIST.md").read_text(
             encoding="utf-8")
-        self.assertIn("HISTORICAL RECORD", checklist)
-        self.assertIn("5.99.0", checklist)
+        self.assertIn("HISTORY NOTE", checklist)
+        self.assertIn("v5.92", checklist)
+
+    def test_initialize_setup_never_expands_app_constant(self):
+        # Regression: the run #18 installer died on a real PC at
+        # startup with "An attempt was made to expand the 'app'
+        # constant before it was initialized", because
+        # InitializeSetup expanded {app} before the wizard sets it.
+        # {app} must never be expanded there; the check reads the
+        # {userpf} drive instead (DefaultDirName is {userpf}\VYUK
+        # and the directory page is disabled, so the install drive
+        # is always the {userpf} drive).
+        iss = (self.tree / "installer" / "vyuk.iss").read_text(
+            encoding="utf-8")
+        body = re.search(
+            r"function InitializeSetup\(\).*?\nend;", iss, re.S).group(0)
+        self.assertNotIn("ExpandConstant('{app}')", body)
+        self.assertIn("ExpandConstant('{userpf}')", body)
 
 
 if __name__ == "__main__":

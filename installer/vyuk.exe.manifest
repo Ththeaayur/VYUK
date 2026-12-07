@@ -19,13 +19,13 @@
      WINDOWS_BUILD_CHECKLIST.md step 4) and then re-checks the
      embedded manifest with installer/dpi_gate.py in exe mode.
 
-     assemblyIdentity version "6.3.0.0" tracks core/version.py
-     VERSION ("6.3.0"); the fourth component is the Windows
+     assemblyIdentity version "1.0.0.0" tracks core/version.py
+     VERSION ("1.0.0"); the fourth component is the Windows
      manifest's required build number, not a product version bump.
      The supportedOS GUIDs below are Microsoft's published values.
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="6.3.0.0" processorArchitecture="*" name="VYUK" type="win32"/>
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="VYUK" type="win32"/>
   <description>VYUK voice assistant</description>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
