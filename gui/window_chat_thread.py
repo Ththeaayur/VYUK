@@ -702,6 +702,33 @@ class ChatThreadMixin:
         except Exception:  # noqa: BLE001
             return False
 
+    def _last_system_line_is(self, text: str) -> bool:
+        """True when the newest system line already says ``text``.
+        Run #26 (2026-12-08): the Dictate refusal posted a fresh
+        "Connect first" line on every tap. System lines ride in
+        the chat layout as a row holding one QLabel named
+        "systemLine"; scan from the end and compare the first
+        one found. Anything unreadable means "not the same", so
+        the notice still posts once."""
+        try:
+            layout = getattr(self, "chat_layout", None)
+            if layout is None:
+                return False
+            for i in range(layout.count() - 1, -1, -1):
+                item = layout.itemAt(i)
+                row = item.layout() if item is not None else None
+                if row is None or row.count() == 0:
+                    continue
+                widget = row.itemAt(0).widget()
+                if widget is None:
+                    continue
+                if widget.objectName() != "systemLine":
+                    continue
+                return widget.text() == text
+            return False
+        except Exception:  # noqa: BLE001 — unreadable: post once
+            return False
+
     def _chat_toggle_dictation(self):
         """Dictation on / off. While on, the mic's words stage
         in the composer as a draft for review — nothing is ever
@@ -716,9 +743,13 @@ class ChatThreadMixin:
         try:
             on = not bool(getattr(self, "_dictation_mode", False))
             if on and not live_session.is_connected:
-                self._add_system(
-                    "Connect first — dictation needs the mic "
-                    "running.")
+                # Run #26 (2026-12-08): one notice, not one per
+                # tap — the owner pressed Dictate three times and
+                # got three identical "Connect first" lines.
+                _notice = ("Connect first — dictation needs the "
+                           "mic running.")
+                if not self._last_system_line_is(_notice):
+                    self._add_system(_notice)
                 return
             self._dictation_mode = on
             btn = getattr(self, "_btn_dictate", None)

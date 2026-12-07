@@ -143,6 +143,31 @@ class ShellFrameMixin(ShellBootMixin):
     is inherited here — same methods, same MRO position for
     every caller."""
 
+    def closeEvent(self, event):  # noqa: N802 — Qt naming
+        """Closing the window quits the app (run #25 field bug,
+        2026-12-08): the mini orb defaults ON, so it stays a
+        visible top-level window after the main window closes
+        and Qt never quits — vyuk.exe keeps running invisibly,
+        holds the single-instance lock, and the next launch can
+        only show "already running" with no way back (the orb
+        itself is not visible on the owner's PC). Hide the orb
+        and the tray icon first, then quit explicitly. Never
+        raises: a failed hide must not strand the process."""
+        try:
+            mini = getattr(self, "mini_orb", None)
+            if mini is not None:
+                mini.hide()
+        except Exception:  # noqa: BLE001 — hide never blocks quit
+            pass
+        try:
+            tray = getattr(self, "tray", None)
+            if tray is not None:
+                tray.hide()
+        except Exception:  # noqa: BLE001 — hide never blocks quit
+            pass
+        event.accept()
+        QApplication.quit()
+
     def __init__(self, service_host=None):
         super().__init__()
         # GAPS-28 (G-V8): the background services' lifecycle owner.

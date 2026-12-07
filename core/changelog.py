@@ -112,18 +112,42 @@ def pending_entries(last_seen_version) -> list[dict]:
     everything" would skip entries or spam them, and neither is
     acceptable for a changelog. A last-seen version newer than
     the latest entry yields an empty list (nothing is owed).
+
+    Ship order, not numeric order (v1 rename, 2026-12-07): the
+    version went 6.3.0 -> 1.0.0, so a numeric "newer" check
+    thinks every old 5.x/6.x entry is newer than a 1.0.0
+    install and the Home line shows "New in VYUK 6.2.0" on a
+    fresh 1.0.0 install. Entries ship in ENTRIES order, so
+    "newer" means "after last_seen in that order". A last-seen
+    version that is not in ENTRIES (e.g. the never-shipped
+    6.3.0, or the omitted 6.0.0) slots in at the first entry
+    numerically newer than it — everything from there on.
     """
     if last_seen_version is None:
-        seen = None
-    else:
-        seen = parse_version(last_seen_version)
-        if seen is None:
-            raise ValueError(
-                f"unparseable last-seen version: {last_seen_version!r}")
+        return [{"version": v, "text": t} for v, t in ENTRIES]
+    seen = parse_version(last_seen_version)
+    if seen is None:
+        raise ValueError(
+            f"unparseable last-seen version: {last_seen_version!r}")
+    versions = [v for v, _ in ENTRIES]
+    if last_seen_version in versions:
+        idx = versions.index(last_seen_version)
+        return [{"version": v, "text": t}
+                for v, t in ENTRIES[idx + 1:]]
     out = []
     for version, text in ENTRIES:
-        if seen is None or is_newer(version, str(last_seen_version)):
+        if is_newer(version, str(last_seen_version)):
             out.append({"version": version, "text": text})
+    # Ship order for the tail: once the first numerically-newer
+    # entry appears, everything after it in ENTRIES is owed too
+    # (the 1.0.0 entry sits after 6.2.0 in ship order but is
+    # numerically smaller than 6.0.0 — a pure numeric filter
+    # would drop it from a 6.0.0 record and skip a version).
+    if out:
+        first = out[0]["version"]
+        idx = versions.index(first)
+        out = [{"version": v, "text": t}
+               for v, t in ENTRIES[idx:]]
     return out
 
 

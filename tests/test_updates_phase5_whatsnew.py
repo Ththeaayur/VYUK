@@ -79,18 +79,18 @@ def tearDownModule():
 
 
 # ---------------------------------------------------------------------------
-# Changelog data to 6.3.0
+# Changelog data to 1.0.0 (renamed from 6.3.0 in the v1 rename, 2026-12-07)
 # ---------------------------------------------------------------------------
 
 class ChangelogEntriesTests(unittest.TestCase):
-    def test_entries_reach_6_3_0(self):
+    def test_entries_reach_1_0_0(self):
         from core.changelog import ENTRIES, LATEST_VERSION
 
         versions = [v for v, _ in ENTRIES]
-        self.assertEqual(LATEST_VERSION, "6.3.0")
+        self.assertEqual(LATEST_VERSION, "1.0.0")
         self.assertIn("6.1.0", versions)
         self.assertIn("6.2.0", versions)
-        self.assertIn("6.3.0", versions)
+        self.assertIn("1.0.0", versions)
 
     def test_6_0_0_omitted_not_fabricated(self):
         """6.0.0 shipped (per the v6.1.0 record) but no record
@@ -105,23 +105,33 @@ class ChangelogEntriesTests(unittest.TestCase):
         self.assertIn("6.0.0", _cl.__doc__)
         self.assertIn("OMITTED", _cl.__doc__)
 
-    def test_pending_from_6_2_0_is_only_6_3_0(self):
+    def test_pending_from_6_2_0_is_only_1_0_0(self):
         from core.changelog import pending_entries
 
         entries = pending_entries("6.2.0")
-        self.assertEqual([e["version"] for e in entries], ["6.3.0"])
+        self.assertEqual([e["version"] for e in entries], ["1.0.0"])
 
     def test_pending_from_6_0_0_skips_the_omission(self):
         from core.changelog import pending_entries
 
         entries = pending_entries("6.0.0")
         self.assertEqual([e["version"] for e in entries],
-                         ["6.1.0", "6.2.0", "6.3.0"])
+                         ["6.1.0", "6.2.0", "1.0.0"])
 
-    def test_6_3_0_headline_is_record_backed(self):
+    def test_pending_from_1_0_0_is_empty(self):
+        """v1 rename regression (run #25 banner): a 1.0.0
+        install owes nothing — the old 5.x/6.x entries are
+        numerically greater than 1.0.0, so a numeric "newer"
+        check wrongly shows "New in VYUK 6.2.0". Ship order
+        says 1.0.0 is the latest entry, so nothing is pending."""
+        from core.changelog import pending_entries
+
+        self.assertEqual(pending_entries("1.0.0"), [])
+
+    def test_1_0_0_headline_is_record_backed(self):
         from core.changelog import ENTRIES
 
-        text = dict(ENTRIES)["6.3.0"]
+        text = dict(ENTRIES)["1.0.0"]
         for phrase in ("Gaps arc", "retention", "click anywhere",
                        "WhatsApp", "755 tools"):
             self.assertIn(phrase, text)

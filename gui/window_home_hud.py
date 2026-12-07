@@ -51,7 +51,9 @@ from __future__ import annotations
 
 import datetime
 import re
+import tempfile
 import time
+from pathlib import Path
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -5186,7 +5188,15 @@ class HomeHudMixin:
         _fix_chat_width / _apply_breakpoint_tier is actually
         running on their PC. If the chat is ~300 on Windows but
         this line says fix_owner=HomeHudMixin and chat=620, the
-        running code is not this branch."""
+        running code is not this branch.
+
+        Run #26 (2026-12-08): the installed app is built with
+        console=False, so the print goes nowhere on the owner's
+        PC. The same line is therefore also written to
+        %TEMP%/vyuk-home-chat-diag.txt (latest only), and the
+        layout dump beside it names every large visible widget
+        — that is how the dark panel on the owner's screenshot
+        gets identified instead of guessed at."""
         info = {}
         try:
             width = self.width()
@@ -5227,11 +5237,55 @@ class HomeHudMixin:
                     mic.mapTo(self, mic.rect().bottomRight()).x()
                     if mic is not None else None),
             }
-            print("[home-chat] " + " ".join(
-                "%s=%s" % (k, v) for k, v in info.items()))
+            line = "[home-chat] " + " ".join(
+                "%s=%s" % (k, v) for k, v in info.items())
+            print(line)
+            try:
+                diag_path = Path(tempfile.gettempdir()) / (
+                    "vyuk-home-chat-diag.txt")
+                diag_path.write_text(line + "\n", encoding="utf-8")
+            except Exception:  # noqa: BLE001 — file is a nicety
+                pass
+            self._home_layout_dump()
         except Exception as exc:  # noqa: BLE001 — diagnostic only
             print(f"[home-chat] diagnostic failed: {exc!r}")
         return info
+
+    def _home_layout_dump(self):
+        """Write the large visible widgets to
+        %TEMP%/vyuk-layout-dump.txt (run #26, 2026-12-08): the
+        owner's screenshot shows a ~800x600 dark panel at the
+        top-left that no code reading has identified, so this
+        dump names it — objectName, class, and geometry of
+        every visible widget bigger than 140x140, largest
+        first. Diagnostic only; never raises."""
+        try:
+            rows = []
+            for w in self.findChildren(QWidget):
+                try:
+                    if not w.isVisible():
+                        continue
+                    geo = w.geometry()
+                    area = geo.width() * geo.height()
+                    if area < 20000:
+                        continue
+                    rows.append((area, w.objectName() or "-",
+                                 type(w).__name__, geo.x(), geo.y(),
+                                 geo.width(), geo.height()))
+                except Exception:  # noqa: BLE001 — one bad widget
+                    continue
+            rows.sort(reverse=True)
+            stamp = datetime.datetime.now().isoformat(timespec="seconds")
+            lines = [f"vyuk layout dump {stamp} "
+                     f"window={self.width()}x{self.height()}",
+                     "area objectName class x y w h"]
+            for area, name, cls, x, y, w, h in rows[:30]:
+                lines.append(f"{area} {name} {cls} {x} {y} {w} {h}")
+            Path(tempfile.gettempdir()).joinpath(
+                "vyuk-layout-dump.txt").write_text(
+                    "\n".join(lines) + "\n", encoding="utf-8")
+        except Exception:  # noqa: BLE001 — diagnostic only
+            pass
 
     def _apply_dock_narrow_rule(self, panel_w=None):
         """The v6.3 dock rule, then the Phase 1 narrow-chat
