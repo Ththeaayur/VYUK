@@ -1,10 +1,11 @@
 """Suite for R19-1 (Huanshere/VideoLingo inspiration):
 core/audio_localise.py.
 
-Fake STT / fake Gemini endpoint / fake TTS only: the pipeline is
-driven through injectable fakes against a temp DATA_DIR, with a fake
-key (obviously fake). No real STT, no real LM, no real TTS, no real
-key is ever used. The 'key' strings below are obviously fake.
+Fake STT / fake Gemini client / fake TTS only (brain track
+Phase 1): the pipeline is driven through injectable fakes against
+a temp DATA_DIR, with a fake sign-in (resolve_auth patched to
+("oauth", ...)). No real STT, no real LM, no real TTS, no real
+credential is ever used.
 """
 import json
 import math
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import unittest
 import wave
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
@@ -50,29 +52,30 @@ class _FakeSTT:
         return [dict(s) for s in self.segments]
 
 
-class _FakeOpener:
+class _FakeResponse:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeModels:
+    def __init__(self, owner):
+        self._owner = owner
+
+    def generate_content(self, model=None, contents=None, **kwargs):
+        return self._owner._answer(contents)
+
+
+class _FakeClient:
+    """A fake Gemini client returning the joined translations."""
+
     def __init__(self, translations):
         self.translations = translations
         self.calls = []
+        self.models = _FakeModels(self)
 
-    def __call__(self, req, timeout=None):
-        self.calls.append(req)
-        body = json.dumps({
-            "candidates": [{"content": {"parts": [
-                {"text": "\n".join(self.translations)}]}}],
-        }).encode("utf-8")
-
-        class _Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self, n=-1):
-                return body
-
-        return _Resp()
+    def _answer(self, contents):
+        self.calls.append(contents)
+        return _FakeResponse("\n".join(self.translations))
 
 
 class _FakeTTS:
@@ -113,8 +116,14 @@ class TestAudioLocalise(unittest.TestCase):
         pt.config.model_name = "fake-model"
         self.wav = _make_wav(os.path.join(self.tmp, "test.wav"))
         self.stt = _FakeSTT(SEGMENTS)
-        self.opener = _FakeOpener(TRANSLATIONS)
+        self.client = _FakeClient(TRANSLATIONS)
         self.tts = _FakeTTS()
+        # Brain track Phase 1: the LM calls resolve through
+        # gemini_oauth.resolve_auth — fake a signed-in session.
+        self._auth = mock.patch(
+            "core.gemini_oauth.resolve_auth",
+            return_value=("oauth", object()))
+        self._auth.start()
         out = al.audio_localise(action="project", mode="add",
                                 project="demo", file=self.wav,
                                 source_lang="en", target_lang="fr",
@@ -122,6 +131,7 @@ class TestAudioLocalise(unittest.TestCase):
         self.assertIn("added (#", out)
 
     def tearDown(self):
+        self._auth.stop()
         al.DATA_DIR = self._old_data
         pt.config.api_key = self._old_key
         pt.config.model_name = self._old_model
@@ -221,7 +231,7 @@ class TestAudioLocalise(unittest.TestCase):
         al.audio_localise(action="transcribe", project="demo",
                           _stt=self.stt)
         out = al.audio_localise(action="translate", project="demo",
-                                _opener=self.opener)
+                                _client_factory=lambda kind, value: self.client)
         self.assertIn("Translated 3 segment(s)", out)
         out_dir = Path(self.tmp) / "audio_localise" / "demo"
         srt = out_dir / "subtitles.fr.srt"
@@ -236,27 +246,27 @@ class TestAudioLocalise(unittest.TestCase):
     def test_translate_refuses_a_line_count_mismatch(self):
         al.audio_localise(action="transcribe", project="demo",
                           _stt=self.stt)
-        bad = _FakeOpener(["only one line"])
+        bad = _FakeClient(["only one line"])
         out = al.audio_localise(action="translate", project="demo",
-                                _opener=bad)
+                                _client_factory=lambda kind, value: bad)
         self.assertIn("the alignment cannot be trusted", out)
 
-    def test_translate_refuses_without_a_key(self):
+    def test_translate_refuses_without_signin(self):
+        # Brain track Phase 1: the refusal is the sign-in wording
+        # (was "no Gemini key is configured").
         al.audio_localise(action="transcribe", project="demo",
                           _stt=self.stt)
-        pt.config.api_key = ""
-        try:
+        with mock.patch("core.gemini_oauth.resolve_auth",
+                        return_value=(None, None)):
             out = al.audio_localise(action="translate", project="demo",
-                                    _opener=self.opener)
-        finally:
-            pt.config.api_key = FAKE_KEY
-        self.assertIn("no Gemini key is configured", out)
+                                    _client_factory=lambda kind, value: self.client)
+        self.assertIn("not signed in with Google", out)
 
     def test_dub_writes_a_valid_wav(self):
         al.audio_localise(action="transcribe", project="demo",
                           _stt=self.stt)
         al.audio_localise(action="translate", project="demo",
-                          _opener=self.opener)
+                          _client_factory=lambda kind, value: self.client)
         out = al.audio_localise(action="dub", project="demo", _tts=self.tts)
         self.assertIn("dub.fr.wav", out)
         self.assertEqual(len(self.tts.calls), 3)
@@ -271,7 +281,7 @@ class TestAudioLocalise(unittest.TestCase):
 
     def test_localise_runs_the_full_pipeline(self):
         out = al.audio_localise(action="localise", project="demo",
-                                _stt=self.stt, _opener=self.opener,
+                                _stt=self.stt, _client_factory=lambda kind, value: self.client,
                                 _tts=self.tts)
         self.assertIn("Localised 'demo'", out)
         self.assertIn("3 segments", out)
@@ -282,7 +292,7 @@ class TestAudioLocalise(unittest.TestCase):
         al.audio_localise(action="transcribe", project="demo",
                           _stt=self.stt)
         al.audio_localise(action="translate", project="demo",
-                          _opener=self.opener)
+                          _client_factory=lambda kind, value: self.client)
         al.audio_localise(action="dub", project="demo", _tts=self.tts)
         out = al.audio_localise(action="status", project="demo")
         self.assertIn("3 transcribed, 3 translated, 3 dubbed", out)
