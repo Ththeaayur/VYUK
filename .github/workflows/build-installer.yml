@@ -144,9 +144,8 @@ jobs:
       - name: DPI gate on the loose manifest
         run: python installer\dpi_gate.py installer\vyuk.exe.manifest
 
-      - name: Embed manifest, then gate the exe
+      - name: Gate the embedded manifest in the exe
         run: |
-          mt.exe -manifest installer\vyuk.exe.manifest -outputresource:dist\vyuk\vyuk.exe;#1
           python installer\dpi_gate.py --exe dist\vyuk\vyuk.exe
 
       - name: Verify the frozen bundle (no secret values printed)
