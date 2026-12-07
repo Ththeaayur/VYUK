@@ -91,6 +91,91 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pyinstaller==6.22.3
+          
+      - name: Build llama-cpp-python x86_64 slice under Rosetta
+        run: |
+          # Run #4 follow-on (Decision B, owner delegation, locked
+          # 2026-12-07): llama-cpp-python ships NO wheels (sdist-only
+          # on PyPI, every version — verified), so the runner builds
+          # it from source and its libllama / libggml / libmtmd
+          # dylibs under llama_cpp/lib/ are thin arm64. The fatten
+          # step has no wheel to lipo them with, so the x86_64 slice
+          # is built here, on the same runner, under Rosetta:
+          # python.org's macOS Python (what actions/setup-python
+          # installs) is a universal2 framework, so `arch -x86_64`
+          # runs the interpreter as Intel and the whole pip + cmake
+          # + clang build thinks it is on an Intel Mac
+          # (llama-cpp-python's own CMakeLists has an explicit
+          # x86_64 branch — AVX/AVX2/FMA/F16C off, Metal on — read
+          # from the 0.3.38 sdist in-cell). The built tree goes into
+          # .intel-llama (NOT site-packages); the fatten step lipo's
+          # each thin llama file with its same-path Intel counterpart
+          # from there. Rosetta 2 is installed by the runner image
+          # (actions/runner-images ARM64 images include it for x86
+          # compatibility), but if it is missing the step installs
+          # it with Apple's own command and fails loudly if it
+          # still does not work. The Intel slice is NEVER executed
+          # on the runner — its proof is structural (lipo -archs
+          # here and the fatten step's re-scan). The build runs
+          # under emulation, so it is the slow step of this job;
+          # if it proves unbuildable, run #5 fails HERE naming the
+          # cause — do not weaken the fatten step to get past it.
+          LLAMA_VER="$(python -c "import importlib.metadata; print(importlib.metadata.version('llama-cpp-python'))")"
+          echo "Installed llama-cpp-python: $LLAMA_VER"
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "Rosetta 2 not usable — installing it"
+            sudo softwareupdate --install-rosetta --agree-to-license
+            arch -x86_64 /usr/bin/true || { echo "FAIL: Rosetta 2 still unusable after install — cannot build the x86_64 llama slice"; exit 1; }
+          fi
+          PY_EXE="$(command -v python)"
+          lipo -archs "$PY_EXE" | grep -q "x86_64" || { echo "FAIL: Python executable has no x86_64 slice ($PY_EXE: $(lipo -archs "$PY_EXE")) — arch -x86_64 cannot run it, so the Intel llama slice cannot be built"; exit 1; }
+          PY_FW_PREFIX="$(python -c "import sysconfig; print(sysconfig.get_config_var('PYTHONFRAMEWORKPREFIX') or '')")"
+          if [ -n "$PY_FW_PREFIX" ] && [ -f "$PY_FW_PREFIX/Python" ]; then
+            lipo -archs "$PY_FW_PREFIX/Python" | grep -q "x86_64" || { echo "FAIL: Python framework has no x86_64 slice ($PY_FW_PREFIX/Python: $(lipo -archs "$PY_FW_PREFIX/Python")) — arch -x86_64 cannot run it"; exit 1; }
+          fi
+          echo "Python slices OK: $(lipo -archs "$PY_EXE")"
+          arch -x86_64 python -m pip install --target "$PWD/.intel-llama" --no-deps --no-binary llama-cpp-python --no-cache-dir "llama-cpp-python==$LLAMA_VER"
+          if [ ! -d "$PWD/.intel-llama/llama_cpp/lib" ]; then echo "FAIL: Rosetta llama build produced no llama_cpp/lib under .intel-llama"; ls "$PWD/.intel-llama" 2>/dev/null; exit 1; fi
+          for _lib in "$PWD"/.intel-llama/llama_cpp/lib/*.dylib; do
+            lipo -archs "$_lib" | grep -q "x86_64" || { echo "FAIL: Intel llama build produced a non-x86_64 slice: $_lib (lipo -archs: $(lipo -archs "$_lib"))"; exit 1; }
+          done
+          echo "llama-cpp-python $LLAMA_VER x86_64 slice OK: $(ls "$PWD/.intel-llama/llama_cpp/lib/" | tr '\n' ' ')"
+          
+      - name: Fatten site-packages for universal2 (thin wheels -> fat)
+        run: |
+          # Run #4 failed at "Freeze with PyInstaller": PyInstaller
+          # 6.22.3 COLLECT refuses ANY thin extension module when
+          # target_arch="universal2" (IncompatibleBinaryArchError —
+          # PIL/_avif was first, but it is only the first: the spec's
+          # deviation 2 assumed "universal2 wheels", which holds for
+          # PySide6 and pyobjc but NOT for most of the tree). Audited
+          # 2026-12-07 against the full macOS cp312 closure (317
+          # wheels/sdists): 23 distributions ship thin arm64 Mach-O
+          # files (152 files) — Pillow, numpy, opencv, av and 19
+          # more — and they ship SEPARATE per-arch macOS wheels, no
+          # universal2 wheel at any version, so there is nothing to
+          # pin to. installer/fatten_mac_sitepackages.py fattens
+          # the installed tree instead, the same way the Tesseract
+          # step fattens the staged binary: each thin file is
+          # lipo'd with the same-version x86_64 wheel's slice, and
+          # a distribution with a universal2 wheel of the same
+          # version is reinstalled from that wheel. Distributions
+          # with no wheel at all (built from source) are fattened
+          # from the --intel-prefix tree instead — llama-cpp-python,
+          # built for x86_64 under Rosetta in the step above
+          # (Decision B). It FAILS LOUDLY
+          # naming every distribution with no Intel slice at all
+          # (no x86_64 wheel and no universal2 wheel for the
+          # installed version, or no wheel at all and no Intel
+          # prefix counterpart, e.g. a from-source build) — the
+          # freeze would fail on the first of them anyway, and a
+          # universal2 app with thin libraries ships broken Intel
+          # runtime. Do NOT weaken
+          # this step or the universal2 check to get past it: fix
+          # by pinning to a version with an Intel wheel, building
+          # the Intel slice, or excluding the distribution.
+          python installer/fatten_mac_sitepackages.py --intel-prefix .intel-llama
+          rm -rf .intel-llama
 
       - name: Check OAuth codes are present (fails loudly if not)
         env:
@@ -119,8 +204,8 @@ jobs:
             curl --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o "assets/whisper/$f" "https://huggingface.co/Systran/faster-whisper-small/resolve/main/$f"
           done
           if [ ! -s assets/whisper/model.bin ]; then echo "Whisper model.bin missing after staging"; exit 1; fi
+          
           du -sh assets/whisper
-      
       - name: Stage the Tesseract binary into assets/ocr
         run: |
           # D-MAC-8 (bundle the binary): the runtime resolves a
@@ -238,7 +323,7 @@ jobs:
           TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --version
           TESSDATA_PREFIX="$PWD/assets/ocr/tessdata" assets/ocr/tesseract --list-langs
           ls -la assets/ocr/
-      
+          
       - name: Gate the staged Mac pack (Group A check)
         run: python installer/check_mac_pack.py --require --verify-sha
 
@@ -261,7 +346,7 @@ jobs:
       - name: Freeze with PyInstaller
         env:
           GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
-          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+                    GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
           VYUK_REQUIRE_OAUTH_CODES: "1"
           # Mac catch-up M6: Whisper is the most necessary part of
           # VYUK — the freeze fails loudly without the staged
@@ -271,7 +356,7 @@ jobs:
           # requires it, this is the second line of defence).
           VYUK_REQUIRE_WHISPER: "1"
         run: pyinstaller --noconfirm --clean installer/vyuk-mac.spec
-
+        
       - name: Copy the signed install manifest to the bundle root (Mac updater contract)
         run: |
           # The Mac updater (core/health/updater_mac.py) requires
@@ -336,7 +421,7 @@ jobs:
           if [ ! -s "$found/whisper/model.bin" ]; then echo "FAIL: staged Whisper snapshot missing model.bin under $found/whisper — the freeze ran without the staged pack"; exit 1; fi
           if [ ! -x "$found/ocr/tesseract" ]; then echo "FAIL: staged Tesseract binary missing or not executable at $found/ocr/tesseract"; exit 1; fi
           echo ".app layout OK: binary + bundled OAuth codes + assets with Whisper + Tesseract present"
-      
+          
       - name: Check the binary is universal2 (D-MAC-2)
         run: |
           # One download covers Intel and Apple Silicon. lipo
