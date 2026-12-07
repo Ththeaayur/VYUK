@@ -45,12 +45,15 @@ from PySide6.QtCore import (
     Signal,
 )
 import math
+import sys
 from .style import ACCENT, ACCENT_2, BG, DANGER, OK, TEXT, TEXT_MUTED
 from .style_tokens import ICON_SIZES, MONO_FONT_STACK
 from .design_system.palette import parse_color, with_alpha
 
 
 _ASSETS = Path(__file__).resolve().parent / "assets"
+if getattr(sys, "_MEIPASS", None):
+    _ASSETS = Path(sys._MEIPASS) / "gui" / "assets"
 
 
 # ------------------------------------------------------------ P3: painted icons

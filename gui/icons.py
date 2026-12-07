@@ -68,8 +68,14 @@ def _bundled_svg_path(name: str):
     try:
         from pathlib import Path as _Path
         import json as _json
-        manifest = (_Path(__file__).resolve().parent / "assets"
-                    / "icons" / "phosphor" / "manifest.json")
+        import sys as _sys
+        _meipass = getattr(_sys, "_MEIPASS", None)
+        if _meipass:
+            manifest = (_Path(_meipass) / "gui" / "assets"
+                        / "icons" / "phosphor" / "manifest.json")
+        else:
+            manifest = (_Path(__file__).resolve().parent / "assets"
+                        / "icons" / "phosphor" / "manifest.json")
         if not manifest.is_file():
             return None
         data = _json.loads(manifest.read_text(encoding="utf-8"))

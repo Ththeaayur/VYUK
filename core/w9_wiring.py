@@ -82,7 +82,12 @@ _shipped_manifest_loaded: bool = False
 
 def _shipped_manifest_path():
     """Path of the shipped Phosphor bundle manifest, if it ships."""  # B-R1-6: Lucide -> Phosphor
+    import sys
     from pathlib import Path
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return (Path(meipass) / "gui" / "assets" / "icons"
+                / "phosphor" / "manifest.json")
     return (Path(__file__).resolve().parent.parent
             / "gui" / "assets" / "icons" / "phosphor" / "manifest.json")
 

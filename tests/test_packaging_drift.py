@@ -29,6 +29,11 @@ Stdlib only.
 """
 
 import ast
+import json
+import re
+import shutil
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -394,6 +399,159 @@ class SpecDatasScriptsTests(unittest.TestCase):
             self.assertEqual(bad, ["scripts"],
                              "the guard must flag a scripts/ datas "
                              "entry")
+
+
+class FrozenAssetLayoutTests(unittest.TestCase):
+    """Run #24 (2026-12-07): the frozen app crashed at the
+    titlebar with UnknownIconError 'minus' — the Phosphor
+    manifest and SVGs ARE bundled (spec datas gui/assets), but
+    both manifest lookups resolved them through
+    Path(__file__) only. In source that lands on
+    <repo>/gui/assets; in the frozen onedir build __file__ is
+    <_MEIPASS>/voice_assistant/gui/icons.py, so both lookups
+    asked for <_MEIPASS>/voice_assistant/gui/assets — which
+    does not exist — and 'minus' fell through to the two-name
+    template table. The fix is the frozen-aware branch both
+    lookups now share with gui/style.py and gui/sounds.py
+    (_MEIPASS/gui/assets when frozen, __file__-relative in
+    source). These tests simulate the frozen layout in a temp
+    dir — the real manifest + SVGs copied to
+    <tmp>/gui/assets/icons/phosphor/ — and prove both lookups
+    resolve every bundled icon there, without importing Qt
+    (PySide6 is not installed on the Linux gate machine, so the
+    functions are exec'd from source with a fake frozen
+    __file__)."""
+
+    def _exec_function(self, rel_path, func_name, fake_file):
+        src = (TREE_ROOT / rel_path).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in tree.body:
+            if (isinstance(node, ast.FunctionDef)
+                    and node.name == func_name):
+                namespace = {"__file__": fake_file}
+                exec(compile(ast.Module(body=[node], type_ignores=[]),
+                             str(TREE_ROOT / rel_path), "exec"),
+                     namespace)
+                return namespace[func_name]
+        raise AssertionError(f"{func_name} not found in {rel_path}")
+
+    def _frozen_layout(self, tmp):
+        src = TREE_ROOT / "gui" / "assets" / "icons" / "phosphor"
+        dst = Path(tmp) / "gui" / "assets" / "icons" / "phosphor"
+        shutil.copytree(src, dst)
+        return Path(tmp)
+
+    def test_icon_manifest_resolves_under_frozen_layout(self):
+        manifest = json.loads(
+            (TREE_ROOT / "gui" / "assets" / "icons" / "phosphor"
+             / "manifest.json").read_text(encoding="utf-8"))
+        entry_names = [e.get("name") for e in manifest["entries"]]
+        self.assertIn("minus", entry_names)
+        with tempfile.TemporaryDirectory() as tmp:
+            meipass = self._frozen_layout(tmp)
+            old = getattr(sys, "_MEIPASS", None)
+            try:
+                sys._MEIPASS = str(meipass)
+                shipped = self._exec_function(
+                    "core/w9_wiring.py", "_shipped_manifest_path",
+                    str(meipass / "voice_assistant" / "core"
+                        / "w9_wiring.py"))
+                path = shipped()
+                self.assertTrue(path.is_file(),
+                                f"w9 manifest missing at {path}")
+                bundled = self._exec_function(
+                    "gui/icons.py", "_bundled_svg_path",
+                    str(meipass / "voice_assistant" / "gui"
+                        / "icons.py"))
+                for name in entry_names:
+                    resolved = bundled(name)
+                    self.assertIsNotNone(
+                        resolved, f"{name!r} unresolved in frozen layout")
+                    self.assertTrue(
+                        resolved.is_file(),
+                        f"{name!r} resolved to missing {resolved}")
+            finally:
+                if old is None:
+                    delattr(sys, "_MEIPASS")
+                else:
+                    sys._MEIPASS = old
+            # Source layout still works with no _MEIPASS set.
+            self.assertFalse(hasattr(sys, "_MEIPASS"))
+            bundled = self._exec_function(
+                "gui/icons.py", "_bundled_svg_path",
+                str(TREE_ROOT / "gui" / "icons.py"))
+            self.assertTrue(bundled("minus").is_file())
+
+    def test_all_make_icon_names_covered(self):
+        manifest = json.loads(
+            (TREE_ROOT / "gui" / "assets" / "icons" / "phosphor"
+             / "manifest.json").read_text(encoding="utf-8"))
+        names = {e.get("name") for e in manifest["entries"]}
+        icons_src = (TREE_ROOT / "gui" / "icons.py").read_text(
+            encoding="utf-8")
+        templates = set(re.findall(r'^\s*"([a-z_]+)":\s*\'<path',
+                                   icons_src, re.M))
+        covered = names | templates
+        called = {}
+        for pattern in ("gui/*.py", "core/*.py"):
+            for path in sorted(TREE_ROOT.glob(pattern)):
+                src = path.read_text(encoding="utf-8",
+                                     errors="ignore")
+                for match in re.finditer(
+                        r'make_icon(?:_filled)?\(\s*["\']'
+                        r'([A-Za-z0-9_\-]+)["\']', src):
+                    called.setdefault(match.group(1), []).append(
+                        str(path.relative_to(TREE_ROOT)))
+        for path in (TREE_ROOT / "main.py",):
+            src = path.read_text(encoding="utf-8", errors="ignore")
+            for match in re.finditer(
+                    r'make_icon(?:_filled)?\(\s*["\']([A-Za-z0-9_\-]+)'
+                    r'["\']', src):
+                called.setdefault(match.group(1), []).append("main.py")
+        missing = {n: locs for n, locs in called.items()
+                   if n not in covered
+                   and n.replace("_", "-") not in covered}
+        self.assertEqual(missing, {},
+                         "make_icon names in neither the bundled "
+                         "manifest nor the template table")
+
+    def test_spec_bundles_gui_assets(self):
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('os.path.join(TREE_DIR, "gui", "assets")',
+                      spec, "spec must bundle the gui/assets source tree")
+        self.assertIn('os.path.join("gui", "assets")', spec,
+                      "spec must stage gui/assets at _internal/gui/"
+                      "assets in the frozen app (the path the "
+                      "frozen-aware asset resolvers read)")
+
+    def test_chatbits_assets_dir_frozen_aware(self):
+        src = (TREE_ROOT / "gui" / "window_widgets_chatbits.py"
+               ).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        stmts = [n for n in tree.body
+                 if "_ASSETS" in ast.get_source_segment(src, n)]
+        self.assertTrue(stmts, "no _ASSETS statements found")
+        code = "\n".join(ast.get_source_segment(src, n)
+                         for n in stmts)
+        with tempfile.TemporaryDirectory() as tmp:
+            meipass = Path(tmp)
+            namespace = {
+                "__file__": str(meipass / "voice_assistant" / "gui"
+                                / "window_widgets_chatbits.py"),
+                "Path": Path, "sys": sys,
+            }
+            old = getattr(sys, "_MEIPASS", None)
+            try:
+                sys._MEIPASS = str(meipass)
+                exec(compile(code, "chatbits-assets", "exec"),
+                     namespace)
+                self.assertEqual(namespace["_ASSETS"],
+                                 meipass / "gui" / "assets")
+            finally:
+                if old is None:
+                    delattr(sys, "_MEIPASS")
+                else:
+                    sys._MEIPASS = old
 
 
 if __name__ == "__main__":
