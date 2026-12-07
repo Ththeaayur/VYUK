@@ -14,9 +14,9 @@
 #   GEMINI_OAUTH_CLIENT_SECRET
 #
 # Outputs (Actions > this run > Artifacts):
-#   vyuk-installer-6.3.0 - VYUK-Setup-6.3.0.exe (Inno Setup)
-#   vyuk-frozen-6.3.0    - dist/vyuk (the frozen app, as installed)
-# Plus a DRAFT GitHub Release (tag v6.3.0) with the installer as a
+#   vyuk-installer-1.0.0 - VYUK-Setup-1.0.0.exe (Inno Setup)
+#   vyuk-frozen-1.0.0    - dist/vyuk (the frozen app, as installed)
+# Plus a DRAFT GitHub Release (tag v1.0.0) with the installer as a
 # Release asset. The release is ALWAYS a draft (draft: true) - this
 # workflow never publishes it: D-INST-10 waits for Google
 # verification before any public release, so a human publishes the
@@ -35,7 +35,7 @@ on:
 
 permissions:
   # contents: write is needed ONLY by the draft-Release step at the
-  # end (softprops/action-gh-release creates/updates the v6.3.0
+  # end (softprops/action-gh-release creates/updates the v1.0.0
   # draft release). Every other step only reads the repo.
   contents: write
 
@@ -168,8 +168,8 @@ jobs:
           $iscc = Get-ChildItem "C:\Program Files (x86)\Inno Setup 6" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $iscc) { Write-Error "ISCC.exe not found after installing Inno Setup"; exit 1 }
           & $iscc.FullName installer\vyuk.iss
-          if (-not (Test-Path "installer\Output\VYUK-Setup-6.3.0.exe")) { Write-Error "installer exe missing after ISCC"; exit 1 }
-          $size = (Get-Item "installer\Output\VYUK-Setup-6.3.0.exe").Length
+          if (-not (Test-Path "installer\Output\VYUK-Setup-1.0.0.exe")) { Write-Error "installer exe missing after ISCC"; exit 1 }
+          $size = (Get-Item "installer\Output\VYUK-Setup-1.0.0.exe").Length
           Write-Host ("Installer size: {0:N0} bytes" -f $size)
           if ($size -ge 2147483648) { Write-Error "Installer is at/over the GitHub Releases 2 GiB per-asset cap - it cannot be published as a release asset. Slim bundles only Whisper (~484 MB) plus the frozen app; the GGUF and voices ride as first-run downloads, so an installer this big means the frozen app or the staged Whisper snapshot grew - check both before releasing."; exit 1 }
           if ($size -gt 1900000000) { Write-Host "WARNING: installer is over 1.9 GB - very close to the 2 GiB release cap; check the size before releasing." }
@@ -181,30 +181,30 @@ jobs:
           # measurement - print them in the run log, do not guess.
           $frozen = Get-ChildItem "dist\vyuk" -Recurse -File | Measure-Object -Property Length -Sum
           Write-Host ("Frozen app (dist\vyuk): {0:N0} bytes" -f $frozen.Sum)
-          $installer = (Get-Item "installer\Output\VYUK-Setup-6.3.0.exe").Length
-          Write-Host ("Installer (VYUK-Setup-6.3.0.exe): {0:N0} bytes" -f $installer)
+          $installer = (Get-Item "installer\Output\VYUK-Setup-1.0.0.exe").Length
+          Write-Host ("Installer (VYUK-Setup-1.0.0.exe): {0:N0} bytes" -f $installer)
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: vyuk-installer-6.3.0
-          path: voice_assistant/installer/Output/VYUK-Setup-6.3.0.exe
+          name: vyuk-installer-1.0.0
+          path: voice_assistant/installer/Output/VYUK-Setup-1.0.0.exe
 
       - name: Upload frozen app
         uses: actions/upload-artifact@v4
         with:
-          name: vyuk-frozen-6.3.0
+          name: vyuk-frozen-1.0.0
           path: voice_assistant/dist/vyuk
 
       - name: Create draft GitHub Release (never published by this workflow)
         uses: softprops/action-gh-release@v3.0.4
         with:
-          tag_name: v6.3.0
-          name: VYUK 6.3.0 (draft - Slim installer)
+          tag_name: v1.0.0
+          name: VYUK 1.0.0 (draft - Slim installer)
           body: |
             DRAFT - not published. D-INST-10: no public release until Google verification passes; a human publishes this draft only after verification.
             Slim installer (D-INST-01): Whisper bundled (~484 MB) so the first voice command works offline; GGUF and voices download on first run.
           draft: true
           prerelease: false
           fail_on_unmatched_files: true
-          files: voice_assistant/installer/Output/VYUK-Setup-6.3.0.exe
+          files: voice_assistant/installer/Output/VYUK-Setup-1.0.0.exe
