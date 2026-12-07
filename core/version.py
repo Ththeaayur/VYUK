@@ -13,7 +13,7 @@ numeric-tuple based — "5.10.0" is NEWER than "5.9.0" — via
 
 from __future__ import annotations
 
-VERSION = "6.3.0"
+VERSION = "1.0.0"
 
 
 def parse_version(text: object) -> tuple[int, ...] | None:

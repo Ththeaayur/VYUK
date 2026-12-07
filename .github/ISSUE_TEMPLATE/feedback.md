@@ -18,4 +18,4 @@ Do not paste unredacted text (emails, paths, keys) into this issue.
 
 ## VYUK version
 
-<!-- from the report, e.g. 6.3.0 -->
+<!-- from the report, e.g. 1.0.0 -->

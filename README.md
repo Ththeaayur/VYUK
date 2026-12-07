@@ -27,7 +27,7 @@ first release is held until Google verification passes
 a working download button today.
 
 When it is live: Windows 10/11, free, no subscription, no account.
-The installer is `VYUK-Setup-6.3.0.exe` (planned filename — no asset
+The installer is `VYUK-Setup-1.0.0.exe` (planned filename — no asset
 exists yet, so there is no size or SHA-256 to quote here; both are
 published on the download page from the real asset at release time).
 Windows SmartScreen will ask about it — that is expected, VYUK is

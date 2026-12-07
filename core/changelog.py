@@ -1,16 +1,18 @@
 """Wave 10 (v5.65) Leaf 2 — PF-6 in-app changelog (STAGED, unwired).
 
 Data: one plain-language line per shipped version from 5.54
-through 6.3.0. Versions 5.54–5.64.1 are each taken from that
+through 1.0.0. Versions 5.54–5.64.1 are each taken from that
 version's ship-gate record in ``code-lab/polish_notes.md``
 (which no longer exists in this checkout — the lines are kept
 as written, not re-derived). Versions 6.1.0–6.3.0 are taken
 from the release records at the repo root
 (``RELEASE_v6.1.0.md``, ``RELEASE_v6.2.0.md``,
-``RELEASE_v6.3.0.md``). Version 6.0.0 (shipped 2026-11-01,
-per the v6.1.0 record) is OMITTED: no record of what it
-contained survives in this checkout, and the rule is headline
-only or omit — never fabricate. No 5.65–5.99 version is
+``RELEASE_v6.3.0.md``). The 6.3.0 entry is keyed 1.0.0 after
+the v1 rename (2026-12-07) — the 6.3.0 number never shipped.
+Version 6.0.0 (shipped 2026-11-01, per the v6.1.0 record) is
+OMITTED: no record of what it contained survives in this
+checkout, and the rule is headline only or omit — never
+fabricate. No 5.65–5.99 version is
 evidenced anywhere in the repo; the version went 5.64.1 →
 6.0.0. (If a future version's record is ever thin, the rule
 is: headline only, or omit with a note in the record — never
@@ -24,8 +26,9 @@ writes no files and never updates anything silently.
 
 Version comparison is numeric-tuple based (5.10 > 5.9), the same
 rule as ``core/version.py``; version strings are never compared
-lexically. Product VERSION is untouched (still 6.3.0); this
-module carries no product-version constant of its own.
+lexically. Product VERSION is now 1.0.0 (renamed from 6.3.0
+at the v1 rename, 2026-12-07); this module carries no
+product-version constant of its own.
 """
 
 from __future__ import annotations
@@ -67,7 +70,7 @@ ENTRIES: tuple[tuple[str, str], ...] = (
     ("6.2.0", "God's Eye removed, and the mic asks before it stays "
               "silent: a first-use ask on Connect, so a fresh "
               "install can hear you."),
-    ("6.3.0", "Gaps arc finished, retention built in, click "
+    ("1.0.0", "Gaps arc finished, retention built in, click "
               "anywhere on screen, careful WhatsApp sending, "
               "and a full debug pass — 755 tools."),
 )
