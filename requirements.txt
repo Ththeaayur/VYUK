@@ -235,7 +235,20 @@ pyttsx3>=2.90
 # directly by core/funnel/toolbox.py (embeddings); its table row pre-existed as
 # kokoro-onnx's runtime.
 huggingface_hub>=2.2.0
-onnxruntime>=1.31.0
+onnxruntime>=1.31.0; sys_platform != "darwin"
+# Mac universal2 freeze (Mac installer Phase 1, run #5, Decision A —
+# owner delegation, locked 2026-12-07): onnxruntime 1.23.0 is the LAST
+# version with an x86_64 macOS wheel (verified on PyPI: 1.23.0 ships
+# cp312 macosx_13_0_x86_64; 1.24.0 has no macOS files at all; 1.25-1.32
+# are arm64-only) — the universal2 freeze needs both slices and the
+# fatten step cannot invent an Intel slice. This is a 9-version
+# downgrade of the Mac TTS runtime, below the project's own >=1.31.0
+# floor, but it satisfies kokoro-onnx's own requirement
+# (onnxruntime>=1.20.1, from its wheel METADATA) and the direct-import
+# API (InferenceSession, core/funnel/toolbox.py embeddings) is stable
+# across 1.23-1.32. Darwin-only pin: Windows and Linux keep >=1.31.0.
+# Revisit when onnxruntime ships an x86_64 macOS wheel again.
+onnxruntime==1.23.0; sys_platform == "darwin"
 
 # R8-9 (pypresence adoption): pypresence (MIT — licence read from the
 # repo LICENSE file itself, 2026-11-10, and the wheel's own METADATA
@@ -291,7 +304,17 @@ httplib2>=0.22.0
 # "Apache-2.0 OR BSD-3-Clause", with the full LICENSE.APACHE
 # and LICENSE.BSD texts inside the wheel, both read in full):
 # dual-licensed permissive, commercial use allowed.
-cryptography>=42.0.0
+cryptography>=42.0.0; sys_platform != "darwin"
+# Mac universal2 freeze (Mac installer Phase 1, run #4): cryptography
+# 49+ ships arm64-only macOS wheels — no x86_64 wheel and no
+# universal2 wheel — and PyInstaller refuses a thin _rust.abi3.so
+# when target_arch="universal2". 48.0.0 (2026-05-04) is the last
+# version with a universal2 macOS wheel; its _rust.abi3.so is
+# verified fat (x86_64 + arm64) in-cell. Darwin-only pin: Windows
+# and Linux keep installing the latest. Revisit when cryptography
+# ships an x86_64 macOS wheel again.
+cryptography==48.0.0; sys_platform == "darwin"
+
 
 # v5.5x (U10 tutor, check-my-working + solve-then-speak, 2026-11-08) —
 # APPROVED NEW RUNTIME DEPENDENCY (parent-ruled 2026-11-08 ~19:54 IST:
