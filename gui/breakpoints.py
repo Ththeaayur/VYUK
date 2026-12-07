@@ -235,8 +235,26 @@ def _hud_tier(width: int) -> tuple[int, int, int, int | None, int, int]:
 
 
 def hud_sidebar_for(width: int) -> int:
-    """Sidebar width at this window width (§5)."""
-    return _hud_tier(width)[1]
+    """Sidebar width at this window width (§5).
+
+    Run #28 (2026-12-08): the tier value is the fallback, not
+    the ceiling. The sidebar's own content (wake toggle,
+    privacy card) needs the full 220, and the tier's 170 at the
+    wide tier clipped it on a 1536 window — while the layout
+    already reserves a 220 rail slot (the stack starts at
+    x=220). So the sidebar takes 220 whenever the window can
+    still afford the stage minimum + chat target + handle
+    after it; otherwise it falls back to the tier value, which
+    is what makes the §5 budget sum exactly at the tier's
+    reference width (170 + 698 + 400 + 12 = 1280).
+    """
+    tier_sb = _hud_tier(width)[1]
+    if tier_sb >= SIDEBAR_WIDTH:
+        return tier_sb
+    need = hud_stage_min_for(width) + hud_chat_for(width) + 12
+    if width - need >= SIDEBAR_WIDTH:
+        return SIDEBAR_WIDTH
+    return tier_sb
 
 
 def hud_chat_for(width: int) -> int:
