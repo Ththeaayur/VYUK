@@ -120,6 +120,43 @@ jobs:
           # under emulation, so it is the slow step of this job;
           # if it proves unbuildable, run #5 fails HERE naming the
           # cause — do not weaken the fatten step to get past it.
+          # RUN #9 (2026-12-07): the Rosetta build failed at the
+          # LINK with `ld: symbol(s) not found for architecture
+          # x86_64` — undefined OpenSSL symbols (_X509_STORE_new,
+          # _d2i_X509, _i2d_X509, ...) referenced from httplib TLS
+          # code in libcpp-httplib.a. Mechanism, read from the real
+          # 0.3.38 sdist in-cell: the vendored llama.cpp has
+          # `option(LLAMA_OPENSSL ... ON)`; its cpp-httplib
+          # CMakeLists runs `find_package(OpenSSL)` and, when it
+          # finds >= 3.0, defines CPPHTTPLIB_OPENSSL_SUPPORT and
+          # links OpenSSL::SSL/Crypto. Under Rosetta the find
+          # succeeds against Homebrew's ARM64-only OpenSSL
+          # (/opt/homebrew/opt/openssl@3): the headers pass the
+          # version check, so httplib compiles WITH the TLS code,
+          # but the arm64 libs cannot link into an x86_64 binary,
+          # so the symbols are undefined at link time. The fix is
+          # CMAKE_ARGS="-DLLAMA_OPENSSL=OFF" on the pip build
+          # (scikit-build-core reads CMAKE_ARGS from the
+          # environment and passes it to CMake configure —
+          # verified in-cell from the 1.1.2 wheel source; only
+          # CMAKE_BUILD_TYPE / CMAKE_INSTALL_PREFIX are filtered
+          # out, LLAMA_OPENSSL passes through). With OpenSSL off,
+          # httplib compiles without TLS and nothing references
+          # OpenSSL at link. That removes no product capability:
+          # VYUK only uses `from llama_cpp import Llama` +
+          # create_chat_completion (local inference); the llama
+          # server binary is never built or installed by this
+          # sdist (library targets only), so its HTTPS support is
+          # unused. REJECTED alternative: conda-forge osx-64
+          # openssl (3.6.x exists, verified) + OPENSSL_ROOT_DIR —
+          # it would link libssl/libcrypto DYNAMICALLY into
+          # libllama.dylib, adding a runtime dependency on a
+          # conda-prefix OpenSSL that does not exist on user Macs.
+          # NOTE: the native arm64 build (deps step) still links
+          # Homebrew OpenSSL — that build already works, and
+          # PyInstaller collects the linked dylibs; only the
+          # Rosetta build gets the flag. If the link still fails,
+          # the step fails here naming the cause.
           LLAMA_VER="$(python -c "import importlib.metadata; print(importlib.metadata.version('llama-cpp-python'))")"
           echo "Installed llama-cpp-python: $LLAMA_VER"
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
@@ -134,7 +171,7 @@ jobs:
             lipo -archs "$PY_FW_PREFIX/Python" | grep -q "x86_64" || { echo "FAIL: Python framework has no x86_64 slice ($PY_FW_PREFIX/Python: $(lipo -archs "$PY_FW_PREFIX/Python")) — arch -x86_64 cannot run it"; exit 1; }
           fi
           echo "Python slices OK: $(lipo -archs "$PY_EXE")"
-          arch -x86_64 python -m pip install --target "$PWD/.intel-llama" --no-deps --no-binary llama-cpp-python --no-cache-dir "llama-cpp-python==$LLAMA_VER"
+          CMAKE_ARGS="-DLLAMA_OPENSSL=OFF" arch -x86_64 python -m pip install --target "$PWD/.intel-llama" --no-deps --no-binary llama-cpp-python --no-cache-dir "llama-cpp-python==$LLAMA_VER"
           if [ ! -d "$PWD/.intel-llama/llama_cpp/lib" ]; then echo "FAIL: Rosetta llama build produced no llama_cpp/lib under .intel-llama"; ls "$PWD/.intel-llama" 2>/dev/null; exit 1; fi
           for _lib in "$PWD"/.intel-llama/llama_cpp/lib/*.dylib; do
             lipo -archs "$_lib" | grep -q "x86_64" || { echo "FAIL: Intel llama build produced a non-x86_64 slice: $_lib (lipo -archs: $(lipo -archs "$_lib"))"; exit 1; }
