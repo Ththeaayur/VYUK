@@ -11,8 +11,9 @@ key / translation flows (add/list/get/remove, missing, overwrites,
 honest refusals); the import parsers (JSON flat + nested, PO with
 msgctxt + multiline, XLIFF with namespace + target-language) and the
 exporters (JSON / PO / XLIFF round-trips); machine translation with
-a fake opener (source attribution via source_hash, re-translate
-skips, missing source text refused, no key refused); the store
+a fake genai client (brain track Phase 1; source attribution via
+source_hash, re-translate
+skips, missing source text refused, not-signed-in refused); the store
 (reads never create the file, the ledger verifies, tampering breaks
 the chain); the bounds; no foreign imports (stdlib + tree config
 only).
@@ -24,6 +25,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 import core.prompt_tune as pt
 import core.translations as tr
@@ -35,28 +37,30 @@ _TREE = os.path.dirname(_HERE)
 FAKE_KEY = "fake-key-for-tests-only"
 
 
-class _FakeOpener:
-    """A fake Gemini transport returning one fixed translation."""
+class _FakeResponse:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeModels:
+    def __init__(self, owner):
+        self._owner = owner
+
+    def generate_content(self, model=None, contents=None, **kwargs):
+        return self._owner._answer(contents)
+
+
+class _FakeClient:
+    """A fake Gemini client returning one fixed translation."""
 
     def __init__(self, text="Willkommen daheim"):
-        self.body = json.dumps(
-            {"candidates": [{"content": {"parts": [{"text": text}]}}]}
-            ).encode("utf-8")
+        self.text = text
+        self.calls = []
+        self.models = _FakeModels(self)
 
-    def __call__(self, req, timeout=None):
-        body = self.body
-
-        class _Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self, n=-1):
-                return body
-
-        return _Resp()
+    def _answer(self, contents):
+        self.calls.append(contents)
+        return _FakeResponse(self.text)
 
 
 class _TolgeeBase(unittest.TestCase):
@@ -70,9 +74,16 @@ class _TolgeeBase(unittest.TestCase):
         self._old_model = pt.config.model_name
         pt.config.api_key = FAKE_KEY
         pt.config.model_name = "fake-model"
-        self.opener = _FakeOpener()
+        self.client = _FakeClient()
+        # Brain track Phase 1: the LM calls resolve through
+        # gemini_oauth.resolve_auth — fake a signed-in session.
+        self._auth = mock.patch(
+            "core.gemini_oauth.resolve_auth",
+            return_value=("oauth", object()))
+        self._auth.start()
 
     def tearDown(self):
+        self._auth.stop()
         tr.DATA_DIR = self._old_data_dir
         pt.config.api_key = self._old_key
         pt.config.model_name = self._old_model
@@ -80,6 +91,7 @@ class _TolgeeBase(unittest.TestCase):
 
     def _t(self, **kw):
         kw.setdefault("_store", self.store)
+        kw.setdefault("_client_factory", lambda kind, value: self.client)
         return tr._handler(**kw)
 
     def _project(self, name="Demo", base="en"):
@@ -504,7 +516,7 @@ class TestTranslate(_TolgeeBase):
         self._set(pid, "home.title", "en", "Welcome home")
         out = self._t(action="translate", project=pid,
                       key="home.title", target_languages=["de"],
-                      _opener=self.opener)
+                      _client_factory=lambda kind, value: self.client)
         self.assertEqual(out["status"], "ok", out)
         self.assertEqual(out["translated"], {"de": ["home.title"]})
         self.assertEqual(out["failed"], [])
@@ -523,10 +535,10 @@ class TestTranslate(_TolgeeBase):
         self._key(pid, "home.title")
         self._set(pid, "home.title", "en", "Welcome home")
         self._t(action="translate", project=pid, key="home.title",
-                target_languages=["de"], _opener=self.opener)
+                target_languages=["de"], _client_factory=lambda kind, value: self.client)
         out = self._t(action="translate", project=pid,
                       key="home.title", target_languages=["de"],
-                      _opener=self.opener)
+                      _client_factory=lambda kind, value: self.client)
         self.assertEqual(out["translated"], {"de": []})
         self.assertEqual(out["skipped"], ["home.title:de"])
 
@@ -538,7 +550,7 @@ class TestTranslate(_TolgeeBase):
         self._set(pid, "b", "en", "B")
         self._set(pid, "b", "de", "B-de")
         out = self._t(action="translate", project=pid,
-                      target_languages=["de"], _opener=self.opener)
+                      target_languages=["de"], _client_factory=lambda kind, value: self.client)
         self.assertEqual(out["status"], "ok", out)
         self.assertEqual(out["translated"], {"de": ["a"]})
         self.assertEqual(out["skipped"], [])
@@ -547,27 +559,30 @@ class TestTranslate(_TolgeeBase):
         pid = self._project()
         self._key(pid, "a")
         out = self._t(action="translate", project=pid, key="a",
-                      target_languages=["de"], _opener=self.opener)
+                      target_languages=["de"], _client_factory=lambda kind, value: self.client)
         self.assertEqual(out["status"], "ok", out)
         self.assertEqual(out["translated"], {"de": []})
         self.assertEqual(len(out["failed"]), 1)
         self.assertIn("no en text", out["failed"][0])
 
-    def test_translate_without_key_refuses(self):
-        pt.config.api_key = ""
+    def test_translate_without_signin_refuses(self):
+        # Brain track Phase 1: the refusal is the sign-in wording
+        # (was "no Gemini key").
         pid = self._project()
         self._key(pid, "a")
         self._set(pid, "a", "en", "A")
-        out = self._t(action="translate", project=pid, key="a",
-                      target_languages=["de"], _opener=self.opener)
+        with mock.patch("core.gemini_oauth.resolve_auth",
+                        return_value=(None, None)):
+            out = self._t(action="translate", project=pid, key="a",
+                          target_languages=["de"])
         self.assertEqual(out["status"], "ok", out)
         self.assertEqual(len(out["failed"]), 1)
-        self.assertIn("no Gemini key", out["failed"][0])
+        self.assertIn("not signed in with Google", out["failed"][0])
 
     def test_translate_source_language_as_target_refused(self):
         pid = self._project()
         out = self._t(action="translate", project=pid,
-                      target_languages=["en"], _opener=self.opener)
+                      target_languages=["en"], _client_factory=lambda kind, value: self.client)
         self.assertEqual(out["status"], "error")
         self.assertIn("already translated", out["message"])
 

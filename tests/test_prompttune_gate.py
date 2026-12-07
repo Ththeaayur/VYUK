@@ -19,6 +19,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".pkgroot"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -38,22 +39,21 @@ EXAMPLES = [{"input": "What is the capital of %s?" % c,
 BY_INPUT = {ex["input"]: ex["expected"] for ex in EXAMPLES}
 
 
-class _Resp:
-    def __init__(self, payload):
-        self._payload = payload
+class _FakeResponse:
+    def __init__(self, text):
+        self.text = text
 
-    def read(self, n=-1):
-        return self._payload if n < 0 else self._payload[:n]
 
-    def __enter__(self):
-        return self
+class _FakeModels:
+    def __init__(self, owner):
+        self._owner = owner
 
-    def __exit__(self, *args):
-        pass
+    def generate_content(self, model=None, contents=None, **kwargs):
+        return self._owner._answer(contents)
 
 
 class _FakeLM:
-    """Records every request in order. The MEMORISER answers exactly
+    """Records every prompt in order. The MEMORISER answers exactly
     on the tuning-slice inputs and wrongly on anything else; the
     GENUINE answers exactly everywhere; anything else (the base)
     answers verbosely, scoring partial f1."""
@@ -61,11 +61,11 @@ class _FakeLM:
     def __init__(self, train_inputs):
         self.train_inputs = set(train_inputs)
         self.requests = []
+        self.models = _FakeModels(self)
 
-    def __call__(self, req, timeout=None):
-        self.requests.append(req)
-        body = json.loads(req.data.decode("utf-8"))
-        text = body["contents"][0]["parts"][0]["text"]
+    def _answer(self, contents):
+        self.requests.append(contents)
+        text = contents if isinstance(contents, str) else str(contents)
         inp = (text.split("Input:\n", 1)[1].strip()
                if "Input:\n" in text else text.strip())
         expected = BY_INPUT.get(inp, "?")
@@ -75,14 +75,11 @@ class _FakeLM:
             out = expected
         else:
             out = "The answer is %s, as you asked." % expected
-        return _Resp(json.dumps(
-            {"candidates": [{"content": {"parts": [{"text": out}]}}]}
-        ).encode("utf-8"))
+        return _FakeResponse(out)
 
 
-def _input_of(req):
-    body = json.loads(req.data.decode("utf-8"))
-    text = body["contents"][0]["parts"][0]["text"]
+def _input_of(prompt_text):
+    text = prompt_text if isinstance(prompt_text, str) else str(prompt_text)
     return (text.split("Input:\n", 1)[1].strip()
             if "Input:\n" in text else text.strip())
 
@@ -99,14 +96,20 @@ class PromptTuneGateTest(unittest.TestCase):
         self._old_model = pt.config.model_name
         pt.config.api_key = FAKE_KEY
         pt.config.model_name = "gemini-test"
+        self._auth = mock.patch(
+            "core.gemini_oauth.resolve_auth",
+            return_value=("oauth", object()))
+        self._auth.start()
 
     def tearDown(self):
+        self._auth.stop()
         pt.config.api_key = self._old_key
         pt.config.model_name = self._old_model
         self.tmp.cleanup()
 
     def _call(self, *args, **kwargs):
-        kwargs.setdefault("_opener", self.fake)
+        kwargs.setdefault("_client_factory",
+                          lambda kind, value: self.fake)
         kwargs.setdefault("_db_path", self.db)
         return pt.prompt_tune(*args, **kwargs)
 

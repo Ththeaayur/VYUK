@@ -1,6 +1,7 @@
 """Suite for R19-4 (nexmoe/VidBee inspiration): media_chat — chat
-with your media. Q&A and summary over a transcript, answered by the
-product's own Gemini key from the transcript alone. No downloader,
+with your media. Q&A and summary over a transcript, answered through the
+central Gemini client (brain track Phase 1: OAuth via
+core/gemini_oauth — no key) from the transcript alone. No downloader,
 no speaker diarization, no video processing."""
 
 import json
@@ -9,6 +10,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from core import media_chat as mc
 from core import audio_localise as al
@@ -42,29 +44,30 @@ The moon pulls the oceans twice a day.
 PLAIN_TEXT = "The moon pulls the oceans twice a day.\nTides follow the moon."
 
 
-class _FakeOpener:
+class _FakeResponse:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeModels:
+    def __init__(self, owner):
+        self._owner = owner
+
+    def generate_content(self, model=None, contents=None, **kwargs):
+        return self._owner._answer(contents)
+
+
+class _FakeClient:
+    """A fake Gemini client returning one fixed answer."""
+
     def __init__(self, answer):
         self.answer = answer
         self.calls = []
+        self.models = _FakeModels(self)
 
-    def __call__(self, req, timeout=None):
-        self.calls.append(req)
-        body = json.dumps({
-            "candidates": [{"content": {"parts": [
-                {"text": self.answer}]}}],
-        }).encode("utf-8")
-
-        class _Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self, n=-1):
-                return body
-
-        return _Resp()
+    def _answer(self, contents):
+        self.calls.append(contents)
+        return _FakeResponse(self.answer)
 
 
 class _FakeAlStore:
@@ -100,7 +103,13 @@ class TestMediaChat(unittest.TestCase):
         pt.config.model_name = "fake-model"
         self._old_al_store = al._AlStore
         al._AlStore = _FakeAlStore
-        self.opener = _FakeOpener("The moon pulls the oceans twice a day.")
+        self.client = _FakeClient("The moon pulls the oceans twice a day.")
+        # Brain track Phase 1: the LM calls resolve through
+        # gemini_oauth.resolve_auth — fake a signed-in session.
+        self._auth = mock.patch(
+            "core.gemini_oauth.resolve_auth",
+            return_value=("oauth", object()))
+        self._auth.start()
         self.srt = os.path.join(self.tmp, "talk.srt")
         Path(self.srt).write_text(SRT_TEXT, encoding="utf-8")
         self.vtt = os.path.join(self.tmp, "talk.vtt")
@@ -109,6 +118,7 @@ class TestMediaChat(unittest.TestCase):
         Path(self.txt).write_text(PLAIN_TEXT, encoding="utf-8")
 
     def tearDown(self):
+        self._auth.stop()
         mc.DATA_DIR = self._old_data
         pt.config.api_key = self._old_key
         pt.config.model_name = self._old_model
@@ -317,14 +327,13 @@ class TestMediaChat(unittest.TestCase):
         self._add_file()
         out = mc.media_chat(action="ask", media="talk",
                             question="What pulls the oceans?",
-                            _opener=self.opener)
+                            _client_factory=lambda kind, value: self.client)
         self.assertIn("The moon pulls the oceans twice a day.", out)
-        self.assertEqual(len(self.opener.calls), 1)
+        self.assertEqual(len(self.client.calls), 1)
         # The prompt carries the transcript and the question.
-        req = self.opener.calls[0]
-        self.assertIn("tides", req.data.decode("utf-8"))
-        self.assertIn("What pulls the oceans?",
-                      req.data.decode("utf-8"))
+        prompt = self.client.calls[0]
+        self.assertIn("tides", str(prompt))
+        self.assertIn("What pulls the oceans?", str(prompt))
         # The answer is stored with the transcript's hash.
         store = mc._McStore()
         row = store.media_get("talk")
@@ -337,30 +346,34 @@ class TestMediaChat(unittest.TestCase):
     def test_ask_empty_and_long_question_refused(self):
         self._add_file()
         out = mc.media_chat(action="ask", media="talk", question="  ",
-                            _opener=self.opener)
+                            _client_factory=lambda kind, value: self.client)
         self.assertIn("refused", out)
         out = mc.media_chat(action="ask", media="talk",
-                            question="x" * 1001, _opener=self.opener)
+                            question="x" * 1001, _client_factory=lambda kind, value: self.client)
         self.assertIn("refused", out)
         self.assertIn("1,000-character", out)
-        self.assertEqual(len(self.opener.calls), 0)
+        self.assertEqual(len(self.client.calls), 0)
 
-    def test_ask_without_key_refused(self):
+    def test_ask_without_signin_refused(self):
+        # Brain track Phase 1: the refusal is the sign-in wording
+        # (was a missing-key refusal).
         self._add_file()
-        pt.config.api_key = ""
-        out = mc.media_chat(action="ask", media="talk",
-                            question="What pulls the oceans?",
-                            _opener=self.opener)
+        with mock.patch("core.gemini_oauth.resolve_auth",
+                        return_value=(None, None)):
+            out = mc.media_chat(action="ask", media="talk",
+                                question="What pulls the oceans?",
+                                _client_factory=lambda kind, value: self.client)
         self.assertIn("refused", out)
-        self.assertEqual(len(self.opener.calls), 0)
+        self.assertIn("not signed in with Google", out)
+        self.assertEqual(len(self.client.calls), 0)
 
     def test_summarize_short_and_long(self):
         self._add_file()
         out = mc.media_chat(action="summarize", media="talk",
-                            length="short", _opener=self.opener)
+                            length="short", _client_factory=lambda kind, value: self.client)
         self.assertIn("The moon pulls the oceans twice a day.", out)
         out = mc.media_chat(action="summarize", media="talk",
-                            length="long", _opener=self.opener)
+                            length="long", _client_factory=lambda kind, value: self.client)
         self.assertIn("The moon pulls the oceans twice a day.", out)
         store = mc._McStore()
         row = store.media_get("talk")
@@ -371,9 +384,9 @@ class TestMediaChat(unittest.TestCase):
     def test_summarize_bad_length_refused(self):
         self._add_file()
         out = mc.media_chat(action="summarize", media="talk",
-                            length="huge", _opener=self.opener)
+                            length="huge", _client_factory=lambda kind, value: self.client)
         self.assertIn("refused", out)
-        self.assertEqual(len(self.opener.calls), 0)
+        self.assertEqual(len(self.client.calls), 0)
 
     # -- remove / status / events ------------------------------------------
     def test_remove_then_get_refused(self):

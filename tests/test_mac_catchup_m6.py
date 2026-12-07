@@ -10,6 +10,11 @@ Pins, on Linux only (D-MAC-6 — no Mac exists):
 * F-8: the packaging-drift BASE_COMMIT pin is the catch-up base
   (8820386e), and the Windows installer files differ from it by
   exactly the named M6 F-10 one-line removal — nothing else.
+  Merge #7: the installer track (Phases 0–5) now owns
+  build-installer.yml (Phase 1 F-0 fix) and vyuk.iss (Phase 1
+  privacy/uninstall pages), so those two files are named
+  exceptions too — the guard still pins the spec to the one
+  line and still fails if any other Windows file changes.
 * F-10: the Windows packaging-drift derivation excludes the
   darwin-only hiddenimports (a derivation defect, not a real
   Windows gap — every load site is darwin-gated), and the dead
@@ -120,13 +125,21 @@ def test_f8_base_commit_is_catchup_base_and_windows_files_match():
         cwd=TREE_ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     changed = [line for line in proc.stdout.splitlines() if line.strip()]
-    assert set(changed) <= {"installer/vyuk.spec"}, (
+    # Merge #7: the installer track owns build-installer.yml and
+    # vyuk.iss now (Phase 1), so they join the spec as named
+    # exceptions — the guard still fails on any other file.
+    assert set(changed) <= {
+        "installer/vyuk.spec",
+        "installer/vyuk.iss",
+        ".github/workflows/build-installer.yml",
+    }, (
         f"Windows installer files differ from {BASE_COMMIT} beyond "
-        f"the named M6 F-10 exception: {changed}")
-    if not changed:
+        f"the named M6 F-10 exception + merge #7 installer files: "
+        f"{changed}")
+    if "installer/vyuk.spec" not in changed:
         return
     proc = subprocess.run(
-        ["git", "diff", "-U0", BASE_COMMIT, "--", *WINDOWS_FILES],
+        ["git", "diff", "-U0", BASE_COMMIT, "--", "installer/vyuk.spec"],
         cwd=TREE_ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     content = [line for line in proc.stdout.splitlines()
@@ -325,11 +338,71 @@ def test_workflow_assumptions():
     # Slim shape is stated, not the old whole-assets shape.
     assert "assets/whisper/ + assets/ocr/ only" in text
     assert "same datas shape as the\n#     Windows spec (assets/," not in text
-    # Tesseract both-chips is still an OPEN limitation, stated
-    # in the workflow — a silent removal of that paragraph
-    # must fail here rather than pass as fixed.
-    assert "OPEN LIMITATION" in text
-    assert "runner-arch binary" in text
+    # Tesseract both-chips is MERGED in the workflow (Mac
+    # installer Phase 1): the arm64 Homebrew bottle lipo'd
+    # with the conda-forge osx-64 slice. The old OPEN
+    # LIMITATION paragraph must not silently reappear, and the
+    # merge must not silently disappear — either regression
+    # fails here.
+    assert "OPEN LIMITATION" not in text
+    assert "runner-arch binary" not in text
+    assert "conda-forge" in text
+    assert "micromamba" in text
+    assert "--platform=osx-64" in text
+    assert "lipo -create" in text
+
+
+def test_mac_fatten_step_and_pins():
+    """Run #4: the freeze refuses thin extensions under universal2.
+
+    The workflow must fatten site-packages BEFORE the freeze (a new
+    step, 19 steps total), and cryptography must be pinned to the last
+    universal2 macOS wheel on darwin only — 49+ ships arm64-only
+    wheels, so no fattening step could fix it. Run #5 decisions
+    (owner delegation, locked 2026-12-07): onnxruntime is pinned
+    darwin-only to 1.23.0 (last version with an x86_64 macOS wheel),
+    and llama-cpp-python's x86_64 slice is built under Rosetta in a
+    step BEFORE the fatten step, which consumes it via --intel-prefix.
+    """
+    text = WORKFLOW.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    assert len(data["jobs"]["build"]["steps"]) == 19
+    assert "Fatten site-packages for universal2" in text
+    assert "installer/fatten_mac_sitepackages.py" in text
+    assert (
+        text.index("installer/fatten_mac_sitepackages.py")
+        < text.index("pyinstaller --noconfirm --clean installer/vyuk-mac.spec")
+    )
+    assert (
+        text.index("Install dependencies + PyInstaller")
+        < text.index("installer/fatten_mac_sitepackages.py")
+    )
+    # Decision B: the Rosetta build runs after the deps install and
+    # before the fatten step, which lipo's from its --intel-prefix.
+    assert "Build llama-cpp-python x86_64 slice under Rosetta" in text
+    assert "arch -x86_64" in text
+    assert "softwareupdate --install-rosetta" in text
+    assert "--intel-prefix .intel-llama" in text
+    # Run #9: the Rosetta build links against Homebrew's arm64-only
+    # OpenSSL (headers pass, libs cannot link x86_64) — the build
+    # must disable it, or the link fails with undefined X509
+    # symbols. The flag rides on the Rosetta pip invocation only.
+    assert 'CMAKE_ARGS="-DLLAMA_OPENSSL=OFF"' in text
+    assert (
+        text.index('CMAKE_ARGS="-DLLAMA_OPENSSL=OFF"')
+        < text.index("installer/fatten_mac_sitepackages.py")
+    )
+    assert (
+        text.index("Install dependencies + PyInstaller")
+        < text.index("Build llama-cpp-python x86_64 slice under Rosetta")
+        < text.index("installer/fatten_mac_sitepackages.py")
+    )
+    requirements = (TREE_ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert 'cryptography>=42.0.0; sys_platform != "darwin"' in requirements
+    assert 'cryptography==48.0.0; sys_platform == "darwin"' in requirements
+    # Decision A: onnxruntime darwin-only pin to the last Intel wheel.
+    assert 'onnxruntime>=1.31.0; sys_platform != "darwin"' in requirements
+    assert 'onnxruntime==1.23.0; sys_platform == "darwin"' in requirements
 
 
 def test_check_mac_pack_lipo_gate_is_darwin_only():

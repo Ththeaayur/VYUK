@@ -1,10 +1,11 @@
 """R18-5 stanfordnlp/dspy rebuild — local prompt optimisation.
 
-Fake Gemini endpoint only: evaluation and tuning are driven
-through an injectable fake opener returning recorded answers,
-against a temp store DB, with a fake key. No real LM is ever
-contacted, no real state is ever touched, and no real credential
-is ever used — the 'key' strings below are obviously fake.
+Fake Gemini client only (brain track Phase 1): evaluation and
+tuning are driven through an injectable fake genai client
+returning recorded answers, against a temp store DB, with a
+fake sign-in (resolve_auth patched to ("oauth", ...)). No real
+LM is ever contacted, no real state is ever touched, and no
+real credential is ever used.
 """
 import json
 import os
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".pkgroot"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -30,35 +32,42 @@ FAKE_KEY = "test-dspy-fake-key-12345"
 ANSWERS = {"capital of France": "Paris", "2+2": "4"}
 
 
-class _Resp:
-    def __init__(self, payload):
-        self._payload = payload
+class _FakeResponse:
+    """What client.models.generate_content returns: just .text."""
 
-    def read(self, n=-1):
-        return self._payload if n < 0 else self._payload[:n]
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
+    def __init__(self, text):
+        self.text = text
 
 
-class _FakeLM:
-    """Recorded Gemini endpoint: answers by the example input, in
+class _FakeModels:
+    def __init__(self, owner):
+        self._owner = owner
+
+    def generate_content(self, model=None, contents=None, **kwargs):
+        return self._owner._answer(contents)
+
+
+class _FakeClient:
+    """Recorded Gemini client: answers by the example input, in
     full sentences unless the instruction says to give only the
-    answer; answers the propose meta-prompt with numbered rewrites."""
+    answer; answers the propose meta-prompt with numbered rewrites.
+    `payload_text` answers every call with one fixed text (the
+    1 MB-cap test); `error` raises on every call (the failure
+    test)."""
 
-    def __init__(self, payload=None):
-        self.payload = payload
+    def __init__(self, payload_text=None, error=None):
+        self.payload_text = payload_text
+        self.error = error
         self.requests = []
+        self.models = _FakeModels(self)
 
-    def __call__(self, req, timeout=None):
-        self.requests.append(req)
-        if self.payload is not None:
-            return _Resp(self.payload)
-        body = json.loads(req.data.decode("utf-8"))
-        text = body["contents"][0]["parts"][0]["text"]
+    def _answer(self, contents):
+        self.requests.append(contents)
+        if self.error is not None:
+            raise self.error
+        if self.payload_text is not None:
+            return _FakeResponse(self.payload_text)
+        text = contents if isinstance(contents, str) else str(contents)
         if text.startswith("Rewrite the following instruction"):
             out = ("1. Answer the question briefly.\n"
                    "2. Give a short answer.")
@@ -75,9 +84,7 @@ class _FakeLM:
                 out = ans
             else:
                 out = "The answer is %s, as you asked." % ans
-        return _Resp(json.dumps(
-            {"candidates": [{"content": {"parts": [{"text": out}]}}]}
-        ).encode("utf-8"))
+        return _FakeResponse(out)
 
 
 def _examples():
@@ -90,19 +97,28 @@ class PromptTuneTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = os.path.join(self.tmp.name, "prompt_tune.sqlite3")
-        self.fake = _FakeLM()
+        self.fake = _FakeClient()
         self._old_key = pt.config.api_key
         self._old_model = pt.config.model_name
         pt.config.api_key = FAKE_KEY
         pt.config.model_name = "gemini-test"
+        # Brain track Phase 1: the LM calls resolve through
+        # gemini_oauth.resolve_auth — fake a signed-in session
+        # (the fake client factory below supplies the client).
+        self._auth = mock.patch(
+            "core.gemini_oauth.resolve_auth",
+            return_value=("oauth", object()))
+        self._auth.start()
 
     def tearDown(self):
+        self._auth.stop()
         pt.config.api_key = self._old_key
         pt.config.model_name = self._old_model
         self.tmp.cleanup()
 
     def _call(self, *args, **kwargs):
-        kwargs.setdefault("_opener", self.fake)
+        kwargs.setdefault("_client_factory",
+                          lambda kind, value: self.fake)
         kwargs.setdefault("_db_path", self.db)
         return pt.prompt_tune(*args, **kwargs)
 
@@ -311,7 +327,7 @@ class PromptTuneTest(unittest.TestCase):
         self.assertIn("datasets: 1", out)
         self.assertIn("runs: 1", out)
         self.assertIn("variant bank: 8", out)
-        self.assertIn("LM: key configured", out)
+        self.assertIn("LM: signed in with Google", out)
         self.assertIn("chain intact: yes", out)
         out = self._call(action="events", limit=20)
         self.assertIn("evaluate dataset #1", out)
@@ -328,18 +344,19 @@ class PromptTuneTest(unittest.TestCase):
         self.assertIn("chain intact: NO", out)
 
     # -- safety -----------------------------------------------------------
-    def test_no_key_refuses_before_sending(self):
+    def test_not_signed_in_refuses_before_sending(self):
+        # Brain track Phase 1: the refusal is the sign-in wording
+        # (was "no Gemini key is configured") — and still no LM
+        # call is spent.
         self._seed()
-        pt.config.api_key = ""
-        try:
+        with mock.patch("core.gemini_oauth.resolve_auth",
+                        return_value=(None, None)):
             before = len(self.fake.requests)
             out = self._call(action="evaluate", prompt_id=1,
                              dataset_id=1)
             self.assertTrue(out.startswith("refused:"), out)
-            self.assertIn("no Gemini key is configured", out)
+            self.assertIn("not signed in with Google", out)
             self.assertEqual(len(self.fake.requests), before)
-        finally:
-            pt.config.api_key = FAKE_KEY
 
     def test_key_never_echoed_or_stored(self):
         self._seed()
@@ -354,19 +371,24 @@ class PromptTuneTest(unittest.TestCase):
 
     def test_big_answer_refused(self):
         self._seed()
-        big = _FakeLM(payload=b"x" * (1024 * 1024 + 1))
+        big = _FakeClient(payload_text="x" * (1024 * 1024 + 1))
         out = pt.prompt_tune(action="evaluate", prompt_id=1,
                              dataset_id=1, metric="exact", limit=1,
-                             _opener=big, _db_path=self.db)
+                             _client_factory=lambda kind, value: big,
+                             _db_path=self.db)
         self.assertIn("1 MB cap", out)
 
-    def test_non_json_answer_refused(self):
+    def test_lm_failure_refused(self):
+        # Brain track Phase 1: the transport is the genai client,
+        # so there is no JSON body to be malformed any more — the
+        # equivalent failure is a client that raises.
         self._seed()
-        bad = _FakeLM(payload=b"not json")
+        bad = _FakeClient(error=ValueError("boom"))
         out = pt.prompt_tune(action="evaluate", prompt_id=1,
                              dataset_id=1, metric="exact", limit=1,
-                             _opener=bad, _db_path=self.db)
-        self.assertIn("was not JSON", out)
+                             _client_factory=lambda kind, value: bad,
+                             _db_path=self.db)
+        self.assertIn("the LM call failed", out)
 
     def test_unknown_action_refuses(self):
         out = self._call(action="bogus")

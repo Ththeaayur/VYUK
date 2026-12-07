@@ -660,25 +660,34 @@ def _stage_mac_pack_for_gate(root: Path):
 
 
 class TesseractIntelTests(unittest.TestCase):
-    def test_w63_intel_job_builds_from_source(self):
+    def test_w63_intel_slice_from_conda_forge(self):
         text = _workflow_text()
-        self.assertIn("build-intel-tesseract", text)
-        self.assertIn("runs-on: macos-15-intel", text)
-        self.assertIn("brew install --build-from-source tesseract", text)
-        self.assertIn("needs: build-intel-tesseract", text)
+        # No Intel Homebrew bottle exists for 5.5.5 (formula
+        # API, arm64 macOS bottles only) and the separate
+        # Intel-runner job is a paid larger runner (macos-15-
+        # intel, out under the $0 rule) — the Intel slice
+        # comes from conda-forge osx-64 via micromamba.
+        self.assertIn("micromamba", text)
+        self.assertIn("--platform=osx-64", text)
+        self.assertIn("conda-forge", text)
+        self.assertIn("tesseract=5.5.5", text)
+        self.assertNotIn("macos-15-intel", text)
+        self.assertNotIn("build-intel-tesseract", text)
+        self.assertNotIn("brew install --build-from-source tesseract",
+                         text)
 
     def test_w63_merge_step_lipos_both_slices(self):
         text = _workflow_text()
-        self.assertIn("Merge the Intel Tesseract slice (universal2)",
-                      text)
         self.assertIn("lipo -create", text)
-        self.assertIn('name: tesseract-intel-5.5.5', text)
-        self.assertIn("arch -x86_64", text)
-        # The merge runs before the Group A gate, or the gate
-        # would pass a thin binary.
+        self.assertIn("x86_64", text)
+        # The merge lives in the Tesseract staging step, before
+        # the Group A gate, or the gate would pass a thin binary.
         self.assertLess(
-            text.index("Merge the Intel Tesseract slice"),
+            text.index("lipo -create"),
             text.index("check_mac_pack.py --require --verify-sha"))
+        # The step fails loudly when either slice is missing.
+        self.assertIn("has no arm64 slice", text)
+        self.assertIn("has no x86_64 slice", text)
 
     def test_w63_gate_requires_both_slices_on_darwin(self):
         import installer.check_mac_pack as gate

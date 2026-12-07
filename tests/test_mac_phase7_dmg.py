@@ -44,8 +44,19 @@ RELEASE_NOTES = ROOT / "installer" / "MAC_RELEASE_NOTES.md"
 # as a side effect of the Mac work — if the Windows job ever needs
 # a deliberate change, update this pin in the same commit and say
 # why in the commit message.
+# Merge #7: updated to the installer Phase 1 workflow (the F-0
+# fix — Lite staging deleted, Stage Whisper added, Verify now
+# Whisper-present + GGUF-absent). The digest below is exactly
+# install-phase5's workflow; the guard still fails on any other
+# change to the file.
+# Merge of main @ e8cbad2 into mac-install-phase1 (2026-12-07):
+# main's workflow moved again since the install-phase5 pin
+# (Phase 1 Slim pipeline wording + draft-Release step +
+# contents: write for the release step). The Mac work did not
+# touch the file — the merged tree's copy is byte-identical to
+# main's (verified: sha256 of origin/main's copy matches).
 WIN_WORKFLOW_SHA256 = (
-    "47b002d243ead92e22d0d35777b4bf49d632630efdcf7a74d0ee0878d6e05f5b"
+    "88a064b5901b5c0c6eefb41ba427e9462879aed4ba5ebae1850c9d7d55d86ed6"
 )
 
 # Group A-owned paths the Mac workflow references before they
@@ -334,10 +345,14 @@ def test_no_gatekeeper_disable_anywhere_in_tree():
 
 def test_onboarding_mac_page_wired_darwin_only_in_source():
     """The Mac guide page exists, is built only on darwin, sits
-    first in the permissions stage, and is skipped by the
-    choice-only (brain-only) flow. Source-level pins so this
-    holds on interpreters without Qt; the live-dialog test below
-    proves it renders."""
+    inside the voice step, and is skipped by the choice-only
+    (brain-only) flow. Source-level pins so this holds on
+    interpreters without Qt; the live-dialog test below proves
+    it renders. Merge #7: the old "first in the permissions
+    stage" wording and the browser-page anchor are gone — the
+    installer cut deleted the permissions stage and the browser
+    ask page; the guide is built before the page order is
+    assembled instead."""
     pages_src = (ROOT / "gui" / "onboarding_pages.py").read_text(
         encoding="utf-8")
     assert "def _page_mac_first_run" in pages_src
@@ -353,9 +368,10 @@ def test_onboarding_mac_page_wired_darwin_only_in_source():
     assert 'if sys.platform == "darwin":' in dlg_src
     build_at = dlg_src.index(
         "self._mac_first_run_page = self._page_mac_first_run()")
-    browser_at = dlg_src.index("self._browser_page = self._page_browser()")
-    assert build_at < browser_at, (
-        "the Mac guide page must be built before the ask pages")
+    order_at = dlg_src.index("self._page_order = [")
+    assert build_at < order_at, (
+        "the Mac guide page must be built before the page order "
+        "is assembled")
     assert "self._mac_first_run_page = None" in dlg_src
 
     flow_src = (ROOT / "gui" / "onboarding_flow.py").read_text(
@@ -494,11 +510,19 @@ def test_mac_guide_page_present_on_darwin_only(_qt_dialog):
         try:
             assert dlg._mac_first_run_page is not None
             assert dlg._mac_first_run_page in dlg._page_order
+            # Merge #7: the old "permissions" stage name is gone
+            # with the installer's 3-step cut — the guide is an
+            # interstitial inside the voice step now, after the
+            # mic page and last in the walked order (the browser
+            # page it used to anchor against is a deleted None
+            # sentinel in installer Phase 4).
             assert dlg._stage_of_page(dlg._mac_first_run_page) == (
-                "permissions")
+                "voice")
             assert dlg._mac_first_run_page in dlg._applicable_pages()
             idx = {w: i for i, w in enumerate(dlg._page_order)}
-            assert idx[dlg._mac_first_run_page] < idx[dlg._browser_page]
+            assert idx[dlg._mic_page] < idx[dlg._mac_first_run_page]
+            assert idx[dlg._mac_first_run_page] == (
+                len(dlg._page_order) - 1)
             text = _page_text(dlg._mac_first_run_page)
             for term in ("Microphone", "Screen Recording",
                          "Accessibility", "Gatekeeper", "Open Anyway",

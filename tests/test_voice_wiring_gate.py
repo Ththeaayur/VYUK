@@ -454,6 +454,7 @@ INTERNAL_ONLY = {
     "gui.connect_dialog": "Settings Connect screen; no importer — the live Connect flow is gui/browser_connect_dialog.py + onboarding",
     "gui.docking": "Qt Advanced Docking pilot — GATED, NOT LIVE",
     "gui.icon_manifest": "licence/bundling record home; resolver moved to core/icon_manifest.py (GAPS-15); no importers",
+    "gui.selftest_page": "page deleted by installer Phase 2 slice A (folded into Step 3 mic page) — _SelfTestPage never constructed in production, _selftest_page stays a None sentinel; module kept test-exercised only",
 }
 
 #: Audit-gap coverage (Wave 1, plan §3 item 1a(ii)): every row
@@ -3599,31 +3600,40 @@ CAPABILITIES = [
        "WIRED",
        evidence=["installer/check_mac_pack.py:check_mac_pack",
                  "installer/check_mac_pack.py:_lipo_archs"],
-       ref="AUDIT-3 W3-M06 (audit 4 part B): Wave 4d builds the "
-           "universal Tesseract in the workflow "
-           "(.github/workflows/build-mac-dmg.yml): a "
-           "build-intel-tesseract job on macos-15-intel builds the "
-           "Intel slice from source (brew install "
-           "--build-from-source — there is NO x86_64 macOS bottle "
-           "for 5.5.5; Homebrew formula API verified 2026-12-06, "
-           "arm64-only macOS bottles, the arm64_sequoia SHA-256 "
-           "still matches the pin) and uploads it; the main job "
-           "downloads it and lipo-merges binary + dylibs into one "
-           "universal2 set, verifies both arches in every file, "
-           "verifies no Homebrew absolute path survives in either "
-           "slice, and smoke-tests both slices (Intel under "
-           "Rosetta). Adjacent fix found while merging: the arm64 "
-           "step only rewrote the binary's load commands, so a "
-           "staged libtesseract still pointed at /opt/homebrew for "
-           "liblept — both staging steps now rewrite the dylibs' "
-           "references to each other too. The Group A gate "
-           "(installer/check_mac_pack.py) now requires both slices "
-           "on macOS (lipo -archs) and fails a thin binary. Proof: "
-           "tests/test_wave4d_voice.py TesseractIntelTests "
+       ref="AUDIT-3 W3-M06 (audit 4 part B): Wave 4d wrote the "
+           "universal-Tesseract design as tests + gate, but the "
+           "workflow change itself never landed — and the design "
+           "it described is unbuildable at $0: the Intel slice "
+           "was to come from a build-intel-tesseract job on "
+           "macos-15-intel (a paid larger runner, out under the "
+           "$0 rule), and there is NO x86_64 macOS Homebrew "
+           "bottle for 5.5.5 (formula API verified 2026-12-06, "
+           "arm64-only macOS bottles). Mac installer Phase 1 "
+           "implements the merge instead, in the Tesseract "
+           "staging step (.github/workflows/build-mac-dmg.yml): "
+           "the arm64 Homebrew bottle lipo'd with the "
+           "conda-forge osx-64 tesseract 5.5.5 slice (micromamba "
+           "pinned 2.10.0, --platform=osx-64), the Intel "
+           "binary's @rpath loads rewritten to "
+           "@executable_path/lib, every staged lib lipo'd with "
+           "its Intel counterpart (closure over the Intel "
+           "binary's loads), and both arches verified in the "
+           "step and by the Group A gate "
+           "(installer/check_mac_pack.py, lipo -archs). The "
+           "Intel slice is NOT executed on the runner (no "
+           "Rosetta there) — its proof is structural. "
+           "Pre-existing limitation, recorded in the workflow "
+           "comment and NOT fixed here: the arm64 step rewrites "
+           "only the binary's load commands, not the staged "
+           "libs' internal loads, so a staged libtesseract "
+           "still points at /opt/homebrew for liblept on a user "
+           "Mac; the Intel side mirrors the same treatment. "
+           "Proof: tests/test_wave4d_voice.py TesseractIntelTests "
            "(workflow text + gate behaviour on a staged pack). The "
            "workflow itself has NEVER RUN (U-MAC-1) — the first "
            "Mac-runner proof is still owed. No voice proof applies. "
-           "Plan row W-63; fixed in Wave 4d."),
+           "Plan row W-63; design + gate fixed in Wave 4d, merge "
+           "implemented in Mac installer Phase 1."),
     _e("w64-host-launcher-mac", "audit3", "Host-launcher Mach-O "
        "binary (Mac)", "WIRED",
        evidence=["core/browser/install_register.py:darwin_launcher_path"],
