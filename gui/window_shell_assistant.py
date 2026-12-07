@@ -1444,6 +1444,17 @@ class ShellAssistantMixin:
         self._btn_dictate.setAttribute(
             Qt.WidgetAttribute.WA_DontShowOnScreen)
         self._btn_dictate.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Run #27 (2026-12-08): the phantom painted as a 640x480
+        # dark panel at the top-left on real Windows. A parented
+        # widget with no layout keeps Qt's 640x480 default size,
+        # and the narrow rule's setVisible(True) makes it paint
+        # despite WA_DontShowOnScreen — the pencil in the panel
+        # is this button's icon. Park it off-screen so it can
+        # never cover the window; the narrow rule still measures
+        # it by sizeHint, and .click() still works for the
+        # overflow menu.
+        self._btn_dictate.move(-1000, -1000)
+        self._btn_dictate.hide()
 
         # Phase 2 (chatbox #19): the waveform only takes dock
         # width while sound is actually flowing (the telemetry
@@ -1505,6 +1516,12 @@ class ShellAssistantMixin:
         self.btn_screen.setAttribute(
             Qt.WidgetAttribute.WA_DontShowOnScreen)
         self.btn_screen.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Run #27 (2026-12-08): same phantom as Dictate above —
+        # it is 42x42 at (0, 0) and would show as a small button
+        # at the top-left once Dictate is parked. Park it
+        # off-screen too.
+        self.btn_screen.move(-1000, -1000)
+        self.btn_screen.hide()
 
         # P3 (§4.1): the overflow button — the last control in
         # the pill. Dictate and Share screen live in its menu
