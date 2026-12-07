@@ -287,7 +287,7 @@ end;
 function InitializeSetup(): Boolean;
 var
   Drive: String;
-  FreeSpace: Int64;
+  FreeSpace, TotalSpace: Int64;
   NeedGB, HaveGB: String;
 begin
   Result := True;
@@ -296,7 +296,7 @@ begin
     Drive := ExtractFileDrive(ExpandConstant('{pf}'));
   if Drive = '' then
     Exit;
-  if not GetSpaceOnDisk64(Drive, FreeSpace, nil) then
+  if not GetSpaceOnDisk64(Drive, FreeSpace, TotalSpace) then
     Exit;
   if FreeSpace >= (3 * 1024 * 1024 * 1024) then
     Exit;
