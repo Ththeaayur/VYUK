@@ -468,7 +468,10 @@ class TestLedgerCloudRequests(unittest.TestCase):
 
     def test_counts_live_and_cloud_text_rows(self):
         ledger = self._ledger()
-        today = time.strftime("%Y-%m-%d", time.localtime())
+        # Brain track Phase 2: the count's day is the PACIFIC
+        # day now, not the local day — compute it from the
+        # ledger's own Pacific helper.
+        today = cost_mod._pacific_today()
         for _ in range(3):
             self._record(ledger, "live")
         for _ in range(2):
@@ -478,10 +481,9 @@ class TestLedgerCloudRequests(unittest.TestCase):
 
     def test_local_turns_and_other_days_do_not_count(self):
         ledger = self._ledger()
-        today = time.strftime("%Y-%m-%d", time.localtime())
+        today = cost_mod._pacific_today()
         yesterday_ts = time.time() - 86400
-        yesterday = time.strftime(
-            "%Y-%m-%d", time.localtime(yesterday_ts))
+        yesterday = cost_mod._pacific_today(now=yesterday_ts)
         self._record(ledger, "live")
         self._record(ledger, "local")
         self._record(ledger, "local")
@@ -513,7 +515,14 @@ class TestLedgerCloudRequests(unittest.TestCase):
             self._record(ledger, "cloud_text")
         status = ledger.cloud_request_status()
         self.assertEqual(status["action"], "over")
-        self.assertIn("likely used up", status["warning"])
+        # Brain track Phase 2: "over" is now ENFORCED, so the
+        # warning IS the shared cap-hit sentence (the cap, the
+        # turns used, the midnight-Pacific reset) — not the old
+        # advisory "likely used up" guess.
+        self.assertIn("You've used 10 of your 10 cloud turns "
+                      "for today", status["warning"])
+        self.assertIn("midnight Pacific", status["warning"])
+        self.assertIn("only this device", status["warning"])
 
     def test_empty_ledger_is_ok(self):
         ledger = self._ledger()

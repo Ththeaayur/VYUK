@@ -245,12 +245,83 @@ DATA_IS_A_FOLDER = (
 # §5b (N-1): the single-OAuth-client dependency, disclosed in one
 # sentence on the privacy screen and in first-run copy — never
 # discovered by the user when it breaks.
+#
+# Brain track Phase 3 (3c) — beta notice: on the free tier Google
+# may use prompts to improve its products (Gemini API terms,
+# verified 2026-10-18 — see GEMINI_PRIVACY_ROW "stored" below).
+# One sentence, shared: FREE_TIER_PROMPT_USE_NOTICE is the
+# constant the cap screen reuses when Phase 2 builds it, and
+# FREE_CLOUD_NOT_GUARANTEED carries it so the privacy screen /
+# first-run copy (GEMINI_PRIVACY_ROW "cost") says it today.
+FREE_TIER_PROMPT_USE_NOTICE = (
+    "On the free tier, Google may use your prompts to improve "
+    "its products."
+)
 FREE_CLOUD_NOT_GUARANTEED = (
     "The free cloud brain signs in through VYUK's one Google app — "
     "if Google ever disables it, the free cloud brain stops and "
     "VYUK keeps working on the local brain. The free cloud brain "
-    "is not guaranteed."
+    "is not guaranteed. " + FREE_TIER_PROMPT_USE_NOTICE
 )
+
+# Brain track Phase 4 (4a-ii): the paid-tier twin of
+# FREE_CLOUD_NOT_GUARANTEED. Once billing is on for the project,
+# two things change: the brain is a paid quota, not a free
+# allowance — so no sentence may name the free tier — and the
+# prompt-use notice drops, because a Google account with billing
+# turned on is never used that way (the onboarding tier hint
+# already says so, gui/onboarding_pages.py). The single-app
+# dependency stays: billing does not buy a second Google app.
+# The paid prompt-use behaviour is re-verified in launch week
+# (Phase 4c); this wording states the rule the onboarding copy
+# already states, it does not invent a new one.
+PAID_CLOUD_NOT_GUARANTEED = (
+    "The cloud brain signs in through VYUK's one Google app — "
+    "if Google ever disables it, the cloud brain stops and "
+    "VYUK keeps working on the local brain. The cloud brain "
+    "is not guaranteed. With billing turned on, Google does not "
+    "use your prompts to improve its products."
+)
+
+
+def gemini_cloud_disclosure(billing_mode=None) -> str:
+    """The one-sentence cloud-brain disclosure for the Gemini
+    row: FREE_CLOUD_NOT_GUARANTEED while billing is off,
+    PAID_CLOUD_NOT_GUARANTEED once it is on. ``billing_mode``
+    None reads the VYUK_BILLING_MODE flag at call time, so
+    flipping the env swaps the disclosure with no code change.
+    Lazy import: this module is imported early and widely, and
+    the flag reader must not become a hard dependency."""
+    from .brain.cloud_failure import (  # noqa: PLC0415
+        is_paid_billing as _is_paid_billing)
+    if _is_paid_billing(billing_mode):
+        return PAID_CLOUD_NOT_GUARANTEED
+    return FREE_CLOUD_NOT_GUARANTEED
+
+
+def gemini_privacy_row(billing_mode=None) -> dict:
+    """The Gemini privacy row, for the current billing mode: a
+    copy of GEMINI_PRIVACY_ROW while billing is off; the paid
+    variant once it is on — display drops "(free, …)", cost
+    names paid billing, and the stored line drops the free-tier
+    prompt-use clause (paid-tier words are not used to improve
+    Google's products). The retention figures are the same
+    terms the free row cites; only the prompt-use clause
+    changes. ``billing_mode`` None reads the flag at call time."""
+    row = dict(GEMINI_PRIVACY_ROW)
+    from .brain.cloud_failure import (  # noqa: PLC0415
+        is_paid_billing as _is_paid_billing)
+    if not _is_paid_billing(billing_mode):
+        return row
+    row["display"] = "Gemini (via VYUK's sign-in)"
+    row["cost"] = ("paid — billed to VYUK's Google project, via "
+                   "VYUK's sign-in. " + PAID_CLOUD_NOT_GUARANTEED)
+    row["stored"] = ("Google says (Gemini API terms, verified "
+                     "2026-10-18): 55 days for abuse monitoring; "
+                     "paid-tier words are not used to improve "
+                     "Google's products; Live session state up to "
+                     "24 hours.")
+    return row
 
 
 def is_known_egress_destination(destination) -> bool:
@@ -496,7 +567,7 @@ GEMINI_PRIVACY_ROW = {
 RETENTION_NOT_STATED = "retention not stated by the provider"
 
 
-def provider_privacy_rows(registry=None) -> list:
+def provider_privacy_rows(registry=None, billing_mode=None) -> list:
     """The provider privacy rows (D-PRIV-1/2): local first,
     Gemini second, then one row per registry provider, in
     registry order. ``registry`` is the Phase 11 provider
@@ -505,8 +576,16 @@ def provider_privacy_rows(registry=None) -> list:
     row carries all PROVIDER_PRIVACY_COLUMNS; a row that would
     miss one is a bug, and the suite asserts it. No row
     contains a BANNED_PHRASES promise — the suite greps the
-    rendered rows for them."""
-    rows = [dict(LOCAL_PRIVACY_ROW), dict(GEMINI_PRIVACY_ROW)]
+    rendered rows for them.
+
+    Brain track Phase 4 (4a-ii): ``billing_mode`` ("free" /
+    "paid", None reads the VYUK_BILLING_MODE flag at call time)
+    selects the Gemini row's wording — the paid row never names
+    the free tier. The default (None, flag unset) is the free
+    row, so every existing caller is unchanged.
+    """
+    rows = [dict(LOCAL_PRIVACY_ROW),
+            gemini_privacy_row(billing_mode=billing_mode)]
     for pid, row in (registry or {}).items():
         row = row or {}
         display = (row.get("display") or "").strip() or str(pid)

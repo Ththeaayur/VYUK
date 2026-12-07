@@ -958,7 +958,7 @@ def _do_translation(store, kind, args, _db_path=None):
 
 
 def _translate_one(store, conn, project, row, source_lang, target,
-                   _opener):
+                   _opener, _client_factory=None):
     """Machine-translate one key's source-language text into one
     target language. Returns (text, source_hash, error)."""
     src = conn.execute(
@@ -975,7 +975,8 @@ def _translate_one(store, conn, project, row, source_lang, target,
               " no markdown.\n\n%s"
               % (source_lang, target, source_text))
     from .prompt_tune import _lm_call as _gemini_call
-    answer, err = _gemini_call(prompt, None, _opener=_opener)
+    answer, err = _gemini_call(prompt, None, _opener=_opener,
+                               _client_factory=_client_factory)
     if err:
         return None, None, err
     if not answer or not answer.strip():
@@ -988,7 +989,8 @@ def _translate_one(store, conn, project, row, source_lang, target,
         source_text.encode("utf-8")).hexdigest(), None
 
 
-def _do_translate(store, args, _opener=None, _db_path=None):
+def _do_translate(store, args, _opener=None, _db_path=None,
+                    _client_factory=None):
     store = store or _TranslationsStore(_db_path)
     with _LOCK:
         conn = store._connect()
@@ -1041,7 +1043,8 @@ def _do_translate(store, args, _opener=None, _db_path=None):
                         continue
                     text, source_hash, err = _translate_one(
                         store, conn, project, row, source_lang,
-                        target, _opener)
+                        target, _opener,
+                        _client_factory=_client_factory)
                     if err:
                         failed.append("%s:%s (%s)"
                                       % (row[2], target, err))
@@ -1270,7 +1273,8 @@ def _handler(action=None, kind=None, project=None, name=None, key=None,
              language=None, text=None, description=None, tags=None,
              base_language=None, target_languages=None,
              source_language=None, file=None, format=None, limit=None,
-             detail=None, _store=None, _opener=None, _db_path=None):
+             detail=None, _store=None, _opener=None, _db_path=None,
+             _client_factory=None):
     """The funnel entry point for `translations`.
 
     action: project | key | translation | translate | import |
@@ -1300,7 +1304,8 @@ def _handler(action=None, kind=None, project=None, name=None, key=None,
         elif action == "translate":
             status, msg, data = _do_translate(store, args,
                                               _opener=_opener,
-                                              _db_path=_db_path)
+                                              _db_path=_db_path,
+                                              _client_factory=_client_factory)
         elif action == "import":
             status, msg, data = _do_import(store, args, _db_path)
         elif action == "export":

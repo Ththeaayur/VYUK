@@ -416,8 +416,16 @@ class TestRouterNeverReturnsCloud(unittest.TestCase):
                           ("lite", "balanced", "quality"),
                           f"query {query!r} routed to "
                           f"{decision['tier']!r}")
-            self.assertNotIn("cloud", str(decision).lower())
-            self.assertNotIn("gemini", str(decision).lower())
+            # Brain track Phase 2: the decision now carries the
+            # daily-cap input (cloud_allowed / cap_hit), so the
+            # no-cloud check reads the ROUTING outcome (tier /
+            # file / reason), not the whole dict repr — the cap
+            # flags name the cloud without routing to it.
+            for field in ("tier", "file", "reason"):
+                self.assertNotIn("cloud",
+                                 str(decision.get(field) or "").lower())
+                self.assertNotIn("gemini",
+                                 str(decision.get(field) or "").lower())
 
     def test_route_for_turn_local_only(self):
         from core.query_routing import route_for_turn
@@ -440,7 +448,13 @@ class TestRouterNeverReturnsCloud(unittest.TestCase):
         decision = route_query("what time is it")
         self.assertIsNone(decision["tier"])
         self.assertEqual(decision["rule"], "unavailable")
-        self.assertNotIn("cloud", str(decision).lower())
+        # Brain track Phase 2: see test_route_query_local_only —
+        # the cap flags (cloud_allowed / cap_hit) name the cloud
+        # without routing to it, so the check reads the routing
+        # outcome, not the whole dict repr.
+        for field in ("tier", "file", "reason"):
+            self.assertNotIn("cloud",
+                             str(decision.get(field) or "").lower())
 
 
 # ---------------------------------------------------------------------------

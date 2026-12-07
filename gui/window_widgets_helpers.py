@@ -304,6 +304,24 @@ def _friendly_error(raw: str) -> str:
         "technical details — or just press Connect to try again."
     )
 
+
+def _first_sentence(text: str | None) -> str | None:
+    """The first sentence of a reason ("..." up to the first
+    ". "), or None when there is none. Brain track Phase 2
+    (2c): the cap-hit GUI line reuses the shared cap-hit
+    sentence verbatim from the reason that already carries it
+    — never a rebuilt paraphrase."""
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if ". " in stripped:
+        first = stripped.split(". ", 1)[0].strip()
+        return first + "." if first and not first.endswith(".") else first
+    return stripped
+
+
 def _friendly_fallback(reason: str) -> str:
     """v5.17: one plain sentence for the brain proxy's cloud→local
     fallback — why the cloud brain didn't connect, and what she did
@@ -320,17 +338,77 @@ def _friendly_fallback(reason: str) -> str:
     if any(w in low for w in (
             "live_quota", "quota", "429", "resource_exhausted",
             "resource exhausted", "rate limit", "rate_limit",
-            "free cloud allowance")):
+            "free cloud allowance", "cloud allowance is used up")):
+        # Brain track Phase 4 (4a-ii): the proxy's reason IS the
+        # shared quota sentence — reuse it verbatim (capitalised),
+        # so the chat line names the free tier only while billing
+        # is off, and the paid sentence once it is on. A raw
+        # status string (a bare 429 with no sentence) keeps the
+        # canonical free-tier sentence below: no reason the GUI
+        # ever receives raw is a paid-tier sentence, and the
+        # proxy always sends the sentence, so the hardcoded line
+        # is the fallback, not the source of truth.
+        sentence = (reason or "").strip()
+        if ". " in sentence:
+            sentence = sentence.split(". ", 1)[0].strip()
+        if "allowance is used up" in sentence.lower():
+            if sentence and not sentence.endswith("."):
+                sentence += "."
+            sentence = sentence[:1].upper() + sentence[1:]
+            return (
+                f"{sentence} I've switched to the on-device brain so "
+                "you can keep talking — I'll try the cloud again "
+                "tomorrow."
+            )
         return (
             "The free cloud allowance is used up; on-device brain "
             "until it resets at midnight Pacific. I've switched to "
             "the on-device brain so you can keep talking — I'll "
             "try the cloud again tomorrow."
         )
+    if "cloud turns for today" in low:
+        # Brain track Phase 2 (2c): the daily-cap fallback is
+        # its own cause — the shared cap-hit sentence, verbatim
+        # as the first sentence (the proxy announces FALLBACK
+        # with the sentence, and the Settings truth line reads
+        # the same reason), never the pool-empty sentence above.
+        # The sentence is taken from the reason, not rebuilt
+        # here, so the two can never drift into paraphrases.
+        # Checked before the generic branches below: the
+        # sentence must never be relabelled as a key, network,
+        # or generic failure.
+        sentence = _first_sentence(reason)
+        if sentence:
+            return (
+                f"{sentence} I've switched to the on-device brain so "
+                "you can keep talking."
+            )
     if "missing_api_key" in low or "missing api key" in low:
         why = "no API key is saved for the cloud brain"
     elif "model_rejected" in low:
         why = "Google refused the voice models for that key"
+    elif "sign_in_expired" in low or "sign-in has expired" in low:
+        # Brain track Phase 3 (3b): an expired sign-in is its
+        # own cause — the shared sentence, verbatim as the first
+        # sentence, never the allowance sentence. Checked before
+        # the api-key branch below: the sentence names a sign-in,
+        # not a key, and must not be relabelled as one.
+        return (
+            "Your Google sign-in has expired or was revoked — sign in "
+            "again in Settings. I've switched to the on-device brain so "
+            "you can keep talking."
+        )
+    elif "no network — local only" in low:
+        # Brain track Phase 3 (3b): a confirmed-offline fallback
+        # is its own cause — the shared one-line sentence,
+        # verbatim as the first sentence. Checked before the
+        # generic network branch below ("network" would claim
+        # it): the offline line names the cause, the generic
+        # branch only says the cloud couldn't be reached.
+        return (
+            "No network — local only. I've switched to the on-device "
+            "brain so you can keep talking."
+        )
     elif "api key" in low or "401" in low or "403" in low or "permission" in low:
         why = "Google rejected that API key"
     elif any(w in low for w in (

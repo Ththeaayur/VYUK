@@ -15,10 +15,24 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import random
+import time
 from typing import Any, Callable
 from ..config import config  # Phase 3 B2h: brain hub moved to core/brain/brain.py
 from ..provider_identity import Engine, TEXT_PROVIDERS  # GAPS-22 (B-V3): engine identity
 from .brain_helpers import _bump_epoch  # INTENTIONAL (brain split B5): helper moved out, imported where used
+from .cloud_failure import (  # Brain track Phase 3: one shared failure classification
+    AUTH_STATUS_MARKERS as _AUTH_STATUS_MARKERS,
+    OFFLINE_FALLBACK_MESSAGE,
+    QUOTA_STATUS_MARKERS as _QUOTA_STATUS_MARKERS,
+    SIGN_IN_EXPIRED_MESSAGE,
+    cap_hit_message,
+    classify_cloud_failure,
+    default_offline_probe,
+    is_auth_status_text,
+    is_paid_billing as _is_paid_billing,
+    is_quota_status_text,
+)
 from .engine_health import can_serve_configured  # GAPS-22 (B-V10): can_serve
 from .engine_session import check_session_conforms  # GAPS-22 (B-V4): _bind check
 
@@ -37,6 +51,20 @@ except Exception:  # noqa: BLE001 — zoneinfo/tzdata missing
 # sentence, never three paraphrases that can drift.
 QUOTA_FALLBACK_MESSAGE = (
     "the free cloud allowance is used up; on-device brain "
+    "until it resets at midnight Pacific")
+
+# Brain track Phase 4 (4a-ii): the paid-tier twin of the sentence
+# above. Once billing is on for the project, the pool is a paid
+# quota, not a free allowance — the sentence drops "free" and
+# nothing else. The reset clause is unchanged: the day-block
+# (cloud_quota_blocked.json, Pacific day) is the same mechanism
+# on either tier, so the midnight-Pacific reset is still true.
+# quota_fallback_message() picks between the two by the
+# VYUK_BILLING_MODE flag; this constant is the free default's
+# twin, never the default itself (existing tests pin
+# QUOTA_FALLBACK_MESSAGE as the free sentence).
+QUOTA_FALLBACK_MESSAGE_PAID = (
+    "the cloud allowance is used up; on-device brain "
     "until it resets at midnight Pacific")
 
 # Phase 18 §5b (N-1): the single-OAuth-client SPOF, as a
@@ -58,25 +86,20 @@ AUTH_FALLBACK_MESSAGE = (
     "local brain")
 
 # Status-text markers for an auth refusal (a dead sign-in,
-# not a missing one). Mirrors the classifier in
-# core/voice/live_client_error_cost._classify_key_error
-# (model, then quota, then network, then auth — order is
-# load-bearing) and the GUI's fatal list
-# (gui/window_widgets_helpers._is_fatal_error), so the proxy,
-# the GUI, and the diagnostic can never disagree about what
-# counts as auth. Checked AFTER _is_quota_status: a quota
-# body can contain the word "invalid", which an auth check
-# would misread as a key problem. Deliberately NOT matched:
-# bare "api key" (MISSING_API_KEY is no key configured, not
-# a dead one — its fix is "add a key", not this sentence)
-# and bare "invalid" (quota bodies contain it). A bare 401 /
-# 403 with no wording is not matched either — the code alone
-# in a status string is too weak; the tree's real auth
-# statuses always carry wording (the Groq 401 names the key,
-# the SDK names the grant).
-_AUTH_STATUS_MARKERS = (
-    "invalid_grant", "unauthenticated", "unauthorized",
-)
+# not a missing one). The tuples and the classifiers live in
+# core/brain/cloud_failure.py (Brain track Phase 3: one shared
+# classification for the proxy, the GUI, and the diagnostic);
+# these names stay here as aliases so existing importers
+# (tests/test_phase18_accounts.py) keep working. Checked AFTER
+# _is_quota_status: a quota body can contain the word "invalid",
+# which an auth check would misread as a key problem.
+# Deliberately NOT matched: bare "api key" (MISSING_API_KEY is
+# no key configured, not a dead one — its fix is "add a key",
+# not this sentence) and bare "invalid" (quota bodies contain
+# it). A bare 401 / 403 with no wording is not matched either
+# — the code alone in a status string is too weak; the tree's
+# real auth statuses always carry wording (the Groq 401 names
+# the key, the SDK names the grant).
 
 
 def _is_auth_status(status: str) -> bool:
@@ -84,17 +107,13 @@ def _is_auth_status(status: str) -> bool:
     sign-in is dead (see _AUTH_STATUS_MARKERS). Pure string
     match — the proxy never sees the exception behind the
     status. Callers check quota FIRST (see above)."""
-    low = (status or "").lower()
-    if any(marker in low for marker in _AUTH_STATUS_MARKERS):
-        return True
-    if ("401" in low or "403" in low) and any(
-            marker in low for marker in (
-                "api key", "api_key", "invalid", "permission")):
-        return True
-    return False
+    return is_auth_status_text(status)
 
-# Status-text markers for a quota / rate-limit refusal. This
-# mirrors the markers the GUI already keys on
+# Status-text markers for a quota / rate-limit refusal. The
+# tuple and the classifier live in core/brain/cloud_failure.py
+# (Brain track Phase 3: one shared classification); this name
+# stays here as an alias so existing importers keep working.
+# Mirrors the markers the GUI already keys on
 # (gui/window_widgets_helpers._is_fatal_error /
 # _friendly_error: "live_quota", "quota", "429",
 # "resource_exhausted", "rate limit") and the classifier in
@@ -103,11 +122,21 @@ def _is_auth_status(status: str) -> bool:
 # what counts as quota. Kept as a string list because the
 # proxy only ever sees status STRINGS, never the exception
 # _is_quota_error takes.
-_QUOTA_STATUS_MARKERS = (
-    "live_quota", "quota", "429", "resource_exhausted",
-    "resource exhausted", "rate limit", "rate_limit",
-    "ratelimit", "too many requests",
-)
+
+# Brain track Phase 3 (3a): the 429 backoff bounds. A quota
+# refusal backs off a RANDOM delay in this window before the
+# next cloud attempt — jittered so a fleet of restarts cannot
+# synchronise into a retry stampede, bounded so the cloud is
+# never shelved for longer than five minutes by a transient
+# per-minute 429. The day-block file (cloud_quota_blocked.json)
+# is the separate, longer memory: it stops same-day retry after
+# a CONFIRMED day-exhaustion. The backoff is the minutes-scale
+# throttle, and for BYOK providers — whose 429 is transient and
+# who are never day-blocked — it is the only throttle. Bounds
+# are stated here and in the report; tests assert sampled delays
+# lie inside them and differ (jitter, not a fixed delay).
+CLOUD_BACKOFF_MIN_SECONDS = 60.0
+CLOUD_BACKOFF_MAX_SECONDS = 300.0
 
 # File holding the Pacific date the cloud quota last ran out
 # on, so a restart the same day does not retry the cloud
@@ -127,19 +156,31 @@ _QUOTA_STATUS_MARKERS = (
 QUOTA_STATE_FILENAME = "cloud_quota_blocked.json"
 
 
-def quota_fallback_message(provider=None) -> str:
+def quota_fallback_message(provider=None, billing_mode=None) -> str:
     """The plain-words quota sentence for a provider. Gemini
     and Groq keep the pinned Commercial Phase 4 sentence (the
     free cloud allowance, midnight-Pacific reset — one sentence
     shared by the FALLBACK status, the GUI line, and the
     Settings truth line). A BYOK provider names itself and its
     transient rate limit instead: no day boundary is promised,
-    because there isn't one."""
+    because there isn't one.
+
+    Brain track Phase 4 (4a-ii): once billing is on
+    (VYUK_BILLING_MODE=paid, or an explicit billing_mode),
+    the Gemini/Groq sentence is the paid twin
+    (QUOTA_FALLBACK_MESSAGE_PAID) — the pool is a paid quota
+    then, not a free allowance, and the wording must not name
+    the free tier. The BYOK sentence never named the free tier,
+    so the flag leaves it alone. ``billing_mode`` None reads
+    the flag at call time, so flipping the env swaps the
+    sentence with no code change."""
     from ..voice.cloud_text_helpers import (  # lazy: avoids a
         _provider_display, _provider_id)  # brain↔voice import cycle
 
     pid = _provider_id(provider) if provider else None
     if pid in (None, "gemini", "groq"):
+        if _is_paid_billing(billing_mode):
+            return QUOTA_FALLBACK_MESSAGE_PAID
         return QUOTA_FALLBACK_MESSAGE
     return (f"the {_provider_display(pid)} rate limit was hit; "
             "on-device brain for now — try again shortly")
@@ -168,8 +209,46 @@ def _is_quota_status(status: str) -> bool:
     """True when a status string is a quota / rate-limit
     refusal (see _QUOTA_STATUS_MARKERS). Pure string match —
     the proxy never sees the exception behind the status."""
-    low = (status or "").lower()
-    return any(marker in low for marker in _QUOTA_STATUS_MARKERS)
+    return is_quota_status_text(status)
+
+
+def fallback_message_for_kind(kind, provider=None, requests=None,
+                              budget=None, billing_mode=None):
+    """The one shared classification -> sentence map (Brain
+    track Phase 3, slice 3b): a failure kind names exactly one
+    sentence, so the voice reply, the GUI fallback line, and
+    the Settings truth line can never drift into paraphrases.
+
+    * "quota" -> quota_fallback_message(provider) (the pool-empty
+      sentence; a BYOK provider names its own transient limit).
+      Brain track Phase 4 (4a-ii): ``billing_mode`` passes
+      through to it — "paid" selects the paid twin, which
+      never names the free tier. None reads the flag at call
+      time.
+    * "sign_in_expired" -> SIGN_IN_EXPIRED_MESSAGE, verbatim the
+      live client's sentence — never the allowance sentence.
+    * "auth" -> AUTH_FALLBACK_MESSAGE (the mid-session dead
+      sign-in; Phase 18 pins this sentence).
+    * "offline" -> OFFLINE_FALLBACK_MESSAGE, one plain line.
+    * "cap_hit" -> cap_hit_message(requests, budget) (Brain
+      track Phase 2, slice 2c): the per-user daily cap ran out
+      — distinct from "quota" (the pool ran out for everyone).
+      The counts come from the ledger; without them the
+      sentence names no number.
+    Unknown kind -> None (the caller uses its generic sentence).
+    """
+    if kind == "quota":
+        return quota_fallback_message(provider,
+                                      billing_mode=billing_mode)
+    if kind == "sign_in_expired":
+        return SIGN_IN_EXPIRED_MESSAGE
+    if kind == "auth":
+        return AUTH_FALLBACK_MESSAGE
+    if kind == "offline":
+        return OFFLINE_FALLBACK_MESSAGE
+    if kind == "cap_hit":
+        return cap_hit_message(requests, budget)
+    return None
 
 
 def _quota_state_path() -> Path | None:
@@ -336,6 +415,40 @@ class BrainSessionCoreMixin:
         self._quota_fallback_done: bool = False
         self._quota_blocked_start: bool = False
         self._quota_state_path: str | Path | None = None
+
+        # Brain track Phase 2 (2a): the daily-cap start state.
+        # _cap_hit_start marks a start that skipped the cloud
+        # because the ledger's Pacific count is at the per-user
+        # daily cap (the mirror of _quota_blocked_start for the
+        # cap gate below); it resets per start, like the other
+        # start flags. _cost_ledger_factory is the injectable
+        # seam tests replace (default: CostLedger.from_env) so
+        # no test ever touches the real ledger file.
+        self._cap_hit_start: bool = False
+        self._cost_ledger_factory = None
+
+        # Brain track Phase 3 (3a): the 429 backoff state.
+        # _cloud_backoff_until maps a provider id to the
+        # monotonic deadline before which the cloud must not be
+        # re-attempted (a jittered 60–300 s after a quota
+        # refusal). It deliberately does NOT reset on start() —
+        # it is the cross-start memory that makes "back off
+        # before the next cloud attempt" true, like
+        # _quota_exhausted_day. _cloud_backoff_start marks a
+        # start that skipped the cloud because the backoff was
+        # still running (the mirror of _quota_blocked_start for
+        # the day-block gate). _backoff_clock / _backoff_random
+        # are the injectable seams tests use so no test ever
+        # sleeps on real time (defaults: time.monotonic /
+        # random.uniform). _offline_probe is the zero-arg
+        # offline seam (Brain track Phase 3, slice 3b): the
+        # default really probes the Gemini API host; tests
+        # replace it with a lambda and touch no network.
+        self._cloud_backoff_until: dict[str, float] = {}
+        self._cloud_backoff_start: bool = False
+        self._backoff_clock = time.monotonic
+        self._backoff_random = random.uniform
+        self._offline_probe = default_offline_probe()
 
         # Phase 18 §5b (N-1): mid-session auth state, the
         # mirror of the quota state above. _auth_failed is set
@@ -528,6 +641,16 @@ class BrainSessionCoreMixin:
                 _write_quota_blocked_day(
                     self._quota_exhausted_day, self._quota_state_path,
                     provider=self._engine.value)
+            # Brain track Phase 3 (3a): the same refusal starts
+            # a jittered backoff before the next cloud attempt —
+            # for Gemini/Groq alongside the day-block above, for
+            # a BYOK provider as the ONLY throttle (no day-block
+            # is ever written for them). Best-effort: the flags
+            # above still hold if the backoff cannot be recorded.
+            try:
+                self.record_cloud_backoff(provider=self._engine.value)
+            except Exception:  # noqa: BLE001 — backoff is best-effort
+                pass
         if self._engine in (Engine.GEMINI, Engine.GROQ) \
                 and not _is_quota_status(status) \
                 and _is_auth_status(status) \
@@ -704,6 +827,61 @@ class BrainSessionCoreMixin:
             return False
         return True
 
+    def record_cloud_backoff(self, provider=None, now=None,
+                             rand=None) -> float:
+        """Start a jittered backoff for ``provider`` after a
+        quota refusal (Brain track Phase 3, slice 3a). The delay
+        is uniform in [CLOUD_BACKOFF_MIN_SECONDS,
+        CLOUD_BACKOFF_MAX_SECONDS] (60–300 s) — random, never a
+        fixed delay — and is clamped into the bounds even when
+        the injected random source misbehaves, so the bound is
+        a promise, not a hope. Returns the delay in seconds.
+        ``now`` / ``rand`` are the injectable seams (tests pass
+        a fake clock / fake random); production uses the
+        instance's _backoff_clock / _backoff_random. Never
+        raises for a bad provider (falls back to "gemini")."""
+        try:
+            pid = provider
+            if pid is None:
+                engine = self._engine
+                pid = engine.value if engine is not None else "gemini"
+            pid = str(pid)
+        except Exception:  # noqa: BLE001 — a bad provider never breaks the backoff
+            pid = "gemini"
+        rng = rand if rand is not None else self._backoff_random
+        try:
+            delay = float(rng(CLOUD_BACKOFF_MIN_SECONDS,
+                              CLOUD_BACKOFF_MAX_SECONDS))
+        except Exception:  # noqa: BLE001 — a broken random source still backs off
+            delay = CLOUD_BACKOFF_MAX_SECONDS
+        delay = min(max(delay, CLOUD_BACKOFF_MIN_SECONDS),
+                    CLOUD_BACKOFF_MAX_SECONDS)
+        moment = now if now is not None else self._backoff_clock()
+        self._cloud_backoff_until[pid] = float(moment) + delay
+        return delay
+
+    def cloud_backoff_remaining(self, provider=None, now=None) -> float:
+        """Seconds left on ``provider``'s backoff, or 0.0 when
+        none is running / it has expired. Never raises."""
+        try:
+            pid = provider
+            if pid is None:
+                engine = self._engine
+                pid = engine.value if engine is not None else "gemini"
+            until = self._cloud_backoff_until.get(str(pid))
+            if until is None:
+                return 0.0
+            moment = now if now is not None else self._backoff_clock()
+            return max(0.0, float(until) - float(moment))
+        except Exception:  # noqa: BLE001 — unreadable backoff: no backoff
+            return 0.0
+
+    def _cloud_backoff_active(self, provider=None, now=None) -> bool:
+        """True while ``provider``'s backoff is still running —
+        the start() gate's predicate, split out so tests can
+        prove it without driving a whole start()."""
+        return self.cloud_backoff_remaining(provider, now) > 0
+
     def _cloud_quota_blocked_today(self, provider=None) -> bool:
         """True when the cloud quota already ran out today
         (Pacific date) — so this start must not attempt the
@@ -743,6 +921,41 @@ class BrainSessionCoreMixin:
             return blocked == _pacific_today()
         except Exception:  # noqa: BLE001 — unreadable state: retry
             return False
+
+    def _daily_cap_status(self) -> tuple[bool, int | None, int | None]:
+        """(hit, requests_today, budget) for the per-user daily
+        cloud-turn cap, from the cost ledger — the start() cap
+        gate's predicate, split out so tests can prove it
+        without driving a whole start(). The ledger comes from
+        the _cost_ledger_factory seam (tests) or
+        CostLedger.from_env (production); a ledger the factory
+        hands over is the caller's to close — only a ledger this
+        method built is closed here. An unreadable ledger reads
+        as (False, None, None): "not capped" — the gate is
+        advisory, and the inner gates (Live session-start check,
+        cloud-text preflight) fail closed instead. Never raises.
+        """
+        own_ledger = self._cost_ledger_factory is None
+        ledger = None
+        try:
+            if own_ledger:
+                from ..cost_ledger import CostLedger as _CostLedger
+
+                ledger = _CostLedger.from_env()
+            else:
+                ledger = self._cost_ledger_factory()
+            status = ledger.cloud_request_status()
+            return (status.get("action") == "over",
+                    status.get("requests_today"),
+                    status.get("budget"))
+        except Exception:  # noqa: BLE001 — unreadable: not capped
+            return (False, None, None)
+        finally:
+            if own_ledger and ledger is not None:
+                try:
+                    ledger.close()
+                except Exception:  # noqa: BLE001 — close is best-effort
+                    pass
 
     @staticmethod
     def _preload_local_session(session) -> None:
@@ -896,12 +1109,27 @@ class BrainSessionCoreMixin:
             self._auth_fallback_done = True
         else:
             last = self._last_status or ""
-            if _is_auth_status(last):
-                # A dead sign-in that failed the cloud start:
-                # the plain sentence, never the raw error —
-                # the raw text names SDK internals (a grant, a
-                # code) the user cannot act on.
-                reason = AUTH_FALLBACK_MESSAGE
+            # Brain track Phase 3 (3b): a start-time failure is
+            # named by the one shared classification, never by a
+            # local paraphrase — quota, expired sign-in, dead
+            # sign-in, and confirmed-offline each get their own
+            # sentence (fallback_message_for_kind). A dead
+            # sign-in that failed the cloud start gets the plain
+            # sentence, never the raw error — the raw text names
+            # SDK internals (a grant, a code) the user cannot
+            # act on. An expired sign-in gets SIGN_IN_EXPIRED,
+            # verbatim — never the allowance sentence. A
+            # network-looking failure is only named offline when
+            # the probe confirms the PC cannot reach Google
+            # (classify_cloud_failure); otherwise it falls
+            # through to the generic sentence below.
+            _kind = classify_cloud_failure(
+                last,
+                offline_probe=getattr(self, "_offline_probe", None))
+            if _kind is not None:
+                reason = fallback_message_for_kind(
+                    _kind,
+                    self._engine.value if self._engine else None)
             elif last.startswith("ERROR:"):
                 reason = last[len("ERROR:"):].strip()[:200]
             elif last == "MISSING_API_KEY":
@@ -966,6 +1194,14 @@ class BrainSessionCoreMixin:
         self._quota_exhausted = False
         self._quota_fallback_done = False
         self._quota_blocked_start = False
+        # Brain track Phase 2 (2a): the cap-hit-start flag resets
+        # per start (it marks THIS start).
+        self._cap_hit_start = False
+        # Brain track Phase 3 (3a): the backoff-start flag resets
+        # per start (it marks THIS start); _cloud_backoff_until
+        # deliberately does NOT — it is the cross-start memory
+        # behind the backoff gate below.
+        self._cloud_backoff_start = False
         # Phase 18 §5b: per-start auth state resets here too
         # (same rule as the quota flags — one dead sign-in falls
         # back exactly once per start).
@@ -1048,6 +1284,52 @@ class BrainSessionCoreMixin:
                 self._fallback_reason = quota_fallback_message(
                     _resolution["provider"].value)
                 engine = Engine.LOCAL
+        # Brain track Phase 3 (3a): a transient 429 backs off
+        # before the next cloud attempt — the session goes
+        # straight to local with the quota reason while the
+        # jittered backoff (60–300 s) is still running, and the
+        # cloud is re-attempted once it expires. This is the
+        # minutes-scale throttle the day-block gate above is
+        # not: the day block only fires after a confirmed
+        # day-exhaustion, and a BYOK provider never gets one —
+        # the backoff is what keeps a transient BYOK 429 from
+        # being hammered. Never raises: an unreadable backoff
+        # reads as "no backoff" and the cloud is attempted.
+        if engine is not Engine.LOCAL:
+            try:
+                _backing_off = self._cloud_backoff_active(
+                    _resolution["provider"].value)
+            except Exception:  # noqa: BLE001 — gate is advisory
+                _backing_off = False
+            if _backing_off:
+                self._cloud_backoff_start = True
+                self._fallback_reason = quota_fallback_message(
+                    _resolution["provider"].value)
+                engine = Engine.LOCAL
+        # Brain track Phase 2 (2a): the per-user daily cloud-turn
+        # cap — when the ledger says today's Pacific count is at
+        # the cap, the session goes straight to local with the
+        # cap-hit reason, and the cloud is retried on the next
+        # day's first turn, when the Pacific count resets. A
+        # frozen brain, a failed pre-flight, a day-block, or a
+        # running backoff above already forced local, so this
+        # only ever diverts a cloud start. Never raises: an
+        # unreadable ledger reads as "not capped" and the cloud
+        # is attempted — the inner gates (the Live session-start
+        # check, the cloud-text preflight) fail closed on an
+        # unreadable ledger, so a broken ledger still cannot
+        # spend. The counts come from _daily_cap_status, which
+        # reads the ledger through the _cost_ledger_factory seam.
+        if engine is not Engine.LOCAL:
+            try:
+                _cap = self._daily_cap_status()
+            except Exception:  # noqa: BLE001 — gate is advisory
+                _cap = (False, None, None)
+            if _cap[0]:
+                self._cap_hit_start = True
+                self._fallback_reason = cap_hit_message(
+                    _cap[1], _cap[2])
+                engine = Engine.LOCAL
         if engine is Engine.LOCAL:
             inner = self._build_local_inner()
             self._engine = Engine.LOCAL
@@ -1076,7 +1358,20 @@ class BrainSessionCoreMixin:
         # failure never breaks the primary start; the pair is simply
         # None and the second-opinion check stays OFF.
         self._start_companion()
-        if self._quota_blocked_start:
+        if self._cap_hit_start:
+            # Brain track Phase 2 (2c): this start skipped the
+            # cloud because the per-user daily cap was hit —
+            # announce it the same way _quota_blocked_start does
+            # (FALLBACK status, before the local session starts,
+            # so the GUI posts the plain-words notice and the
+            # Settings truth line reads fallback-active), then run
+            # local. The reason is the shared cap-hit sentence
+            # (never the pool-empty sentence).
+            if self.on_status_change is not None:
+                self.on_status_change(
+                    f"FALLBACK: {self._fallback_reason or cap_hit_message()}")
+            await inner.start(audio_manager)
+        elif self._quota_blocked_start:
             # Commercial Phase 4: this start skipped the cloud
             # because the quota ran out today — announce it the
             # same way _maybe_fallback_to_local does (FALLBACK

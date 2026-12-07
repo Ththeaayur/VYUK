@@ -54,7 +54,7 @@ and/or LM-proposed rewrites — on the same dataset and promotes
 the winner to current. 'variants' lists the built-in variant
 bank. 'propose' asks the LM for rewrites of a base prompt.
 'status' counts prompts, datasets and runs and reports whether
-the LM is reachable (a key is configured) and whether the ledger
+the LM is reachable (signed in with Google) and whether the ledger
 chain verifies. 'events' shows the hash-chained ledger. Every
 write is re-read before it is claimed (A1-store) and the chain
 verifies over the full ledger.
@@ -73,11 +73,11 @@ What is NOT built, stated plainly:
 - The operator's data goes nowhere except the operator's own
   configured Gemini endpoint, and only after the owner approves
   the run (C-14): 'evaluate', 'tune' and 'propose' ask first.
-  The API key is read from the product's own config (the same
-  key the brain session uses) — it is never passed as a tool
-  argument, never echoed, never written to the store or the
-  ledger, and when no key is configured the LM actions refuse
-  honestly instead of guessing.
+  The LM calls go through the central OAuth client
+  (core/gemini_oauth.build_oauth_client) on the owner's Google
+  sign-in — no key is read, passed, echoed or written anywhere,
+  and when not signed in the LM actions refuse honestly instead
+  of guessing (brain track Phase 1).
 - Multi-user / shared prompt library: single-user by design.
   The prompt store is the owner's own list.
 """
@@ -87,9 +87,6 @@ import json
 import re
 import sqlite3
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
 from .config import DATA_DIR, config
@@ -98,8 +95,9 @@ from .version import VERSION
 
 DEFAULT_DB_FILENAME = "prompt_tune.sqlite3"
 
-_USER_AGENT = "VYUK-prompt-tune/1.0 (Gemini REST client)"
-_TIMEOUT_S = 30
+# Brain track Phase 1: the REST transport is gone (the central
+# genai client replaces it), so _USER_AGENT / _TIMEOUT_S /
+# _GEMINI_URL below are deleted with it.
 _MAX_BODY_BYTES = 1024 * 1024  # 1 MB cap, the security_scan precedent
 _MAX_PROMPT_CHARS = 4000
 _MAX_NAME_CHARS = 80
@@ -120,9 +118,6 @@ _DEFAULT_EVAL_LIMIT = 5
 _HELD_OUT_EVERY = 5
 _MIN_IMPROVEMENT = 0.05
 _MAX_REGRESSION = 0.0
-
-_GEMINI_URL = ("https://generativelanguage.googleapis.com/v1beta/"
-               "models/%s:generateContent")
 
 # The deterministic variant bank: instruction suffixes applied to
 # a base prompt to form candidates. Fixed, inspectable, listed by
@@ -193,15 +188,46 @@ def _score(metric, answer, expected):
     return 2.0 * precision * recall / (precision + recall)
 
 
-def _lm_key():
-    """The product's own configured Gemini key, or None.
+def _signed_in():
+    """True when a usable Google sign-in exists (brain track
+    Phase 1: the LM calls no longer read config.api_key — the
+    cloud brain is OAuth-only, so "LM reachable" means
+    "signed in"). Never raises: an auth check that errors reads
+    as not signed in."""
+    try:
+        from .gemini_oauth import resolve_auth
 
-    The key lives in config (the same key the brain session uses);
-    it is never passed as a tool argument, never echoed and never
-    written to the store or the ledger.
-    """
-    key = str(getattr(config, "api_key", "") or "").strip()
-    return key or None
+        return resolve_auth()[0] == "oauth"
+    except Exception:  # noqa: BLE001 — no sign-in decision = no
+        return False
+
+
+def _sign_in_refusal():
+    """The refusal when there is no usable Google sign-in —
+    the central wording (core/gemini_oauth), which names the
+    sign-in state (expired vs never signed in) instead of a
+    missing key. Nothing was sent."""
+    try:
+        from .gemini_oauth import (
+            NOT_SIGNED_IN_REFUSAL,
+            SIGN_IN_EXPIRED_REFUSAL,
+            resolve_auth,
+        )
+
+        if resolve_auth()[0] == "oauth_expired":
+            return SIGN_IN_EXPIRED_REFUSAL
+        return NOT_SIGNED_IN_REFUSAL
+    except Exception:  # noqa: BLE001 — fall back to the plain
+        return ("refused: not signed in with Google — sign in in "
+                "Settings first. Nothing was sent.")
+
+
+def _no_key_refusal():
+    """Back-compat alias for _sign_in_refusal (the old name
+    survives so existing callers/tests keep working; the
+    wording is the sign-in wording now — there is no key to
+    be missing any more)."""
+    return _sign_in_refusal()
 
 
 def _lm_model(model):
@@ -211,62 +237,45 @@ def _lm_model(model):
     return str(getattr(config, "model_name", "") or "").strip()
 
 
-def _no_key_refusal():
-    """The refusal when no Gemini key is configured."""
-    return ("refused: no Gemini key is configured. Set one in Settings "
-            "first — VYUK never guesses at a key and never asks for one "
-            "in chat. Nothing was sent.")
-
-
-def _lm_call(prompt_text, model, _opener=None):
+def _lm_call(prompt_text, model, _opener=None, _client_factory=None):
     """One Gemini generateContent call. Returns (text-or-None, error).
 
-    Own stdlib urllib client in the billing/agent_call shape: the
-    opener is injectable so the suite and prover never touch the
-    network. The key is read from config and sent only as the
-    x-goog-api-key header — it never appears in the URL, the body
-    or any answer.
+    Brain track Phase 1: the transport is the central genai
+    client (core/gemini_oauth.build_oauth_client) — OAuth, never
+    a key. `_opener` is accepted for compatibility with the old
+    REST transport and is no longer used; it never carried a key
+    after Phase 1. `_client_factory` is the injectable seam (the
+    live_quota.py pattern): a callable (auth_kind, auth_value)
+    -> client, used by tests with a fake client so the suite
+    never touches the network. A refused sign-in returns the
+    central sign-in refusal; a failed call returns its error
+    with "Nothing was scored." — the same return shape as
+    before, (text-or-None, error).
     """
-    key = _lm_key()
-    if not key:
-        return None, _no_key_refusal()
+    from .gemini_oauth import build_oauth_client
+
+    client, refusal = build_oauth_client(_client_factory)
+    if client is None:
+        return None, refusal
     model = _lm_model(model)
     if not model:
         return None, "refused: no Gemini model is configured."
-    url = _GEMINI_URL % urllib.parse.quote(model, safe="")
-    body = json.dumps({"contents": [{"parts": [{"text": prompt_text}]}]},
-                      sort_keys=True).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={
-        "Content-Type": "application/json",
-        "x-goog-api-key": key,
-        "User-Agent": _USER_AGENT,
-    }, method="POST")
-    opener = _opener or urllib.request.urlopen
     try:
-        with opener(req, timeout=_TIMEOUT_S) as resp:
-            raw = resp.read(_MAX_BODY_BYTES + 1)
-    except urllib.error.HTTPError as e:
-        return None, ("the LM endpoint refused the call (HTTP %s). "
-                      "Nothing was scored." % e.code)
-    except (urllib.error.URLError, OSError, ValueError) as e:
+        response = client.models.generate_content(
+            model=model, contents=prompt_text)
+    except Exception as e:  # noqa: BLE001 — call faults are errors
+        code = getattr(e, "code", None)
+        if code is not None:
+            return None, ("the LM endpoint refused the call (HTTP %s). "
+                          "Nothing was scored." % code)
         return None, ("the LM call failed (%s). Nothing was scored."
                       % e.__class__.__name__)
-    if len(raw) > _MAX_BODY_BYTES:
+    text = getattr(response, "text", None)
+    if text is None:
+        return None, "the LM answer was not usable. Nothing was scored."
+    if len(str(text).encode("utf-8")) > _MAX_BODY_BYTES:
         return None, "refused: the LM answer exceeded the 1 MB cap."
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None, "the LM answer was not JSON. Nothing was scored."
-    if not isinstance(parsed, dict):
-        return None, "the LM answer was not an object. Nothing was scored."
-    parts = []
-    for cand in parsed.get("candidates") or []:
-        content = (cand or {}).get("content") or {}
-        for part in content.get("parts") or []:
-            text = (part or {}).get("text")
-            if isinstance(text, str):
-                parts.append(text)
-    text = "".join(parts).strip()
+    text = str(text).strip()
     if not text:
         return None, "the LM returned no text. Nothing was scored."
     return text, None
@@ -635,7 +644,8 @@ def _resolve_prompt(db, prompt_id, text):
                         "the prompt text.")
 
 
-def _run_candidate(db, text, examples, metric, model, _opener):
+def _run_candidate(db, text, examples, metric, model, _opener,
+                     _client_factory=None):
     """Run one candidate over examples. Returns (scores, calls, errs).
 
     scores is a list of (expected, answer-or-None, score, error-or-
@@ -648,7 +658,8 @@ def _run_candidate(db, text, examples, metric, model, _opener):
     errs = 0
     for ex in examples:
         full = text + "\n\nInput:\n" + ex["input"]
-        answer, err = _lm_call(full, model, _opener)
+        answer, err = _lm_call(full, model, _opener,
+                            _client_factory=_client_factory)
         calls += 1
         if err:
             scores.append((ex["expected"], None, 0.0, err))
@@ -844,11 +855,11 @@ def _do_dataset(db, mode, dataset_id, name, examples, limit):
 
 
 def _do_evaluate(db, prompt_id, text, dataset_id, metric, limit, model,
-                 _opener):
+                 _opener, _client_factory=None):
     if metric not in _METRICS:
         return "refused: metric must be 'exact', 'contains' or 'f1'."
-    if not _lm_key():
-        return _no_key_refusal()
+    if not _signed_in():
+        return _sign_in_refusal()
     row, prompt_text, err = _resolve_prompt(db, prompt_id, text)
     if err:
         return err
@@ -861,7 +872,8 @@ def _do_evaluate(db, prompt_id, text, dataset_id, metric, limit, model,
     n = _as_count(limit, _DEFAULT_EVAL_LIMIT, _MAX_EVAL_EXAMPLES)
     examples = ds["examples"][:n]
     scores, calls, errs = _run_candidate(
-        db, prompt_text, examples, metric, model, _opener)
+        db, prompt_text, examples, metric, model, _opener,
+        _client_factory=_client_factory)
     mean = _mean(scores)
     run = db.add_run("evaluate", row["id"] if row else None, did,
                      metric, _lm_model(model),
@@ -889,7 +901,8 @@ def _do_evaluate(db, prompt_id, text, dataset_id, metric, limit, model,
     return "\n".join(lines)
 
 
-def _propose_rewrites(base_text, count, model, _opener):
+def _propose_rewrites(base_text, count, model, _opener,
+                        _client_factory=None):
     """Ask the LM for rewrites of a base prompt. Returns (list, error).
 
     One LM call with a fixed meta-prompt; the numbered lines of the
@@ -899,7 +912,8 @@ def _propose_rewrites(base_text, count, model, _opener):
             "keep its exact meaning and intent. Return each rewrite on "
             "its own line, numbered 1 to %d, with no extra commentary."
             "\n\nInstruction:\n%s" % (count, count, base_text))
-    answer, err = _lm_call(meta, model, _opener)
+    answer, err = _lm_call(meta, model, _opener,
+                            _client_factory=_client_factory)
     if err:
         return None, err
     rewrites = []
@@ -914,11 +928,12 @@ def _propose_rewrites(base_text, count, model, _opener):
 
 
 def _do_tune(db, prompt_id, text, dataset_id, candidates, variants,
-             propose, metric, limit, model, _opener):
+             propose, metric, limit, model, _opener,
+             _client_factory=None):
     if metric not in _METRICS:
         return "refused: metric must be 'exact', 'contains' or 'f1'."
-    if not _lm_key():
-        return _no_key_refusal()
+    if not _signed_in():
+        return _sign_in_refusal()
     base_row, base_text, err = _resolve_prompt(db, prompt_id, text)
     if err:
         return err
@@ -979,7 +994,8 @@ def _do_tune(db, prompt_id, text, dataset_id, candidates, variants,
     total_calls = 0
     if propose_count:
         rewrites, err = _propose_rewrites(base_text, propose_count,
-                                          model, _opener)
+                                          model, _opener,
+                                          _client_factory=_client_factory)
         if err:
             return err
         total_calls += 1
@@ -998,7 +1014,8 @@ def _do_tune(db, prompt_id, text, dataset_id, candidates, variants,
     results = []
     for label, ctext, pid in cands:
         scores, calls, errs = _run_candidate(
-            db, ctext, train, metric, model, _opener)
+            db, ctext, train, metric, model, _opener,
+            _client_factory=_client_factory)
         total_calls += calls
         results.append({"label": label, "text": ctext, "prompt_id": pid,
                         "mean": _mean(scores), "failed": errs})
@@ -1056,10 +1073,12 @@ def _do_tune(db, prompt_id, text, dataset_id, candidates, variants,
     # improvement. The held-out examples are scored here, after
     # ranking — never used to select the winner.
     winner_scores, winner_calls, winner_errs = _run_candidate(
-        db, winner["text"], held_out, metric, model, _opener)
+        db, winner["text"], held_out, metric, model, _opener,
+        _client_factory=_client_factory)
     total_calls += winner_calls
     base_scores, base_calls, base_errs = _run_candidate(
-        db, base_text, held_out, metric, model, _opener)
+        db, base_text, held_out, metric, model, _opener,
+        _client_factory=_client_factory)
     total_calls += base_calls
     winner_held = _mean(winner_scores)
     base_held = _mean(base_scores)
@@ -1171,14 +1190,16 @@ def _do_variants():
     return "\n".join(lines)
 
 
-def _do_propose(db, prompt_id, text, limit, model, _opener):
-    if not _lm_key():
-        return _no_key_refusal()
+def _do_propose(db, prompt_id, text, limit, model, _opener,
+                  _client_factory=None):
+    if not _signed_in():
+        return _sign_in_refusal()
     row, base_text, err = _resolve_prompt(db, prompt_id, text)
     if err:
         return err
     count = _as_count(limit, 3, _MAX_PROPOSE)
-    rewrites, err = _propose_rewrites(base_text, count, model, _opener)
+    rewrites, err = _propose_rewrites(base_text, count, model, _opener,
+                                    _client_factory=_client_factory)
     if err:
         return err
     db.record("propose", "prompt #%d" % row["id"] if row else "inline",
@@ -1195,7 +1216,7 @@ def _do_propose(db, prompt_id, text, limit, model, _opener):
 def _do_status(db):
     ok, note = db.verify_chain()
     current = db.get_current()
-    key = _lm_key()
+    signed_in = _signed_in()
     lines = ["Prompt tuning status:",
              "prompts: %d (current: %s)" % (
                  db.count_prompts(),
@@ -1208,7 +1229,7 @@ def _do_status(db):
              "+%.2f on held-out, no regression tolerated"
              % (_HELD_OUT_EVERY, _MIN_IMPROVEMENT),
              "LM: %s (model %s)" % (
-                 "key configured" if key else "NO KEY CONFIGURED — set one in Settings",
+                 "signed in with Google" if signed_in else "NOT SIGNED IN — sign in in Settings",
                  _lm_model("")),
              "ledger: %s" % note,
              "chain intact: %s" % ("yes" if ok else "NO — " + note)]
@@ -1228,7 +1249,8 @@ def _do_events(db, limit):
 def prompt_tune(action="", mode="", prompt_id=None, name="", text="",
                 dataset_id=None, examples="", metric="f1", candidates="",
                 variants=None, propose=None, limit=None, model="",
-                detail=None, _opener=None, _db_path=None) -> str:
+                detail=None, _opener=None, _db_path=None,
+                _client_factory=None) -> str:
     """Public entry: one call, one connection, closed before returning.
 
     Every funnel call opens the prompt store + ledger, works, and
@@ -1255,13 +1277,15 @@ def prompt_tune(action="", mode="", prompt_id=None, name="", text="",
                                limit)
         if action == "evaluate":
             return _do_evaluate(db, prompt_id, text, dataset_id, metric,
-                                limit, model, _opener)
+                                limit, model, _opener,
+                                _client_factory=_client_factory)
         if action == "tune":
             return _do_tune(db, prompt_id, text, dataset_id, candidates,
                             variants, propose, metric, limit, model,
-                            _opener)
+                            _opener, _client_factory=_client_factory)
         if action == "propose":
-            return _do_propose(db, prompt_id, text, limit, model, _opener)
+            return _do_propose(db, prompt_id, text, limit, model, _opener,
+                                 _client_factory=_client_factory)
         return ("refused: action must be 'prompt', 'dataset', "
                 "'evaluate', 'tune', 'variants', 'propose', 'status' "
                 "or 'events'.")

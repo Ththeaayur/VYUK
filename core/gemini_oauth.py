@@ -295,11 +295,15 @@ def resolve_auth():
     session now requires a Google sign-in, full stop. The
     ("key", …) factory (build_key_client /
     build_client_for_auth) still exists and is still tested, but
-    nothing in the product resolves to it any more. Note: the
-    TEXT cloud path (core/voice_agent.py, core/prompt_tune.py)
-    still reads config.api_key directly — closing that door is
-    a separate change to the text-path auth flow, not this
-    one-liner."""
+    nothing in the product resolves to it any more. Brain track
+    Phase 1 (2026-12-07): the TEXT cloud path
+    (core/voice_agent.py, core/prompt_tune.py) now resolves
+    through this function too (build_oauth_client) — no call
+    site reads config.api_key any more. The ("key", …) factory
+    stays for the Settings "test key" door (cloud_diag /
+    validate_api_key, explicit key passed in) and for a future
+    Stage-3 BYOK resolution, which plugs back into
+    build_client_for_auth unchanged."""
     if is_signed_in():
         creds = get_credentials()
         if creds is not None:
@@ -391,6 +395,48 @@ def build_client_for_auth(auth_kind, auth_value):
     if auth_kind == "key":
         return build_key_client(auth_value)
     raise ValueError(f"Unknown auth method: {auth_kind!r}")
+
+
+# Brain track Phase 1 (2026-12-07): the refusal wording every
+# non-Live Gemini caller returns when there is no usable
+# sign-in. One wording, shared by the voice-agent speech gather
+# and the prompt-tune LM calls — never three paraphrases, and
+# never "no API key" (the key fallback is gone, A11).
+NOT_SIGNED_IN_REFUSAL = (
+    "refused: not signed in with Google — sign in in Settings "
+    "first. VYUK never guesses at credentials. Nothing was sent.")
+SIGN_IN_EXPIRED_REFUSAL = (
+    "refused: your Google sign-in has expired or was revoked — "
+    "sign in again in Settings. Nothing was sent.")
+
+
+def build_oauth_client(client_factory=None):
+    """The ONE entry point for non-Live Gemini calls (brain track
+    Phase 1): resolve the OAuth sign-in and build the client for
+    it, or refuse up front. Returns (client, None) on success;
+    (None, refusal) when there is no usable sign-in — the caller
+    returns the refusal and never spends a call that cannot work.
+
+    `client_factory`, when given, is called as
+    client_factory(auth_kind, auth_value) — the same shape as
+    build_client_for_auth, so a test injects a fake client with
+    no network and no credentials, and a future ("key", …)
+    resolution (Stage-3 BYOK) plugs back into the same
+    dispatcher unchanged. Production passes None and gets
+    build_client_for_auth. A factory that raises is a refusal,
+    never a crash: the sign-in could not be used."""
+    kind, value = resolve_auth()
+    if kind == "oauth":
+        factory = client_factory or build_client_for_auth
+        try:
+            return factory(kind, value), None
+        except Exception as exc:  # noqa: BLE001 — unusable sign-in
+            return None, (
+                "refused: the Google sign-in could not be used "
+                "(%s). Nothing was sent." % type(exc).__name__)
+    if kind == "oauth_expired":
+        return None, SIGN_IN_EXPIRED_REFUSAL
+    return None, NOT_SIGNED_IN_REFUSAL
 
 
 def validate_token(model=None) -> tuple[bool, str, str]:

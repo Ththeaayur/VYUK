@@ -69,13 +69,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-try:
-    from google import genai
-except Exception:  # noqa: BLE001 — a build without google-genai
-    # still imports: cloud paths report the missing library
-    # honestly instead of crashing (live_client's own pattern).
-    genai = None  # type: ignore[assignment]
-
+# Brain track Phase 1: no genai import here any more — the
+# client comes from core/gemini_oauth.build_key_client (via
+# _default_client_factory), which raises ImportError itself
+# when google-genai is missing; diagnose_cloud catches that
+# and reports the library door honestly.
 # Reuse the Live path's own classifiers — one classification
 # vocabulary for the diagnostic, the exhaustion report, and the
 # key test, so the three surfaces can never disagree.
@@ -188,14 +186,15 @@ def live_support_from_model(model: Any) -> str:
 
 
 def _default_client_factory(key: str):
-    """The production client factory: a bare genai.Client.
+    """The production client factory: the central key client
+    (brain track Phase 1 — core/gemini_oauth.build_key_client,
+    via the dispatcher, not a direct genai.Client construction
+    here). The proxy is NOT passed here — live_client_proxy
+    exports the detected system proxy into the environment and
+    google-genai honours it from there (the v5.29 route, kept)."""
+    from ..gemini_oauth import build_key_client
 
-    The proxy is NOT passed here — live_client_proxy exports the
-    detected system proxy into the environment and google-genai
-    honours it from there (the v5.29 route, kept)."""
-    if genai is None:
-        raise ImportError("google-genai is not installed")
-    return genai.Client(api_key=key)
+    return build_key_client(key)
 
 
 def diagnose_cloud(key: str, model: str,

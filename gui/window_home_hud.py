@@ -3558,12 +3558,32 @@ class HomeHudMixin:
             pending = _updater.pending_update()
         except Exception:  # noqa: BLE001 — unreadable: no line
             offer, pending = None, None
+        # Brain track Phase 2 (2b): the allowance indicator — the
+        # ledger's cloud_request_status(), read here on Home
+        # refresh (never by a background thread) and passed to the
+        # pure content decision in room_home.update_line_for. A
+        # missing/unreadable ledger is no allowance line, never a
+        # crash and never an invented number.
+        try:
+            try:
+                from ..core.cost_ledger import CostLedger as _CostLedger
+            except ImportError:
+                from voice_assistant.core.cost_ledger import (
+                    CostLedger as _CostLedger)
+            _led = _CostLedger.from_env()
+            try:
+                allowance = _led.cloud_request_status()
+            finally:
+                _led.close()
+        except Exception:  # noqa: BLE001 — unreadable: no allowance line
+            allowance = None
         try:
             from . import room_home as _rh
         except ImportError:
             from voice_assistant.gui import room_home as _rh
         shown = _rh.update_line_for(
-            offer, pending, whats_new=self._whats_new_entries())
+            offer, pending, whats_new=self._whats_new_entries(),
+            allowance=allowance)
         text = shown.get("text") or ""
         if not shown.get("visible") or not text:
             line.setVisible(False)

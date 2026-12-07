@@ -107,13 +107,18 @@ from contextlib import contextmanager
 import json
 import math
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from . import config_spec
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+except Exception:  # noqa: BLE001 — zoneinfo/tzdata missing
+    _ZoneInfo = None  # type: ignore[assignment]
 
 __all__ = [
     "CostLedger",
@@ -144,26 +149,101 @@ DEFAULT_DB_FILENAME = "cost_ledger.sqlite3"
 WARN_FRACTION = 0.80
 CAP_FRACTION = 1.00
 
-# Commercial Phase 4 (2026-12-03): advisory daily cloud-request
+# Commercial Phase 4 (2026-12-03): daily cloud-request
 # budget. Gemini free-tier quota is per Google Cloud PROJECT,
 # and VYUK's OAuth client is one shared project (vyuk-515320),
 # so every VYUK user's cloud turns draw from ONE shared pool —
 # not each user's own allowance (see core/gemini_oauth.py and
 # the revised commercial plan §3). This ledger can only see
 # THIS device's turns, never the pool's, and it can be wiped
-# by deleting the ledger file — so this budget is ADVISORY,
-# never enforcement: it warns the user before the shared pool
-# is likely gone, it never blocks a turn. The number is a
-# conservative guess: third-party late-2026 readings range
-# ~20–250 requests/day for Flash text, with Live/native-audio
-# models far scarcer (some tables show 5/day for preview
-# native-audio). 50 sits below the Flash range for a mixed
-# Live+text day. Override with VYUK_DAILY_CLOUD_REQUEST_BUDGET
-# (a power-user escape hatch, not a setting the UI offers).
-# The empirical quota-attribution test (two real Google
-# accounts, one project) is still open — until it lands, this
-# budget stays a guess and says so wherever it is shown.
+# by deleting the ledger file — so this budget is a FAIRNESS
+# control, not a pool guarantee: it says VYUK will not SEND
+# more than this many cloud turns per user per day, never that
+# 50 turns are available (the shared pool may empty first —
+# Phase 3's pool-empty handling covers that). Brain track
+# Phase 2 (2026-12-07) promotes the count from advisory to
+# ENFORCED: the Live session-start check
+# (core/voice/live_quota.py), the cloud-text preflight gate
+# (core/voice/cloud_text_helpers.py), and the brain proxy's
+# start gate (core/brain/brain_session_core.py) all refuse
+# cloud turns while cloud_request_status() is "over". The
+# number is a conservative guess: third-party late-2026
+# readings range ~20–250 requests/day for Flash text, with
+# Live/native-audio models far scarcer (some tables show 5/day
+# for preview native-audio). 50 sits below the Flash range for
+# a mixed Live+text day. The cap is a persisted setting
+# (ledger_settings table — see set_daily_cloud_request_budget):
+# changeable without a code change, refined later from the
+# measured pool + drain (Phase 0a/0b) by replacing the setting
+# only. Override with VYUK_DAILY_CLOUD_REQUEST_BUDGET (a
+# power-user escape hatch, not a setting the UI offers) — it
+# still wins over the persisted setting. The empirical
+# quota-attribution test (two real Google accounts, one
+# project) is still open — until it lands, this budget stays
+# a guess and says so wherever it is shown.
 DEFAULT_DAILY_CLOUD_REQUESTS = 50
+
+# Brain track Phase 2 (2a): the persisted-setting key for the
+# per-user daily cloud-turn cap, in the ledger_settings table.
+# One row, one number — the refinement path (Phase 0a pool +
+# 0b drain -> formula, rounded down, never above 50) replaces
+# this row only, never code.
+LEDGER_SETTING_DAILY_CLOUD_REQUESTS = "daily_cloud_requests"
+
+# Brain track Phase 2 (2a): Google's free-tier day boundary.
+# The cap's day is the Pacific day (midnight Pacific), NOT the
+# local day — the count is matched on each row's epoch
+# timestamp against the Pacific day's bounds, so the USD spend
+# columns (which keep the local `day` column) are untouched.
+# The helpers mirror core/brain/brain_session_core._pacific_today
+# (same zoneinfo-with-UTC-8-fallback shape); the ledger keeps
+# its own copy so importing it never touches the brain package.
+PACIFIC_TZ_NAME = "America/Los_Angeles"
+
+
+def _pacific_tz():
+    """America/Los_Angeles, or fixed UTC-8 when zoneinfo/tzdata
+    is missing — wrong by an hour at the PDT boundary, never by
+    a day except in that hour, and documented as such."""
+    if _ZoneInfo is not None:
+        try:
+            return _ZoneInfo(PACIFIC_TZ_NAME)
+        except Exception:  # noqa: BLE001 — tzdata missing: fall back
+            pass
+    return timezone(timedelta(hours=-8))
+
+
+def _pacific_now(now: Any = None):
+    """An aware datetime on Google's free-tier clock. ``now`` is
+    the injectable clock tests pin: a datetime (naive reads as
+    UTC), epoch seconds, or None for the real now. Never raises
+    on a usable input."""
+    if now is None:
+        return datetime.now(_pacific_tz())
+    if isinstance(now, (int, float)):
+        moment = datetime.fromtimestamp(float(now), tz=timezone.utc)
+    elif isinstance(now, datetime):
+        moment = now if now.tzinfo is not None else now.replace(
+            tzinfo=timezone.utc)
+    else:
+        raise TypeError("now must be a datetime, epoch seconds, or None")
+    return moment.astimezone(_pacific_tz())
+
+
+def _pacific_today(now: Any = None) -> str:
+    """Today's date on Google's free-tier clock, "YYYY-MM-DD"."""
+    return _pacific_now(now).date().isoformat()
+
+
+def _pacific_day_bounds(day: str) -> tuple[float, float]:
+    """Epoch [start, end) of one Pacific calendar day ("YYYY-MM-DD").
+    Raises ValueError on a malformed day — the caller reads that
+    as an empty count, never a crash."""
+    year, month, day_no = (int(part) for part in str(day).split("-"))
+    tz = _pacific_tz()
+    start = datetime(year, month, day_no, tzinfo=tz)
+    end = start + timedelta(days=1)
+    return start.timestamp(), end.timestamp()
 
 # Fallback placeholder rates (USD per million tokens), recorded
 # with rate_source="default" — see the module docstring. These
@@ -375,6 +455,17 @@ CREATE TABLE IF NOT EXISTS provider_first_use (
     typical_day_usd REAL,
     assumption TEXT NOT NULL
 );
+-- Brain track Phase 2 (2a): persisted ledger settings, one
+-- key/value row per setting. The daily cloud-turn cap lives
+-- here (key "daily_cloud_requests") so the cap and the count
+-- share one store and one file — a restart re-reads the row,
+-- and refining the cap replaces the row, never code. Created
+-- idempotently with the rest of the schema, so an existing
+-- ledger gains the table on its next open.
+CREATE TABLE IF NOT EXISTS ledger_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 # Phase 18 §4a (D-CAP-5): the first-use warning's stated
@@ -531,10 +622,21 @@ class CostLedger:
         self.daily_cap_usd = daily_cap_usd
         self.monthly_cap_usd = monthly_cap_usd
         self.per_turn_cap_usd = per_turn_cap_usd
-        # Commercial Phase 4: advisory daily cloud-request
-        # budget (requests, not dollars — see the module-level
-        # note on DEFAULT_DAILY_CLOUD_REQUESTS). Explicit arg
-        # wins, then the env override, then the default.
+        # Commercial Phase 4: daily cloud-request budget
+        # (requests, not dollars — see the module-level note on
+        # DEFAULT_DAILY_CLOUD_REQUESTS). Brain track Phase 2
+        # (2a): the resolution order is explicit constructor
+        # argument, then the VYUK_DAILY_CLOUD_REQUEST_BUDGET env
+        # override (the power-user escape hatch), then the
+        # persisted ledger setting (set_daily_cloud_request_budget
+        # — changeable without a code change), then the default
+        # of 50 (the provisional Phase 0 estimate). The persisted
+        # read happens at the end of __init__ (below), once the
+        # connection machinery exists — a fresh ledger that never
+        # saved a setting simply keeps the default.
+        self._explicit_daily_cloud_request_budget = (
+            None if daily_cloud_request_budget is None
+            else int(daily_cloud_request_budget))
         if daily_cloud_request_budget is not None:
             self.daily_cloud_request_budget = int(
                 daily_cloud_request_budget)
@@ -550,6 +652,17 @@ class CostLedger:
         self._active_conn: sqlite3.Connection | None = None
         self._schema_ready = False
         self._is_memory = str(self.db_path) == ":memory:"
+        # Brain track Phase 2 (2a): the persisted cap setting —
+        # only when neither an explicit argument nor the env
+        # override set the budget above (both win over the
+        # setting). The read is guarded inside
+        # get_persisted_daily_cloud_requests: an unreadable
+        # setting reads as unset and the default stands.
+        if (self._explicit_daily_cloud_request_budget is None
+                and _env_request_budget() is None):
+            _persisted = self.get_persisted_daily_cloud_requests()
+            if _persisted is not None:
+                self.daily_cloud_request_budget = _persisted
 
     def __del__(self) -> None:
         try:
@@ -938,31 +1051,108 @@ class CostLedger:
                 params).fetchone()
         return float(row[0])
 
+    # -- persisted daily cloud-turn cap (Brain track Phase 2, 2a) --
+
+    def get_persisted_daily_cloud_requests(self) -> int | None:
+        """The persisted per-user daily cloud-turn cap from the
+        ledger_settings table, or None when no setting was ever
+        saved (the default of 50 then applies — see __init__).
+        Never raises: an unreadable or malformed setting reads
+        as unset, never breaks a turn or a start."""
+        try:
+            with self._session_conn() as conn:
+                row = conn.execute(
+                    "SELECT value FROM ledger_settings WHERE key = ?",
+                    (LEDGER_SETTING_DAILY_CLOUD_REQUESTS,)).fetchone()
+        except Exception:  # noqa: BLE001 — unset, never fatal
+            return None
+        if row is None:
+            return None
+        try:
+            value = int(str(row[0]).strip())
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
+    def set_daily_cloud_request_budget(self, value: int) -> int:
+        """Persist the per-user daily cloud-turn cap (a positive
+        int) in the ledger DB and return the EFFECTIVE budget
+        after the write. The refinement path (Phase 0a pool +
+        0b drain) replaces this row only — zero code churn. An
+        explicit constructor argument or the
+        VYUK_DAILY_CLOUD_REQUEST_BUDGET env override still wins
+        over the persisted value for THIS instance (see __init__),
+        so the returned effective budget may stay above the
+        persisted one; a fresh ledger with neither set reads the
+        new value. Raises ValueError unless ``value`` is a
+        positive int (a bool or a non-integral number is not a
+        cap)."""
+        if isinstance(value, bool):
+            raise ValueError("daily cloud cap must be a positive int")
+        try:
+            budget = int(value)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "daily cloud cap must be a positive int") from None
+        if isinstance(value, float) and float(value) != float(budget):
+            raise ValueError("daily cloud cap must be a whole number")
+        if budget <= 0:
+            raise ValueError("daily cloud cap must be a positive int")
+        with self._session_conn() as conn:
+            conn.execute(
+                "INSERT INTO ledger_settings (key, value)"
+                " VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (LEDGER_SETTING_DAILY_CLOUD_REQUESTS, str(budget)))
+            conn.commit()
+        if (self._explicit_daily_cloud_request_budget is None
+                and _env_request_budget() is None):
+            self.daily_cloud_request_budget = budget
+        return int(self.daily_cloud_request_budget)
+
     # -- daily cloud-request count (Commercial Phase 4) --------
 
-    def cloud_requests_day(self, day: str | None = None) -> int:
-        """Cloud turns recorded for one local day, as a COUNT
+    def cloud_requests_day(self, day: str | None = None,
+                           now: Any = None) -> int:
+        """Cloud turns recorded for one PACIFIC day, as a COUNT
         of rows (live + cloud_text) — requests, not dollars.
-        A turn counts only once its row lands: a Live turn
-        counts at turn end, a cloud-text turn when its call
-        returns, and a private-mode turn counts never (its row
-        is suppressed, by design). Local turns never count.
-        Never raises on a missing table (0)."""
-        if day is None:
-            day = time.strftime("%Y-%m-%d", time.localtime())
+        The day is Google's free-tier day (America/Los_Angeles,
+        midnight Pacific — Brain track Phase 2, D-BK-TZ), NOT the
+        local day: rows are matched on their epoch timestamp
+        against the Pacific day's bounds, so the USD spend
+        columns (spend_day / preflight, which keep the local
+        `day` column) are untouched — the Pacific change is
+        scoped to this count. ``day`` is an explicit Pacific
+        "YYYY-MM-DD" (None = today Pacific); ``now`` is the
+        injectable clock tests pin (a datetime, or epoch seconds
+        — naive datetimes read as UTC). A turn counts only once
+        its row lands: a Live turn counts at turn end, a
+        cloud-text turn when its call returns, and a private-mode
+        turn counts never (its row is suppressed, by design).
+        Local turns never count. Never raises on a missing table
+        (0)."""
+        try:
+            if day is None:
+                day = _pacific_today(now)
+            start, end = _pacific_day_bounds(day)
+        except Exception:  # noqa: BLE001 — a bad day counts 0
+            return 0
         with self._session_conn() as conn:
             try:
                 row = conn.execute(
                     "SELECT COUNT(*) FROM turns"
-                    " WHERE day = ? AND brain IN ('live',"
+                    " WHERE ts >= ? AND ts < ? AND brain IN ('live',"
                     " 'cloud_text')",
-                    (day,)).fetchone()
+                    (start, end)).fetchone()
             except sqlite3.OperationalError:
                 return 0
         return int(row[0])
 
-    def cloud_request_status(self, day: str | None = None) -> dict[str, Any]:
-        """Advisory daily cloud-request status for one day.
+    def cloud_request_status(self, day: str | None = None,
+                             now: Any = None,
+                             billing_mode: str | None = None
+                             ) -> dict[str, Any]:
+        """Daily cloud-request status for one Pacific day.
 
         Returns {"requests_today", "budget", "fraction",
         "action", "warning"} with action "ok" | "warn" |
@@ -973,38 +1163,76 @@ class CostLedger:
         pool — other devices and other VYUK users draw from
         the same allowance, so the cloud can run out sooner
         than this count suggests, and deleting the ledger file
-        wipes the count. Advisory only: this status never
-        blocks a turn (preflight() is untouched) — the
-        enforcement is the mid-session quota fallback, which
-        switches to local when Google actually refuses.
-        Never raises."""
+        wipes the count.
+
+        Brain track Phase 2 (2a): the status is now ENFORCED,
+        not advisory — the Live session-start check, the
+        cloud-text preflight gate, and the brain proxy's start
+        gate all refuse cloud turns while the action is "over".
+        The "over" warning IS the shared cap-hit sentence
+        (core/brain/cloud_failure.cap_hit_message — the cap, the
+        turns used, and the midnight-Pacific reset), plus the
+        honest-limit note; the "warn" warning keeps the
+        advisory count wording. Never raises.
+
+        Brain track Phase 4 (4a-ii): ``billing_mode`` ("free" /
+        "paid", None reads the VYUK_BILLING_MODE flag at call
+        time) swaps the warnings' wording — once billing is on,
+        the allowance is a paid quota, not a free allowance,
+        and no warning may name the free tier. The cap-hit
+        sentence itself never named the free tier, so only the
+        honest-limit note and the "warn" wording change.
+        """
         try:
-            requests = self.cloud_requests_day(day)
+            requests = self.cloud_requests_day(day, now=now)
             budget = int(self.daily_cloud_request_budget)
         except Exception:  # noqa: BLE001 — a broken count warns nothing
             return {"requests_today": 0,
                     "budget": DEFAULT_DAILY_CLOUD_REQUESTS,
                     "fraction": 0.0, "action": "ok", "warning": None}
         fraction = (requests / budget) if budget > 0 else 0.0
-        shared_note = (
-            "This count sees only this device — the cloud brain "
-            "is a shared, limited free allowance, not unlimited, "
-            "and other VYUK users draw from the same allowance, "
-            "so it can run out sooner.")
+        # Brain track Phase 4 (4a-ii): the billing-mode flag,
+        # read at call time (lazy import: this module must not
+        # pull the brain package in at import time).
+        from .brain.cloud_failure import (  # noqa: PLC0415
+            is_paid_billing as _is_paid_billing)
+        _paid = _is_paid_billing(billing_mode)
+        if _paid:
+            shared_note = (
+                "This count sees only this device — the cloud brain "
+                "is a shared, limited allowance, not unlimited, "
+                "and other VYUK users draw from the same allowance, "
+                "so it can run out sooner.")
+        else:
+            shared_note = (
+                "This count sees only this device — the cloud brain "
+                "is a shared, limited free allowance, not unlimited, "
+                "and other VYUK users draw from the same allowance, "
+                "so it can run out sooner.")
         if fraction >= CAP_FRACTION:
+            # The cap-hit sentence, shared verbatim (lazy import:
+            # this module must not pull the brain package in at
+            # import time); the honest-limit note follows it.
+            from .brain.cloud_failure import (  # noqa: PLC0415
+                cap_hit_message as _cap_hit_message)
             action, warning = "over", (
-                "Cloud brain: %d of about %d cloud requests used "
-                "today on this device — the shared free allowance "
-                "is likely used up. The on-device brain takes "
-                "over until it resets at midnight Pacific. %s"
-                % (requests, budget, shared_note))
+                "%s %s" % (_cap_hit_message(requests, budget),
+                           shared_note))
         elif fraction >= WARN_FRACTION:
-            action, warning = "warn", (
-                "Cloud brain: %d of about %d cloud requests used "
-                "today on this device — the free cloud allowance "
-                "is nearly used up. When it's gone, the on-device "
-                "brain takes over until it resets at midnight "
-                "Pacific. %s" % (requests, budget, shared_note))
+            if _paid:
+                action, warning = "warn", (
+                    "Cloud brain: %d of about %d cloud requests used "
+                    "today on this device — the cloud allowance "
+                    "is nearly used up. When it's gone, the on-device "
+                    "brain takes over until it resets at midnight "
+                    "Pacific. %s" % (requests, budget, shared_note))
+            else:
+                action, warning = "warn", (
+                    "Cloud brain: %d of about %d cloud requests used "
+                    "today on this device — the free cloud allowance "
+                    "is nearly used up. When it's gone, the on-device "
+                    "brain takes over until it resets at midnight "
+                    "Pacific. %s" % (requests, budget, shared_note))
         else:
             action, warning = "ok", None
         return {"requests_today": requests, "budget": budget,

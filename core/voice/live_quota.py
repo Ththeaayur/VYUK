@@ -62,7 +62,20 @@ def live_quota_check(*, ledger: Any = None,
     spend_today_usd / spend_month_usd / binding_cap_usd).
     Fail-closed: a ledger that cannot be read returns allowed
     False with a warning naming the failure — the session must
-    not start without a cap check. Never raises."""
+    not start without a cap check. Never raises.
+
+    Brain track Phase 2 (2a): the per-user daily cloud-turn
+    cap binds here too — when the ledger's Pacific count is
+    at/over the cap (cloud_request_status() "over"), the
+    session does NOT start, with the cap-hit sentence as the
+    warning (distinct from the pool-empty sentence: the pool
+    ran out for everyone, the cap ran out for this user). At
+    the warn line the session starts and the count warning is
+    surfaced once, on screen, before connecting (the
+    mid-session check then stays silent — the start already
+    warned). A ledger without the Phase 4 count method (an old
+    fake in tests) is simply skipped.
+    """
     own_ledger = ledger is None
     led = None
     try:
@@ -71,6 +84,25 @@ def live_quota_check(*, ledger: Any = None,
                                 model if model is not None
                                 else _default_model(),
                                 prompt_tokens=0, completion_tokens=0)
+        if verdict.get("allowed"):
+            # The USD caps allow — the request-count cap still
+            # binds. Only consulted when the USD verdict allows:
+            # a USD refusal already names its own reason.
+            try:
+                status_fn = getattr(led, "cloud_request_status", None)
+                if callable(status_fn):
+                    status = status_fn()
+                    if status.get("action") == "over":
+                        verdict = dict(
+                            verdict, allowed=False, action="blocked",
+                            degraded=True, requires_confirm=False,
+                            warning=status.get("warning"))
+                    elif status.get("action") == "warn":
+                        verdict = dict(
+                            verdict, action="warn",
+                            warning=status.get("warning"))
+            except Exception:  # noqa: BLE001 — a broken count
+                pass  # never blocks the USD verdict
         return {
             "allowed": bool(verdict.get("allowed")),
             "action": str(verdict.get("action") or "allow"),
@@ -119,12 +151,14 @@ def live_quota_after_turn(*, ledger: Any = None,
     under the cap, and None when already warned. Never raises.
 
     Commercial Phase 4: the same once-per-session warning also
-    fires on the advisory daily cloud-request count (the
+    fires on the daily cloud-request count (the
     ledger's cloud_request_status): at >= 80% of the budget
     the user hears the count is nearly used up, before Google
-    refuses. Advisory only — it warns, it never blocks, and a
-    ledger without the Phase 4 method (an old fake in tests)
-    is simply skipped."""
+    refuses. Brain track Phase 2: at the cap the warning IS the
+    shared cap-hit sentence (the session keeps running — the
+    spend is already spent — but the user is told the next
+    session will not start). A ledger without the Phase 4
+    method (an old fake in tests) is simply skipped."""
     if warned:
         return None
     try:

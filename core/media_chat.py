@@ -553,9 +553,10 @@ def _prompt_transcript(transcript):
     return transcript[:_MAX_PROMPT_TRANSCRIPT_CHARS], True
 
 
-def _ask(transcript, question, _opener=None):
-    """Ask one question over a transcript with the product's own
-    configured Gemini key (the prompt_tune _lm_call shape). Returns
+def _ask(transcript, question, _opener=None, _client_factory=None):
+    """Ask one question over a transcript through the central
+    Gemini client (brain track Phase 1: the prompt_tune _lm_call
+    shape, OAuth via core/gemini_oauth — no key). Returns
     (answer, error, truncated) — the answer is None on refusal."""
     if not str(question).strip():
         return None, "refused: give the question.", False
@@ -567,7 +568,8 @@ def _ask(transcript, question, _opener=None):
         budget=_MAX_PROMPT_TRANSCRIPT_CHARS,
         chars=len(transcript), transcript=sliced,
         question=str(question).strip())
-    text, err = _gemini_call(prompt, None, _opener=_opener)
+    text, err = _gemini_call(prompt, None, _opener=_opener,
+                            _client_factory=_client_factory)
     if err is not None:
         return None, err, truncated
     if text is None or not str(text).strip():
@@ -576,16 +578,18 @@ def _ask(transcript, question, _opener=None):
     return str(text).strip(), None, truncated
 
 
-def _summarize(transcript, length, _opener=None):
-    """Summarize one transcript with the product's own configured
-    Gemini key. Returns (summary, error, truncated)."""
+def _summarize(transcript, length, _opener=None, _client_factory=None):
+    """Summarize one transcript through the central Gemini client
+    (brain track Phase 1: OAuth via core/gemini_oauth — no key).
+    Returns (summary, error, truncated)."""
     sliced, truncated = _prompt_transcript(transcript)
     template = (_SUMMARISE_LONG_PROMPT if length == "long"
                 else _SUMMARISE_SHORT_PROMPT)
     prompt = template.format(
         budget=_MAX_PROMPT_TRANSCRIPT_CHARS,
         chars=len(transcript), transcript=sliced)
-    text, err = _gemini_call(prompt, None, _opener=_opener)
+    text, err = _gemini_call(prompt, None, _opener=_opener,
+                            _client_factory=_client_factory)
     if err is not None:
         return None, err, truncated
     if text is None or not str(text).strip():
@@ -608,7 +612,7 @@ def _need_media(store, media):
 # ---------------------------------------------------------------- handler
 def media_chat(action=None, media=None, project=None, file=None, mode=None,
                question=None, length=None, name=None, limit=None,
-               detail=None, _opener=None):
+               detail=None, _opener=None, _client_factory=None):
     """Chat with your media: register a transcript (from an
     audio_localise project or an operator-supplied SRT/VTT/plain-text
     file), then ask questions or request a summary over it, answered
@@ -667,7 +671,8 @@ def media_chat(action=None, media=None, project=None, file=None, mode=None,
         row, err = _need_media(store, media)
         if err is not None:
             return "media_chat %s" % err
-        answer, err, truncated = _ask(row[5], question, _opener=_opener)
+        answer, err, truncated = _ask(row[5], question, _opener=_opener,
+                                    _client_factory=_client_factory)
         if err is not None:
             return "media_chat %s" % err
         digest = _transcript_hash(row[5])
@@ -688,7 +693,8 @@ def media_chat(action=None, media=None, project=None, file=None, mode=None,
             return ("media_chat refused: length must be 'short' or "
                     "'long'.")
         summary, err, truncated = _summarize(row[5], length,
-                                             _opener=_opener)
+                                             _opener=_opener,
+                                             _client_factory=_client_factory)
         if err is not None:
             return "media_chat %s" % err
         digest = _transcript_hash(row[5])

@@ -49,9 +49,9 @@ What is OUT (stated on the tin, not built):
 * No S3, no Let's Encrypt endpoints, no cloud speech: the
   speech on a call is the tree's own Kokoro TTS (rendered to
   8 kHz mu-law RTP) and, for spoken replies, the product's own
-  configured Gemini key (the prompt_tune precedent — key from
-  config, never passed as an argument). DTMF is the primary
-  gather: deterministic, testable, and it works with no key.
+  Google sign-in (brain track Phase 1: the central OAuth client,
+  never a key from config). DTMF is the primary
+  gather: deterministic, testable, and it works with no sign-in.
 * No TLS/SRTP in v1: plain UDP SIP + plain RTP. The trunk is
   the operator's own (their LAN/VPN or their provider's SBC);
   the digest challenge means the password never crosses the
@@ -109,9 +109,10 @@ _RTP_FRAME_BYTES = 160  # 20 ms of 8 kHz mu-law
 _RTP_FRAME_MS = 20
 _SIP_PORT = 5060
 _SIP_TIMEOUT_S = 5.0
-_GEMINI_URL = ("https://generativelanguage.googleapis.com/v1beta/"
-               "models/%s:generateContent?key=%s")
-_GEMINI_TIMEOUT_S = 30
+# Brain track Phase 1: the old _GEMINI_URL (REST, key in the URL
+# query) is gone — transcription goes through the central OAuth
+# client (core/gemini_oauth.build_oauth_client), model below.
+_TRANSCRIBE_MODEL = "gemini-2.0-flash"
 _TRANSCRIBE_PROMPT = ("Transcribe the caller's speech exactly. "
                       "Reply with only the transcript, no other words.")
 
@@ -684,16 +685,18 @@ def render_speech_to_ulaw(text: str, _renderer=None) -> tuple:
         return None, str(e)
 
 
-def _gemini_key():
-    """The product's own configured Gemini key, or None. Same key
-    the brain session uses (the prompt_tune precedent); never
-    passed as an argument, never echoed, never stored by this
-    module."""
+def _signed_in():
+    """True when a usable Google sign-in exists (brain track
+    Phase 1: the speech gather no longer reads config.api_key —
+    the cloud brain is OAuth-only, so "can transcribe" means
+    "signed in"). Never raises: an auth check that errors reads
+    as not signed in."""
     try:
-        key = str(getattr(config, "api_key", "") or "").strip()
-    except Exception:
-        key = ""
-    return key or None
+        from .gemini_oauth import resolve_auth
+
+        return resolve_auth()[0] == "oauth"
+    except Exception:  # noqa: BLE001 — no sign-in decision = no
+        return False
 
 
 def _wav_bytes(pcm16_samples, rate: int = 8000) -> bytes:
@@ -706,51 +709,69 @@ def _wav_bytes(pcm16_samples, rate: int = 8000) -> bytes:
     return header + data
 
 
-def transcribe_audio(pcm16_samples, _opener=None):
-    """Transcribe captured call audio through the product's own
-    Gemini endpoint. Returns (text, "") or (None, reason). The
-    key comes from config; the audio is sent as inline WAV data.
-    Refuses up front when no key is configured — never spends a
-    call that cannot work."""
-    import base64
-    key = _gemini_key()
-    if not key:
-        return None, ("no Gemini key configured — set one in Settings "
-                      "(speech gather needs it; DTMF does not)")
+def transcribe_audio(pcm16_samples, _opener=None, _client_factory=None):
+    """Transcribe captured call audio through the central Gemini
+    client (brain track Phase 1: OAuth, via
+    core/gemini_oauth.build_oauth_client — no key in config, no
+    key in the URL). Returns (text, "") or (None, reason). The
+    audio is sent as inline WAV data. Refuses up front when not
+    signed in — never spends a call that cannot work. DTMF needs
+    no sign-in and is untouched by this function.
+
+    `_opener` is accepted for compatibility with the old REST
+    transport and is no longer used — it never carried a key
+    after Phase 1. `_client_factory` is the injectable seam (the
+    live_quota.py pattern): a callable (auth_kind, auth_value)
+    -> client, used by tests with a fake client so the suite
+    never touches the network. The gather flow passes its own
+    opener positionally and gets the production client."""
+    from .gemini_oauth import build_oauth_client
+
+    client, refusal = build_oauth_client(_client_factory)
+    if client is None:
+        return None, (refusal + " (speech gather needs it; "
+                      "DTMF does not)")
     if not pcm16_samples:
         return None, "no audio captured to transcribe"
     wav = _wav_bytes(list(pcm16_samples)[:_MAX_CAPTURE_SECONDS * 8000])
-    payload = {
-        "contents": [{
+    import base64
+
+    try:
+        from google.genai import types
+
+        contents = [
+            types.Part.from_text(text=_TRANSCRIBE_PROMPT),
+            types.Part.from_bytes(data=wav, mime_type="audio/wav"),
+        ]
+        gen_config = types.GenerateContentConfig(temperature=0.0)
+    except Exception:  # noqa: BLE001 — SDK types unavailable:
+        # fall back to the plain dict shape the client also
+        # accepts; the call below still goes through the
+        # central client, never through a key.
+        contents = [{
             "parts": [
                 {"text": _TRANSCRIBE_PROMPT},
                 {"inline_data": {
                     "mime_type": "audio/wav",
                     "data": base64.b64encode(wav).decode("ascii")}},
             ],
-        }],
-        "generationConfig": {"temperature": 0.0},
-    }
-    model = "gemini-2.0-flash"
-    url = _GEMINI_URL % (urllib.parse.quote(model, safe=""),
-                         urllib.parse.quote(key, safe=""))
-    req = urllib.request.Request(
-        url, data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST")
-    opener = _opener or urllib.request.urlopen
+        }]
+        gen_config = None
     try:
-        with opener(req, timeout=_GEMINI_TIMEOUT_S) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as e:
-        return None, "Gemini refused the transcription (HTTP %d)" % (e.code,)
+        kwargs = {"model": _TRANSCRIBE_MODEL, "contents": contents}
+        if gen_config is not None:
+            kwargs["config"] = gen_config
+        response = client.models.generate_content(**kwargs)
     except Exception as e:  # noqa: BLE001 — network faults are refusals
+        code = getattr(e, "code", None)
+        if code is not None:
+            return None, ("Gemini refused the transcription "
+                          "(HTTP %s)" % (code,))
         return None, "Gemini transcription failed (%s)" % (e,)
-    try:
-        doc = json.loads(raw.decode("utf-8", "replace"))
-        text = doc["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception:
+    text = getattr(response, "text", None)
+    if text is None:
         return None, "Gemini returned an unreadable transcription"
-    text = str(text or "").strip()
+    text = str(text).strip()
     if not text:
         return None, "Gemini returned an empty transcription"
     return text, ""
@@ -2187,10 +2208,10 @@ def _voice_agent_inner(args, action, store, _renderer, _opener,
             tts = "Kokoro TTS available"
         except Exception:
             tts = "Kokoro TTS unavailable (speech on calls needs it)"
-        key = _gemini_key()
-        stt = ("Gemini key configured (speech gather available)"
-               if key else "NO Gemini key — speech gather unavailable "
-                        "(DTMF still works)")
+        signed_in = _signed_in()
+        stt = ("Signed in with Google (speech gather available)"
+               if signed_in else "NOT signed in with Google — speech "
+               "gather unavailable (DTMF still works)")
         return ("Voice agent status:\n"
                 "agents: %d\nflows: %d\ncalls: %d\nledger events: %d\n"
                 "ledger chain: %s\n"

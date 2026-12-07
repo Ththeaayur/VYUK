@@ -547,6 +547,29 @@ def _cost_preflight_or_raise(model: str, prompt_text: str,
             raise _GroqTurnError(
                 "Cost cap reached — cloud spend refused until"
                 " explicitly confirmed (MN-2.8 ledger).")
+        # Brain track Phase 2 (2a): the per-user daily cloud-turn
+        # cap binds the cloud-text path too — a count at/over the
+        # cap refuses the turn with the shared cap-hit sentence
+        # (never a paraphrase, never the pool-empty sentence).
+        # The count sees every cloud-text row on this device,
+        # including BYOK turns: the turns table carries no
+        # provider column, so the count cannot attribute by
+        # provider — the cap binds BYOK turns the same way it
+        # binds the free pool (a deliberate Phase 2 limit, not
+        # an oversight; the provider-attribution gap is recorded
+        # in the brain-track build log). A ledger without the
+        # Phase 4 method (an old fake) is skipped; a ledger that
+        # cannot be READ fails closed through the except below,
+        # like the USD check.
+        _count_fn = getattr(ledger, "cloud_request_status", None)
+        if callable(_count_fn):
+            _count = _count_fn()
+            if _count.get("action") == "over":
+                from ..brain.cloud_failure import (  # noqa: PLC0415
+                    cap_hit_message as _cap_hit_message)
+                raise _GroqTurnError(_cap_hit_message(
+                    _count.get("requests_today"),
+                    _count.get("budget")))
     except _GroqTurnError:
         raise
     except Exception as exc:  # noqa: BLE001 — a cap check that

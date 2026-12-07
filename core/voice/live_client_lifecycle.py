@@ -16,6 +16,9 @@ except Exception:  # noqa: BLE001 — a build without google-genai must
     types = None  # type: ignore[assignment]
 
 from .. import injection
+from ..brain.cloud_failure import (  # Brain track Phase 3: one shared sentence
+    SIGN_IN_EXPIRED_MESSAGE,
+)
 from ..config import config, save_env_setting
 from ..gemini_oauth import build_client_for_auth, resolve_auth
 from ..funnel.tools_registry import tools
@@ -801,8 +804,7 @@ class GeminiLiveSessionLifecycleMixin:
         auth_kind, auth_value = resolve_auth()
         if auth_kind == "oauth_expired":
             self._notify_status(
-                "SIGN_IN_EXPIRED: Your Google sign-in has expired or "
-                "was revoked — sign in again in Settings.")
+                "SIGN_IN_EXPIRED: " + SIGN_IN_EXPIRED_MESSAGE)
             return
         if auth_kind is None:
             self._notify_status("MISSING_API_KEY")

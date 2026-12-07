@@ -331,6 +331,44 @@ def turn_outcomes() -> list[dict]:
     return [dict(o) for o in _outcomes]
 
 
+def _cap_hit_from_ledger(ledger: dict | None) -> tuple[bool, int | None,
+                                                      int | None]:
+    """(hit, requests, budget) for the per-user daily cloud-turn
+    cap, from a ledger snapshot (Brain track Phase 2, 2a). The
+    snapshot's explicit ``cap_hit`` wins when present; otherwise
+    the count (``cloud_requests_today`` >=
+    ``cloud_request_budget``) is the hit. Missing keys read as
+    no cap information — the router never blocks on a snapshot
+    that does not carry the count (the cloud gates enforce; the
+    router only reports). Never raises."""
+    if not isinstance(ledger, dict):
+        return (False, None, None)
+    try:
+        requests = ledger.get("cloud_requests_today")
+        budget = ledger.get("cloud_request_budget")
+        requests = None if requests is None else int(requests)
+        budget = None if budget is None else int(budget)
+    except (TypeError, ValueError):
+        return (bool(ledger.get("cap_hit")), None, None)
+    hit = bool(ledger.get("cap_hit"))
+    if requests is not None and budget:
+        hit = hit or requests >= budget
+    return (hit, requests, budget)
+
+
+def _cap_hit_reason(requests: int | None,
+                    budget: int | None) -> str:
+    """The loop record's reason for a hit daily cap: the count,
+    when the snapshot carried it, and the reset — never a
+    bare "capped"."""
+    if requests is not None and budget is not None:
+        return (f"daily cloud cap hit — {requests} of {budget} "
+                "cloud turns used today; local brain until "
+                "midnight Pacific")
+    return ("daily cloud cap hit — local brain until midnight "
+            "Pacific")
+
+
 def _loop_adjustment(desired: str, ledger: dict | None) -> tuple[str, dict | None]:
     """The GAPS-22 loop rules, applied to the band's desired tier.
 
@@ -363,6 +401,18 @@ def _loop_adjustment(desired: str, ledger: dict | None) -> tuple[str, dict | Non
         loop = {"rule": "cap-step-down",
                 "reason": ("daily cost cap is degraded — stepped down "
                            "from quality to balanced")}
+    # Brain track Phase 2 (2a): the daily cloud-turn cap — when
+    # the ledger says the cap is hit, the turn stays local and
+    # the loop record names the cap. The tier never changes
+    # here: the router only ever picks local tiers, so "route
+    # to local" is the decision's cloud_allowed=False (carried
+    # on every decision — see route_query), enforced at the
+    # cloud gates. This rule fires last, so it wins when the
+    # failure rule also fired.
+    _hit, _req, _bud = _cap_hit_from_ledger(ledger)
+    if _hit:
+        loop = {"rule": "daily-cap-hit",
+                "reason": _cap_hit_reason(_req, _bud)}
     return tier, loop
 
 
@@ -391,14 +441,24 @@ def route_query(text: str | None, *,
     cost cap steps quality down. ``ledger`` is pure data the
     caller builds (``{"spend_today_usd", "daily_cap_usd",
     "degraded"}`` from the cost ledger, best-effort) — the
-    router never reads the ledger itself. When the routed tier
-    differs from the effective (resident) tier, the reason says
-    the resident model stays until the next model load.
+    router never reads the ledger itself. Brain track Phase 2
+    (2a): the snapshot also carries the daily cloud-turn cap
+    (``{"cloud_requests_today", "cloud_request_budget",
+    "cap_hit"}`` from the ledger's cloud_request_status()) —
+    every decision then carries ``cloud_allowed`` (False while
+    the cap is hit: the turn stays local, never cloud) and
+    ``cap_hit``; the loop record names the hit. The router
+    reports the cap; the cloud gates enforce it. When the
+    routed tier differs from the effective (resident) tier, the
+    reason says the resident model stays until the next model
+    load.
     """
     scored = score_query(text, hints)
+    _cap_hit, _cap_req, _cap_bud = _cap_hit_from_ledger(ledger)
     base = {"score": scored["score"], "band": scored["band"],
             "signals": scored["signals"], "fallback": False,
-            "routed": True, "loop": None}
+            "routed": True, "loop": None,
+            "cloud_allowed": not _cap_hit, "cap_hit": _cap_hit}
     # 1. The user's explicit pick wins over routing.
     if user_tier:
         decision = dict(base, tier=user_tier,
@@ -486,5 +546,9 @@ def route_for_turn(text: str | None, *,
                     "rule": "routing-error",
                     "reason": (f"routing failed ({exc}) — using the "
                                "effective tier (today's behaviour)"),
-                    "routed": False, "fallback": True, "loop": None}
+                    "routed": False, "fallback": True, "loop": None,
+                    # No ledger was consulted: the gates enforce
+                    # the cap, so a failed routing never blocks a
+                    # turn on its own.
+                    "cloud_allowed": True, "cap_hit": False}
         return _record(decision)
