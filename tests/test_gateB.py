@@ -483,6 +483,23 @@ class InstallerDataCase(unittest.TestCase):
         self.assertNotIn("{", code)
         self.assertNotIn("}", code)
 
+    def test_code_section_has_no_hash_directive_lines(self):
+        # Regression: the preprocessor runs before the Pascal
+        # compiler and does not know about Pascal comments, so a
+        # line starting with # inside a [Code] comment is read as
+        # a preprocessor directive. The merge #13 fix comment
+        # contained "#18 installer" at a line start and run #20
+        # died at ISCC with "Unknown preprocessor directive" on
+        # line 298. The [Code] section holds no legitimate ISPP
+        # directive, so no line there may start with #.
+        iss = (self.tree / "installer" / "vyuk.iss").read_text(
+            encoding="utf-8")
+        code = re.split(r"(?m)^\[Code\]\s*$", iss, maxsplit=1)[1]
+        for i, line in enumerate(code.splitlines(), start=1):
+            self.assertFalse(
+                re.match(r"^[ \t]*#", line),
+                f"[Code] line {i} starts with #: {line!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

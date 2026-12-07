@@ -295,7 +295,7 @@ begin
     expanding it raises "An attempt was made to expand the 'app'
     constant before it was initialized" and the installer dies
     before showing anything (seen on a real PC, 2026-12-07, run
-    #18 installer). The install dir is fixed anyway: DefaultDirName
+    18 installer). The install dir is fixed anyway: DefaultDirName
     is userpf\VYUK and the directory page is disabled, so the
     install drive is always the userpf drive. userpf is a
     system-folder constant, so it expands fine here. }
