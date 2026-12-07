@@ -16,8 +16,8 @@
 #   GEMINI_OAUTH_CLIENT_SECRET
 #
 # Outputs (Actions > this run > Artifacts):
-#   vyuk-mac-dmg-6.3.0    - VYUK-6.3.0-mac.dmg (the release artifact)
-#   vyuk-mac-frozen-6.3.0 - dist/VYUK.app (the frozen .app)
+#   vyuk-mac-dmg-1.0.0    - VYUK-1.0.0-mac.dmg (the release artifact)
+#   vyuk-mac-frozen-1.0.0 - dist/VYUK.app (the frozen .app)
 # The frozen bundle contains the bundled OAuth codes file
 # (vyuk_oauth_codes.json under Contents/Resources) - that is the
 # documented Google desktop-app model (a desktop client secret is
@@ -273,16 +273,16 @@ jobs:
           echo "Ad-hoc sign OK (execution only — Gatekeeper still applies)"
 
       - name: Build the .dmg with hdiutil
-        run: bash installer/build_mac_dmg.sh dist/VYUK.app installer/VYUK-6.3.0-mac.dmg
+        run: bash installer/build_mac_dmg.sh dist/VYUK.app installer/VYUK-1.0.0-mac.dmg
 
       - name: Upload Mac .dmg
         uses: actions/upload-artifact@v4
         with:
-          name: vyuk-mac-dmg-6.3.0
-          path: voice_assistant/installer/VYUK-6.3.0-mac.dmg
+          name: vyuk-mac-dmg-1.0.0
+          path: voice_assistant/installer/VYUK-1.0.0-mac.dmg
 
       - name: Upload frozen .app
         uses: actions/upload-artifact@v4
         with:
-          name: vyuk-mac-frozen-6.3.0
+          name: vyuk-mac-frozen-1.0.0
           path: voice_assistant/dist/VYUK.app
