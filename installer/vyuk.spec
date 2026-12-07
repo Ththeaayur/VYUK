@@ -409,6 +409,7 @@ exe = EXE(
     # Absolute path (SPEC_DIR-joined) so it resolves regardless
     # of the build cwd; the file itself lives beside this spec.
     version=os.path.join(SPEC_DIR, "version_info.txt"),
+    manifest=os.path.join(SPEC_DIR, "vyuk.exe.manifest"),
 )
 coll = COLLECT(
     exe,
