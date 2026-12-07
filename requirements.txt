@@ -315,7 +315,6 @@ cryptography>=42.0.0; sys_platform != "darwin"
 # ships an x86_64 macOS wheel again.
 cryptography==48.0.0; sys_platform == "darwin"
 
-
 # v5.5x (U10 tutor, check-my-working + solve-then-speak, 2026-11-08) —
 # APPROVED NEW RUNTIME DEPENDENCY (parent-ruled 2026-11-08 ~19:54 IST:
 # BSD-3-Clause read from the 1.12 PyPI wheel's LICENSE file by the parent,
