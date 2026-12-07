@@ -49,13 +49,29 @@ YouTube and paste the link into the verification form.
 - Show the event on the calendar (open Google Calendar in
   the browser to prove it landed).
 
-### 3:00–4:00 — Mail send (`gmail.send`)
+### 3:00–4:00 — Mail read (`gmail.readonly`)
+- Say: "Read my latest email from Priya."
+- The browser opens to Gmail and the inbox list is visible
+  on screen. The message from Priya is opened — the reviewer
+  can see the sender, the subject, and the message body.
+- VYUK reads the message aloud and shows a short written
+  summary of it on screen, in its own words.
+  Narrate: "VYUK can read my mail when I ask. It shows me
+  the message and reads me a summary — and it never deletes
+  anything."
+- The reviewer must be able to see: the Gmail inbox list
+  with the message visible in it; the opened message itself
+  (sender, subject, body); VYUK's spoken summary and the
+  written summary on screen; and that nothing was deleted,
+  moved, or changed.
+
+### 4:00–5:00 — Mail send (`gmail.send`)
 - Say: "Send an email to Priya saying I'll be there at 10."
 - The approval popup appears — approve it on screen.
   Narrate: "Sending mail always needs my approval first."
 - Show the sent mail in Gmail's Sent folder in the browser.
 
-### 4:00–4:30 — What it does NOT do
+### 5:00–5:30 — What it does NOT do
 - Narrate, over the Home screen: "VYUK can read my mail
   while the app is in Testing — and it can never
   delete mail or events."

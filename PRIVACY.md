@@ -48,7 +48,7 @@ available), never in plain text.
   after your approval. Mail reading works while the app is in Testing
   (or with your own Cloud project): VYUK can read, search, and
   summarise your mail when you ask, and save drafts. Public release
-  needs Google verification and a security assessment first.
+  needs Google verification first.
 - **The local brain sends nothing to a cloud brain.** (Mail and
   calendar still live at Google and are read from there when
   you ask about them; anything you ask VYUK to send still goes

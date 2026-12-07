@@ -42,7 +42,7 @@ Download it, install it, talk to it.
 
 ## What VYUK does not do
 
-- **It can read your email while the app is in Testing.** VYUK can read, search and summarise your inbox when you ask, and save drafts; public release needs Google verification and a security assessment first. It can send mail only when you approve it.
+- **It can read your email while the app is in Testing.** VYUK can read, search and summarise your inbox when you ask, and save drafts; public release needs Google verification first. It can send mail only when you approve it.
 - **It never deletes anything** — no mail, no calendar events.
 - **It never types your passwords or solves CAPTCHAs** — those
   clicks are always yours.
