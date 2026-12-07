@@ -26,9 +26,15 @@
 # the release itself.
 #
 # Runner build status: UNVERIFIED. This file was written and
-# YAML-checked on Linux; no macos-15 runner has run it yet
+# YAML-checked on Linux; no macOS runner has run it yet
 # (D-MAC-6: no real Mac is available). The verify steps below
 # fail loudly on the runner instead of shipping a broken .app.
+#
+# runs-on is macos-26, NOT macos-15: runs #11-#15 all died
+# queued-cancelled because GitHub had no macos-15 arm64 runner
+# free. macos-26 is the Phase 1 capacity workaround only —
+# the release build returns to macos-15 (Sequoia target),
+# owner decision 2026-12-07.
 #
 # Group A assumptions (Mac Phase 7, Group A owns these; the merge
 # reconciles them if they land differently — see
@@ -71,7 +77,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     defaults:
       run:
         working-directory: voice_assistant
