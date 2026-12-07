@@ -207,7 +207,32 @@ def derive_dynamic_imports(tree_root) -> set[str]:
                 if isinstance(mods, list):
                     for m in mods:
                         found.add(f"voice_assistant.{m}")
-    # 6. Optional third-party dynamic loads (pin the full known
+        # 6. The GUI facade's _EXPORTS table (core/gui_facade.py):
+        #    __getattr__ resolves each name with
+        #    importlib.import_module(rel, __package__), so every
+        #    target module is reachable ONLY dynamically. A rel
+        #    starting with "." is relative to voice_assistant.core;
+        #    a bare "core.X" spelling canonicalises the same way.
+        #    Run #23's launch failure was first_run_asks missing
+        #    from hiddenimports for exactly this reason.
+        if path.name == "gui_facade.py":
+            for node in ast.walk(parsed):
+                if isinstance(node, ast.Assign) and any(
+                        isinstance(t, ast.Name) and t.id == "_EXPORTS"
+                        for t in node.targets):
+                    try:
+                        exports = ast.literal_eval(node.value)
+                    except Exception:
+                        continue
+                    if isinstance(exports, dict):
+                        for _name, (rel, _attr) in exports.items():
+                            if not rel:
+                                found.add("voice_assistant.core")
+                            elif rel.startswith("."):
+                                found.add("voice_assistant.core" + rel)
+                            else:
+                                found.add(_canonical(rel))
+    # 7. Optional third-party dynamic loads (pin the full known
     #    set so a future refactor that moves the literal out of
     #    a call cannot silently drop one).
     found |= OPTIONAL_THIRD_PARTY

@@ -215,7 +215,7 @@ _EXPORTS = {
     # module is stateless (every call re-reads the DB), so the
     # dual module identity is harmless. Same for
     # skills_money_budget below (subscription_audit).
-    "money_alerts": ("core.money_alerts", None),
+    "money_alerts": (".money_alerts", None),
     # 14d: the briefing GUI tick reads presence + warnings through
     # here (gui never imports core directly).
     "morning_briefing": (".morning_briefing", None),
@@ -295,7 +295,7 @@ _EXPORTS = {
     # __init__, which imports MemoryStore from the harness-stubbed
     # voice_assistant.core.memory.memory (only memory_store) and
     # raises. The top-level core.memory package is the real one.
-    "review_inbox": ("core.memory.review_inbox", None),
+    "review_inbox": (".memory.review_inbox", None),
     "routine_templates": (".routine_templates", None),
     "run_routine": (".brain.planner", "run_routine"),
     "save_env_setting": (".config", "save_env_setting"),
@@ -345,7 +345,7 @@ _EXPORTS = {
     # UI Phase 1 (2026-11-24): the Home subscription alerts
     # read through here. Absolute top-level import, like
     # money_alerts above — it reads the same memory store.
-    "skills_money_budget": ("core.skills_money_budget", None),
+    "skills_money_budget": (".skills_money_budget", None),
     # UI Phase 5 (2026-11-27): the Finance page formats money
     # and the Notes page reads the notes store through here
     # (gui never imports core directly). Relative spelling, like
