@@ -154,7 +154,7 @@ What does NOT hold on Mac, stated plainly:
   a Mac check that is offered a real update downloads a zip
   with no .app in it and _extract_mac_app refuses it honestly;
   Mac users get "up to date" correctly today only because the
-  feed is still the 6.3.0 manifest with no URL at all, and the
+  feed is still the 1.0.0 manifest with no URL at all, and the
   feed itself is not even live yet — see the M6 record).
   Those three are named gaps for the updates track / M7, not
   silent parity.

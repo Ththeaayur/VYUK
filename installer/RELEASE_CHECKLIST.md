@@ -64,7 +64,7 @@ draft Release asset — so steps 1, 3 and 4 are blocked on it.
 - **Owner:** a human (the owner). The workflow never publishes.
 - **Do:** the workflow's Release step (verified present in
   `.github/workflows/build-installer.yml`: `softprops/action-gh-release@v3.0.4`,
-  tag `v6.3.0`, `draft: true`) creates a DRAFT Release with the
+  tag `v1.0.0`, `draft: true`) creates a DRAFT Release with the
   installer as an asset. A human publishes that draft — and only
   after Google verification passes (D-INST-10).
 - **Blocker:** Google verification (see Launch blockers). Until it
@@ -109,8 +109,8 @@ draft Release asset — so steps 1, 3 and 4 are blocked on it.
 - **Owner:** the release author.
 - **Do:** confirm `RELEASE_v6.3.0.md` is current for the release
   being shipped, and add a short addendum if it is not.
-- **State at Phase 5:** `RELEASE_v6.3.0.md` exists, names v6.3.0,
-  and is current for the 6.3.0 feature set as built in the lab
+- **State at Phase 5:** `RELEASE_v6.3.0.md` exists, names v1.0.0,
+  and is current for the 1.0.0 feature set as built in the lab
   (gaps arc GAPS-1–30, retention, click-anywhere, social Phase 1,
   tool count 654 → 755). It does NOT yet record the delivery
   vehicle — the Slim installer, the 4-step wizard, first-run

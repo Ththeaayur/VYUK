@@ -12,7 +12,7 @@
 ; per-user, one-screen-then-progress install, not a questionnaire.
 ; The Finished page stays, because done-and-launch is the point.
 ;
-; Version: AppVersion 6.3.0 tracks core/version.py VERSION (Gate B
+; Version: AppVersion 1.0.0 tracks core/version.py VERSION (Gate B
 ; correction: the ISS number had drifted to 5.65.0 while the
 ; runtime moved on; the runtime version itself was not changed).
 ;
@@ -47,8 +47,8 @@
 [Setup]
 AppId={{372B5186-6FF8-481E-A5FA-EEF593A5BC5F}
 AppName=VYUK
-AppVersion=6.3.0
-AppVerName=VYUK 6.3.0
+AppVersion=1.0.0
+AppVerName=VYUK 1.0.0
 AppPublisher=NovaAI
 DefaultDirName={userpf}\VYUK
 DefaultGroupName=VYUK
@@ -62,7 +62,7 @@ WizardStyle=modern
 WizardImageFile=wizard_image.bmp
 WizardSmallImageFile=wizard_small.bmp
 OutputDir=Output
-OutputBaseFilename=VYUK-Setup-6.3.0
+OutputBaseFilename=VYUK-Setup-1.0.0
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest

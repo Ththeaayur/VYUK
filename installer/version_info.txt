@@ -1,6 +1,6 @@
 # PyInstaller version resource for VYUK (installer/vyuk.spec, EXE version=).
 #
-# FileVersion / ProductVersion track core/version.py VERSION (6.3.0).
+# FileVersion / ProductVersion track core/version.py VERSION (1.0.0).
 # Bump both together: the .iss AppVersion, this file, and
 # core/version.py must agree. Written in the VSVersionInfo format
 # PyInstaller's versioninfo module parses (see the PyInstaller
@@ -25,11 +25,11 @@ VSVersionInfo(
         u'040904B0',
         [StringStruct(u'CompanyName', u'VYUK'),
         StringStruct(u'FileDescription', u'VYUK'),
-        StringStruct(u'FileVersion', u'6.3.0'),
+        StringStruct(u'FileVersion', u'1.0.0'),
         StringStruct(u'InternalName', u'vyuk'),
         StringStruct(u'OriginalFilename', u'vyuk.exe'),
         StringStruct(u'ProductName', u'VYUK'),
-        StringStruct(u'ProductVersion', u'6.3.0')])
+        StringStruct(u'ProductVersion', u'1.0.0')])
       ]),
     VarFileInfo([VarStruct(u'Translation', [1033, 1200])])
   ]

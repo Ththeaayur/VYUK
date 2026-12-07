@@ -5,7 +5,7 @@ can explain anything.
 1. SmartScreen / unsigned installer. VYUK ships unsigned: a code-
    signing certificate costs roughly $200-500/year and VYUK is a
    $0 product, so there is no certificate and Windows SmartScreen
-   shows "Unknown publisher" for VYUK-Setup-6.3.0.exe. That is the
+   shows "Unknown publisher" for VYUK-Setup-1.0.0.exe. That is the
    expected path, not a fault in the download — but it must be
    explained BEFORE the user meets the dialog, in the installer
    itself (installer/smartscreen-note.txt, shown by Inno Setup's
@@ -51,7 +51,7 @@ UPDATE_FEED_URL = "https://ththeaayur.github.io/VYUK/updates.json"
 UPDATE_FEED_HOST = "ththeaayur.github.io"
 
 # --- Installer ----------------------------------------------------------
-INSTALLER_FILENAME = "VYUK-Setup-6.3.0.exe"
+INSTALLER_FILENAME = "VYUK-Setup-1.0.0.exe"
 GITHUB_RELEASES_URL = "https://github.com/Ththeaayur/VYUK/releases"
 # GitHub Releases caps a single asset file at 2 GiB. The installer
 # .exe must stay under it whole — frozen app + bundled pack.
@@ -71,7 +71,7 @@ SMARTSCREEN_WHY = (
     "Microsoft."
 )
 SMARTSCREEN_STEPS = (
-    "Double-click VYUK-Setup-6.3.0.exe. Windows SmartScreen says "
+    "Double-click VYUK-Setup-1.0.0.exe. Windows SmartScreen says "
     "\"Windows protected your PC\" and that Microsoft Defender "
     "SmartScreen prevented an unrecognized app from starting.",
     "Click \"More info\" — small print under the main text.",
@@ -94,7 +94,7 @@ def smartscreen_note_text() -> str:
         lines.append(f"{i}. {step}")
     lines.append("")
     lines.append(
-        "File to expect: VYUK-Setup-6.3.0.exe, from the VYUK "
+        "File to expect: VYUK-Setup-1.0.0.exe, from the VYUK "
         "releases page only.")
     return "\n".join(lines) + "\n"
 
