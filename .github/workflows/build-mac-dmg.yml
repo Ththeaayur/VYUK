@@ -16,8 +16,8 @@
 #   GEMINI_OAUTH_CLIENT_SECRET
 #
 # Outputs (Actions > this run > Artifacts):
-#   vyuk-mac-dmg-6.3.0    - VYUK-6.3.0-mac.dmg (the release artifact)
-#   vyuk-mac-frozen-6.3.0 - dist/VYUK.app (the frozen .app)
+#   vyuk-mac-dmg-1.0.0    - VYUK-1.0.0-mac.dmg (the release artifact)
+#   vyuk-mac-frozen-1.0.0 - dist/VYUK.app (the frozen .app)
 # The frozen bundle contains the bundled OAuth codes file
 # (vyuk_oauth_codes.json under Contents/Resources) - that is the
 # documented Google desktop-app model (a desktop client secret is
@@ -394,6 +394,37 @@ jobs:
           VYUK_REQUIRE_WHISPER: "1"
         run: pyinstaller --noconfirm --clean installer/vyuk-mac.spec
         
+      - name: Ad-hoc sign the .app (NOT a Gatekeeper bypass)
+        run: |
+          # Ad-hoc signing satisfies Apple Silicon execution.
+          # It does NOT bypass Gatekeeper — the release page +
+          # in-app first-run guide carry the Open Anyway steps,
+          # and this step must never be described as making the
+          # app "trusted". There is no Developer ID and no
+          # notarization ($99 OUT, plan §7a).
+          # ORDER (run #10, 2026-12-07): this step MUST run
+          # BEFORE the manifest copy below. codesign seals only
+          # the bundle's Contents/ tree; a file sitting at the
+          # .app root is "unsealed contents present in the
+          # bundle root" and codesign refuses to sign the
+          # bundle at all. The manifest (+ .sig) HAS to live
+          # at the bundle root (updater contract), so it is
+          # copied in AFTER the seal — root files added after
+          # signing sit outside the seal and do not break
+          # verification. The manifest's authenticity does not
+          # come from the app seal: its detached Ed25519 .sig
+          # is verified by the updater over the exact manifest
+          # bytes (core/health/integrity.py), independently
+          # of codesign. NOTE the freeze already ad-hoc signs
+          # the bundle (PyInstaller BUNDLE signs with
+          # codesign_identity=None, which means ad-hoc); this
+          # step re-signs it explicitly with --force, which
+          # is why run #10's log said "replacing existing
+          # signature" before failing on the unsealed files.
+          codesign --force --deep --sign - dist/VYUK.app
+          codesign --verify --verbose dist/VYUK.app
+          echo "Ad-hoc sign OK (execution only — Gatekeeper still applies)"
+
       - name: Copy the signed install manifest to the bundle root (Mac updater contract)
         run: |
           # The Mac updater (core/health/updater_mac.py) requires
@@ -406,6 +437,8 @@ jobs:
           # loudly if the frozen bundle has no manifest at all
           # (merge fix: the workflow had no such step, and the
           # updater would have refused every staged bundle).
+          # ORDER (run #10): this step runs AFTER the ad-hoc
+          # sign above, on purpose — see that step's comment.
           APP="dist/VYUK.app"
           found=""
           for cand in "$APP/Contents/Resources/_internal/install_manifest.json" "$APP/Contents/Resources/install_manifest.json" "$APP/Contents/Frameworks/_internal/install_manifest.json"; do
@@ -470,20 +503,8 @@ jobs:
           lipo -info dist/VYUK.app/Contents/MacOS/vyuk | grep -q "arm64" || { echo "FAIL: frozen binary is not universal2 — arm64 missing"; exit 1; }
           echo "universal2 OK: x86_64 + arm64"
 
-      - name: Ad-hoc sign the .app (NOT a Gatekeeper bypass)
-        run: |
-          # Ad-hoc signing satisfies Apple Silicon execution.
-          # It does NOT bypass Gatekeeper — the release page +
-          # in-app first-run guide carry the Open Anyway steps,
-          # and this step must never be described as making the
-          # app "trusted". There is no Developer ID and no
-          # notarization ($99 OUT, plan §7a).
-          codesign --force --deep --sign - dist/VYUK.app
-          codesign --verify --verbose dist/VYUK.app
-          echo "Ad-hoc sign OK (execution only — Gatekeeper still applies)"
-
       - name: Build the .dmg with hdiutil
-        run: bash installer/build_mac_dmg.sh dist/VYUK.app installer/VYUK-6.3.0-mac.dmg
+        run: bash installer/build_mac_dmg.sh dist/VYUK.app installer/VYUK-1.0.0-mac.dmg
 
       - name: Report build sizes (frozen .app + .dmg)
         run: |
@@ -500,8 +521,8 @@ jobs:
           # enforces.
           APP_BYTES=$(find dist/VYUK.app -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s}')
           echo "Frozen .app (dist/VYUK.app): $APP_BYTES bytes"
-          DMG_BYTES=$(stat -f%z installer/VYUK-6.3.0-mac.dmg)
-          echo ".dmg (installer/VYUK-6.3.0-mac.dmg): $DMG_BYTES bytes"
+          DMG_BYTES=$(stat -f%z installer/VYUK-1.0.0-mac.dmg)
+          echo ".dmg (installer/VYUK-1.0.0-mac.dmg): $DMG_BYTES bytes"
           MODEL_BIN=$(find dist/VYUK.app -path '*whisper/model.bin' -print -quit)
           if [ -n "$MODEL_BIN" ]; then echo "Whisper model.bin ($MODEL_BIN): $(stat -f%z "$MODEL_BIN") bytes"; else echo "FAIL: Whisper model.bin not found under dist/VYUK.app"; exit 1; fi
           if [ "$DMG_BYTES" -ge 2147483648 ]; then echo "FAIL: .dmg is at/over the GitHub Releases 2 GiB per-asset cap — it cannot be published as a release asset. Slim bundles only Whisper (~484 MB) plus the frozen app; the GGUF and voices ride as first-run downloads, so a .dmg this big means the frozen app or the staged Whisper snapshot grew — check both before releasing."; exit 1; fi
@@ -510,11 +531,11 @@ jobs:
       - name: Upload Mac .dmg
         uses: actions/upload-artifact@v4
         with:
-          name: vyuk-mac-dmg-6.3.0
-          path: voice_assistant/installer/VYUK-6.3.0-mac.dmg
+          name: vyuk-mac-dmg-1.0.0
+          path: voice_assistant/installer/VYUK-1.0.0-mac.dmg
 
       - name: Upload frozen .app
         uses: actions/upload-artifact@v4
         with:
-          name: vyuk-mac-frozen-6.3.0
+          name: vyuk-mac-frozen-1.0.0
           path: voice_assistant/dist/VYUK.app
