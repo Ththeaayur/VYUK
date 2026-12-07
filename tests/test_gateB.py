@@ -466,6 +466,23 @@ class InstallerDataCase(unittest.TestCase):
             r"function InitializeSetup\(\).*?\nend;", iss, re.S).group(0)
         self.assertIn("ExpandConstant('{userpf}')", setup_body)
 
+    def test_code_section_comments_hold_no_braces(self):
+        # Regression: a brace inside a { } comment ends the comment
+        # at the first closing brace in Delphi-style Pascal Script,
+        # so the rest of the comment is parsed as code and ISCC
+        # fails. The merge #13 fix comment did exactly this (it
+        # named the app constant in braces). In the [Code] section
+        # braces appear only as comment delimiters (constants live
+        # inside string literals), so after stripping strings and
+        # brace comments with no inner braces, no brace may remain.
+        iss = (self.tree / "installer" / "vyuk.iss").read_text(
+            encoding="utf-8")
+        code = re.split(r"(?m)^\[Code\]\s*$", iss, maxsplit=1)[1]
+        code = re.sub(r"'(?:[^']|'')*'", "''", code)
+        code = re.sub(r"\{[^{}]*\}", "", code)
+        self.assertNotIn("{", code)
+        self.assertNotIn("}", code)
+
 
 if __name__ == "__main__":
     unittest.main()
