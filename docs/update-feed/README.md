@@ -9,7 +9,7 @@ release time — never automatic, never from a dev branch.
 ## What is here
 
 - `updates.json` — the feed manifest for the CURRENT release
-  (6.3.0). Its bytes are canonical (sorted keys, tight
+  (1.0.0). Its bytes are canonical (sorted keys, tight
   separators) so the signature covers exactly these bytes.
   While its version is the current one, the updater reports
   "up to date" and needs no download URL or hash in it.
@@ -22,7 +22,7 @@ release time — never automatic, never from a dev branch.
 ## The feed contract (what check() expects)
 
 ```json
-{"version": "6.3.0", "notes": "..."}
+{"version": "1.0.0", "notes": "..."}
 ```
 
 For a NEWER version the manifest must also carry:
@@ -90,9 +90,9 @@ Nothing here is automated, and no step is skipped because the
 previous release went smoothly.
 
 **Step 0 — go-live, first publish only (D-UPD-06).** The very
-first live feed is a signed 6.3.0 manifest with NO newer
+first live feed is a signed 1.0.0 manifest with NO newer
 version in it: the current build, up to date. Publish that
-first and verify an install on 6.3.0 reports "up to date"
+first and verify an install on 1.0.0 reports "up to date"
 before any newer version is ever offered. This proves the
 signing and serving pipe with nothing at stake. Only then
 does a newer version enter the feed.
@@ -144,7 +144,7 @@ Step 2.
 hand-edit the JSON and hope the bytes are canonical:
 
 ```bat
-python -c "import json; from core.install_polish import build_update_manifest, update_manifest_bytes; m = build_update_manifest('6.4.0', url='<asset URL>', sha256='<sha256 from Step 2>', notes='One plain-language line about this release.', cohorts=['internal']); open('docs/update-feed/updates.json','wb').write(update_manifest_bytes(m))"
+python -c "import json; from core.install_polish import build_update_manifest, update_manifest_bytes; m = build_update_manifest('1.1.0', url='<asset URL>', sha256='<sha256 from Step 2>', notes='One plain-language line about this release.', cohorts=['internal']); open('docs/update-feed/updates.json','wb').write(update_manifest_bytes(m))"
 ```
 
 `update_manifest_bytes()` is the only canonicaliser (sorted
@@ -209,8 +209,8 @@ the SAME bytes afterwards buys nothing: the bad-version
 store is keyed by (version, zip SHA-256), so a client that
 already marked that version bad refuses the identical zip
 again, and `apply_staged()` refuses a same-version rebuild.
-**A fixed build ships as a NEW version** (6.4.0 → 6.4.1),
-never as a re-published 6.4.0. The new version's zip has a
+**A fixed build ships as a NEW version** (1.1.0 → 1.1.1),
+never as a re-published 1.1.0. The new version's zip has a
 different SHA-256, so it is offered and applies normally.
 
 ## Key-rotation drill (loopback only — U-16)
