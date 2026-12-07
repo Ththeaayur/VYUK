@@ -450,16 +450,21 @@ class InstallerDataCase(unittest.TestCase):
         # startup with "An attempt was made to expand the 'app'
         # constant before it was initialized", because
         # InitializeSetup expanded {app} before the wizard sets it.
-        # {app} must never be expanded there; the check reads the
-        # {userpf} drive instead (DefaultDirName is {userpf}\VYUK
-        # and the directory page is disabled, so the install drive
-        # is always the {userpf} drive).
+        # {app} must never be expanded in an install-time event
+        # function (InitializeSetup / InitializeWizard); the check
+        # reads the {userpf} drive instead (DefaultDirName is
+        # {userpf}\VYUK and the directory page is disabled, so the
+        # install drive is always the {userpf} drive).
         iss = (self.tree / "installer" / "vyuk.iss").read_text(
             encoding="utf-8")
-        body = re.search(
+        for func in ("InitializeSetup", "InitializeWizard"):
+            body = re.search(
+                r"(?:function|procedure) " + func +
+                r"\(.*?\).*?\nend;", iss, re.S).group(0)
+            self.assertNotIn("ExpandConstant('{app}')", body)
+        setup_body = re.search(
             r"function InitializeSetup\(\).*?\nend;", iss, re.S).group(0)
-        self.assertNotIn("ExpandConstant('{app}')", body)
-        self.assertIn("ExpandConstant('{userpf}')", body)
+        self.assertIn("ExpandConstant('{userpf}')", setup_body)
 
 
 if __name__ == "__main__":
