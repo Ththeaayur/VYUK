@@ -177,7 +177,12 @@ def validate_api_key(key: str, model: str) -> tuple[bool, str, str]:
         return (False, "library",
                 "The Google library (google-genai) isn't installed in this build.")
     try:
-        client = genai.Client(api_key=key)
+        # Brain track Phase 1: construction goes through the
+        # central key client (core/gemini_oauth.build_key_client),
+        # not a direct genai.Client here.
+        from ..gemini_oauth import build_key_client
+
+        client = build_key_client(key)
         client.models.get(model=model)
         return (True, "ok", f"Model '{model}' is available.")
     except Exception as exc:  # noqa: BLE001

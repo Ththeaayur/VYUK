@@ -39,6 +39,16 @@ Detection — exactly how, and what is NOT executed here:
     and never treats "Wi-Fi" as "unmetered" — Wi-Fi can be
     metered (hotspots), so only the Cost API verdict counts.
 
+    D-INST-13, decided Phase 3 (installer track): (a) accept
+    the limit honestly for v1 — NO winsdk/winrt dependency is
+    added. The Whisper ears fetch is now routed through
+    downloads_allowed() too (core/voice/local_assets_whisper.
+    _whisper_metered_refusal), so the L-14 bypass is closed
+    as far as the policy can see; what stays open is the
+    detector itself (unknown without the binding), and the UI
+    must say so via metered_honesty_line() rather than claim
+    metered protection. Revisit if metered users complain.
+
 Wiring (what this module does vs what callers do):
   * Watchers: WatcherEngine accepts power_policy=<callable>
     (core/watchers.py, v5.56) and applies the multiplier to
@@ -290,6 +300,30 @@ def local_inference_factor(policy=None):
         return 1.0
     except Exception:  # noqa: BLE001
         return 1.0
+
+
+def metered_honesty_line(policy=None):
+    """One honest sentence about metered protection for the UI
+    (Phase 3, D-INST-13 (a)). The metered verdict is only as good
+    as its detector: positively metered pauses downloads, positively
+    unmetered allows them, and UNKNOWN — the usual state without a
+    WinRT binding — allows them too, and says so instead of
+    letting the UI claim protection it does not have. Never raises."""
+    try:
+        if not isinstance(policy, dict):
+            policy = current_policy()
+        metered = policy.get("metered")
+        if metered is True:
+            return ("On a metered connection — downloads are paused "
+                    "until you're on an unmetered connection.")
+        if metered is False:
+            return "Unmetered connection — downloads allowed."
+        return ("Metered state unknown — this PC has no Windows "
+                "Runtime binding, so VYUK cannot tell a metered "
+                "connection from an unmetered one and downloads "
+                "are allowed; metered protection is not claimed.")
+    except Exception:  # noqa: BLE001
+        return "Metered state unavailable."
 
 
 def policy_summary(policy=None):

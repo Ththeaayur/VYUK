@@ -581,10 +581,20 @@ class LocalLiveSessionMicMixin:
                     _summary = _led.summary()
                     _preflight = _led.preflight(
                         "live", config.model_name or "gemini", 0, 0)
+                    # Brain track Phase 2 (2a): the daily
+                    # cloud-turn cap rides in the snapshot too, so
+                    # the router reports it on every decision
+                    # (cloud_allowed / cap_hit) — the count is the
+                    # ledger's Pacific-day count, never a guess.
+                    _count = _led.cloud_request_status()
                     _ledger_snapshot = {
                         "spend_today_usd": _summary.get("spend_today_usd"),
                         "daily_cap_usd": _summary.get("daily_cap_usd"),
-                        "degraded": bool(_preflight.get("degraded"))}
+                        "degraded": bool(_preflight.get("degraded")),
+                        "cloud_requests_today": _count.get(
+                            "requests_today"),
+                        "cloud_request_budget": _count.get("budget"),
+                        "cap_hit": _count.get("action") == "over"}
                 finally:
                     _led.close()
             except Exception:  # noqa: BLE001 — no snapshot, no loop input

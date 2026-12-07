@@ -655,9 +655,11 @@ _TRANSLATE_PROMPT = (
 )
 
 
-def _translate_segments(segments, source_lang, target_lang, _opener=None):
-    """Translate segment texts with the product's own configured
-    Gemini key (the prompt_tune _lm_call shape). Returns
+def _translate_segments(segments, source_lang, target_lang, _opener=None,
+                        _client_factory=None):
+    """Translate segment texts through the central Gemini client
+    (brain track Phase 1: the prompt_tune _lm_call shape, OAuth
+    via core/gemini_oauth — no key). Returns
     (translations, error) — translations is a list of strings aligned
     1:1 with segments, or None on refusal. The LM is called in
     batches of at most _MAX_TRANSLATE_BATCH segments; a batch whose
@@ -671,7 +673,8 @@ def _translate_segments(segments, source_lang, target_lang, _opener=None):
         lines = "\n".join(str(s["text"]) for s in batch)
         prompt = _TRANSLATE_PROMPT.format(src=source_lang, dst=target_lang,
                                           lines=lines)
-        text, err = _gemini_call(prompt, None, _opener=_opener)
+        text, err = _gemini_call(prompt, None, _opener=_opener,
+                                 _client_factory=_client_factory)
         if err is not None:
             return None, err
         if text is None or not str(text).strip():
@@ -878,7 +881,8 @@ def _segments_with_text(store, project_id):
 def audio_localise(action=None, project=None, file=None, source_lang=None,
                    target_lang=None, voice=None, speed=None, limit=None,
                    mode=None, segment_id=None, format=None, detail=None,
-                   name=None, _stt=None, _opener=None, _tts=None):
+                   name=None, _stt=None, _opener=None, _tts=None,
+                   _client_factory=None):
     """Localise audio: transcribe, translate and dub an audio file.
     The STT (faster-whisper), the LM (Gemini) and the TTS (Kokoro)
     are injectable for the suite/prover; the live path uses the
@@ -1063,7 +1067,8 @@ def audio_localise(action=None, project=None, file=None, source_lang=None,
                 return ("translate refused: every segment in %r is already "
                         "translated." % row[1])
         translations, err = _translate_segments(
-            batch, row[3], row[4], _opener=_opener)
+            batch, row[3], row[4], _opener=_opener,
+            _client_factory=_client_factory)
         if err is not None:
             return err
         if m == "one":
@@ -1188,7 +1193,8 @@ def audio_localise(action=None, project=None, file=None, source_lang=None,
             return "localise refused: the store write failed."
         batch = [{"start": s[3], "end": s[4], "text": s[5]} for s in rows]
         translations, err = _translate_segments(
-            batch, row[3], row[4], _opener=_opener)
+            batch, row[3], row[4], _opener=_opener,
+            _client_factory=_client_factory)
         if err is not None:
             return err
         done = 0

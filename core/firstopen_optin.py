@@ -150,8 +150,26 @@ DEFAULT_DELETION_RULE = "you can delete everything it kept at any time"
 
 _PROMPT_TITLE = "A choice about watching what you do"
 
+#: The one-line summary the first-open dialog shows (Phase 2,
+#: D-INST-09): one decision, one line — not the 6-paragraph
+#: wall. It carries the load-bearing facts (what it watches,
+#: off until yes, stays on this computer, off-switch in
+#: Settings); the full plain-language detail stays in
+#: ``_PROMPT_PARAGRAPHS`` below, which Settings renders (the
+#: Settings card slices it positionally) and which the
+#: descriptor carries as ``details``. Calm sci-fi neutral,
+#: one voice, no she/her.
+_PROMPT_SUMMARY = (
+    "VYUK can keep an eye on what is on your screen while you "
+    "work, so it can suggest things without you having to ask. "
+    "It is switched off to start with — nothing is watched "
+    "until you say yes, everything it notices stays on this "
+    "computer only, and you can switch it off at any time in "
+    "Settings."
+)
+
 _PROMPT_PARAGRAPHS = (
-    "J.A.R.V.I.S can keep an eye on " + WATCHES_TEXT + ". "
+    "VYUK can keep an eye on " + WATCHES_TEXT + ". "
     "This is called continuous display.",
     "It is switched off to start with. Nothing is watched "
     "until you say yes.",
@@ -322,11 +340,21 @@ def first_open_prompt() -> dict:
     """The first-open prompt descriptor: plain-language data
     asking ONE choice. It is a descriptor, not a GUI build:
     no window is opened, no index is renumbered, nothing is
-    chosen by returning this descriptor."""
+    chosen by returning this descriptor.
+
+    Phase 2 (D-INST-09): the dialog shows the one-line
+    ``summary`` and the two choices — not the 6-paragraph
+    wall. ``paragraphs`` keeps the full plain-language
+    detail (the Settings card renders it positionally, and
+    the w9 suite pins its content); ``details`` is the same
+    full text under its own key, for any surface that wants
+    the whole explanation."""
     return {
         "kind": "FIRST_OPEN_PROMPT",
         "title": _PROMPT_TITLE,
+        "summary": _PROMPT_SUMMARY,
         "paragraphs": list(_PROMPT_PARAGRAPHS),
+        "details": list(_PROMPT_PARAGRAPHS),
         "choices": ["Yes, switch it on", "No, keep it off"],
         "default_choice": "No, keep it off",
         "default_off": True,
@@ -354,7 +382,9 @@ def settings_entry(choice=None) -> dict:
     return {
         "kind": "SETTINGS_ENTRY",
         "title": _PROMPT_TITLE,
+        "summary": prompt["summary"],
         "paragraphs": prompt["paragraphs"],
+        "details": prompt["details"],
         "choices": prompt["choices"],
         "current": "on" if inspection["enabled"] else "off",
         "current_reason": inspection["reason"],

@@ -397,6 +397,39 @@ class ToolRegistryExecGatesMixin:
         allowed, pid = _pg.check_tool(ctx.name)
         if allowed:
             return None
+        if _pg.permission_never_decided(pid):
+            # Installer Phase 3, slice C — the runtime just-in-time
+            # ask. Camera is the one permission whose first use
+            # reaches this gate undecided (fail-closed) with no ask
+            # anywhere on the path, so the gate asks once, here,
+            # instead of refusing outright. Screen/files never
+            # reach this branch undecided — "unknown" passes
+            # check_tool by design — so they are not asked here;
+            # their carry-forward is recorded in
+            # core/permission_jit_ask. A grant re-checks through
+            # check_tool and proceeds; a decline records a durable
+            # denial, so the refusal below reads "switched off"
+            # with the Settings pointer (the wording branch
+            # re-reads the store, so it follows the recorded
+            # decision) and the second use never re-asks; no
+            # answer (no handler, timeout, broken ask) records
+            # nothing and refuses with the never-granted wording.
+            # A broken ask refuses, never passes — hence the
+            # try/except this stage otherwise avoids (the store
+            # consults above are total; the ask consults a GUI
+            # handler, which is not).
+            from .. import permission_jit_ask as _jit
+            if pid in _jit.JIT_ASK_PERMISSIONS:
+                try:
+                    if _jit.ask_once(pid):
+                        _allowed, _pid = _pg.check_tool(ctx.name)
+                        if _allowed:
+                            self._log_activity(
+                                ctx.name,
+                                "permission granted at first-use ask")
+                            return None
+                except Exception:  # noqa: BLE001 — a broken ask refuses
+                    pass
         self._log_activity(
             ctx.name, "error: refused (permission denied)")
         ctx._audit_gate["value"] = f"refused:permission-{pid}"

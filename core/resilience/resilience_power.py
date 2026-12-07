@@ -465,6 +465,36 @@ def preflight_free_space(path: str, required_bytes: int) -> dict:
             "required": int(required_bytes)}
 
 
+def _human_preflight_bytes(num_bytes: int) -> str:
+    """Short decimal size for a preflight refusal ("484 MB", "2.5 GB")."""
+    try:
+        value = int(num_bytes)
+    except (TypeError, ValueError):
+        return "?"
+    if value >= 1_000_000_000:
+        return "%.1f GB" % (value / 1_000_000_000)
+    if value >= 1_000_000:
+        return "%.0f MB" % (value / 1_000_000)
+    if value >= 1000:
+        return "%.0f KB" % (value / 1000)
+    return "%d B" % value
+
+
+def preflight_refusal_text(path: str, required_bytes: int,
+                           free_bytes: int) -> str:
+    """The plain-words refusal for a failed free-space preflight —
+    the need and the have, with numbers, before any byte is
+    written. Pure formatting over a preflight_free_space() verdict;
+    callers pass verdict["required"] / verdict["free"]. The
+    sentence is the one the download path and the Home card both
+    show, so a refused download is judged from the line alone."""
+    return (
+        "Not enough free space to download: need %s free, only %s "
+        "free on %s — free up some space and try again"
+        % (_human_preflight_bytes(required_bytes),
+           _human_preflight_bytes(free_bytes), path))
+
+
 def reserve_before_write(path: str, data_len: int,
                          reserve_bytes: int = 0) -> dict:
     """Reserve-before-write: refuse unless free covers data + reserve.
