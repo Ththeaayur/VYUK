@@ -346,7 +346,7 @@ jobs:
       - name: Freeze with PyInstaller
         env:
           GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
-                    GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
+          GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
           VYUK_REQUIRE_OAUTH_CODES: "1"
           # Mac catch-up M6: Whisper is the most necessary part of
           # VYUK — the freeze fails loudly without the staged
