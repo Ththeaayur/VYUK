@@ -121,12 +121,41 @@ jobs:
           Get-ChildItem assets\whisper -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length) }
           python installer\check_lite_pack.py --whisper-only --require --verify-sha
 
+      - name: Stage Kokoro (first impression)
+        shell: powershell
+        run: |
+          # First-impression plan Phase 1: the installer bundles the
+          # Kokoro voice so she speaks on first launch, not after a
+          # download. The 2-file voice (kokoro-v1.0.onnx ~310 MB +
+          # voices-v1.0.bin ~27 MB) comes from the same repo the app's
+          # own first-run downloader uses (thewh1teagle/kokoro-onnx
+          # model-files-v1.0 - see core/voice/local_assets_kokoro.py),
+          # fetched per-file with curl.exe -C - so an interrupted
+          # staging download resumes instead of restarting. The gate
+          # below (installer/check_lite_pack.py --kokoro-only --require
+          # --verify-sha) verifies both files against the SHA-256 pins
+          # in local_assets_kokoro.py and refuses the build if either
+          # is missing, short, or wrong.
+          function Get-StagedFile {
+            param([string]$Url, [string]$Dest)
+            New-Item -ItemType Directory -Force -Path (Split-Path $Dest -Parent) | Out-Null
+            Write-Host "Downloading $Url -> $Dest"
+            curl.exe --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o $Dest $Url
+            if ($LASTEXITCODE -ne 0) { Write-Error "Download failed: $Url (curl exit $LASTEXITCODE)"; exit 1 }
+            if (-not (Test-Path $Dest)) { Write-Error "Download produced no file: $Dest"; exit 1 }
+          }
+          Get-StagedFile "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx" "assets\voices\kokoro\kokoro-v1.0.onnx"
+          Get-StagedFile "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin" "assets\voices\kokoro\voices-v1.0.bin"
+          Get-ChildItem assets\voices\kokoro -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length) }
+          python installer\check_lite_pack.py --kokoro-only --require --verify-sha
+
       - name: Freeze with PyInstaller
         env:
           GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
           GEMINI_OAUTH_CLIENT_SECRET: ${{ secrets.GEMINI_OAUTH_CLIENT_SECRET }}
           VYUK_REQUIRE_OAUTH_CODES: "1"
           VYUK_REQUIRE_WHISPER: "1"
+          VYUK_REQUIRE_KOKORO: "1"
         run: pyinstaller --noconfirm --clean installer\vyuk.spec
 
       - name: Relayout frozen bundle (PyInstaller 6 puts datas under _internal)
@@ -157,9 +186,11 @@ jobs:
           if (-not (Test-Path "dist\vyuk\vyuk.exe")) { Write-Error "dist\vyuk\vyuk.exe missing after freeze"; exit 1 }
           if (-not (Test-Path "dist\vyuk\_internal\vyuk_oauth_codes.json")) { Write-Error "bundled OAuth codes file missing - sign-in would be dead"; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\whisper\model.bin")) { Write-Error "dist\vyuk\assets\whisper\model.bin missing - the freeze ran without the staged Whisper snapshot"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\assets\voices\kokoro\kokoro-v1.0.onnx")) { Write-Error "dist\vyuk\assets\voices\kokoro\kokoro-v1.0.onnx missing - the freeze ran without the staged Kokoro voice" ; exit 1 }
+          if (-not (Test-Path "dist\vyuk\assets\voices\kokoro\voices-v1.0.bin")) { Write-Error "dist\vyuk\assets\voices\kokoro\voices-v1.0.bin missing - the freeze ran without the staged Kokoro voices" ; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\ocr")) { Write-Error "dist\vyuk\assets\ocr missing - OCR tessdata did not freeze"; exit 1 }
           if (Test-Path "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf") { Write-Error "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf is PRESENT - the slim spec regressed to blanket staging; Slim bundles Whisper only"; exit 1 }
-          Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + Whisper snapshot + OCR, no GGUF (Slim)"
+          Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + Whisper snapshot + Kokoro voice + OCR, no GGUF (Slim)"
 
       - name: Compile the installer with Inno Setup
         shell: powershell
