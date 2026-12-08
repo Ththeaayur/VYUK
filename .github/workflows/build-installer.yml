@@ -188,9 +188,11 @@ jobs:
           if (-not (Test-Path "dist\vyuk\assets\whisper\model.bin")) { Write-Error "dist\vyuk\assets\whisper\model.bin missing - the freeze ran without the staged Whisper snapshot"; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\voices\kokoro\kokoro-v1.0.onnx")) { Write-Error "dist\vyuk\assets\voices\kokoro\kokoro-v1.0.onnx missing - the freeze ran without the staged Kokoro voice" ; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\voices\kokoro\voices-v1.0.bin")) { Write-Error "dist\vyuk\assets\voices\kokoro\voices-v1.0.bin missing - the freeze ran without the staged Kokoro voices" ; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\llama_cpp\lib\llama.dll")) { Write-Error "dist\vyuk\_internal\llama_cpp\lib\llama.dll missing - the llama_cpp native DLLs did not freeze; the local brain cannot load" ; exit 1 }
+          if (-not (Test-Path "dist\vyuk\_internal\llama_cpp\lib\ggml.dll")) { Write-Error "dist\vyuk\_internal\llama_cpp\lib\ggml.dll missing - the llama_cpp native DLLs did not freeze; the local brain cannot load" ; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\ocr")) { Write-Error "dist\vyuk\assets\ocr missing - OCR tessdata did not freeze"; exit 1 }
           if (Test-Path "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf") { Write-Error "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf is PRESENT - the slim spec regressed to blanket staging; Slim bundles Whisper only"; exit 1 }
-          Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + Whisper snapshot + Kokoro voice + OCR, no GGUF (Slim)"
+          Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + Whisper snapshot + Kokoro voice + llama_cpp DLLs + OCR, no GGUF (Slim)"
 
       - name: Compile the installer with Inno Setup
         shell: powershell
