@@ -154,18 +154,34 @@ def set_preferred_language(code: str) -> Language | None:
 
 
 def reply_language_directive(code: str | None = None) -> str:
-    """The system-prompt suffix for a non-English home: one shared
+    """The system-prompt suffix for the home language: one shared
     helper, appended by every brain's assembly (Gemini Live, the
     cloud-text/Groq path, both local turn builders) right after
-    config.system_instruction. Returns "" for English homes and
-    unknown codes, so the default install's assembled prompts stay
-    byte-identical to before this feature existed."""
+    config.system_instruction. Returns "" only for unknown codes.
+
+    First-impression plan Phase 5 (2026-12-08): English homes now
+    get an explicit directive too. It used to return "" for
+    English, so Gemini Live's system prompt carried NO language
+    instruction at all — and Gemini Live's transcription
+    (AudioTranscriptionConfig, empty in AI Studio mode — Google
+    only allows pinning language_codes on Vertex AI) auto-detected
+    the language and mis-detected English as Spanish for short
+    utterances. The directive anchors Gemini on the home language
+    while still letting the user switch by speaking another
+    language."""
     if code is None:
         code = str(getattr(config, "preferred_language",
                            DEFAULT_LANGUAGE) or DEFAULT_LANGUAGE)
     entry = language_by_code(code)
-    if entry is None or entry.code in ENGLISH_CODES:
+    if entry is None:
         return ""
+    if entry.code in ENGLISH_CODES:
+        return (
+            "\n\nReply by default in English. The user speaks English — "
+            "transcribe their speech as English and answer in English. "
+            "Only switch language if the user explicitly asks to, or "
+            "clearly speaks a different language."
+        )
     return (
         f"\n\nReply by default in {entry.display} ({entry.label.split(' — ')[-1]}), "
         "written in its native script. When the user speaks a "
