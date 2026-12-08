@@ -277,6 +277,56 @@ class TestRun29SettingsCards(WindowBase):
         heads = getattr(self.window, "_home_news_heads", [])
         self.assertGreaterEqual(len(heads), 1)
 
+    def test_home_greeting_fetch_does_not_block_gui(self):
+        """The greeting's live reads never block the GUI thread.
+
+        The headline counts are live API reads — Calendar events
+        (all calendars, paged) and the Gmail unread count — and
+        they used to run synchronously inside _refresh_home_greeting,
+        freezing Home on every navigation and pill tap while signed
+        in. They now run on a worker thread; the headline lands in
+        _on_home_greeting_done. This is the persistent lag the owner
+        reported — not limited to first setup.
+        """
+        import time
+        from unittest import mock
+        self._show()
+        self.window._show_home_page()
+        self.app.processEvents()
+        # A slow Calendar read proves the GUI thread is not waiting.
+        def _slow_events(*args, **kwargs):
+            time.sleep(0.5)
+            return [{"id": "1", "title": "Standup"},
+                    {"id": "2", "title": "Review"}]
+        t0 = time.monotonic()
+        with mock.patch(
+                "voice_assistant.core.gui_facade"
+                ".google_services_calendar.next_events",
+                side_effect=_slow_events):
+            with mock.patch(
+                    "voice_assistant.core.gui_facade.unread_count",
+                    return_value=3):
+                self.window._refresh_home_greeting()
+                dt = (time.monotonic() - t0) * 1000
+                self.assertLess(
+                    dt, 500,
+                    f"_refresh_home_greeting blocked {dt:.0f} ms")
+                self.assertIsNotNone(
+                    getattr(self.window, "_home_greeting_worker", None))
+                # Let the worker finish and the headline land.
+                for _ in range(50):
+                    time.sleep(0.1)
+                    self.app.processEvents()
+                    w = getattr(self.window, "_home_greeting_worker",
+                                None)
+                    if w is not None and not w.isRunning():
+                        break
+                self.app.processEvents()
+                greeting = getattr(self.window, "home_greeting", None)
+                self.assertIsNotNone(greeting)
+                self.assertIn("2 meetings today", greeting.text())
+                self.assertIn("3 unread", greeting.text())
+
     def test_degradation_banner_hidden_while_pack_incomplete(self):
         """The setup is shown once, not twice, on first run.
 

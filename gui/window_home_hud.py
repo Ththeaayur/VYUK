@@ -2347,40 +2347,86 @@ class HomeHudMixin:
 
     def _refresh_home_greeting(self):
         """H-16: the headline is composed live (meetings → unread →
-        approvals, omit zeros, max three clauses)."""
+        approvals, omit zeros, max three clauses).
+
+        Lag fix: the headline's counts are live API reads — Calendar
+        events (all calendars, paged) and the Gmail unread count —
+        and they used to run here, on the GUI thread, inside every
+        _refresh_home. While signed in that froze Home on every
+        navigation and pill tap for as long as the APIs took — the
+        persistent lag the owner feels, not limited to first setup.
+        The reads now run on a worker thread (the news fetch's
+        pattern) and the headline lands in _on_home_greeting_done.
+        Until then the label keeps its previous text; a refresh
+        while a fetch is already running is skipped, never queued.
+        """
         greeting = getattr(self, "home_greeting", None)
         if greeting is None:
             return
-        meetings = unread = approvals = 0
+        _running = getattr(self, "_home_greeting_worker", None)
         try:
-            from voice_assistant.core.gui_facade import (
-                google_services_calendar as _cal)
-
-            events = _cal.next_events(within_hours=24, limit=20)
-            meetings = len(events or [])
-        except Exception:  # noqa: BLE001
-            meetings = 0
+            if _running is not None and _running.isRunning():
+                return
+        except Exception:  # noqa: BLE001 — unreadable: start one
+            pass
         try:
-            from voice_assistant.core.gui_facade import (
-                unread_count as _unread_count)
-
-            unread = int(_unread_count())
+            from PySide6.QtCore import QThread as _QT
         except Exception:  # noqa: BLE001
-            unread = 0
+            return
+
+        class _FetchGreeting(_QT):
+            def __init__(self):
+                super().__init__()
+                self.result = (0, 0, 0)
+
+            def run(self):  # noqa: N802 - Qt naming
+                meetings = unread = approvals = 0
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        google_services_calendar as _cal)
+                    events = _cal.next_events(within_hours=24, limit=20)
+                    meetings = len(events or [])
+                except Exception:  # noqa: BLE001
+                    meetings = 0
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        unread_count as _unread_count)
+                    unread = int(_unread_count())
+                except Exception:  # noqa: BLE001
+                    unread = 0
+                try:
+                    # UI Phase 2 (P2-02): the ONE shared count — the
+                    # Review queue's length — never a local sum.
+                    from voice_assistant.gui.pending_approval import (
+                        pending_approvals_count)
+                    approvals = int(pending_approvals_count())
+                except Exception:  # noqa: BLE001
+                    approvals = 0
+                self.result = (meetings, unread, approvals)
+
+        _worker = _FetchGreeting()
+        _worker.finished.connect(
+            lambda: self._on_home_greeting_done(_worker),
+            Qt.QueuedConnection)
+        _worker.start()
+        self._home_greeting_worker = _worker
+
+    def _on_home_greeting_done(self, worker):
+        """Compose the headline from the worker's counts.
+
+        Runs on the GUI thread when the greeting worker finishes
+        (QueuedConnection). Same composition as before — meetings →
+        unread → approvals, omit zeros, max three clauses — only the
+        reads moved off the GUI thread.
+        """
+        greeting = getattr(self, "home_greeting", None)
+        if greeting is None:
+            return
         try:
-            # UI Phase 2 (P2-02): the ONE shared count — the
-            # Review queue's length — never a local sum. Before
-            # this the headline counted every record with any
-            # truthy pending_approval (goal records, stale dicts
-            # without a tool, terminal records included) while
-            # the badge counted list_interrupted() — the two
-            # disagreed.
-            from voice_assistant.gui.pending_approval import (
-                pending_approvals_count)
-
-            approvals = int(pending_approvals_count())
+            meetings, unread, approvals = (
+                getattr(worker, "result", (0, 0, 0)) or (0, 0, 0))
         except Exception:  # noqa: BLE001
-            approvals = 0
+            meetings = unread = approvals = 0
         clauses = []
         if meetings:
             clauses.append("%d meeting%s today" % (
@@ -2414,6 +2460,7 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001 — cosmetic
             pass
         greeting.setText(text)
+
 
     def _elide_greeting(self, greeting, full):
         """Fit the headline to its label without a mid-word stub.
