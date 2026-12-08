@@ -291,8 +291,21 @@ class SessionConnectionMixin:
             # key. Auto-reconnect funnels through here too, so this
             # is the one gate for every connect path.
             provider = config.selected_provider()
-            display = {"groq": "Groq", "gemini": "Gemini"}.get(
-                provider, "cloud")
+            # The provider's real display name — the old hardcoded
+            # {"groq", "gemini"} map read "cloud" for every other
+            # provider, so a DeepSeek user saw the garbled "Add
+            # your cloud key to use the cloud cloud brain" and had
+            # no idea which service was selected. The table names
+            # it (DeepSeek, Groq, ...); Gemini keeps its name.
+            try:
+                from core.provider_identity import (
+                    text_provider_row as _row)
+                _r = _row(provider)
+                display = (_r.get("display") if _r else None) or (
+                    "Gemini" if provider == "gemini" else provider)
+            except Exception:  # noqa: BLE001 — fall back to the id
+                display = ("Gemini" if provider == "gemini"
+                           else provider)
             self._show_page(PAGE_SETTINGS)
             self.state_label.setText(
                 f"Add your {display} key to use the {display} cloud brain")

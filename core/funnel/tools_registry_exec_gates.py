@@ -613,6 +613,15 @@ class ToolRegistryExecGatesMixin:
         self._log_activity(
             ctx.name, "error: refused (owner read in unproven session)")
         ctx._audit_gate["value"] = "refused:owner-read"
+        # Run #29: the GUI shows a one-tap unlock in chat for
+        # this refusal — a refusal with no on-screen prompt is
+        # a dead end (the owner was told to authenticate but
+        # nothing to tap was visible).
+        try:
+            from .tools_gate import note_owner_read_refused as _note
+            _note()
+        except Exception:  # noqa: BLE001 — the flag is a nicety
+            pass
         return ctx._audited({
             "status": "error", "kind": "refused",
             "message": (

@@ -547,6 +547,17 @@ class ChatStreamMixin:
             self._chat_queue_flush()
         except Exception:  # noqa: BLE001
             pass
+        # Run #29: an owner-only read refused during this turn
+        # shows the one-tap unlock banner under the reply — the
+        # refusal names Settings, but the owner needs something
+        # to tap right here, not a trip into Settings.
+        try:
+            from voice_assistant.core.gui_facade import (
+                consume_owner_read_refused as _consume)
+            if _consume():
+                self._show_owner_unlock_banner()
+        except Exception:  # noqa: BLE001 — the banner never breaks chat
+            pass
 
     def _chat_add_failed_reply(self, error: str):
         """A turn that died without a reply (the session dropped

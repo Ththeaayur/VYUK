@@ -147,6 +147,30 @@ def mark_session_owner_unproven() -> None:
     _session_owner_proof_reason = None
 
 
+# Run #29: the GUI shows a one-tap unlock in chat when an
+# owner-only read is refused in an unproven session — the
+# refusal sets this flag; the chat turn that lands the refusal
+# reply consumes it and shows the banner. Cleared on consume
+# so one refusal shows one banner.
+_owner_read_refused: bool = False
+
+
+def note_owner_read_refused() -> None:
+    """Record that an owner-only read was just refused in an
+    unproven session (the GUI's unlock banner trigger)."""
+    global _owner_read_refused
+    _owner_read_refused = True
+
+
+def consume_owner_read_refused() -> bool:
+    """True once per refusal, then cleared — the chat turn
+    completion calls this after landing the reply."""
+    global _owner_read_refused
+    was = _owner_read_refused
+    _owner_read_refused = False
+    return was
+
+
 def session_owner_proof_status() -> dict:
     """The owner-proof state for display: proven, how, the lock,
     and the session provenance. Never raises (a broken read reads

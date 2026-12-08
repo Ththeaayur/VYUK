@@ -433,3 +433,31 @@ _HUD_FONT_FILES = ()
 _MONO_FONT_FILES = (
     "ShareTechMono-Regular.ttf",
 )
+
+
+def _combo_arrow_path() -> str:
+    """Absolute path to the combo-box down chevron (gui/assets/).
+
+    Run #29: the combo showed no arrow — styling ::drop-down
+    without a ::down-arrow image leaves the arrow to the style,
+    which draws nothing visible on this dark theme. The sheet
+    references it as ${COMBO_ARROW}. Frozen-aware (same rule as
+    gui/style._gui_assets_dir): next to this file in source runs,
+    inside the PyInstaller _internal tree when frozen.
+    """
+    import sys
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            if sys.platform == "darwin":
+                base = os.path.join(meipass, "_internal", "gui",
+                                    "assets")
+            else:
+                base = os.path.join(meipass, "gui", "assets")
+            return os.path.join(base, "combo_arrow_down.svg")
+    return os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "assets",
+        "combo_arrow_down.svg")
+
+
+COMBO_ARROW = _combo_arrow_path()

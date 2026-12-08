@@ -28,6 +28,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -93,6 +94,17 @@ class EmptyState(QWidget):
         self._headline.setFont(font)
         self._headline.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._headline.setWordWrap(True)
+        # Run #29 render-found: a centred label in a QVBoxLayout
+        # gets only its sizeHint width, so the headline wrapped
+        # ("No home hub connected" / "yet.") and the sentence was
+        # squeezed to ~176 px and clipped its last line — the hub
+        # card showed only "A hub is a Home Assistant instance on
+        # your network." and lost "Set one up to see your rooms
+        # and devices." Expanding lets both take the state's full
+        # 360 px, so the headline fits on one line and the whole
+        # sentence shows.
+        self._headline.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(self._headline)
         layout.addSpacing(SPACING_SM)
 
@@ -104,7 +116,14 @@ class EmptyState(QWidget):
         self._sentence.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._sentence.setWordWrap(True)
         self._sentence.setMaximumWidth(360)
-        layout.addWidget(self._sentence, alignment=Qt.AlignmentFlag.AlignCenter)
+        self._sentence.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        # No alignment here: adding the label with AlignCenter
+        # pins it to its sizeHint width (~176 px) and clips the
+        # text. The label's own text alignment is already
+        # AlignCenter, so the words stay centred while the label
+        # takes the full width.
+        layout.addWidget(self._sentence)
         layout.addSpacing(SPACING_XL)
 
         self._tag = QLabel("EXAMPLE")
@@ -144,6 +163,13 @@ class EmptyState(QWidget):
             pixmap = None
         if pixmap is not None:
             self._art.setPixmap(pixmap)
+            # The art label must never be shorter than its pixmap:
+            # a squeezed parent used to clip the star's bottom
+            # point, leaving it looking half-drawn. Pin the label
+            # to the pixmap size so the whole star always shows.
+            self._art.setMinimumSize(pixmap.size())
+            self._art.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._art.setVisible(pixmap is not None)
 
     def set_headline(self, text: str) -> None:

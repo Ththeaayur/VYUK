@@ -265,6 +265,18 @@ class SettingsAdvCardsMixin:
             self._w9_pack_combo = searchable_combo(
                 _w9.saved_theme_pack_names(self.settings))
             _pack_card.addWidget(self._w9_pack_combo)
+            # Run #29 (theme packs): on a fresh install there are
+            # no saved packs, so the combo is legitimately empty —
+            # but nothing says so, and the page reads as broken.
+            # Name the empty state; it hides once a pack is saved.
+            self._w9_pack_hint = QLabel(
+                "No saved packs yet — paste a theme-pack JSON "
+                "below to add one.")
+            self._w9_pack_hint.setObjectName("cardHint")
+            self._w9_pack_hint.setWordWrap(True)
+            self._w9_pack_hint.setVisible(
+                self._w9_pack_combo.count() == 0)
+            _pack_card.addWidget(self._w9_pack_hint)
             self._w9_pack_input = QPlainTextEdit()
             # E-F201: the app sheet styles the QLineEdit family
             # only; a bare QPlainTextEdit would render as a white
@@ -308,6 +320,8 @@ class SettingsAdvCardsMixin:
                 _self._w9_pack_combo.clear()
                 _self._w9_pack_combo.addItems(
                     _w9.saved_theme_pack_names(_self.settings))
+                _self._w9_pack_hint.setVisible(
+                    _self._w9_pack_combo.count() == 0)
                 try:
                     _self._apply_theme_to_orb()
                     _self._apply_appearance()
@@ -680,9 +694,9 @@ class SettingsAdvCardsMixin:
 
         whatsnew = self._settings_card(
             _g_advanced, "What's new",
-            "Every shipped version's changes, in plain language. "
+            "Every public version's changes, in plain language. "
             "The startup dialog shows only what's new since your "
-            "last version; this list always shows everything.")
+            "last version; this list always shows everything public.")
         # UI P9 (P4 follow-up): the real ChangelogWidget lives
         # here now — one nested card per pending entry, or the
         # shared EmptyState when up to date — instead of the
@@ -694,7 +708,7 @@ class SettingsAdvCardsMixin:
                 ChangelogWidget as _ChangelogWidget)
             from voice_assistant.core.gui_facade import changelog as _cl
             self._w10_whatsnew_widget = _ChangelogWidget(
-                entries=_cl.pending_entries(None))
+                entries=_cl.public_entries())
             whatsnew.addWidget(self._w10_whatsnew_widget)
         except Exception:  # noqa: BLE001 — the card must build
             self._w10_whatsnew_widget = None

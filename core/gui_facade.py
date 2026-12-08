@@ -322,6 +322,10 @@ _EXPORTS = {
     "session_owner_proof_status": (".funnel.tools_gate", "session_owner_proof_status"),
     "mark_session_owner_proven": (".funnel.tools_gate", "mark_session_owner_proven"),
     "mark_session_owner_unproven": (".funnel.tools_gate", "mark_session_owner_unproven"),
+    # Run #29: the chat unlock banner — the refusal sets the
+    # flag, the turn completion consumes it.
+    "note_owner_read_refused": (".funnel.tools_gate", "note_owner_read_refused"),
+    "consume_owner_read_refused": (".funnel.tools_gate", "consume_owner_read_refused"),
     "voice_confirm_allowed": (".funnel.tools_gate", "voice_confirm_allowed"),
     "voice_pin": (".voice_pin", None),
     "set_status_strip_sink": (".status_strip", "set_status_strip_sink"),

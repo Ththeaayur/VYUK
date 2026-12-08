@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizeGrip,
+    QSizePolicy,
     QSplitter,
     QSplitterHandle,
     QStackedLayout,
@@ -227,6 +228,15 @@ class ShellSidebarMixin:
         # overflow handling: one line at normal widths, two lines
         # (taller banner, same content) when squeezed.
         self.setup_banner_label.setWordWrap(True)
+        # Run #29 render-found: the label's horizontal policy was
+        # Preferred, so the row gave it only its sizeHint width
+        # (~296 px) and the stretch took the rest — the text then
+        # wrapped to 3 lines in a 44 px banner and the top line
+        # clipped. Expanding lets the label take the free width,
+        # so the text fits on one line at normal widths and the
+        # banner grows to the wrapped height when squeezed.
+        self.setup_banner_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         row.addWidget(self.setup_banner_label)
         self.setup_banner_bar = QProgressBar()
         self.setup_banner_bar.setObjectName("setupBar")

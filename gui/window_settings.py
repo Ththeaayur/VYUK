@@ -17,6 +17,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QPalette,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QStackedWidget,
     QTimeEdit,
@@ -60,6 +62,7 @@ from .style import (
     # Command Deck Phase E: Settings carries no colour literals of
     # its own — every value below is a style token.
     ACCENT,
+    BG,
     TEXT,
     TEXT_MUTED,
     INPUT_BG,
@@ -183,6 +186,18 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         # the returned layout contract is unchanged.
         card = HudPanel()
         card.setObjectName("hudPanel")
+        # Run #29 (settings stretch): a section page is a
+        # QStackedWidget page, so the stack stretches every page
+        # to the tallest page's height — a short section gets
+        # thousands of px of extra height, and the section
+        # layout hands it to the FIRST card (a Preferred widget
+        # absorbs it). The card's labels then stretch to ~258 px
+        # each and push the real controls below the viewport
+        # (owner's Voice card: title + hint only, combo at
+        # y=1335). Cap the card at its content height so the
+        # extra space lands on the section's trailing stretch,
+        # where it belongs.
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         layout = card.content_layout()
         t = QLabel(title)
         t.setObjectName("sectionTitle")
@@ -766,6 +781,13 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         content_col.addWidget(self._settings_section_desc)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        # Run #29 (white page end): the scroll viewport uses the
+        # default palette Base (white) where the section content
+        # does not cover it — a short section ends in a white
+        # block under the last card (owner's screenshot). Paint
+        # the whole scroll area the theme page background.
+        scroll.setStyleSheet(
+            f"QScrollArea {{ background-color: {BG}; border: none; }}")
         # UI P6: the scroll area holds ONE stacked widget for the
         # life of the page — the section contents + the results
         # view are its pages. QScrollArea.setWidget() DELETES the
@@ -787,6 +809,15 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         for _name, _desc in _SETTINGS_SECTIONS:
             _content = QWidget()
             _content.setObjectName("settingsSection")
+            # Run #29 (white page end): the stretch below the last
+            # card showed the default palette Base (white). Paint
+            # each section the theme page background via palette +
+            # autoFillBackground — a stylesheet would cascade into
+            # the cards and put black bars behind every label.
+            _pal = _content.palette()
+            _pal.setColor(QPalette.Window, QColor(BG))
+            _content.setPalette(_pal)
+            _content.setAutoFillBackground(True)
             _lay = QVBoxLayout(_content)
             _lay.setContentsMargins(2, 2, 2, 2)
             _lay.setSpacing(12)

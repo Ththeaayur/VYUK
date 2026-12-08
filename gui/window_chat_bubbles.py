@@ -812,6 +812,80 @@ class ChatBubblesMixin:
             target_opacity=_DIMMED_OPACITY if dimmed else 1.0)
         self._scroll_chat_to_bottom()
 
+    def _show_owner_unlock_banner(self):
+        """Run #29: one-tap unlock in chat. When an owner-only
+        read is refused in an unproven session, the refusal reply
+        names Settings — but the owner was told to authenticate
+        with nothing to tap. This banner lands under the refusal
+        reply: tap "Prove it's you" and the session is proven
+        for the rest of the session (screen proof). Tapping
+        replaces the banner with a confirmation line; a second
+        refusal in the same session shows it again only if the
+        session went unproven meanwhile."""
+        try:
+            if getattr(self, "_owner_unlock_banner", None) is not None:
+                return
+            frame = QFrame()
+            frame.setObjectName("ownerUnlockBanner")
+            lay = QHBoxLayout(frame)
+            lay.setContentsMargins(14, 10, 14, 10)
+            lay.setSpacing(12)
+            label = QLabel(
+                "This session isn't proven as yours yet — your "
+                "files, mail and calendar stay locked.")
+            label.setWordWrap(True)
+            lay.addWidget(label, stretch=1)
+            btn = QPushButton("Prove it's you")
+            btn.setObjectName("chipBtn")
+            btn.setAccessibleName("Prove it's you — unlock this session")
+
+            def _prove(_checked=False, _f=frame, _l=label, _b=btn):
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        mark_session_owner_proven as _mark)
+                    _mark("screen")
+                except Exception:  # noqa: BLE001 — banner still confirms
+                    pass
+                try:
+                    _l.setText(
+                        "Proven — this session can read your files, "
+                        "mail and calendar.")
+                    _b.setVisible(False)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    QTimer.singleShot(4000, _f.deleteLater)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._owner_unlock_banner = None
+
+            btn.clicked.connect(_prove)
+            lay.addWidget(btn)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 6, 0, 0)
+            row.addWidget(frame)
+            row.addStretch()
+            self.chat_layout.addLayout(row)
+            self._owner_unlock_banner = frame
+            # The bubble above may still be settling its height
+            # (fade-in / text layout) — re-run the layout so the
+            # banner lands below it instead of on top of it, then
+            # scroll so both are visible.
+            try:
+                self.chat_layout.activate()
+            except Exception:  # noqa: BLE001
+                pass
+            self._scroll_chat_to_bottom()
+            try:
+                QTimer.singleShot(
+                    150,
+                    lambda: (self.chat_layout.activate(),
+                             self._scroll_chat_to_bottom()))
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception:  # noqa: BLE001 — the banner never breaks chat
+            pass
+
     def _add_image_bubble(self, who: str, text: str, image,
                           caption=None, source=None,
                           animate: bool = True):

@@ -596,6 +596,23 @@ class ChatNavMixin:
                  lambda: self._on_suggestion_clicked(
                      "What's on my screen?")),
             ]
+            # The guided first task lives here now, not on Home —
+            # it is a chat offer ("Open Notepad and type my name"),
+            # so a first-run user meets it in the chat, where the
+            # command runs. Shown only while the guided task is
+            # undone; once done it leaves the starters alone.
+            try:
+                from voice_assistant.core.gui_facade import (
+                    qsettings_get as _qt_get)
+                _task_done = bool(
+                    _qt_get("first_run/guided_task_done"))
+            except Exception:  # noqa: BLE001 — unreadable: offer it
+                _task_done = False
+            if not _task_done:
+                items.insert(0, (
+                    "Open Notepad and type my name", "spark",
+                    lambda: self._on_suggestion_clicked(
+                        "Open Notepad and type my name")))
         for label, icon, fn in items:
             chip = QPushButton(label)
             chip.setObjectName("chipSuggest")

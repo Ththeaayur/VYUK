@@ -1042,12 +1042,17 @@ class ShellAssistantMixin:
         # spacing made every gap the same and the transcript read
         # as a stack of boxes.
         self.chat_layout.setSpacing(0)
-        # UI-feel pass: this stretch LEADS the layout. Every
-        # chat item appends after it, so the conversation is
-        # anchored to the bottom (messages grow upward from
-        # the composer) instead of parking at the top of the
-        # scroll area with a void underneath.
-        self.chat_layout.addStretch()
+        # The transcript starts at the top and grows down, like
+        # every chat app. A leading stretch used to anchor it to
+        # the bottom, but with only one or two messages that left
+        # a huge void above and the conversation floating in the
+        # middle of the screen. Messages now park at the top;
+        # AlignTop keeps the rows at their content height and
+        # leaves the spare space below them instead of stretching
+        # the bubbles. _scroll_chat_to_bottom still brings the
+        # latest into view once the transcript is longer than
+        # the viewport.
+        self.chat_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         # UI-feel pass: the chat is a centred column, not a
         # full-width sprawl — the scroll area's widget is a
         # wrapper that centres the content at max 940 px.

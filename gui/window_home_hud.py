@@ -924,6 +924,16 @@ class HomeHudMixin:
                 cancel.setEnabled(running)
             if retry is not None:
                 retry.setEnabled(not running)
+            # The slim setup banner above the page stack already
+            # shows this same download (same stage, same bytes).
+            # Showing the card too puts the download on screen
+            # twice on first run — the banner is the single
+            # download indicator; the card stays hidden while
+            # it is visible.
+            banner = getattr(self, "setup_banner", None)
+            if banner is not None and banner.isVisible():
+                self._hide_home_download_card()
+                return
             card.setVisible(True)
             timer = getattr(self, "_home_dl_timer", None)
             if timer is None:
@@ -2799,13 +2809,69 @@ class HomeHudMixin:
             _item = _lay.takeAt(0)
             if _item.widget() is not None:
                 _item.widget().deleteLater()
+        # Lag fix: the headlines are a network fetch (Google News
+        # RSS, up to a 10 s timeout). It used to run here, on the
+        # GUI thread, so Home froze for seconds on first build —
+        # the "app lags" the owner feels. It now runs on a worker
+        # thread (the weather fetch's pattern) and the rows land
+        # in _on_home_news_done. Until then the block shows the
+        # honest "loading" line instead of freezing the UI.
         from PySide6.QtWidgets import QLabel as _QLabel
+        _loading = _QLabel("Loading headlines…")
+        _loading.setObjectName("muted")
+        _loading.setWordWrap(True)
+        _lay.addWidget(_loading)
+        self._home_news_loading = _loading
         try:
-            from voice_assistant.core.gui_facade import (
-                home_feeds as _home_feeds)
-            items = _home_feeds.fetch_news_headlines(limit=3) or []
+            from PySide6.QtCore import QThread as _QT
         except Exception:  # noqa: BLE001
-            items = None
+            _loading.setText("News unavailable.")
+            return
+
+        class _FetchNews(_QT):
+            def __init__(self):
+                super().__init__()
+                self.result = None
+
+            def run(self):  # noqa: N802 - Qt naming
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        home_feeds as _home_feeds)
+                    self.result = (
+                        _home_feeds.fetch_news_headlines(limit=3)
+                        or [])
+                except Exception:  # noqa: BLE001
+                    self.result = None
+
+        _worker = _FetchNews()
+        _worker.finished.connect(
+            lambda: self._on_home_news_done(_worker),
+            Qt.QueuedConnection)
+        _worker.start()
+        self._home_news_worker = _worker
+
+    def _on_home_news_done(self, worker):
+        """Fill the news block with the fetched headlines.
+
+        Runs on the GUI thread when the worker thread finishes
+        (QueuedConnection). The loading line is replaced by the
+        rows, or by the honest unavailable line on failure."""
+        from PySide6.QtWidgets import QLabel as _QLabel
+        from PySide6.QtWidgets import QSizePolicy as _QSizePolicy
+        from PySide6.QtWidgets import QVBoxLayout as _QVBoxLayout
+        from PySide6.QtWidgets import QWidget as _QWidget
+        block = getattr(self, "_home_news_block", None)
+        if block is None:
+            return
+        _lay = block.layout()
+        if _lay is None:
+            return
+        while _lay.count():
+            _item = _lay.takeAt(0)
+            if _item.widget() is not None:
+                _item.widget().deleteLater()
+        self._home_news_loading = None
+        items = getattr(worker, "result", None)
         if items is None:
             _line = _QLabel("News unavailable.")
             _line.setObjectName("muted")
@@ -2818,24 +2884,6 @@ class HomeHudMixin:
             _line.setWordWrap(True)
             _lay.addWidget(_line)
             return
-        from PySide6.QtWidgets import QSizePolicy as _QSizePolicy
-        from PySide6.QtWidgets import QVBoxLayout as _QVBoxLayout
-        from PySide6.QtWidgets import QWidget as _QWidget
-        # Two rows, not three: the column budget at 1280 cannot
-        # hold three full rows under the card (measured — three
-        # rows want 223 px; with the 3-line not-connected card the
-        # column is 61 px over budget and the layout clips the
-        # third row's last line and tag, and with the 1-line
-        # connected card it still clips the longest headline's
-        # last word). Two rows want ~136 px and fit with room to
-        # spare — and the old block showed two headlines too, so
-        # no information is lost against the pre-fix UI; only the
-        # format changes (rows + source tags instead of the
-        # " · "-joined paragraph). The rows' height is carried by
-        # the block's sizeHint (see _HomeNewsBlock): a preferred
-        # height, not a hard minimum — a minimumHeight floor was
-        # tried first and pushed the Home page minimum to 747 px
-        # against the 688 px no-scroll budget, so it had to go.
         _shown = 0
         self._home_news_heads = []
         for item in items:
@@ -3434,6 +3482,31 @@ class HomeHudMixin:
                     vitals.setVisible(True)
             except Exception:  # noqa: BLE001
                 pass
+            return
+        # The slim setup banner above the page stack already says
+        # the pack is downloading ("Setting VYUK up — downloading
+        # her ears"). While the pack is incomplete, this banner
+        # only repeats the same news ("her ears are not ready ...
+        # still downloading") — the setup is then on screen twice.
+        # Check the pack state directly, not the banner's
+        # visibility: the two refreshes can run in either order,
+        # and the banner may not be visible yet when this one
+        # runs. Hide this one while the pack is incomplete; it
+        # comes back once the pack lands, if the voice is still
+        # degraded for another reason.
+        try:
+            from voice_assistant.core.gui_facade import (
+                local_assets as _la)
+            _pack_incomplete = not bool(_la.pack_progress().get(
+                "complete"))
+        except Exception:  # noqa: BLE001 — fall back to the banner
+            _setup = getattr(self, "setup_banner", None)
+            _pack_incomplete = bool(
+                _setup is not None and _setup.isVisible())
+        if _pack_incomplete:
+            banner.setVisible(False)
+            banner.setText("")
+            banner.setToolTip("")
             return
         text = "%s  —  %s" % (
             notice.get("text", ""), notice.get("fix_route", ""))
@@ -4666,6 +4739,20 @@ class HomeHudMixin:
             super()._refresh_setup_cards()
         except Exception:  # noqa: BLE001
             pass
+        # The guided first-task card no longer lives on Home —
+        # it is a chat offer now (Chat's empty state carries the
+        # "Open Notepad and type my name" chip while the task is
+        # undone). Hide it here even though the base shows it
+        # while onboarded and undone; leaving it on Home crowded
+        # the stage and squeezed the side columns into garbled
+        # text. A hidden card takes no layout space, so the
+        # columns get its ~180 px back.
+        try:
+            _tcard = getattr(self, "first_task_card", None)
+            if _tcard is not None:
+                _tcard.setVisible(False)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self._refresh_first_task_done()
         except Exception:  # noqa: BLE001
@@ -5018,6 +5105,29 @@ class HomeHudMixin:
                 _stage_w.setVisible(not _chat_mode)
         except Exception:  # noqa: BLE001 — visibility is a nicety
             pass
+        # Run #29 (chat full-width): the tier pin above caps the
+        # chat at its §5 width (min == max == 400) and the stage
+        # minimum at 698 — QSplitter then clamps the P9
+        # setSizes([0, avail]) back to 400 and hands the rest to
+        # the hidden stage (owner's screenshot: chat ~400 px,
+        # empty void on the right). In Chat mode clear both
+        # constraints before setSizes. Leaving Chat re-runs this
+        # function and the tier call re-applies the pin.
+        if _chat_mode:
+            _panel = getattr(self, "chat_panel", None)
+            if _panel is not None:
+                _panel.setMinimumWidth(0)
+                _panel.setMaximumWidth(16777215)
+                # The tier pin also sets a Fixed size policy, which
+                # stops the chat growing to fill the split even
+                # with the width cap cleared (render: chat stuck
+                # at its ~476 px sizeHint). Restore Preferred so
+                # it expands; leaving Chat re-pins Fixed via tier.
+                _panel.setSizePolicy(QSizePolicy.Preferred,
+                                     QSizePolicy.Preferred)
+            _stage_min = getattr(self, "_home_stage", None)
+            if _stage_min is not None:
+                _stage_min.setMinimumWidth(0)
         # A drag must not survive: clear the base shell's
         # remembered dragged width, otherwise the frame's
         # _fix_chat_width (other pages) would restore it.

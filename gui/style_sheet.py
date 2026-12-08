@@ -396,7 +396,15 @@ QLineEdit#paletteInput {
     background-color: transparent; border: none;
     font-size: 16px; padding: 16px 16px; font-family: ${DISPLAY_FONT_STACK};
 }
-QComboBox::drop-down { border: none; width: 20px; }
+/* Run #29 render-found: the combo showed no arrow at all — it
+   read as a plain text field, so the owner could not see it was
+   a dropdown. Styling ::drop-down without a ::down-arrow image
+   leaves the arrow to the style, which draws nothing visible on
+   this dark theme (a border triangle renders as a solid square,
+   not a chevron). Use a real chevron image so the arrow is
+   always visible. */
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::down-arrow { image: url(${COMBO_ARROW}); width: 12px; height: 12px; }
 QSpinBox::up-button, QSpinBox::down-button {
     background: transparent; border: none;
 }

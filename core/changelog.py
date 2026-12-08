@@ -78,6 +78,24 @@ ENTRIES: tuple[tuple[str, str], ...] = (
 VERSIONS: tuple[str, ...] = tuple(v for v, _ in ENTRIES)
 LATEST_VERSION: str = ENTRIES[-1][0]
 
+# Run #29: the 5.x/6.x entries are internal builds, never public.
+# The public What's New list starts at the first public version.
+PUBLIC_FIRST_VERSION: str = "1.0.0"
+
+
+def public_entries() -> list[dict]:
+    """Entries from the first public version onward, in ship order.
+
+    The internal 5.x/6.x history stays out of the public list —
+    1.0.0 is the first version anyone outside the project saw.
+    Later public versions append after it and are included.
+    """
+    versions = [v for v, _ in ENTRIES]
+    if PUBLIC_FIRST_VERSION in versions:
+        idx = versions.index(PUBLIC_FIRST_VERSION)
+        return [{"version": v, "text": t} for v, t in ENTRIES[idx:]]
+    return [{"version": v, "text": t} for v, t in ENTRIES]
+
 
 def parse_version(text: object) -> tuple[int, ...] | None:
     """Dotted-numeric version -> comparable tuple, or None if unparseable."""
