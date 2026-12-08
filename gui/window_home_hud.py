@@ -732,6 +732,13 @@ class HomeHudMixin:
         card = getattr(self, "home_download_card", None)
         if card is None:
             return
+        # Home's only setup surface is "Finish setting up" — the
+        # download status lives there now (and the banner carries it
+        # on every other page). This card was the second download
+        # indicator next to the banner; it stays hidden so the
+        # download is shown exactly once.
+        self._hide_home_download_card()
+        return
         try:
             from voice_assistant.core.gui_facade import (
                 local_assets as _la)

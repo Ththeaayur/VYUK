@@ -509,5 +509,108 @@ class TestRun29ConnectGateMessage(unittest.TestCase):
             config.cloud_provider = prev_provider
 
 
+@unittest.skipUnless(_QT, "Qt unavailable")
+class TestRun29HomeOnlyFinishSetup(WindowBase):
+    """Home's only setup surface is "Finish setting up".
+
+    The owner said it twice: only keep "Finish setting up", and
+    move "Try your first task" to the Chat panel. What he was
+    seeing on Home was three setup surfaces at once — the top
+    download banner, the "Connect my browser" strip, and the
+    "Finish setting up" card — plus the first-task chip in the
+    Home chat dock (the dock IS the chat panel, so "moved to
+    Chat" still showed on Home). And two download indicators:
+    the banner and the Home download card. Now: the banner hides
+    on Home (download status leads the "Finish setting up" list),
+    the browser strip offers nothing, the download card stays
+    hidden, and the first-task chip only exists on the Chat page.
+    """
+
+    def _show(self, width=1536, height=864):
+        try:
+            self.window._skip_boot_sequence()
+        except Exception:  # noqa: BLE001 — boot may already be skipped
+            pass
+        self.window.resize(width, height)
+        self.window.show()
+        self.app.processEvents()
+
+    def _chip_texts(self):
+        from PySide6.QtWidgets import QPushButton
+        texts = []
+        for btn in self.window.findChildren(QPushButton):
+            if btn.objectName() == "chipSuggest" and btn.isVisible():
+                texts.append(btn.text())
+        return texts
+
+    def test_first_task_chip_absent_on_home_dock(self):
+        self._show()
+        self.window._show_home_page()
+        self.app.processEvents()
+        self.window._refresh_chip_row()
+        self.app.processEvents()
+        self.assertNotIn("Open Notepad and type my name",
+                         self._chip_texts())
+
+    def test_first_task_chip_present_on_chat_page(self):
+        self._show()
+        self.window._show_chat_page()
+        self.app.processEvents()
+        self.window._refresh_chip_row()
+        self.app.processEvents()
+        self.assertIn("Open Notepad and type my name",
+                      self._chip_texts())
+
+    def test_setup_banner_hidden_on_home(self):
+        from unittest import mock
+        self._show()
+        self.window._show_home_page()
+        self.app.processEvents()
+        banner = getattr(self.window, "setup_banner", None)
+        self.assertIsNotNone(banner)
+        progress = {
+            "complete": False,
+            "current_stage": "ears",
+            "stages": [{"stage": "ears", "done_bytes": 10,
+                        "total_bytes": None, "pct": 0}],
+            "overall_total_bytes": 325_500_000,
+            "overall_done_bytes": 0,
+            "overall_pct": 0,
+            "state": "downloading",
+        }
+        fake_assets = mock.Mock()
+        fake_assets.pack_progress.return_value = progress
+        with mock.patch(
+                "voice_assistant.core.gui_facade.local_assets",
+                fake_assets):
+            self.window._refresh_setup_banner()
+            self.app.processEvents()
+            self.assertFalse(banner.isVisible())
+
+    def test_home_download_card_stays_hidden(self):
+        self._show()
+        self.window._show_home_page()
+        self.app.processEvents()
+        self.window._refresh_home_download_card()
+        self.app.processEvents()
+        card = getattr(self.window, "home_download_card", None)
+        self.assertIsNotNone(card)
+        self.assertFalse(card.isVisible())
+
+    def test_browser_strip_offers_no_connect(self):
+        self._show()
+        self.window._show_home_page()
+        self.app.processEvents()
+        self.window._refresh_settings_voice_strip()
+        self.app.processEvents()
+        strip = getattr(self.window, "settings_voice_strip", None)
+        self.assertIsNotNone(strip)
+        if strip.isVisible():
+            label = getattr(self.window,
+                            "settings_voice_strip_label", None)
+            self.assertIsNotNone(label)
+            self.assertNotIn("Connect my browser", label.text())
+
+
 if __name__ == "__main__":
     unittest.main()

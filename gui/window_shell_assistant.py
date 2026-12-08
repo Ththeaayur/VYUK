@@ -1822,10 +1822,40 @@ class ShellAssistantMixin:
                 body = getattr(self, "_setup_card_body", None)
                 if body is not None and show:
                     if pieces_state.get("unfinished_labels"):
+                        # Home's only setup surface: the download is a
+                        # setup step too, and the top banner is hidden
+                        # on Home, so the pack status leads the list
+                        # while it is incomplete. The stage name reads
+                        # in plain words ("her ears", "her voice",
+                        # "her brain"); a failed/paused pack says so.
+                        _labels = list(
+                            pieces_state["unfinished_labels"])
+                        try:
+                            from voice_assistant.core.gui_facade import (
+                                local_assets as _la)
+                            _prog = _la.pack_progress()
+                        except Exception:  # noqa: BLE001 — no pack line
+                            _prog = {}
+                        if _prog and not _prog.get("complete"):
+                            _stage_names = {
+                                "ears": "her ears (speech recognition)",
+                                "voice": "her voice",
+                                "brain": "her brain",
+                            }
+                            _stage = str(
+                                _prog.get("current_stage") or "brain")
+                            _what = _stage_names.get(_stage, "her brain")
+                            if _prog.get("state") in ("failed", "error"):
+                                _dl = (f"Downloading {_what} — failed, "
+                                       "check your connection")
+                            elif _prog.get("state") == "paused":
+                                _dl = f"Downloading {_what} — paused"
+                            else:
+                                _dl = f"Downloading {_what}"
+                            _labels.insert(0, _dl)
                         body.setText(
                             "Still to finish: "
-                            + " · ".join(
-                                pieces_state["unfinished_labels"])
+                            + " · ".join(_labels)
                             + ". Pick them up whenever you're ready.")
                     else:
                         body.setText(
@@ -2209,50 +2239,16 @@ class ShellAssistantMixin:
                 self._show_strip_buttons(("fix",))
                 strip.setVisible(True)
                 return
-            # First-run onboarding (2026-11-16): a browser tool
-            # call refused for lack of a session. The strip offers
-            # the one-tap connect — the same dialog the wizard's
-            # Browser page shows. Opening the dialog clears the
-            # flag (the dialog's connect flow clears it on
-            # success); a successful browser call clears it too.
-            if _sv.browser_no_session_active():
-                self.settings_voice_strip_label.setText(
-                    "Your browser isn't connected yet — tap "
-                    "'Connect my browser' and I'll set it up. "
-                    "One tap, about a minute.")
-                self._show_strip_buttons(("browser",))
-                strip.setVisible(True)
-                return
-            # Build 5 (§9.1): the first launch after the update
-            # shows ONE quiet offer on the Home strip —
-            # "Connect my browser — one tap, about a minute" —
-            # dismissible, never repeated. Lowest priority: any
-            # live mode above outranks it. The durable flag is
-            # set when the offer first PAINTS (not only on
-            # dismiss), so a later launch never repeats it; the
-            # session flag keeps it visible within this launch
-            # until dismissed or connected. A broken connected
-            # read fails closed (offer hidden) — the strip must
-            # never offer a browser it cannot see the state of.
-            if (not _sv.browser_offer_shown()
-                    or _sv.browser_offer_active()):
-                try:
-                    from voice_assistant.core.gui_facade import (
-                        browser_enable as _be)
-
-                    connected = bool(_be._is_connected())
-                except Exception:  # noqa: BLE001 — fail closed
-                    connected = True
-                if connected:
-                    _sv.clear_browser_offer()
-                else:
-                    _sv.note_browser_offer_shown()
-                    self.settings_voice_strip_label.setText(
-                        "Connect my browser — one tap, about a "
-                        "minute.")
-                    self._show_strip_buttons(("browser", "dismiss"))
-                    strip.setVisible(True)
-                    return
+            # Browser connect used to live here too (a no-session
+            # prompt and a first-launch offer). It is gone on
+            # purpose: Home's only setup surface is "Finish setting
+            # up", and Browser is one of its pieces — a second
+            # "Connect my browser" strip next to that card is setup
+            # shown twice. The strip keeps its runtime modes above
+            # (proposal, undo, session grants, cloud fallback);
+            # browser connect is reached from the setup card and
+            # from Settings. The offer flags are left alone so
+            # nothing else that reads them breaks.
             strip.setVisible(False)
         except Exception:  # noqa: BLE001 — the strip must never break Home
             try:

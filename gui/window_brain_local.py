@@ -168,6 +168,24 @@ class BrainLocalMixin:
         banner = getattr(self, "setup_banner", None)
         if banner is None:
             return
+        # Home shows exactly one setup surface — "Finish setting up".
+        # The banner is a second one (the download), so it stays off
+        # while Home is the visible page; the download status lives in
+        # the "Finish setting up" card instead. Home is stack 0 with
+        # chat mode off (Chat is stack 0 with chat mode on). The banner
+        # still shows on Chat, Settings and every other page.
+        try:
+            _pages = getattr(self, "pages", None)
+            _on_home = (
+                _pages is not None
+                and _pages.currentIndex() == 0
+                and not getattr(self, "_chat_mode", False))
+        except Exception:  # noqa: BLE001 — unreadable: show it
+            _on_home = False
+        if _on_home:
+            banner.setVisible(False)
+            self._stop_banner_timer()
+            return
         try:
             if self._brain_engine() != "local":
                 banner.setVisible(False)

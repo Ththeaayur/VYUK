@@ -369,6 +369,15 @@ class ChatNavMixin:
         except Exception:  # noqa: BLE001 — checked state is a nicety
             pass
         try:
+            # The first-task chip is Chat-page-only: the chip row
+            # is rebuilt on entering Chat so the offer appears here
+            # (it is hidden while the panel is docked on Home).
+            _chips = getattr(self, "_refresh_chip_row", None)
+            if callable(_chips):
+                _chips()
+        except Exception:  # noqa: BLE001 — chips are a nicety
+            pass
+        try:
             # P9 (HUD-pin exemption): entering Chat mode hides
             # the stage — re-run the pin now so the chat takes
             # the full split instead of waiting for a resize.
@@ -390,6 +399,15 @@ class ChatNavMixin:
         try:
             self._show_page(0)
         except Exception:  # noqa: BLE001 — navigation never breaks
+            pass
+        try:
+            # The first-task chip is Chat-page-only: the chip row
+            # is rebuilt on leaving Chat so the offer leaves the
+            # Home dock with it.
+            _chips = getattr(self, "_refresh_chip_row", None)
+            if callable(_chips):
+                _chips()
+        except Exception:  # noqa: BLE001 — chips are a nicety
             pass
         try:
             # P9 (HUD-pin exemption): leaving Chat mode shows
@@ -600,7 +618,10 @@ class ChatNavMixin:
             # it is a chat offer ("Open Notepad and type my name"),
             # so a first-run user meets it in the chat, where the
             # command runs. Shown only while the guided task is
-            # undone; once done it leaves the starters alone.
+            # undone; once done it leaves the starters alone. Chat page
+            # only: the same chip row is docked on Home, and showing the
+            # offer there puts it back on Home. _chat_mode is True on the
+            # Chat page, False when the panel is docked on Home.
             try:
                 from voice_assistant.core.gui_facade import (
                     qsettings_get as _qt_get)
@@ -608,7 +629,7 @@ class ChatNavMixin:
                     _qt_get("first_run/guided_task_done"))
             except Exception:  # noqa: BLE001 — unreadable: offer it
                 _task_done = False
-            if not _task_done:
+            if not _task_done and getattr(self, "_chat_mode", False):
                 items.insert(0, (
                     "Open Notepad and type my name", "spark",
                     lambda: self._on_suggestion_clicked(
