@@ -223,13 +223,46 @@ def _slim_assets_datas():
     return entries
 
 
+def _llama_cpp_datas():
+    """The llama-cpp-python native DLLs (ggml/llama/mtmd) as datas.
+
+    First-impression field check (2026-12-08): the local brain could
+    never start on a real PC — Connect failed with WinError 3,
+    "cannot find the path ...\\_internal\\llama_cpp\\lib".
+    PyInstaller collects the llama_cpp Python package but NOT the
+    native DLLs in llama_cpp/lib/ (they are loaded at runtime via
+    ctypes, invisible to static analysis). Without them the GGUF
+    brain cannot load at all, so the cloud fallback is dead on
+    arrival. collect_data_files('llama_cpp') pulls the whole lib/
+    dir into _internal/llama_cpp/lib/ where llama-cpp-python looks
+    for it. Fails the freeze loudly if llama_cpp is not installed
+    on the build machine — a frozen app without a brain is worse
+    than no frozen app."""
+    try:
+        from PyInstaller.utils.hooks import collect_data_files
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(
+            "cannot collect llama_cpp DLLs: PyInstaller hooks "
+            f"unavailable ({exc}) — install PyInstaller and retry")
+    datas = collect_data_files("llama_cpp")
+    lib = [src for src, _ in datas if "llama_cpp" in src.replace(os.sep, "/")
+           and src.lower().endswith(".dll")]
+    if not lib:
+        raise SystemExit(
+            "llama_cpp is installed but collect_data_files found no "
+            "DLLs under llama_cpp/lib/ — the frozen app would ship a "
+            "local brain that cannot load. Check the llama-cpp-python "
+            "wheel on the build machine.")
+    return datas
+
+
 _SLIM_ASSETS_DATAS = _slim_assets_datas()
 
 a = Analysis(
     [os.path.join(TREE_DIR, "main.py")],
     pathex=[BUILD_DIR],
     binaries=[],
-    datas=_SLIM_ASSETS_DATAS + [
+    datas=_SLIM_ASSETS_DATAS + _llama_cpp_datas() + [
         (os.path.join(TREE_DIR, "gui", "assets"),
          os.path.join("gui", "assets")),
         (os.path.join(TREE_DIR, "plugins"),
