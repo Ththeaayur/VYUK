@@ -25,6 +25,20 @@ KOKORO_MODEL_URL = f"{_KOKORO_RELEASE}/kokoro-v1.0.onnx"
 KOKORO_VOICES_URL = f"{_KOKORO_RELEASE}/voices-v1.0.bin"
 
 
+# First-impression plan Phase 1 (2026-12-08): SHA-256 pins for the
+# Kokoro voice files, measured from the model-files-v1.0 release.
+# The build gate (installer/check_lite_pack.py --kokoro-only
+# --require --verify-sha) verifies the staged files against these
+# pins before the freeze — a changed or corrupted upstream file
+# fails the build instead of shipping silently without a voice.
+KOKORO_MODEL_SHA256 = (
+    "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"
+)
+KOKORO_VOICES_SHA256 = (
+    "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
+)
+
+
 MIN_KOKORO_MODEL_BYTES = 1_000_000       # the real ONNX is ~310 MB
 
 

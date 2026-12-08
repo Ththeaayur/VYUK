@@ -166,6 +166,13 @@ elif os.environ.get("VYUK_REQUIRE_OAUTH_CODES", "").strip() == "1":
 # --whisper-only is the gate that proves the snapshot is real
 # (model.bin over its floor, SHA-256 against the pin in
 # core/voice/local_assets_whisper.py) before the freeze runs.
+# First-impression plan Phase 1 (2026-12-08): the Kokoro voice
+# is staged the same way into assets/voices/kokoro/ (the
+# "Stage Kokoro" step, from thewh1teagle/kokoro-onnx
+# model-files-v1.0) — a first-time user must hear her speak on
+# first launch, not after a download. The gate is
+# VYUK_REQUIRE_KOKORO=1: fail the freeze when Kokoro is missing,
+# same as Whisper.
 def _slim_assets_datas():
     assets_dir = os.path.join(TREE_DIR, "assets")
     entries = []
@@ -189,6 +196,27 @@ def _slim_assets_datas():
               "on first run instead of hearing its first command "
               "offline. Set VYUK_REQUIRE_WHISPER=1 on release "
               "builds to make this a failure, not a warning.")
+    kokoro_dir = os.path.join(assets_dir, "voices", "kokoro")
+    if os.path.isdir(kokoro_dir):
+        entries.append((kokoro_dir,
+                        os.path.join("assets", "voices", "kokoro")))
+    elif os.environ.get("VYUK_REQUIRE_KOKORO", "").strip() == "1":
+        raise SystemExit(
+            "VYUK_REQUIRE_KOKORO=1 but no Kokoro voice is staged "
+            "at assets/voices/kokoro/ on this build machine — "
+            "refusing the freeze, or the release ships a voice "
+            "assistant that cannot speak on first launch. Stage "
+            "kokoro-v1.0.onnx + voices-v1.0.bin from "
+            "thewh1teagle/kokoro-onnx model-files-v1.0 (see the "
+            "workflow's 'Stage Kokoro' step) and re-run; "
+            "installer/check_lite_pack.py --kokoro-only --require "
+            "--verify-sha checks the staged voice first.")
+    else:
+        print("WARNING: no Kokoro voice staged at "
+              "assets/voices/kokoro/ — the frozen app will fetch "
+              "the voice on first run instead of speaking on first "
+              "launch. Set VYUK_REQUIRE_KOKORO=1 on release builds "
+              "to make this a failure, not a warning.")
     ocr_dir = os.path.join(assets_dir, "ocr")
     if os.path.isdir(ocr_dir):
         entries.append((ocr_dir, os.path.join("assets", "ocr")))

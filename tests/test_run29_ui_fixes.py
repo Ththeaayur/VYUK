@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import os
 import unittest
+from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -660,6 +662,78 @@ class TestRun29HomeOnlyFinishSetup(WindowBase):
                             "settings_voice_strip_label", None)
             self.assertIsNotNone(label)
             self.assertNotIn("Connect my browser", label.text())
+
+
+class TestBundledKokoro(unittest.TestCase):
+    """First-impression plan Phase 1: the voice rides in the installer.
+
+    Kokoro (the voice that speaks) is staged into assets/voices/kokoro/
+    and bundled into the frozen app, so a first-time user hears her
+    speak on first launch instead of waiting for a download. The
+    resolver already prefers a bundled copy when it clears the
+    readiness floor; these tests prove that preference holds, and
+    that the build gate (check_lite_pack --kokoro-only) passes on
+    the real staged files.
+    """
+
+    def _make_bundled(self, model_size, voices_size):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        kokoro = Path(tmp) / "assets" / "voices" / "kokoro"
+        kokoro.mkdir(parents=True)
+        model = kokoro / "kokoro-v1.0.onnx"
+        voices = kokoro / "voices-v1.0.bin"
+        model.write_bytes(b"\0" * model_size)
+        voices.write_bytes(b"\0" * voices_size)
+        return tmp, kokoro
+
+    def test_bundled_kokoro_wins_over_download(self):
+        """A bundled copy above the floors is what kokoro_paths uses."""
+        from core.voice import local_assets_kokoro as _k
+        tmp, kokoro = self._make_bundled(2_000_000, 200_000)
+        assets = Path(tmp) / "assets"
+        # _bundled_child lives in local_assets_model and reads
+        # bundled_assets_dir() there — that is the seam to patch.
+        import core.voice.local_assets_model as _m
+        with mock.patch.object(
+                _m, "bundled_assets_dir", return_value=assets):
+            model, voices = _k.kokoro_paths()
+            self.assertEqual(model, kokoro / "kokoro-v1.0.onnx")
+            self.assertEqual(voices, kokoro / "voices-v1.0.bin")
+            self.assertTrue(_k.kokoro_ready())
+
+    def test_short_bundled_kokoro_falls_back_to_download(self):
+        """A bundled copy below the floor does NOT win — it downloads."""
+        from core.voice import local_assets_kokoro as _k
+        tmp, kokoro = self._make_bundled(100, 100)
+        assets = Path(tmp) / "assets"
+        import core.voice.local_assets_model as _m
+        with mock.patch.object(
+                _m, "bundled_assets_dir", return_value=assets):
+            model, voices = _k.kokoro_paths()
+            self.assertNotEqual(model, kokoro / "kokoro-v1.0.onnx")
+            self.assertNotEqual(voices, kokoro / "voices-v1.0.bin")
+            self.assertFalse(_k.kokoro_ready())
+
+    def test_kokoro_gate_passes_on_real_staged_files(self):
+        """The build gate passes on the real Kokoro release files."""
+        import subprocess
+        import sys
+        staged = Path(__file__).resolve().parent.parent / "assets"
+        # The gate reads the staged files from the repo assets dir;
+        # on this machine they are not staged, so point it at the
+        # downloaded release files when present, else skip.
+        release = Path.home() / "workspace" / "test-assets"
+        if not (release / "voices" / "kokoro" / "kokoro-v1.0.onnx").is_file():
+            self.skipTest("Kokoro release files not downloaded here")
+        result = subprocess.run(
+            [sys.executable, "installer/check_lite_pack.py",
+             "--kokoro-only", "--require", "--verify-sha",
+             "--assets-dir", str(release)],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SHA-256 matches the pinned release", result.stdout)
 
 
 if __name__ == "__main__":

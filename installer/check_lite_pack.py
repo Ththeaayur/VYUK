@@ -114,7 +114,8 @@ def _sha256_of(path: Path) -> str:
 def check_lite_pack(assets_dir: str | Path,
                     *, verify_sha: bool = False,
                     without_whisper: bool = False,
-                    whisper_only: bool = False):
+                    whisper_only: bool = False,
+                    kokoro_only: bool = False):
     """(ok, lines, total_bytes) for the staged Lite pack under
     `assets_dir`. ok is False when any file is missing/short, a
     whisper snapshot has no usable model.bin, or the staged total
@@ -127,7 +128,13 @@ def check_lite_pack(assets_dir: str | Path,
     W-73) ONLY the Whisper row is checked — the slim installer
     bundles Whisper and no other model, so the GGUF / voice /
     Vosk rows are neither required nor counted; the size line
-    is judged against the slim target, not the 2 GiB cap."""
+    is judged against the slim target, not the 2 GiB cap.
+    With kokoro_only (first-impression plan Phase 1, 2026-12-08)
+    ONLY the two Kokoro voice rows are checked — the installer
+    bundles the voice so she speaks on first launch, and the
+    gate proves both files are present, over their floors, and
+    (with --verify-sha) matching the SHA-256 pins in
+    core/voice/local_assets_kokoro.py."""
     root = Path(assets_dir)
     lines: list[str] = []
     total = 0
@@ -142,6 +149,9 @@ def check_lite_pack(assets_dir: str | Path,
     if whisper_only:
         rows = tuple(row for row in LITE_PACK_FILES
                      if row[2] == "whisper")
+    if kokoro_only:
+        rows = tuple(row for row in LITE_PACK_FILES
+                     if row[0].startswith("voices/kokoro/"))
     for rel, floor, kind in rows:
         if without_whisper and kind == "whisper":
             lines.append(f"SKIPPED: {rel} — left to first-run download "
@@ -172,6 +182,24 @@ def check_lite_pack(assets_dir: str | Path,
                 else:
                     lines.append("OK: Lite GGUF SHA-256 matches the "
                                  "pinned release.")
+            if rel.startswith("voices/kokoro/") and verify_sha:
+                # First-impression plan Phase 1: the Kokoro voice
+                # files are pinned in core/voice/local_assets_kokoro.py.
+                from core.voice.local_assets_kokoro import (
+                    KOKORO_MODEL_SHA256, KOKORO_VOICES_SHA256)
+                expected = (KOKORO_MODEL_SHA256
+                            if rel.endswith("kokoro-v1.0.onnx")
+                            else KOKORO_VOICES_SHA256)
+                actual = _sha256_of(path)
+                if actual != expected:
+                    ok = False
+                    lines.append(f"FAIL: {rel} SHA-256 mismatch — the "
+                                 "staged file is not the pinned "
+                                 "kokoro-onnx model-files-v1.0 release; "
+                                 "re-stage it.")
+                else:
+                    lines.append(f"OK: {rel} SHA-256 matches the pinned "
+                                 "release.")
         elif kind == "tree":
             size = _tree_bytes(path)
             total += size
@@ -272,6 +300,15 @@ def main(argv: list[str] | None = None) -> int:
               "each other — one checks only Whisper, the other "
               "skips it.")
         return 1
+    # First-impression plan Phase 1 (2026-12-08): the Kokoro gate —
+    # check ONLY the two Kokoro voice rows. Mutually exclusive with
+    # --whisper-only (which checks only Whisper).
+    kokoro_only = "--kokoro-only" in args
+    if kokoro_only and whisper_only:
+        print("FAIL: --kokoro-only and --whisper-only contradict "
+              "each other — one checks only Kokoro, the other "
+              "only Whisper.")
+        return 1
     assets_dir: str = str(_TREE_ROOT / "assets")
     if "--assets-dir" in args:
         idx = args.index("--assets-dir")
@@ -279,7 +316,8 @@ def main(argv: list[str] | None = None) -> int:
             assets_dir = args[idx + 1]
     ok, lines, _total = check_lite_pack(assets_dir, verify_sha=verify_sha,
                                         without_whisper=without_whisper,
-                                        whisper_only=whisper_only)
+                                        whisper_only=whisper_only,
+                                        kokoro_only=kokoro_only)
     for line in lines:
         print(line)
     if require and not ok:
