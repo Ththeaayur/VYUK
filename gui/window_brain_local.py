@@ -26,6 +26,17 @@ class BrainLocalMixin:
         except Exception as exc:  # noqa: BLE001
             self._set_brain_status(f"ERROR: on-PC brain unavailable — {exc}")
             return
+        # Session-design Fix C: pressing this button IS the consent
+        # — record it before starting, so the brain gate in
+        # ensure_local_assets lets the explicit download through.
+        # The doctor's "Download her on-PC brain" repair funnels
+        # here too, so it is covered by the same line.
+        try:
+            from voice_assistant.core.voice.local_assets_progress import (
+                record_brain_consent)
+            record_brain_consent(True)
+        except Exception:  # noqa: BLE001 — the download still starts; consent re-asks at worst
+            pass
         self._pack_last_line = ""
 
         def progress(line):

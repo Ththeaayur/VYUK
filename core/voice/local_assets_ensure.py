@@ -4,9 +4,11 @@ from pathlib import Path
 
 # INTENTIONAL (batch 3): cross-module imports (progress/dl-state + fetch).
 from .local_assets_progress import (
+    BRAIN_CONSENT_MARKER,
     _clear_download_failure,
     _progress_set_run_state,
     _record_download_failure,
+    brain_consent_status,
 )
 from .local_assets_kokoro import (
     KOKORO_MODEL_URL,
@@ -221,13 +223,33 @@ def _ensure_local_assets_serialized(
                 emit(f"Local brain model ready ({_human_size(_size(model_path()))}).")
         elif tier_found:
             _name, tier = tier_found
-            outcome = run_download(tier["url"], download_model_path(),
-                                   f"brain model ({tier['label']})",
-                                   asset="brain")
-            if outcome == "cancelled":
-                return paused(lines)
-            if outcome == "ok":
-                emit(f"Brain model ready ({tier['label']}, {tier['gb']:g} GB).")
+            # Session-design Fix C (2026-12-08): the GGUF brain is
+            # gigabytes — it no longer downloads silently. The
+            # gate is the recorded consent: accepted downloads,
+            # declined-today skips with a plain line (never an
+            # ERROR — the session must not die for an unmade
+            # choice), and needed emits the NEEDS-BRAIN-CONSENT
+            # marker the GUI turns into a Download / Skip prompt.
+            # The ears and voice above still download on their
+            # own — only the brain asks first.
+            consent = brain_consent_status()
+            if consent == "declined-today":
+                emit("Brain model download skipped — you chose "
+                     "cloud-only for now. It will be offered again "
+                     "tomorrow.")
+            elif consent == "needed":
+                emit(f"{BRAIN_CONSENT_MARKER} Her on-PC brain "
+                     f"(about {tier['gb']:g} GB) lets VYUK work "
+                     "without internet. Download it, or stay "
+                     "cloud-only for now.")
+            else:  # accepted
+                outcome = run_download(tier["url"], download_model_path(),
+                                       f"brain model ({tier['label']})",
+                                       asset="brain")
+                if outcome == "cancelled":
+                    return paused(lines)
+                if outcome == "ok":
+                    emit(f"Brain model ready ({tier['label']}, {tier['gb']:g} GB).")
         else:
             emit(
                 f"ERROR: Custom brain model expected at "

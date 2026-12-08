@@ -385,6 +385,13 @@ class GroqSessionLifecycleMixin:
             from .local_client import LocalLiveSession
 
             helper = LocalLiveSession()
+            # Session-design Fix B (2026-12-08): this helper is
+            # ears/voice ONLY for the cloud-text (API-key) path.
+            # Disabling its brain load decouples the key path from
+            # the local brain entirely — it works with no GGUF on
+            # disk and no llama DLLs, so a broken or absent local
+            # brain can never silence a cloud brain.
+            helper._brain_required = False
             helper._backend = "builtin"
             helper.on_status_change = self._notify_status
             helper.on_audio_data = self._forward_audio

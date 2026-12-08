@@ -491,5 +491,226 @@ class TestInteractionQt(unittest.TestCase):
         host.close()
 
 
+# ------------------------------------------------------------------ Fix E
+class TestProviderClarityQt(unittest.TestCase):
+    """Session-design Fix E (2026-12-08): a saved key offers the
+    switch on the spot, and the status area names the active brain
+    path — so a key can never sit silently unused again."""
+
+    def setUp(self):
+        if not _QT:
+            self.skipTest("PySide6 unavailable in this interpreter")
+
+    def _host(self, engine, cloud_provider):
+        """A bare brain-mixin host with real combos (the switch
+        methods move the combo index) and a stubbed modal offer."""
+        from PySide6.QtWidgets import (
+            QComboBox, QLabel, QLineEdit, QWidget)
+        from voice_assistant.gui.window_brain_cloud import (
+            BrainCloudMixin)
+        from voice_assistant.gui.window_brain_engine import (
+            BrainEngineMixin)
+        from voice_assistant.core.gui_facade import config
+
+        class _KeyHost(QWidget, BrainCloudMixin, BrainEngineMixin):
+            pass
+
+        host = _KeyHost()
+        host.combo_brain_engine = QComboBox(host)
+        host.combo_brain_engine.addItem("Gemini", "gemini")
+        host.combo_brain_engine.addItem("On this PC", "local")
+        host.combo_brain_engine.setCurrentIndex(
+            host.combo_brain_engine.findData(engine))
+        host.combo_cloud_provider = QComboBox(host)
+        host.combo_cloud_provider.addItem(
+            "Gemini Live — best voice", "gemini")
+        host.combo_cloud_provider.addItem("Groq", "groq")
+        host.combo_cloud_provider.addItem("DeepSeek", "deepseek")
+        host.combo_cloud_provider.setCurrentIndex(
+            host.combo_cloud_provider.findData(cloud_provider))
+        host._byok_rows = {}
+        host.notices = []
+        host._byok_notify = lambda text: host.notices.append(text)
+        host._byok_refresh_truth = lambda: None
+        host._refresh_byok_row = lambda provider: None
+        host._sync_test_key_button = lambda: None
+        host._offer_answer = True
+        host.offer_calls = []
+        def _offer(provider, display, *, to_cloud):
+            host.offer_calls.append((provider, display, to_cloud))
+            return host._offer_answer
+        host._offer_provider_switch = _offer
+        host._offer_cloud_switch = lambda: host._offer_answer
+        self._engine_patch = mock.patch.object(
+            config, "brain_engine", engine)
+        self._engine_patch.start()
+        self.addCleanup(self._engine_patch.stop)
+        self._provider_patch = mock.patch.object(
+            config, "cloud_provider", cloud_provider)
+        self._provider_patch.start()
+        self.addCleanup(self._provider_patch.stop)
+        self.addCleanup(host.close)
+        return host
+
+    def _row(self, host, provider, key="test-key-123"):
+        from PySide6.QtWidgets import QLabel, QLineEdit
+        field = QLineEdit(host)
+        field.setText(key)
+        host._byok_rows[provider] = {
+            "field": field, "status_label": QLabel(host)}
+        return field
+
+    # -- the offer modal itself ------------------------------------
+    def test_offer_provider_switch_accepts_and_defaults_keep(self):
+        from PySide6.QtWidgets import QDialog, QPushButton, QWidget
+        from voice_assistant.gui.window_brain_cloud import (
+            BrainCloudMixin)
+        captured = []
+
+        def _fake_exec(self):
+            captured.append(self)
+            return QDialog.DialogCode.Accepted
+
+        fake = QWidget()
+        fake.show()
+        with mock.patch.object(QDialog, "exec", _fake_exec):
+            result = BrainCloudMixin._offer_provider_switch(
+                fake, "groq", "Groq", to_cloud=True)
+        self.assertTrue(result)
+        dlg = captured[0]
+        defaults = [b for b in dlg.findChildren(QPushButton)
+                    if b.isDefault()]
+        self.assertEqual(1, len(defaults))
+        self.assertEqual("Keep as it is", defaults[0].text())
+        from PySide6.QtWidgets import QLabel
+        labels = " ".join(w.text() for w in dlg.findChildren(QLabel))
+        self.assertIn("Groq", labels)
+        dlg.close()
+        fake.close()
+
+    def test_offer_provider_switch_service_only_declines(self):
+        from PySide6.QtWidgets import QDialog, QWidget
+        from voice_assistant.gui.window_brain_cloud import (
+            BrainCloudMixin)
+
+        def _fake_exec(self):
+            return QDialog.DialogCode.Rejected
+
+        fake = QWidget()
+        fake.show()
+        with mock.patch.object(QDialog, "exec", _fake_exec):
+            result = BrainCloudMixin._offer_provider_switch(
+                fake, "deepseek", "DeepSeek", to_cloud=False)
+        self.assertFalse(result)
+        fake.close()
+
+    def test_switch_cloud_provider_moves_the_combo(self):
+        host = self._host("gemini", "groq")
+        host._switch_cloud_provider_to("deepseek")
+        self.assertEqual(
+            "deepseek",
+            host.combo_cloud_provider.currentData())
+
+    # -- BYOK saves --------------------------------------------------
+    def test_byok_save_on_local_offers_switch_and_moves(self):
+        host = self._host("local", "gemini")
+        self._row(host, "groq")
+        from voice_assistant.core import gui_facade as _facade
+        with mock.patch.object(
+                _facade, "save_provider_key",
+                return_value={"ok": True, "source": "keyring"}):
+            host._save_provider_key("groq")
+        self.assertEqual([("groq", "Groq", True)], host.offer_calls)
+        self.assertEqual(
+            "gemini", host.combo_brain_engine.currentData())
+        self.assertEqual(
+            "groq", host.combo_cloud_provider.currentData())
+        self.assertTrue(any("ready to Connect" in n
+                            for n in host.notices))
+
+    def test_byok_save_on_local_declined_switch_keeps_brain(self):
+        host = self._host("local", "gemini")
+        host._offer_answer = False
+        self._row(host, "groq")
+        from voice_assistant.core import gui_facade as _facade
+        with mock.patch.object(
+                _facade, "save_provider_key",
+                return_value={"ok": True, "source": "keyring"}):
+            host._save_provider_key("groq")
+        self.assertEqual(
+            "local", host.combo_brain_engine.currentData())
+        self.assertEqual(
+            "gemini", host.combo_cloud_provider.currentData())
+        self.assertTrue(any("on-PC brain" in n for n in host.notices))
+
+    def test_byok_save_on_cloud_with_other_selected_offers(self):
+        host = self._host("gemini", "groq")
+        self._row(host, "deepseek")
+        from voice_assistant.core import gui_facade as _facade
+        with mock.patch.object(
+                _facade, "save_provider_key",
+                return_value={"ok": True, "source": "keyring"}):
+            host._save_provider_key("deepseek")
+        self.assertEqual(
+            [("deepseek", "DeepSeek", False)], host.offer_calls)
+        self.assertEqual(
+            "deepseek", host.combo_cloud_provider.currentData())
+
+    # -- Gemini saves ------------------------------------------------
+    def test_gemini_save_on_cloud_with_other_selected_offers(self):
+        host = self._host("gemini", "deepseek")
+        self._row(host, "gemini")
+        from voice_assistant.core.gui_facade import config
+        with mock.patch.object(config, "save_api_key"):
+            host._save_provider_key("gemini")
+        self.assertEqual(
+            [("gemini", "Gemini", False)], host.offer_calls)
+        self.assertEqual(
+            "gemini", host.combo_cloud_provider.currentData())
+        self.assertTrue(any("ready to Connect" in n
+                            for n in host.notices))
+
+    def test_gemini_save_on_cloud_with_gemini_selected_is_ready(self):
+        host = self._host("gemini", "gemini")
+        self._row(host, "gemini")
+        from voice_assistant.core.gui_facade import config
+        with mock.patch.object(config, "save_api_key"):
+            host._save_provider_key("gemini")
+        self.assertEqual([], host.offer_calls)
+        self.assertTrue(any("ready to Connect" in n
+                            for n in host.notices))
+
+    # -- the active brain path label ---------------------------------
+    def test_active_brain_path_names(self):
+        from voice_assistant.gui.window_brain_engine import (
+            BrainEngineMixin)
+        from voice_assistant.core.gui_facade import config
+        cases = [("local", "gemini", "On-PC brain"),
+                 ("gemini", "gemini", "Gemini Live"),
+                 ("gemini", "groq", "Groq API key"),
+                 ("gemini", "deepseek", "DeepSeek API key")]
+        for engine, provider, expected in cases:
+            with mock.patch.object(config, "brain_engine", engine), \
+                 mock.patch.object(config, "cloud_provider", provider):
+                self.assertEqual(
+                    expected,
+                    BrainEngineMixin._active_brain_path(),
+                    f"engine={engine} provider={provider}")
+
+    def test_idle_caption_names_the_path(self):
+        from voice_assistant.gui.window_brain_engine import (
+            BrainEngineMixin)
+        from voice_assistant.core.gui_facade import config
+        with mock.patch.object(config, "brain_engine", "gemini"), \
+             mock.patch.object(config, "cloud_provider", "gemini"):
+            caption = BrainEngineMixin._idle_caption_text()
+        self.assertIn("Gemini Live", caption)
+        self.assertIn("press Connect", caption)
+        with mock.patch.object(config, "brain_engine", "local"), \
+             mock.patch.object(config, "cloud_provider", "gemini"):
+            caption = BrainEngineMixin._idle_caption_text()
+        self.assertIn("On-PC brain", caption)
+
+
 if __name__ == "__main__":
     unittest.main()

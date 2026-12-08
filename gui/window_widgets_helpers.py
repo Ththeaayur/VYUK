@@ -294,15 +294,53 @@ def _friendly_error(raw: str) -> str:
             "Her premium voice couldn't download — she'll use the "
             "backup voice for now. Her brain still works."
         )
+    if "llama" in low or "ggml" in low:
+        # Session-design Fix D: the on-PC brain's engine files
+        # missing from the install (the owner's run #31 failure:
+        # WinError 3 on llama_cpp\lib) used to fall through to
+        # the generic line, hiding the one thing that was wrong.
+        # Same words as Fix A's spoken _brain_failure_line, so
+        # the label and the spoken reply can never disagree.
+        return (
+            "Her on-PC brain couldn't start — its engine files are "
+            "missing from this install. Reinstall VYUK, or switch "
+            "her brain to Cloud in Settings → Brain."
+        )
+    if ("microphone" in low or "sounddevice" in low
+            or "portaudio" in low or "input device" in low):
+        return (
+            "VYUK couldn't open your microphone. Check it's plugged "
+            "in and picked in Settings → Voice, then press Connect "
+            "to try again."
+        )
+    if "whisper" in low:
+        return (
+            "Her ears couldn't start — speech recognition failed to "
+            "load. Press Connect to try again; if it keeps happening, "
+            "check Settings → Brain."
+        )
     if "model" in low and ("not found" in low or "no such" in low):
         return (
             "Her brain model isn't downloaded yet. Open Settings → Brain "
             "and press “Download her on-PC brain”."
         )
-    return (
-        "Something went wrong while connecting. Hover here for the "
-        "technical details — or just press Connect to try again."
-    )
+    # Session-design Fix D: the fallback never says "something went
+    # wrong" — it names the specific failure as the raw error's own
+    # first sentence (the only specific information an unknown error
+    # carries), plus the one action. The full technical text stays
+    # one hover away in the tooltip; the state label is the message,
+    # not the hiding place.
+    detail = _first_sentence((raw or "").strip())
+    if detail:
+        if detail.lower().startswith("error:"):
+            detail = detail[6:].strip()
+        if len(detail) > 160:
+            detail = detail[:157].rstrip() + "…"
+        if detail:
+            return (f"VYUK couldn't connect — {detail} "
+                    "Press Connect to try again.")
+    return ("VYUK couldn't connect, and the reason isn't clear. "
+            "Press Connect to try again.")
 
 
 def _first_sentence(text: str | None) -> str | None:
@@ -322,7 +360,7 @@ def _first_sentence(text: str | None) -> str | None:
     return stripped
 
 
-def _friendly_fallback(reason: str) -> str:
+def _friendly_fallback(reason: str, provider: str | None = None) -> str:
     """v5.17: one plain sentence for the brain proxy's cloud→local
     fallback — why the cloud brain didn't connect, and what she did
     about it (switched to the on-device brain instead of dying).
@@ -333,7 +371,14 @@ def _friendly_fallback(reason: str) -> str:
     It is checked FIRST (a quota reason also contains words
     other branches would claim) and it reuses the proxy's
     exact sentence, so the chat line and the Settings truth
-    line can never disagree."""
+    line can never disagree.
+
+    Session-design Fix E: `provider` names the provider that
+    couldn't serve (the caller knows the selected provider) —
+    the generic tail below says "The Gemini cloud brain didn't
+    connect", never a bare "the cloud brain". The pinned quota
+    / cap / sign-in / offline sentences are verbatim and
+    untouched: they already name their cause."""
     low = (reason or "").lower()
     if any(w in low for w in (
             "live_quota", "quota", "429", "resource_exhausted",
@@ -419,8 +464,10 @@ def _friendly_fallback(reason: str) -> str:
         why = f"the cloud brain didn't connect ({reason})"
     else:
         why = "the cloud brain didn't connect"
+    who = f"The {provider} cloud brain" if provider \
+        else "The cloud brain"
     return (
-        f"The cloud brain didn't connect — {why}. I've switched to the "
+        f"{who} didn't connect — {why}. I've switched to the "
         "on-device brain so you can keep talking. Settings → Brain has "
         "the details if you'd like to fix the cloud connection."
     )
@@ -438,6 +485,8 @@ def _friendly_setup(line: str) -> str:
         or (fetching and "brain model" in low)
     ):
         return f"Downloading her brain{pct}"
+    if "needs-brain-consent" in low:
+        return "Her on-PC brain is waiting for your okay…"
     if fetching and ("voice" in low or "kokoro" in low):
         return f"Downloading her voice{pct}"
     if "whisper" in low or "ears" in low:

@@ -39,6 +39,68 @@ def gpu_offload_failure_line(error, platform=None) -> str:
     return f"[LocalBrain] {engine} unavailable ({error}) — CPU mode"
 
 
+def _brain_failure_line(error: str) -> str:
+    """One plain sentence naming why the on-PC brain could not
+    start (Fix A, Fix D): the specific failure, not a generic
+    error. The engine-files case is first — it is the failure
+    the owner hit on his PC (llama_cpp/lib missing from the
+    installer, WinError 3), and it reads nothing like a network
+    or download problem. Never raises; unknown errors get the
+    honest fallback with their first line."""
+    low = (error or "").lower()
+    if ("llama_cpp" in low or "llama.dll" in low or "ggml" in low
+            or "dll" in low or "winerror 3" in low
+            or "cannot find the path" in low
+            or "no module named 'llama_cpp'" in low
+            or "no module named \"llama_cpp\"" in low):
+        return ("My on-PC brain couldn't start — its engine files "
+                "are missing from the install.")
+    if "model" in low and ("not found" in low or "no such" in low):
+        return ("My on-PC brain couldn't start — its model file "
+                "isn't downloaded yet.")
+    if "cuda" in low or "vulkan" in low or "gpu" in low:
+        return ("My on-PC brain couldn't start — the graphics-card "
+                "load failed.")
+    first = (error or "").strip().splitlines()[0:1]
+    detail = first[0].strip()[:160] if first else ""
+    if detail:
+        return f"My on-PC brain couldn't start — {detail}"
+    return "My on-PC brain couldn't start."
+
+
+def _cloud_brain_available() -> bool:
+    """True when a cloud brain could serve if the user switched
+    (Fix A): Gemini OAuth signed in, or any text-provider key
+    resolves (vault, environment, or config field). Local
+    token-file / key reads only, never a connect. Never raises —
+    an unreadable credential reads as unavailable."""
+    try:
+        from core import gemini_oauth as _oauth
+
+        if bool(_oauth.is_signed_in()):
+            return True
+    except Exception:  # noqa: BLE001 — sign-in unreadable
+        pass
+    try:
+        from ..config import provider_key_present as _pkp
+
+        for _provider in ("gemini", "groq", "openai", "claude",
+                          "xai", "mistral", "deepseek"):
+            try:
+                if _pkp(_provider):
+                    return True
+            except Exception:  # noqa: BLE001 — one provider's key unreadable
+                continue
+    except Exception:  # noqa: BLE001 — key resolver unreadable
+        pass
+    try:
+        if bool(str(getattr(config, "api_key", "") or "").strip()):
+            return True
+    except Exception:  # noqa: BLE001 — config unreadable
+        pass
+    return False
+
+
 class LocalLiveSessionLifecycleMixin:
 
     def __init__(self):
@@ -104,6 +166,22 @@ class LocalLiveSessionLifecycleMixin:
         self._backend = "builtin"   # fixed in start() from config.local_backend
         self._whisper = None        # faster-whisper model, lazily loaded + cached
         self._llama = None          # llama_cpp.Llama (builtin backend), cached
+        # Session-design Fix B: True normally; the cloud-text
+        # session's speech helper sets False — it is ears/voice
+        # only and must never trigger a llama load, so the API-key
+        # path works with no local brain on disk at all.
+        self._brain_required = True
+        # Session-design Fix A (2026-12-08): the last brain-load
+        # failure, as plain text (None when the brain is up or has
+        # never been tried this session). A failed load no longer
+        # kills the session — the session runs on ears + voice and
+        # a turn that needs the brain answers with this in plain
+        # words instead of going silent. Reset each start().
+        self._brain_error: str | None = None
+        # The background brain-load task (Fix A), if one is
+        # running: stop() cancels it, so a disconnect never
+        # leaves a load running against a dead session.
+        self._brain_load_task: asyncio.Task | None = None
         # GAPS-22 (B-V8): the turn profile starts UNDECIDED (None),
         # never silently "quick" — the mic sets it per turn from
         # classify_turn_profile; the builtin escalate sites read it
@@ -197,6 +275,10 @@ class LocalLiveSessionLifecycleMixin:
         # sets it so a disconnect mid-download pauses the downloads
         # (their .part files resume on the next connect).
         self._setup_cancel = threading.Event()
+        # Session-design Fix A: fresh brain-failure record each
+        # Connect — a transient failure last time never disables
+        # the brain this time; the background load retries it.
+        self._brain_error = None
 
         if self._backend == "ollama":
             if not await self._check_ollama():
@@ -210,9 +292,12 @@ class LocalLiveSessionLifecycleMixin:
             # GAPS-22 (B-V5): the model actually serving — the
             # effective file the load path just resolved and
             # loaded, not the config pick (which may name a file
-            # that is not what loaded). Set only after the prep
-            # succeeded, so a failed load leaves None.
-            self.connected_model = str(local_assets.model_path())
+            # that is not what loaded). With Fix A the brain loads
+            # in the background, so it is only set here when the
+            # model is already cached; otherwise the background
+            # loader sets it the moment the load lands.
+            if self._llama is not None:
+                self.connected_model = str(local_assets.model_path())
 
         await self._run_session(audio_manager)
 
@@ -304,17 +389,68 @@ class LocalLiveSessionLifecycleMixin:
         self._notify_status("SETUP: Loading her ears (speech recognition)…")
         await loop.run_in_executor(None, self._ensure_whisper)
 
-        try:
+        # Session-design Fix A (2026-12-08): the brain loads in the
+        # background and its failure never kills the session. The
+        # mic loop starts now, on ears + voice; the brain joins
+        # when its load lands, and a turn that needs it retries
+        # the load then. Before this, _ensure_llama raising here
+        # returned False, start() returned, and the whole session
+        # died silent — the exact failure the owner hit on his PC
+        # (missing llama_cpp DLLs) with a dead app as the result.
+        # A first "hello" is never blocked by a multi-minute model
+        # load, and a broken brain leaves a session that can still
+        # hear, speak, and say plainly what is wrong. Fix B: a
+        # helper session (cloud-text ears/voice) never loads a
+        # brain at all — no task, no load, no coupling.
+        if getattr(self, "_brain_required", True):
             self._notify_status(
-                "SETUP: Loading her brain — the first load can take a "
-                "few minutes…"
-            )
-            await loop.run_in_executor(None, self._ensure_llama)
-        except Exception as e:  # noqa: BLE001 — no model, no session
-            print(f"[LocalBrain] Built-in model failed to load: {e}")
-            self._notify_status(f"ERROR: {str(e)[:300]}")
-            return False
+                "SETUP: Loading her brain in the background — "
+                "you can talk while she warms up…")
+            self._brain_load_task = asyncio.create_task(
+                self._load_brain_background())
         return True
+
+    async def _load_brain_background(self):
+        """Background GGUF load (Fix A): runs _ensure_llama off the
+        event thread; on success clears _brain_error and records
+        the serving model; on failure records _brain_error and
+        says so plainly on the status line — the session keeps
+        running on ears + voice either way. A cancel (stop() mid-
+        load) re-raises and records nothing. Never raises
+        otherwise."""
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(None, self._ensure_llama)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — brain failure is not session failure
+            self._brain_error = str(e)
+            print(f"[LocalBrain] Built-in model failed to load: {e}")
+            self._notify_status("SETUP: " + _brain_failure_line(str(e)))
+            return
+        self._brain_error = None
+        try:
+            self.connected_model = str(local_assets.model_path())
+        except Exception:  # noqa: BLE001 — the serving-model label is advisory
+            pass
+
+    def _brain_unavailable_reply(self) -> str:
+        """Plain-words reply for a turn that needs the brain while
+        it is down (Fix A): names the specific failure from the
+        recorded _brain_error, offers the cloud path when one is
+        available, and always offers a retry. Never empty, never
+        a generic error — the user hears what broke and what to
+        do about it."""
+        reason = _brain_failure_line(self._brain_error or "")
+        if _cloud_brain_available():
+            return (
+                reason + " I can still hear you. If you switch to a "
+                "cloud brain in Settings I can think straight away — "
+                "or press Connect to try my on-PC brain again.")
+        return (
+            reason + " I can still hear you, but I can't think on "
+            "this PC until it's fixed. Press Connect to try again, "
+            "or set up a cloud brain in Settings.")
 
     def _ensure_whisper(self) -> bool:
         """Loads (and caches) the faster-whisper model. Sync — executor
@@ -354,9 +490,17 @@ class LocalLiveSessionLifecycleMixin:
 
     def _ensure_llama(self):
         """Loads (and caches) the built-in GGUF via llama-cpp-python.
-        Sync — executor only. Raises on failure: start() turns that
-        into an ERROR status, because without a model there is no
-        brain at all (unlike the ears, this one is not degradable)."""
+        Sync — executor only. Raises on failure: the background
+        loader records it (Fix A) and a turn that needs the brain
+        answers it in plain words, so a failed load never kills
+        the session. Raises immediately when the brain is disabled
+        for this session (Fix B: a cloud-text ears/voice helper
+        must never load the local brain — fail-loud for a
+        programming error, not a runtime failure)."""
+        if not getattr(self, "_brain_required", True):
+            raise RuntimeError(
+                "local brain loading is disabled for this session "
+                "(ears/voice helper for the cloud-text path)")
         if self._llama is not None:
             return
         from llama_cpp import Llama
@@ -573,6 +717,12 @@ class LocalLiveSessionLifecycleMixin:
         # can sit undelivered in a parked loop.
         for task in self._session_tasks:
             cancel_waking(task)
+        if self._brain_load_task is not None:
+            # Fix A: a brain still loading when the user
+            # disconnects stops loading — never a load running
+            # against a dead session.
+            cancel_waking(self._brain_load_task)
+            self._brain_load_task = None
         for task in list(self._turn_tasks):
             cancel_waking(task)
 

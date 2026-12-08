@@ -39,6 +39,41 @@ class BrainEngineMixin:
         return "local" if resolution["provider"] == "local" else "gemini"
 
     @staticmethod
+    def _active_brain_path() -> str:
+        """Session-design Fix E: the plain-words name of the brain
+        path a Connect would actually use. Gemini serves the
+        native-audio Live session on either credential, so it is
+        always "Gemini Live"; the text providers serve by API key;
+        local is the on-PC brain. The status/Connect area names
+        this path, so a saved key can never sit silently unused
+        again — the user always sees which brain Connect will use.
+        """
+        resolution = BrainEngineMixin.provider_resolution()
+        provider = resolution["provider"]
+        pid = (provider.value if hasattr(provider, "value")
+               else str(provider))
+        if pid == "local":
+            return "On-PC brain"
+        if pid == "gemini":
+            return "Gemini Live"
+        try:
+            from core.provider_identity import (
+                text_provider_row as _row)
+            row = _row(pid)
+            display = (row.get("display") if row else None) or pid
+        except Exception:  # noqa: BLE001 — fall back to the id
+            display = pid
+        return f"{display} API key"
+
+    @staticmethod
+    def _idle_caption_text() -> str:
+        """The idle caption: it always names the active brain path
+        (Fix E) ahead of the instruction, so the Connect area never
+        shows a brain-less 'press Connect'."""
+        return (f"Thinking with {BrainEngineMixin._active_brain_path()} "
+                "— press Connect, then just talk.")
+
+    @staticmethod
     def _persist_config_setting(key: str, value: str) -> bool:
         """v5.54.1: TWO fixes in one seam. First, the call
         itself: this used to call config.save_env_setting —
@@ -119,6 +154,13 @@ class BrainEngineMixin:
         # follows the engine either way.
         self._maybe_auto_provision()
         self._refresh_setup_banner()
+        # Session-design Fix E: the pick changed the brain path, so
+        # the idle caption re-derives (only while idle — the method
+        # itself guards against touching a live session's label).
+        try:
+            self._apply_idle_listening_text()
+        except Exception:  # noqa: BLE001 — cosmetics, guarded
+            pass
 
     def _on_brain_advanced_toggled(self, checked: bool):
         """Show/hide the Advanced card's fold. (v2.2: this was the

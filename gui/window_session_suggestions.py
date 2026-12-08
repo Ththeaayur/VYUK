@@ -415,11 +415,18 @@ class SessionSuggestionsMixin:
 
     def _present_idle_state_text(self) -> None:
         """Put the idle line on the state label (wrapping only
-        in the wake-off case — the sentence is long)."""
+        in the wake-off case — the sentence is long). The caption
+        goes with it (Fix E): it always names the active brain
+        path, so the Connect area never shows a brain-less
+        'press Connect'."""
         text = self._idle_state_text()
         self.state_label.setWordWrap(
             text != "Ready when you are")
         self.state_label.setText(text)
+        try:
+            self._set_caption(self._idle_caption_text())
+        except Exception:  # noqa: BLE001 — the label stands alone
+            pass
 
     def _apply_idle_listening_text(self) -> None:
         """Re-derive the idle line after a wake toggle / at

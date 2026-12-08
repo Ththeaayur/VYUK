@@ -293,6 +293,77 @@ class FriendlyErrorTests(unittest.TestCase):
         self.assertFalse(_wh._is_fatal_error(
             "ERROR: Timed out reaching Google's voice service"))
 
+    # Session-design Fix D (2026-12-08): the generic "Something
+    # went wrong while connecting" fallback is gone — every error
+    # names the broken component and the specific failure on the
+    # first line, with one action.
+    def test_llama_engine_files_name_the_brain(self):
+        text = _wh._friendly_error(
+            "ERROR: [WinError 3] The system cannot find the path "
+            "specified: 'C:\\Users\\phoen\\AppData\\Local\\Programs"
+            "\\VYUK\\_internal\\llama_cpp\\lib'")
+        self.assertNotIn("Something went wrong", text)
+        self.assertIn("on-PC brain", text)
+        self.assertIn("engine files", text)
+        self.assertIn("Reinstall VYUK", text)
+
+    def test_microphone_failure_names_the_mic(self):
+        text = _wh._friendly_error(
+            "ERROR: microphone would not open: PortAudio error")
+        self.assertNotIn("Something went wrong", text)
+        self.assertIn("microphone", text.lower())
+        self.assertIn("Settings", text)
+
+    def test_whisper_failure_names_the_ears(self):
+        text = _wh._friendly_error(
+            "ERROR: faster-whisper model failed to load")
+        self.assertNotIn("Something went wrong", text)
+        self.assertIn("ears", text.lower())
+
+    def test_unknown_error_names_its_own_reason(self):
+        text = _wh._friendly_error(
+            "ERROR: list index out of range")
+        self.assertNotIn("Something went wrong", text)
+        self.assertIn("list index out of range", text)
+        self.assertIn("Press Connect to try again", text)
+
+    def test_blank_error_still_says_something_honest(self):
+        text = _wh._friendly_error("")
+        self.assertNotIn("Something went wrong", text)
+        self.assertIn("couldn't connect", text.lower())
+        self.assertIn("Press Connect to try again", text)
+
+
+@unittest.skipIf(_wh is None, "window_widgets_helpers unavailable")
+class FriendlyFallbackProviderTests(unittest.TestCase):
+    """Session-design Fix E: a cloud→local fallback names the
+    provider that couldn't serve before naming the fallback."""
+
+    def test_generic_fallback_names_the_provider(self):
+        text = _wh._friendly_fallback(
+            "the cloud brain didn't connect", provider="Gemini")
+        self.assertIn("The Gemini cloud brain didn't connect", text)
+        self.assertIn("on-device brain", text.lower())
+
+    def test_generic_fallback_without_provider_keeps_old_words(self):
+        text = _wh._friendly_fallback(
+            "the cloud brain didn't connect")
+        self.assertIn("The cloud brain didn't connect", text)
+
+    def test_missing_key_fallback_names_the_provider(self):
+        text = _wh._friendly_fallback(
+            "MISSING_API_KEY", provider="DeepSeek")
+        self.assertIn("DeepSeek", text)
+        self.assertIn("on-device brain", text.lower())
+
+    def test_quota_sentence_stays_verbatim_with_provider(self):
+        # The pinned quota sentence is never rebuilt with a
+        # provider prefix — it already names its cause.
+        text = _wh._friendly_fallback(
+            "You've used 63 of your 50 cloud turns for today",
+            provider="Gemini")
+        self.assertIn("cloud turns for today", text)
+
 
 class FallbackAnnouncedTests(unittest.TestCase):
     def test_fallback_status_is_announced_not_silent(self):
@@ -302,7 +373,11 @@ class FallbackAnnouncedTests(unittest.TestCase):
         src = (ROOT / "gui" / "window_session_status.py").read_text(
             encoding="utf-8")
         self.assertIn('upper.startswith("FALLBACK")', src)
-        self.assertIn("_friendly_fallback(reason)", src)
+        # Session-design Fix E: the call now passes the provider
+        # that couldn't serve, so the notice names it before the
+        # fallback — the notice path itself (chat + caption) is
+        # unchanged.
+        self.assertIn("_friendly_fallback(reason, provider=", src)
         self.assertIn("self._add_system(friendly)", src)
         brain = (ROOT / "core" / "brain"
                  / "brain_session_core.py").read_text(encoding="utf-8")

@@ -608,7 +608,7 @@ class ShellAssistantMixin:
         self.briefing_label.setObjectName("briefingLine")
         self.briefing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         stage_layout.addWidget(self.briefing_label)
-        self.caption_label = QLabel("Press Connect, then just talk.")
+        self.caption_label = QLabel(self._idle_caption_text())
         self.caption_label.setObjectName("captionLabel")
         self.caption_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.caption_label.setWordWrap(True)

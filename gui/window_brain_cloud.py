@@ -93,6 +93,88 @@ class BrainCloudMixin:
             except Exception:  # noqa: BLE001 — the log line stands
                 pass
 
+    def _switch_cloud_provider_to(self, provider: str):
+        """Session-design Fix E: move the cloud service through the
+        Settings combo (its change handler persists CLOUD_PROVIDER
+        — one source of truth), mirroring _switch_engine_to; fall
+        back to a direct persist if the combo is not built yet."""
+        combo = getattr(self, "combo_cloud_provider", None)
+        if combo is not None:
+            idx = combo.findData(provider)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+                return
+            self._notify(
+                "I couldn't switch the cloud service — pick it in "
+                "Settings under \u201cYour own model keys\u201d.")
+            return
+        config.cloud_provider = provider
+        try:
+            from voice_assistant.core.gui_facade import (
+                save_env_setting)
+            save_env_setting("CLOUD_PROVIDER", provider)
+        except Exception:  # noqa: BLE001 — the session value stands; the pick is re-derived on next launch
+            pass
+
+    def _offer_provider_switch(self, provider: str, display: str,
+                               *, to_cloud: bool) -> bool:
+        """Session-design Fix E: the modal switch offer after a key
+        save, generalized from _offer_cloud_switch (Gemini-only).
+        to_cloud=True: she's on the on-PC brain, so the offer is
+        to switch the brain to this provider in the cloud.
+        to_cloud=False: she's already thinking in the cloud, but
+        another service is selected, so the offer is to switch
+        the cloud service to this provider. True only on an
+        explicit yes; a broken popup answers no (never switch
+        silently). Test suites stub this method — a modal would
+        block them."""
+        try:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("VYUK — use the key you just saved?")
+            dlg.setModal(True)
+            layout = QVBoxLayout(dlg)
+            if to_cloud:
+                title = (f"Key saved. Switch her brain to {display} "
+                         "in the cloud?")
+                detail = (
+                    "Right now she's set to think on this PC, so "
+                    "Connect won't use the key you just saved. "
+                    "Switch to the cloud brain to use it — you can "
+                    "change back any time in Settings, under "
+                    "“How VYUK thinks”.")
+                switch_label = "Switch to cloud"
+            else:
+                title = (f"Key saved. Switch her cloud service to "
+                         f"{display}?")
+                detail = (
+                    "Right now another cloud service is selected, "
+                    "so Connect won't use the key you just saved. "
+                    "Switch the cloud service to use it — you can "
+                    "change back any time in Settings → Advanced.")
+                switch_label = f"Switch to {display}"
+            title_lbl = QLabel(title)
+            title_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
+            layout.addWidget(title_lbl)
+            detail_lbl = QLabel(detail)
+            detail_lbl.setWordWrap(True)
+            layout.addWidget(detail_lbl)
+            row = QHBoxLayout()
+            row.addStretch(1)
+            btn_keep = QPushButton("Keep as it is")
+            btn_switch = QPushButton(switch_label)
+            row.addWidget(btn_keep)
+            row.addWidget(btn_switch)
+            layout.addLayout(row)
+            # UI interaction slice: the safe choice is the default
+            # and holds initial focus — Enter keeps, never switches.
+            btn_keep.setDefault(True)
+            btn_keep.setFocus()
+            btn_keep.clicked.connect(dlg.reject)
+            btn_switch.clicked.connect(dlg.accept)
+            return dlg.exec() == QDialog.DialogCode.Accepted
+        except Exception:  # noqa: BLE001 — a broken popup must not switch silently
+            return False
+
     # -------------------------------- cloud provider (v5.15, Groq)
     @staticmethod
     def _cloud_text_module():
@@ -140,6 +222,13 @@ class BrainCloudMixin:
         self._refresh_settings_summary()
         # Phase 4 (D-P4-33): the service truth line re-reads the file.
         self._refresh_brain_truth()
+        # Session-design Fix E: the pick changed the brain path, so
+        # the idle caption re-derives (only while idle — the method
+        # itself guards against touching a live session's label).
+        try:
+            self._apply_idle_listening_text()
+        except Exception:  # noqa: BLE001 — cosmetics, guarded
+            pass
 
     def _sync_cloud_provider(self):
         # Wave 2 Track A (Phase 11, 11-7): the provider picker +
@@ -266,7 +355,30 @@ class BrainCloudMixin:
                         "— the cloud key works once she's set to think "
                         "in the Cloud (Settings → “How VYUK thinks”).")
             else:
-                self._byok_notify("Key saved. You're ready to Connect.")
+                # Session-design Fix E: on the cloud brain, the key
+                # only drives Connect when Gemini is the SELECTED
+                # cloud service — a DeepSeek pick leaves it sitting
+                # unused, exactly the flaw the owner hit. Offer the
+                # switch on the spot instead of going quiet.
+                try:
+                    selected = self._cloud_provider()
+                except Exception:  # noqa: BLE001
+                    selected = "gemini"
+                if selected != "gemini":
+                    if self._offer_provider_switch(
+                            "gemini", "Gemini", to_cloud=False):
+                        self._switch_cloud_provider_to("gemini")
+                        self._byok_notify(
+                            "Key saved, and she's now set to use "
+                            "Gemini. You're ready to Connect.")
+                    else:
+                        self._byok_notify(
+                            "Key saved. Another cloud service is "
+                            "selected right now, so Connect won't use "
+                            "this key until Gemini is picked in "
+                            "Settings → Advanced.")
+                else:
+                    self._byok_notify("Key saved. You're ready to Connect.")
             self._sync_test_key_button()
             self._byok_refresh_truth()
             self._refresh_byok_row("gemini")
@@ -298,26 +410,45 @@ class BrainCloudMixin:
         warning = result.get("warning")
         if warning:
             saved_line += f" {warning}"
-        # The two-halves honesty the old Groq save had: the key
-        # only drives Connect when she's thinking in the cloud
-        # AND this provider is the selected cloud service.
+        # Session-design Fix E: the key only drives Connect when
+        # she's thinking in the cloud AND this provider is the
+        # selected cloud service — so a save that can't serve
+        # offers the switch on the spot instead of only saying
+        # so. (The old Groq save just notified; the key then sat
+        # unused until the user found the picker themselves.)
         try:
             selected = self._cloud_provider()
         except Exception:  # noqa: BLE001
             selected = "gemini"
         if engine == "local":
-            self._byok_notify(
-                saved_line + " Right now she's set to think on this "
-                "PC, so Connect will use the on-PC brain — the key "
-                "applies when she's set to Cloud with "
-                f"{display} as the cloud service (Settings → "
-                "Advanced → Your own model keys).")
+            if self._offer_provider_switch(
+                    provider, display, to_cloud=True):
+                self._switch_engine_to("gemini")
+                self._switch_cloud_provider_to(provider)
+                self._byok_notify(
+                    saved_line + f" She's now set to think with "
+                    f"{display} in the cloud. You're ready to "
+                    "Connect.")
+            else:
+                self._byok_notify(
+                    saved_line + " Right now she's set to think on "
+                    "this PC, so Connect will use the on-PC brain — "
+                    "the key applies when she's set to Cloud with "
+                    f"{display} as the cloud service (Settings → "
+                    "Advanced → Your own model keys).")
         elif selected != provider:
-            current = self._byok_display(selected)
-            self._byok_notify(
-                saved_line + f" {current} is the selected cloud "
-                "service right now — the key applies when "
-                f"{display} is picked in Settings → Advanced.")
+            if self._offer_provider_switch(
+                    provider, display, to_cloud=False):
+                self._switch_cloud_provider_to(provider)
+                self._byok_notify(
+                    saved_line + f" She's now set to use {display}. "
+                    "You're ready to Connect.")
+            else:
+                current = self._byok_display(selected)
+                self._byok_notify(
+                    saved_line + f" {current} is the selected cloud "
+                    "service right now — the key applies when "
+                    f"{display} is picked in Settings → Advanced.")
         else:
             self._byok_notify(saved_line + " You're ready to Connect.")
         self._byok_refresh_truth()

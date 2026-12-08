@@ -736,10 +736,20 @@ class QuotaFallbackTriggerTests(_GuardedCase,
 class EnsureGgufFetchTests(_GuardedCase):
     """ensure_local_assets step 3 fetches the GGUF when the brain
     is missing (the fetch the quota fallback triggers), and never
-    raises when the network is dead (offline first run)."""
+    raises when the network is dead (offline first run).
+
+    Session-design Fix C (2026-12-08): step 3 is gated on the
+    recorded brain-download consent, so these download-path tests
+    patch consent to 'accepted' — the gate itself (needed /
+    declined-today never downloading) is covered in
+    tests/test_session_design_fixes.py.
+    """
 
     def _run_ensure(self, download_file):
         with mock.patch.object(
+                ensure_mod, "brain_consent_status",
+                return_value="accepted"), \
+             mock.patch.object(
                 ensure_mod, "_fetch_whisper_weights",
                 lambda emit: None), \
              mock.patch.object(ensure_mod, "kokoro_ready",

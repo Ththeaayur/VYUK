@@ -133,7 +133,21 @@ class SessionStatusMixin:
         # for a session drop.
         if upper.startswith("FALLBACK"):
             reason = status.split(":", 1)[1].strip() if ":" in status else ""
-            friendly = _friendly_fallback(reason)
+            # Session-design Fix E: the fallback names the provider
+            # that couldn't serve before naming the fallback — the
+            # display name comes from the provider table, the same
+            # pattern as the Connect gate (a DeepSeek user never
+            # sees "cloud" again).
+            try:
+                _pid = config.selected_provider()
+                from core.provider_identity import (
+                    text_provider_row as _row)
+                _r = _row(_pid)
+                _display = (_r.get("display") if _r else None) or (
+                    "Gemini" if _pid == "gemini" else _pid)
+            except Exception:  # noqa: BLE001 — fall back to no provider name
+                _display = None
+            friendly = _friendly_fallback(reason, provider=_display)
             self._add_system(friendly)
             # v5.57.1 (item 3): the fallback is active this
             # session — the brain truth line on the Settings
@@ -151,7 +165,10 @@ class SessionStatusMixin:
                 self._refresh_settings_voice_strip()
             except Exception:  # noqa: BLE001 — the notice stands
                 pass
-            self.state_label.setText("Switched to the on-device brain")
+            self.state_label.setText(
+                f"{_display} couldn't serve — switched to the "
+                "on-device brain" if _display else
+                "Switched to the on-device brain")
             self.state_label.setToolTip(status)
             self._set_caption(friendly)
             self._set_pill("On-device brain")
@@ -380,6 +397,18 @@ class SessionStatusMixin:
                 drop_handled, drop_exhausted = self._handle_session_drop(fatal)
 
         if is_setup:
+            # Session-design Fix C: the brain-download consent
+            # prompt. The session emits NEEDS-BRAIN-CONSENT once
+            # when the GGUF is missing and no decision is recorded;
+            # the dialog asks Download / Skip — cloud only, and
+            # records the choice so it is not asked again today.
+            # The flag is belt-and-braces (the recorded consent
+            # already stops the marker re-appearing); the label
+            # below still renders the friendly setup line.
+            if ("NEEDS-BRAIN-CONSENT:" in upper and not getattr(
+                    self, "_brain_consent_prompted", False)):
+                self._brain_consent_prompted = True
+                self._ask_brain_consent(status)
             # v2.2: plain words on the label; the raw setup line
             # (filenames and all) stays one hover away in the tooltip.
             detail = _friendly_setup(status)
@@ -464,9 +493,10 @@ class SessionStatusMixin:
             self._connected = False
             # v5.53 (F1): the idle line is wake-aware — with the
             # wake word off it says she is not listening (and how
-            # to talk to her anyway), never a bare Ready.
+            # to talk to her anyway), never a bare Ready. The
+            # caption comes with it from _present_idle_state_text
+            # (Fix E: it names the active brain path).
             self._present_idle_state_text()
-            self._set_caption("Press Connect, then just talk.")
             self._set_pill("Offline")
 
         if drop_exhausted:
@@ -532,6 +562,52 @@ class SessionStatusMixin:
             pass
 
         self._sync_connect_button()
+
+    def _ask_brain_consent(self, status: str) -> None:
+        """Session-design Fix C: the brain-download consent dialog.
+
+        The session emits NEEDS-BRAIN-CONSENT when the GGUF brain
+        is missing and no decision is recorded. Download records
+        the consent and starts the explicit download (Settings'
+        _setup_local_brain, which the doctor's repair funnels
+        through too); Skip records today's decline and the session
+        carries on cloud-only — the prompt is re-offered at most
+        once a day, never every launch. Never raises: a dialog
+        that cannot open reads as a skip, not a crash.
+        """
+        detail = ""
+        if "NEEDS-BRAIN-CONSENT:" in status:
+            detail = status.split(
+                "NEEDS-BRAIN-CONSENT:", 1)[1].strip()
+        try:
+            from PySide6.QtWidgets import QMessageBox
+
+            box = QMessageBox(self)
+            box.setWindowTitle("Download her on-PC brain?")
+            box.setText(detail or (
+                "Her on-PC brain lets VYUK work without internet."))
+            box.setInformativeText(
+                "VYUK works without it — cloud only — but her "
+                "on-PC brain lets her keep talking with no "
+                "internet and no cloud turns. You can download it "
+                "later from Settings → Brain.")
+            download_btn = box.addButton(
+                "Download", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(
+                "Skip — cloud only",
+                QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is download_btn:
+                self._setup_local_brain()
+                return
+        except Exception:  # noqa: BLE001 — a dialog that cannot open reads as a skip
+            pass
+        try:
+            from voice_assistant.core.voice.local_assets_progress import (
+                record_brain_consent)
+            record_brain_consent(False)
+        except Exception:  # noqa: BLE001 — a lost record re-asks, never breaks
+            pass
 
     def _sync_connect_button(self):
         if self._connected:

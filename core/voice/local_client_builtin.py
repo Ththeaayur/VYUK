@@ -209,20 +209,52 @@ class LocalLiveSessionBuiltinMixin:
         if self._llama is None:
             # The brain was idle-unloaded (v3.2) — reload it here,
             # inside the turn lock the caller holds, so speech never
-            # meets a half-loaded model. A reload failure is reported
-            # exactly like a failed first load.
+            # meets a half-loaded model.
             if self._llama_unloaded:
                 self._notify_status("SETUP: Waking my brain back up…")
                 self._llama_unloaded = False
-            try:
-                await loop.run_in_executor(None, self._ensure_llama)
-            except Exception as e:  # noqa: BLE001 — no model, no turn
-                print(f"[LocalBrain] Brain reload failed: {e}")
-                if self._history and self._history[-1] is user_msg:
-                    self._history.pop()
-                self._notify_status(f"ERROR: {str(e)[:300]}")
-                self._notify_status("LISTENING")
-                return
+            # Session-design Fix A: if the background load from
+            # start() is still running, wait for it instead of
+            # starting a second GGUF load — two concurrent loads
+            # would double the RAM spike. The wait is bounded by
+            # the load itself; the session is alive meanwhile
+            # (ears work, status names the load).
+            brain_task = getattr(self, "_brain_load_task", None)
+            if brain_task is not None and not brain_task.done():
+                try:
+                    await asyncio.shield(brain_task)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 — the task records the error itself
+                    pass
+            if self._llama is None:
+                # Retry once, here in the turn: a transient failure
+                # (or a background load that raced the turn) gets
+                # one more chance before the turn answers plainly.
+                try:
+                    await loop.run_in_executor(None, self._ensure_llama)
+                except Exception as e:  # noqa: BLE001 — no model, but never a silent turn
+                    print(f"[LocalBrain] Brain reload failed: {e}")
+                    self._brain_error = str(e)
+                    if self._history and self._history[-1] is user_msg:
+                        self._history.pop()
+                    # Fix A: the turn answers in plain words instead
+                    # of dying silent on an ERROR status. The reply
+                    # names the failure and offers the cloud path /
+                    # a retry, and it goes through the normal reply
+                    # path (history, transcript, spoken) so the
+                    # user hears what broke and what to do.
+                    reply = self._brain_unavailable_reply()
+                    self._history.append(
+                        {"role": "assistant", "content": reply})
+                    self._history = self._history[-HISTORY_CAP:]
+                    note_session_turn(self, "assistant", reply)
+                    if self.on_transcript:
+                        self.on_transcript("assistant", reply)
+                    memory_store.log_message("assistant", reply)
+                    self._notify_status("LISTENING")
+                    await self._speak(reply)
+                    return
         final_text = ""
         tools_used = False  # brain-guard evidence (v5.3): did ANY tool run?
         # Turn-truthfulness (6th-B06): attempted is not succeeded.

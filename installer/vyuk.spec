@@ -245,9 +245,12 @@ def _llama_cpp_datas():
             "cannot collect llama_cpp DLLs: PyInstaller hooks "
             f"unavailable ({exc}) — install PyInstaller and retry")
     datas = collect_data_files("llama_cpp")
-    lib = [src for src, _ in datas if "llama_cpp" in src.replace(os.sep, "/")
-           and src.lower().endswith(".dll")]
-    if not lib:
+    # Only the DLLs ride along: the .lib files are link-time import
+    # libraries, never loaded at runtime (5.5 MB saved — the 5 DLLs
+    # are 8.4 MB total, ~1% of the installer).
+    datas = [(src, dst) for src, dst in datas
+             if src.lower().endswith(".dll")]
+    if not datas:
         raise SystemExit(
             "llama_cpp is installed but collect_data_files found no "
             "DLLs under llama_cpp/lib/ — the frozen app would ship a "

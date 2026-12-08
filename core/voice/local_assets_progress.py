@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from datetime import date
 from pathlib import Path
 
 from ..config import DATA_DIR
@@ -173,6 +174,75 @@ def last_download_error() -> str | None:
     looks, instead of leaving it only in the doctor's output."""
     try:
         return _download_state().get("last_error")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# --- Brain-download consent (session-design Fix C, 2026-12-08) --------
+# The GGUF brain is gigabytes; it no longer downloads silently. The
+# decision lives in data/brain_download_consent.json:
+# {"decision": "accepted" | "declined", "date": "YYYY-MM-DD"}.
+# Accepted is permanent until the pack is removed (clear_brain_
+# consent); declined is re-offered the next day — never every
+# launch. All three functions never raise: a missing or corrupt
+# file reads as "needed", and a failed write is a lost record,
+# not a broken download.
+_BRAIN_CONSENT_FILE_NAME = "brain_download_consent.json"
+
+BRAIN_CONSENT_MARKER = "NEEDS-BRAIN-CONSENT:"
+
+
+def _brain_consent_path() -> Path:
+    return DATA_DIR / _BRAIN_CONSENT_FILE_NAME
+
+
+def brain_consent_status() -> str:
+    """'accepted' | 'declined-today' | 'needed'."""
+    try:
+        raw = json.loads(
+            _brain_consent_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — no record reads as "needed"
+        return "needed"
+    if not isinstance(raw, dict):
+        return "needed"
+    decision = str(raw.get("decision") or "").strip().lower()
+    if decision == "accepted":
+        return "accepted"
+    if decision == "declined":
+        try:
+            if str(raw.get("date") or "") == date.today().isoformat():
+                return "declined-today"
+        except Exception:  # noqa: BLE001 — an undated decline re-offers
+            pass
+        return "needed"
+    return "needed"
+
+
+def record_brain_consent(accepted: bool) -> None:
+    """Records today's decision. Pressing 'Download her on-PC
+    brain' (Settings / doctor) or choosing local/both in
+    onboarding calls this with True — the explicit choice IS the
+    consent, so those paths never hit the gate."""
+    try:
+        path = _brain_consent_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "decision": "accepted" if accepted else "declined",
+            "date": date.today().isoformat(),
+        }), encoding="utf-8")
+    except Exception:  # noqa: BLE001 — a lost record re-asks, never breaks
+        pass
+
+
+def clear_brain_consent() -> None:
+    """Forgets the decision (the pack was removed) — the next run
+    asks again instead of silently re-downloading gigabytes the
+    user chose to remove."""
+    try:
+        _brain_consent_path().unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 — a stale record re-asks at worst
+        pass
+
     except Exception:  # noqa: BLE001
         return None
 

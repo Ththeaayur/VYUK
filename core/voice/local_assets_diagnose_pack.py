@@ -449,4 +449,11 @@ def remove_offline_pack() -> str:
     if bundled:
         message += (" The copy bundled with the install is part of the "
                     "app and stays.")
+    # Session-design Fix C: the pack is gone, so the consent goes
+    # with it — the next run asks again instead of silently
+    # re-downloading gigabytes the user chose to remove.
+    try:
+        _prog.clear_brain_consent()
+    except Exception:  # noqa: BLE001 — a stale record re-asks at worst
+        pass
     return message

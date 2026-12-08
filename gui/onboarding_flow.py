@@ -366,6 +366,15 @@ class FlowMixin:
         if self._setup_page is None:
             return  # pack complete — nothing to download
         self._downloads_kicked = True
+        # Session-design Fix C: choosing local/both in onboarding
+        # IS the brain consent — record it before starting, so the
+        # brain gate lets this explicit download through.
+        try:
+            from voice_assistant.core.voice.local_assets_progress import (
+                record_brain_consent)
+            record_brain_consent(True)
+        except Exception:  # noqa: BLE001 — the download still starts; consent re-asks at worst
+            pass
         try:
             from voice_assistant.core.gui_facade import downloads
 
