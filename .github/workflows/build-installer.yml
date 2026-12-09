@@ -70,7 +70,7 @@ jobs:
         # which satisfies the .iss header requirement (Inno Setup
         # 6.3 or later, installer/vyuk.iss line 3).
         run: choco install innosetup --version=6.7.1 -y
-
+      
       - name: Find mt.exe (Windows SDK) and put it on PATH
         shell: powershell
         run: |
@@ -148,6 +148,50 @@ jobs:
           Get-StagedFile "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin" "assets\voices\kokoro\voices-v1.0.bin"
           Get-ChildItem assets\voices\kokoro -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length) }
           python installer\check_lite_pack.py --kokoro-only --require --verify-sha
+      
+      - name: Stage Tesseract (OCR engine)
+        shell: powershell
+        run: |
+          # Bug 1 (run #35, 2026-12-09): the frozen build shipped no
+          # working OCR — the spec staged only assets/ocr/tessdata
+          # and the gate checked only that the directory exists, so
+          # "what's on my screen" and click-anywhere's OCR rung
+          # were dead on every real PC. This step stages the
+          # Tesseract ENGINE (tesseract.exe + its DLLs) from the
+          # UB-Mannheim Windows build (the de facto standard
+          # Windows Tesseract; the same build the Mac workflow
+          # stages via Homebrew) into assets/ocr/ beside the
+          # repo's tessdata, so the spec's existing assets/ocr/
+          # staging carries it into the frozen bundle. The
+          # installer runs SILENT into a throwaway dir and only
+          # the exe + DLLs are copied — its own tessdata stays
+          # behind, so the repo's pinned eng/hin traineddata are
+          # the ones that ship. Pinned: Tesseract 5.5.3.20260724
+          # (UB-Mannheim wiki, latest as of 2026-12-09). The gate
+          # below (assets\ocr\tesseract.exe --version, plus the
+          # runtime-manifest gate) refuses the build if the engine
+          # is missing or cannot run.
+          $tesseractUrl = "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe"
+          $tesseractExe = "tesseract-ocr-w64-setup-5.5.3.20260724.exe"
+          Write-Host "Downloading $tesseractUrl -> $tesseractExe"
+          curl.exe --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o $tesseractExe $tesseractUrl
+          if ($LASTEXITCODE -ne 0) { Write-Error "Download failed: $tesseractUrl (curl exit $LASTEXITCODE)"; exit 1 }
+          if (-not (Test-Path $tesseractExe)) { Write-Error "Download produced no file: $tesseractExe"; exit 1 }
+          $stageDir = Join-Path $PWD "tesseract-stage"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          & ".\$tesseractExe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="$stageDir"
+          if ($LASTEXITCODE -ne 0) { Write-Error "Tesseract installer failed (exit $LASTEXITCODE)"; exit 1 }
+          if (-not (Test-Path "$stageDir\tesseract.exe")) { Write-Error "Tesseract installer produced no tesseract.exe under $stageDir"; exit 1 }
+          New-Item -ItemType Directory -Force -Path "assets\ocr" | Out-Null
+          Copy-Item "$stageDir\tesseract.exe" "assets\ocr\tesseract.exe"
+          $dlls = @(Get-ChildItem "$stageDir\*.dll" -File)
+          if ($dlls.Count -eq 0) { Write-Error "Tesseract installer produced no DLLs under $stageDir"; exit 1 }
+          foreach ($dll in $dlls) { Copy-Item $dll.FullName "assets\ocr\" }
+          Remove-Item -Recurse -Force $stageDir
+          Remove-Item -Force $tesseractExe
+          Get-ChildItem assets\ocr -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length) }
+          & "assets\ocr\tesseract.exe" --version
+          if ($LASTEXITCODE -ne 0) { Write-Error "assets\ocr\tesseract.exe --version failed (exit $LASTEXITCODE)"; exit 1 }
 
       - name: Freeze with PyInstaller
         env:
@@ -176,7 +220,7 @@ jobs:
       - name: Gate the embedded manifest in the exe
         run: |
           python installer\dpi_gate.py --exe dist\vyuk\vyuk.exe
-
+      
       - name: Verify the frozen bundle (no secret values printed)
         shell: powershell
         run: |
@@ -191,8 +235,64 @@ jobs:
           if (-not (Test-Path "dist\vyuk\_internal\llama_cpp\lib\llama.dll")) { Write-Error "dist\vyuk\_internal\llama_cpp\lib\llama.dll missing - the llama_cpp native DLLs did not freeze; the local brain cannot load" ; exit 1 }
           if (-not (Test-Path "dist\vyuk\_internal\llama_cpp\lib\ggml.dll")) { Write-Error "dist\vyuk\_internal\llama_cpp\lib\ggml.dll missing - the llama_cpp native DLLs did not freeze; the local brain cannot load" ; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\ocr")) { Write-Error "dist\vyuk\assets\ocr missing - OCR tessdata did not freeze"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\assets\ocr\tesseract.exe")) { Write-Error "dist\vyuk\assets\ocr\tesseract.exe missing - the OCR engine did not freeze; screen reading and click-anywhere OCR are dead on a real PC (Bug 1, run #35)"; exit 1 }
           if (Test-Path "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf") { Write-Error "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf is PRESENT - the slim spec regressed to blanket staging; Slim bundles Whisper only"; exit 1 }
           Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + Whisper snapshot + Kokoro voice + llama_cpp DLLs + OCR, no GGUF (Slim)"
+          # G10 (run #35): the single runtime manifest
+          # (installer/runtime_manifest.json) is the gate for
+          # every other required runtime file — the explicit
+          # lines above stay as the fast specific checks, and
+          # this loop checks the rest file by file (G4 PortAudio,
+          # G5 Vosk, G6 Playwright driver, G7 extension files,
+          # G8 reflex page, G9 onnxruntime.dll +
+          # ctranslate2.dll + one av DLL, GUI assets, plugins)
+          # and fails the build naming every missing / short /
+          # wrong-hash file. The manifest entries are the same
+          # files the lines above check, so a file missing from
+          # the frozen bundle fails twice, never zero times.
+          $manifest = Get-Content -Raw "installer\runtime_manifest.json" | ConvertFrom-Json
+          $root = "dist\vyuk"
+          $failures = @()
+          $checked = 0
+          foreach ($entry in $manifest.entries) {
+            $checked++
+            $full = Join-Path $root $entry.path
+            if ($entry.verify -eq "glob") {
+              $minCount = 1
+              if ($null -ne $entry.min_count) { $minCount = $entry.min_count }
+              $hits = @(Get-ChildItem -Path $full -File -ErrorAction SilentlyContinue)
+              if ($hits.Count -lt $minCount) { $failures += "MISSING: $($entry.path) — no file matches the pattern (need at least $minCount)" }
+              else { Write-Host ("OK: {0} — {1} match(es)" -f $entry.path, $hits.Count) }
+              continue
+            }
+            if ($entry.verify -eq "dir") {
+              if (-not (Test-Path $full -PathType Container)) { $failures += "MISSING: $($entry.path) — directory not in the frozen bundle" }
+              else { Write-Host "OK: $($entry.path)" }
+              continue
+            }
+            if (-not (Test-Path $full -PathType Leaf)) { $failures += "MISSING: $($entry.path) — not in the frozen bundle"; continue }
+            if ($null -ne $entry.min_bytes) {
+              $size = (Get-Item $full).Length
+              if ($size -le $entry.min_bytes) { $failures += "SHORT: $($entry.path) — $size bytes, needs over $($entry.min_bytes)"; continue }
+            }
+            if ($entry.verify -eq "sha256") {
+              $actual = (Get-FileHash -Algorithm SHA256 $full).Hash
+              if ($actual.ToUpper() -ne $entry.sha256.ToUpper()) { $failures += "WRONG HASH: $($entry.path) — SHA-256 does not match the pin in installer\runtime_manifest.json; re-stage it"; continue }
+            }
+            Write-Host "OK: $($entry.path)"
+          }
+          foreach ($banned in $manifest.forbidden) {
+            $checked++
+            $full = Join-Path $root $banned.path
+            if (Test-Path $full) { $failures += "FORBIDDEN PRESENT: $($banned.path) — $($banned.reason)" }
+            else { Write-Host "OK: $($banned.path) absent (slim shape)" }
+          }
+          if ($failures.Count -gt 0) {
+            foreach ($failure in $failures) { Write-Error $failure }
+            Write-Error ("Runtime manifest gate FAILED: {0} of {1} checks failed — see installer\runtime_manifest.json for what each file is and where it is staged from" -f $failures.Count, $checked)
+            exit 1
+          }
+          Write-Host ("Runtime manifest OK: {0} checks passed (vyuk.exe + OAuth codes + Whisper + Kokoro + llama DLLs + OCR + PortAudio + Vosk + Playwright + browser extension + reflex page + onnxruntime + ctranslate2 + av, no GGUF)" -f $checked)
 
       - name: Compile the installer with Inno Setup
         shell: powershell
@@ -215,7 +315,7 @@ jobs:
           Write-Host ("Frozen app (dist\vyuk): {0:N0} bytes" -f $frozen.Sum)
           $installer = (Get-Item "installer\Output\VYUK-Setup-1.0.0.exe").Length
           Write-Host ("Installer (VYUK-Setup-1.0.0.exe): {0:N0} bytes" -f $installer)
-
+      
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
