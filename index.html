@@ -9,7 +9,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='9' fill='%2352d6c8'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='5' fill='none' stroke='%23e9c46a' stroke-width='1.5' transform='rotate(-20 16 16)'/%3E%3C/svg%3E">
 <script>try{if(sessionStorage.getItem("vy"))document.documentElement.className="seen";sessionStorage.setItem("vy","1")}catch(e){}</script>
 <noscript><style>#boot,#orb{display:none}</style></noscript>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"VYUK","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10, Windows 11, macOS 15 or later","softwareVersion":"6.3.0","description":"A free voice assistant that opens apps, drives your browser, handles email and calendar, and remembers on your device.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"VYUK","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10, Windows 11, macOS 15 or later","softwareVersion":"1.0.0","description":"A free voice assistant that opens apps, drives your browser, handles email and calendar, and remembers on your device.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
 <meta name="description" content="VYUK is a free voice assistant. Open apps, control your browser, manage your calendar, send email, take notes — on your device, in your language.">
 <link rel="preload" href="fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="fonts/manrope.woff2" as="font" type="font/woff2" crossorigin>
 <style>
@@ -264,8 +264,8 @@ section h2,.rows li,.nev li,.cols .tile,details,.facts li,.tx{animation:rv linea
   <h1 aria-label="Talk to your whole computer."><span>Talk to your</span><span>whole computer.</span></h1>
   <p class="sub">VYUK is a free voice assistant for Windows and Mac. Open apps, control your browser, manage your calendar, send email, take notes, and remember everything — on your device, in your language.</p>
   <div class="dl">
-    <a class="btn primary btn-win" href="downloads/VYUK-Setup-6.3.0.exe" data-os="win">Download for Windows</a>
-    <a class="btn btn-mac" href="downloads/VYUK-6.3.0.dmg" data-os="mac">Download for Mac</a>
+    <a class="btn primary btn-win" href="#download" data-os="win">Download for Windows</a>
+    <a class="btn btn-mac" href="#download" data-os="mac">Download for Mac</a>
   </div>
   <p class="note">Free, forever. No subscription, no account, no keys to buy. Windows 10/11 or macOS 15+.</p>
   <p class="note2">The installer is not signed yet, so your OS will warn you. That is expected. <a href="#download">Here is how to open it.</a></p>
@@ -315,7 +315,7 @@ section h2,.rows li,.nev li,.cols .tile,details,.facts li,.tx{animation:rv linea
   </div>
 </div></section>
 
-<section id="see" hidden><div class="wrap"><h2>See the real thing</h2><figure class="shot"><div class="wh"><i></i><i></i><i></i><span class="mono">VYUK · v6.3.0</span></div><img id="shot" alt="The VYUK desktop app listening for a voice command" width="1600" height="1000" loading="lazy" decoding="async"></figure></div></section>
+<section id="see" hidden><div class="wrap"><h2>See the real thing</h2><figure class="shot"><div class="wh"><i></i><i></i><i></i><span class="mono">VYUK · v1.0.0</span></div><img id="shot" alt="The VYUK desktop app listening for a voice command" width="1600" height="1000" loading="lazy" decoding="async"></figure></div></section>
 
 <section id="does-not"><div class="wrap"><div class="slot hs" id="s-no" role="img" aria-label="The VYUK orb"></div>
   <h2>What VYUK does not do</h2>
@@ -359,16 +359,16 @@ section h2,.rows li,.nev li,.cols .tile,details,.facts li,.tx{animation:rv linea
   <div class="slot" id="s-end" role="img" aria-label="The VYUK orb"></div>
   <h2 class="big">Say hello to VYUK.</h2>
   <div class="dl">
-    <a class="btn primary btn-win" href="downloads/VYUK-Setup-6.3.0.exe" data-os="win">Download for Windows</a>
-    <a class="btn btn-mac" href="downloads/VYUK-6.3.0.dmg" data-os="mac">Download for Mac</a>
+    <span class="btn primary btn-win" data-os="win">Download for Windows</span>
+    <span class="btn btn-mac" data-os="mac">Download for Mac</span>
   </div>
-  <p class="tx" style="margin:1.2rem auto 0">Free download. Version 6.3.0.</p>
+  <p class="tx" style="margin:1.2rem auto 0">Free download. Version 1.0.0 (run #38, private beta — installer not published yet, and not yet proven on a real PC).</p>
   <div class="cols">
     <div class="tile"><h3>Windows</h3>
-      <p>.exe installer, Windows 10/11, 64-bit.</p><p>Size: about 800 MB. Works offline once installed.</p><p class="hash">Verify: <code>Get-FileHash .\VYUK-Setup-6.3.0.exe</code> — checksums are published with each release on GitHub.</p>
+      <p>.exe installer, Windows 10/11, 64-bit.</p><p>Size: 1010 MB. Works offline once installed.</p><p class="hash">Verify: <code>Get-FileHash .\VYUK-Setup-1.0.0.exe</code> — SHA-256 <code>4abe7b69b90a46dd32931804bcd658fdf6eae5ec6cf1a47d5c1f1da8f865f26e</code> (run #38).</p>
       <p class="w"><strong>Windows:</strong> Windows will show a warning because the installer is not signed yet. That is expected. Click “More info”, then “Run anyway”.</p></div>
     <div class="tile"><h3>Mac</h3>
-      <p>.dmg installer, macOS 15 or later, Apple Silicon and Intel.</p><p>Works offline once installed.</p><p class="hash">Verify: <code>shasum -a 256 VYUK-6.3.0.dmg</code> — checksums are published with each release on GitHub.</p>
+      <p>Mac installer, macOS 15 or later, Apple Silicon and Intel — not built yet.</p><p>Nothing to download for Mac right now.</p><p class="hash">No Mac installer yet — no .dmg has been built. The Mac build is held.</p>
       <p class="w"><strong>Mac:</strong> macOS will say the app is from an unidentified developer, because the .dmg is not signed with a paid Apple certificate. That is expected — open it from Finder with a right-click, then “Open”.</p></div>
   </div>
 </div></section>
