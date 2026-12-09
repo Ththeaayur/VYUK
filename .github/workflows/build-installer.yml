@@ -165,35 +165,35 @@ jobs:
               $minCount = 1
               if ($null -ne $entry.min_count) { $minCount = $entry.min_count }
               $hits = @(Get-ChildItem -Path $full -File -ErrorAction SilentlyContinue)
-              if ($hits.Count -lt $minCount) { $failures += "MISSING: $($entry.path) — no file matches the pattern (need at least $minCount)" }
-              else { Write-Host ("OK: {0} — {1} match(es)" -f $entry.path, $hits.Count) }
+              if ($hits.Count -lt $minCount) { $failures += "MISSING: $($entry.path) - no file matches the pattern (need at least $minCount)" }
+              else { Write-Host ("OK: {0} - {1} match(es)" -f $entry.path, $hits.Count) }
               continue
             }
             if ($entry.verify -eq "dir") {
-              if (-not (Test-Path $full -PathType Container)) { $failures += "MISSING: $($entry.path) — directory not in the frozen bundle" }
+              if (-not (Test-Path $full -PathType Container)) { $failures += "MISSING: $($entry.path) - directory not in the frozen bundle" }
               else { Write-Host "OK: $($entry.path)" }
               continue
             }
-            if (-not (Test-Path $full -PathType Leaf)) { $failures += "MISSING: $($entry.path) — not in the frozen bundle"; continue }
+            if (-not (Test-Path $full -PathType Leaf)) { $failures += "MISSING: $($entry.path) - not in the frozen bundle"; continue }
             if ($null -ne $entry.min_bytes) {
               $size = (Get-Item $full).Length
-              if ($size -le $entry.min_bytes) { $failures += "SHORT: $($entry.path) — $size bytes, needs over $($entry.min_bytes)"; continue }
+              if ($size -le $entry.min_bytes) { $failures += "SHORT: $($entry.path) - $size bytes, needs over $($entry.min_bytes)"; continue }
             }
             if ($entry.verify -eq "sha256") {
               $actual = (Get-FileHash -Algorithm SHA256 $full).Hash
-              if ($actual.ToUpper() -ne $entry.sha256.ToUpper()) { $failures += "WRONG HASH: $($entry.path) — SHA-256 does not match the pin in installer\runtime_manifest.json; re-stage it"; continue }
+              if ($actual.ToUpper() -ne $entry.sha256.ToUpper()) { $failures += "WRONG HASH: $($entry.path) - SHA-256 does not match the pin in installer\runtime_manifest.json; re-stage it"; continue }
             }
             Write-Host "OK: $($entry.path)"
           }
           foreach ($banned in $manifest.forbidden) {
             $checked++
             $full = Join-Path $root $banned.path
-            if (Test-Path $full) { $failures += "FORBIDDEN PRESENT: $($banned.path) — $($banned.reason)" }
+            if (Test-Path $full) { $failures += "FORBIDDEN PRESENT: $($banned.path) - $($banned.reason)" }
             else { Write-Host "OK: $($banned.path) absent (slim shape)" }
           }
           if ($failures.Count -gt 0) {
             foreach ($failure in $failures) { Write-Error $failure }
-            Write-Error ("Runtime manifest gate FAILED: {0} of {1} checks failed — see installer\runtime_manifest.json for what each file is and where it is staged from" -f $failures.Count, $checked)
+            Write-Error ("Runtime manifest gate FAILED: {0} of {1} checks failed - see installer\runtime_manifest.json for what each file is and where it is staged from" -f $failures.Count, $checked)
             exit 1
           }
           Write-Host ("Runtime manifest OK: {0} checks passed (vyuk.exe + OAuth codes + Whisper + Kokoro + llama DLLs + OCR + PortAudio + Vosk + Playwright + browser extension + reflex page + onnxruntime + ctranslate2 + av, no GGUF)" -f $checked)
