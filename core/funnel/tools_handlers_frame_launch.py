@@ -288,6 +288,53 @@ _BROWSER_LOOKUP = {
 
 
 
+def _standard_browser_exe(wanted: str):
+    import os
+    from pathlib import Path
+    if wanted == "chrome":
+        try:
+            from ..desktop.browser_enable import _find_chrome_exe
+        except Exception:
+            return None
+        try:
+            found = _find_chrome_exe()
+        except Exception:
+            return None
+        return str(found) if found is not None else None
+    if sys.platform.startswith("win"):
+        rels = {
+            "edge": ("Microsoft/Edge/Application/msedge.exe",),
+            "firefox": ("Mozilla Firefox/firefox.exe",),
+        }.get(wanted)
+        if not rels:
+            return None
+        for root in (os.environ.get("ProgramFiles(x86)", ""),
+                     os.environ.get("ProgramFiles", ""),
+                     os.environ.get("LOCALAPPDATA", "")):
+            if not root:
+                continue
+            for rel in rels:
+                cand = Path(root) / rel
+                if cand.is_file():
+                    return str(cand)
+        return None
+    if sys.platform == "darwin":
+        rels = {
+            "edge": ("Microsoft Edge.app/Contents/MacOS/Microsoft Edge",),
+            "firefox": ("Firefox.app/Contents/MacOS/firefox",),
+        }.get(wanted)
+        if not rels:
+            return None
+        for base in ("/Applications",
+                     str(Path.home() / "Applications")):
+            for rel in rels:
+                cand = Path(base) / rel
+                if cand.is_file():
+                    return str(cand)
+        return None
+    return None
+
+
 def _browser_controller(wanted: str):
     """A webbrowser controller for a named browser, or None when
     that browser cannot be found on this PC. Tries the webbrowser
@@ -306,6 +353,11 @@ def _browser_controller(wanted: str):
             webbrowser.register(
                 wanted, None, webbrowser.BackgroundBrowser(path))
             return webbrowser.get(wanted)
+    path = _standard_browser_exe(wanted)
+    if path:
+        webbrowser.register(
+            wanted, None, webbrowser.BackgroundBrowser(path))
+        return webbrowser.get(wanted)
     return None
 
 

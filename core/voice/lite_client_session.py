@@ -101,6 +101,7 @@ class LiteLiveSession:
         self.on_tool_call: Callable[[str, dict[str, Any], Any], None] | None = None
 
         self._turn_lock = asyncio.Lock()
+        self._turn_tasks: set[asyncio.Task] = set()
         self._speaking = False
         self._whisper = None               # faster-whisper model, lazily loaded
         self._speech_helper = None         # LocalLiveSession used ONLY as a TTS engine
@@ -440,7 +441,9 @@ class LiteLiveSession:
                     raise
                 except Exception as e:  # noqa: BLE001
                     print(f"[LiteSession] Turn failed: {e}")
-            asyncio.create_task(_guarded())
+            task = asyncio.create_task(_guarded())
+            self._turn_tasks.add(task)
+            task.add_done_callback(self._turn_tasks.discard)
 
         await run_mic_loop(
             audio_manager,
@@ -464,73 +467,121 @@ class LiteLiveSession:
             return await self._process_utterance_turn(
                 pcm_bytes, trailing_silence_s)
 
+    def _cancel_in_flight_turns(self) -> None:
+        current = asyncio.current_task()
+        for task in list(getattr(self, "_turn_tasks", None) or ()):
+            if task is not current and not task.done():
+                task.cancel()
+
+    def _whisper_error_note(self) -> str:
+        try:
+            from .asr import whisper_unavailable_note as _note
+
+            return _note()
+        except Exception:  # noqa: BLE001
+            return "Whisper model failed to load."
+
+    def _report_stt_failure(self) -> None:
+        error = getattr(self, "_last_stt_error", None)
+        if not error:
+            return
+        if getattr(self, "_last_reported_stt_error", None) == error:
+            return
+        self._last_reported_stt_error = error
+        self._emit_assistant(
+            "I can't hear you right now — speech recognition failed: "
+            f"{error} You can type instead, and I'll keep listening.")
+
+    async def _handle_cancel_all(self, text: str) -> bool:
+        try:
+            if not failsafe.is_cancel_all_utterance(text):
+                return False
+        except Exception as exc:  # noqa: BLE001
+            print(f"[LiteSession] cancel-all check failed "
+                  f"({exc!r}) — treating the utterance as a stop.")
+        self._cancel_in_flight_turns()
+        try:
+            if self._speech_helper is not None:
+                self._speech_helper._interrupt_playback()
+                self._speech_helper._speaking = False
+            elif self._audio_manager is not None:
+                self._audio_manager.interrupt_playback()
+        except Exception:  # noqa: BLE001
+            pass
+        self._speaking = False
+        try:
+            from ..skills_games import (game_session_active,
+                                        stop_game_session)
+            if game_session_active():
+                stop_game_session()
+        except Exception:  # noqa: BLE001
+            pass
+        self._emit_assistant("Stopped.")
+        try:
+            await self._speak("Stopped.")
+        except Exception:  # noqa: BLE001
+            pass
+        self._notify_status("LISTENING")
+        return True
+
     async def _process_utterance_turn(self, pcm_bytes: bytes,
                                       trailing_silence_s: float = 0.0):
-        # 10g turn timing: this method owns the turn's stage
-        # timer — STT is marked here, _respond marks its stages
-        # on the same timer, and the finally below finalizes it
-        # (log line + turn-end audit flush).
         from .live_latency import TurnStageTimer, finish_turn_timer
 
         _timer = TurnStageTimer()
         self._notify_status("THINKING")
-        async with self._turn_lock:
-            self._turn_timer = _timer
+        try:
+            loop = asyncio.get_running_loop()
+            _stt_t0 = time.monotonic()
+            text = await loop.run_in_executor(
+                None, self._transcribe, pcm_bytes)
+            _timer.add("stt_ms",
+                       (time.monotonic() - _stt_t0) * 1000.0)
+            if not text:
+                self._report_stt_failure()
+                self._notify_status("LISTENING")
+                return
+            from .local_client import (
+                LocalLiveSession,
+                _is_probable_hallucination,
+            )
+            if _is_probable_hallucination(
+                    text, LocalLiveSession._max_chunk_rms(pcm_bytes)):
+                print("[LiteSession] Dropped probable Whisper "
+                      f"hallucination: {text!r}")
+                self._notify_status("LISTENING")
+                return
+            _consult_turn_detector(
+                self, pcm_bytes, text, trailing_silence_s)
             try:
-                loop = asyncio.get_running_loop()
-                _stt_t0 = time.monotonic()
-                text = await loop.run_in_executor(
-                    None, self._transcribe, pcm_bytes)
-                _timer.add("stt_ms",
-                           (time.monotonic() - _stt_t0) * 1000.0)
-                if not text:
-                    self._notify_status("LISTENING")
-                    return
-                # v5.19: the full session's Whisper-hallucination guard,
-                # imported like the VAD gate below — a stock phrase heard
-                # in near-silence is the recogniser dreaming, not the user.
-                from .local_client import (
-                    LocalLiveSession,
-                    _is_probable_hallucination,
-                )
-                if _is_probable_hallucination(
-                        text, LocalLiveSession._max_chunk_rms(pcm_bytes)):
-                    print("[LiteSession] Dropped probable Whisper "
-                          f"hallucination: {text!r}")
-                    self._notify_status("LISTENING")
-                    return
-                # GAPS-25 (V-2): consult the turn detector on the
-                # finished turn — audio, transcript and the trailing
-                # silence that ended it. Observation only: the verdict
-                # is recorded on the session and never gates dispatch;
-                # the turn proceeds exactly as before.
-                _consult_turn_detector(
-                    self, pcm_bytes, text, trailing_silence_s)
-                # Phase 14 (14e, D-A56): the directedness gate —
-                # ambient speech never gets a response (same rule
-                # as the full session: addressed, or inside the
-                # 20 s follow-up window; a stood-down turn is
-                # dropped before the echo and the response).
-                if gate_for(self).decide(
-                        addressed=turn_addresses_her(text)) \
-                        == DIRECTED_STAND_DOWN:
-                    print(f"[LiteSession] Stood down ambient turn: "
-                          f"{text!r}")
-                    self._notify_status("LISTENING")
-                    return
-                self._emit_user(text)
+                _is_cancel = failsafe.is_cancel_all_utterance(text)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[LiteSession] cancel-all check failed "
+                      f"({exc!r}) — treating the utterance as a stop.")
+                _is_cancel = True
+            if not _is_cancel and gate_for(self).decide(
+                    addressed=turn_addresses_her(text)) \
+                    == DIRECTED_STAND_DOWN:
+                print(f"[LiteSession] Stood down ambient turn: "
+                      f"{text!r}")
+                self._notify_status("LISTENING")
+                return
+            self._emit_user(text)
+            if _is_cancel:
+                if await self._handle_cancel_all(text):
+                    gate_for(self).note_directed_turn_ended()
+                return
+            async with self._turn_lock:
+                self._turn_timer = _timer
                 from ..hearing import hearing_turn
 
                 with hearing_turn(
                         getattr(self, "_last_hearing", None)
                         or "uncertain"):
                     await self._respond(text)
-                # Phase 14 (14e): the directed turn ended — the
-                # 20 s follow-up window rolls from here.
                 gate_for(self).note_directed_turn_ended()
-            finally:
-                if self._turn_timer is _timer:
-                    finish_turn_timer(self, _timer, "lite")
+        finally:
+            finish_turn_timer(self, _timer, "lite")
 
     def _ensure_whisper(self) -> bool:
         """Loads (and caches) faster-whisper — GAPS-16: from the one
@@ -585,8 +636,19 @@ class LiteLiveSession:
         that follows — the text returned is unchanged, and a
         failed transcription records "uncertain" (fail-closed).
         """
+        try:
+            from .asr import (
+                WHISPER_LOAD_RETRY_COOLDOWN_S as _retry_cooldown)
+        except Exception:  # noqa: BLE001
+            _retry_cooldown = 60.0
+        if getattr(self, "_whisper_dead_until", 0.0) > time.monotonic():
+            self._last_hearing = "uncertain"
+            return ""
         if not self._ensure_whisper():
             self._last_hearing = "uncertain"
+            self._last_stt_error = self._whisper_error_note()
+            self._whisper_dead_until = (
+                time.monotonic() + _retry_cooldown)
             return ""
         try:
             from .asr import transcribe_with_words as _transcribe_words
@@ -599,10 +661,14 @@ class LiteLiveSession:
                 **_transcription_settings())
             self._last_hearing = _hearing_from_segments(
                 result.get("segments") or [])
+            self._last_stt_error = None
+            self._last_reported_stt_error = None
+            self._whisper_dead_until = 0.0
             return str(result.get("text", ""))
         except Exception as e:  # noqa: BLE001
             print(f"[LiteSession] Transcription failed: {e}")
             self._last_hearing = "uncertain"
+            self._last_stt_error = f"Transcription failed: {e}"
             return ""
 
     # ------------------------------------------------------------------ #
@@ -628,6 +694,8 @@ class LiteLiveSession:
         if not text:
             return {"status": "ignored", "reason": "empty"}
         self._emit_user(text)
+        if await self._handle_cancel_all(text):
+            return {"status": "accepted"}
         async with self._turn_lock:
             # 10g turn timing: the safety net — if _respond owned
             # a timer and raised before finalizing it, close it

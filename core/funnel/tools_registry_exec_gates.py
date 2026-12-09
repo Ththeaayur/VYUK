@@ -692,15 +692,33 @@ class ToolRegistryExecGatesMixin:
             self._log_activity(
                 ctx.name, "error: refused (folder scope)")
             ctx._audit_gate["value"] = "refused:folder-scope"
+            try:
+                from .. import permission_grants as _pg_folders
+
+                _allowed = _pg_folders.list_folders()
+            except Exception:  # noqa: BLE001 — unreadable: old wording
+                _allowed = None
+            if _allowed:
+                _folders_line = (
+                    " VYUK can use these folders: "
+                    + ", ".join(_allowed) + ". Choose a path "
+                    "inside one of them, or add the folder in "
+                    "Settings > Permissions.")
+            elif _allowed == []:
+                _folders_line = (
+                    " No folders are allowed right now — add one "
+                    "in Settings > Permissions.")
+            else:
+                _folders_line = (
+                    " Add the folder in Settings > Permissions, "
+                    "or choose a path inside an allowed folder.")
             return ctx._audited({
                 "status": "error", "kind": "refused",
                 "permission_id": "files",
                 "message": (
                     f"Refused: '{ctx.name}' cannot touch '{hit}' — "
                     f"it is outside the folders VYUK is allowed to "
-                    f"use. Add the folder in Settings > "
-                    f"Permissions, or choose a path inside an "
-                    f"allowed folder. Nothing was run.")})
+                    f"use.{_folders_line} Nothing was run.")})
 
     def _exec_confirm(self, ctx):
         # v5.55 (Wave 1, SE-3.1): whether THIS call was already

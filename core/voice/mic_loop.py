@@ -78,9 +78,9 @@ the flaw's fix, not incidental drift:
   they ran before (same thresholds, same sustain/guard, same
   pre-roll and timeout for local, same inline dispatch for lite);
   the Gemini live sender (``live_client_receive._send_audio_loop``)
-  is NOT this loop and stays untouched — the server is its
-  VAD/STT/turn-taker, and a local VAD would double-gate the
-  stream.
+  is NOT this loop — the server is its VAD/STT/turn-taker, and a
+  local VAD would double-gate the stream — but it cleans its
+  chunks through the same clean-mic call at its own drain point.
 """
 
 from __future__ import annotations
@@ -169,6 +169,9 @@ async def run_mic_loop(
     _set_active = getattr(audio_manager, "set_mic_consumer_active", None)
     if callable(_set_active):
         _set_active(True)
+    _clean_mic = getattr(audio_manager, "clean_mic_chunk", None)
+    if not callable(_clean_mic):
+        _clean_mic = None
     voiced: list[bytes] = []
     speech_s = 0.0
     silence_s = 0.0
@@ -238,6 +241,9 @@ async def run_mic_loop(
             continue
         if not chunk:
             continue
+
+        if _clean_mic is not None:
+            chunk = _clean_mic(chunk)
 
         duration = (len(chunk) // 2) / config.sample_rate_in or chunk_s
         rms = chunk_rms(chunk)

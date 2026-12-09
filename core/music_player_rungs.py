@@ -349,6 +349,29 @@ def _parse_source_qualifier(q: str):
     return None, q
 
 
+_CONFIRM_ATTEMPTS = 4
+
+
+def _confirm_browser_playback() -> bool:
+    _settle()
+    for _attempt in range(_CONFIRM_ATTEMPTS):
+        if _browser_playback_confirmed():
+            return True
+        if _attempt + 1 < _CONFIRM_ATTEMPTS:
+            _settle(1.0)
+    return False
+
+
+def _confirm_audio_evidence() -> bool:
+    _settle()
+    for _attempt in range(_CONFIRM_ATTEMPTS):
+        if _playback_evidence():
+            return True
+        if _attempt + 1 < _CONFIRM_ATTEMPTS:
+            _settle(1.0)
+    return False
+
+
 def _spotify_app_rung(q: str, tried: list):
     """The Spotify desktop app rung, via its URI protocol.
     The rung's final text, or None with the reason appended to
@@ -359,8 +382,7 @@ def _spotify_app_rung(q: str, tried: list):
         return None
     if q:
         if _launch_spotify("spotify:search:" + quote(q)):
-            _settle()
-            if _playback_evidence():
+            if _confirm_audio_evidence():
                 return (f"Playing in the Spotify app: '{q}' "
                         "(audio confirmed).")
             return (f"Opened the search in Spotify for "
@@ -371,8 +393,7 @@ def _spotify_app_rung(q: str, tried: list):
     if _launch_spotify("spotify:"):
         _settle(0.6)
         _media_play()
-        _settle()
-        if _playback_evidence():
+        if _confirm_audio_evidence():
             return ("Spotify is playing in the app "
                     "(audio confirmed).")
         return ("Opened Spotify and pressed play; "
@@ -391,10 +412,7 @@ def _ytm_rung(q: str, tried: list, schedule: bool = False):
     if isinstance(ytm, str) and ytm.startswith("needs-user-login"):
         return ytm  # terminal: names the unlock, no retry
     if ytm:
-        _settle()
-        # v5.59 (BR-5): a browser rung is confirmed by the
-        # 2-of-3 triangulation, not by the audio session alone.
-        if _browser_playback_confirmed():
+        if _confirm_browser_playback():
             # v5.53 (F2): confirmed is only "started" — arm
             # the one continuity recheck before claiming it.
             if schedule:
@@ -455,9 +473,7 @@ def _web_rung(q: str, tried: list, schedule: bool = False):
             web.startswith("needs-user-login"):
         return web
     if web:
-        _settle()
-        # v5.59 (BR-5): same triangulation as the YTM rung.
-        if _browser_playback_confirmed():
+        if _confirm_browser_playback():
             if schedule:
                 _schedule_continuity("spotify-web", q)
             # v5.59 (BR-5): triangulated wording, as above.
@@ -485,9 +501,11 @@ def _local_rung(q: str, tried: list):
                      if q.lower() in t.stem.lower()]
             if named:
                 pick = named[0]
+            else:
+                tried.append(f"no local track matches '{q}'")
+                return None
         if _open_local(pick):
-            _settle()
-            if _playback_evidence():
+            if _confirm_audio_evidence():
                 return (f"Playing '{pick.name}' from your "
                         "Music folder (audio confirmed).")
             return (f"Opened '{pick.name}' in your default "

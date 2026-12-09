@@ -461,8 +461,8 @@ def purge_nova_trash(directory, max_age_days: float = 30) -> int:
     return removed
 
 
-def file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False):
-    """File operations: list/find/copy/move/rename/create_folder/delete/info.
+def file_control(action: str, path: str, destination: str = "", pattern: str = "", confirm: bool = False, overwrite: bool = False, content: str = ""):
+    """File operations: list/find/copy/move/rename/create_folder/create_file/delete/info.
 
     v4.4 data-safety semantics (audit MAJOR): copy/move/rename never
     destroy an existing destination silently — collisions are refused
@@ -476,14 +476,14 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
     alike — no more per-folder _nova_trash scatter.
 
     R1a (tools loopholes, seam pass 2): the mutating actions
-    (copy/move/rename/create_folder/delete) return an Outcome —
+    (copy/move/rename/create_folder/create_file/delete) return an Outcome —
     verified only when the world was re-read (destination bytes
     match, source gone after a move, trashed copy exists after a
     delete, folder exists after a create). Reads (list/find/info)
     and refusal returns stay plain strings, exactly as before.
     """
     action = (action or "").strip().lower()
-    valid = ("list", "find", "copy", "move", "rename", "create_folder", "delete", "info")
+    valid = ("list", "find", "copy", "move", "rename", "create_folder", "create_file", "delete", "info")
     if action not in valid:
         return f"Unknown file action: '{action}'. Use one of: {', '.join(valid)}."
     if path is None or str(path) == "":
@@ -588,6 +588,32 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                 f"Could not create a folder at {src}: it is not a "
                 "folder afterwards.",
                 "folder missing after mkdir")
+
+        if action == "create_file":
+            if src.is_dir():
+                return _outcome.failed(
+                    f"Cannot create a file at {src}: a folder already exists there.",
+                    "folder already exists")
+            if src.exists():
+                return _outcome.failed(
+                    f"A file already exists at {src} — nothing was changed. To replace its contents use write_file.",
+                    "file already exists")
+            try:
+                src.parent.mkdir(parents=True, exist_ok=True)
+                expected = (content or "").encode("utf-8")
+                src.write_bytes(expected)
+            except Exception as e:  # noqa: BLE001
+                return _outcome.failed(
+                    f"Could not create a file at {src}: {e}.",
+                    "write failed")
+            ok, evidence = _outcome.file_written(src, expected)
+            if ok:
+                return _outcome.verified(
+                    f"Created file: {src} ({len(expected)} bytes).",
+                    evidence)
+            return _outcome.failed(
+                f"Created a file at {src} but the verify re-read failed: {evidence}.",
+                "verify failed")
 
         if action in ("copy", "move", "rename"):
             if not destination:

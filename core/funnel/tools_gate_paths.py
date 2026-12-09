@@ -358,7 +358,7 @@ _WRITE_DESTINATION_ARGS: dict[str, tuple[str, ...]] = {
 # deliberately NOT here: the item names copy/move/rename, and
 # those two actions stay governed exactly as before (the
 # confirmation gate / the handler's own confirm flag).
-_FILE_CONTROL_WRITE_ACTIONS = frozenset({"copy", "move", "rename"})
+_FILE_CONTROL_WRITE_ACTIONS = frozenset({"copy", "move", "rename", "create_file"})
 
 
 # Browser profile store file names (exact, lowercased): wherever one
@@ -616,7 +616,7 @@ _INSTALL_TREE_FOLDERS = ("core", "gui", "plugins")
 # inside it — is exactly what this item exists to stop, so both
 # actions are write actions here and their "path" is judged.
 _FILE_CONTROL_INSTALL_WRITE_ACTIONS = frozenset(
-    {"copy", "move", "rename", "delete", "create_folder"})
+    {"copy", "move", "rename", "delete", "create_folder", "create_file"})
 
 
 def _package_root_parts() -> list[str]:

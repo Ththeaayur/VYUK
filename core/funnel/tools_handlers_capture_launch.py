@@ -451,8 +451,9 @@ class ToolHandlersCaptureLaunchMixin:
                 marks=True, full_screen=whole, allow_one_task_ask=True)
         except Exception as e:  # noqa: BLE001
             return (f"screen_look could not capture the screen: {e}. "
-                    "Screen capture needs a display — it is "
-                    "unavailable on a headless system.")
+                    "That is the error the capture path reported — "
+                    "it does not by itself mean this machine has no "
+                    "display.")
         if not data:
             return "screen_look: screenshot capture returned no data."
         kind, _text = _deliver_frame(data, mime)

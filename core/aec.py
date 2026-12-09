@@ -214,6 +214,9 @@ class RenderReferenceAEC:
         self._fed_samples = 0
         self._processed_samples = 0
 
+    def has_reference(self) -> bool:
+        return self._ref_ring.size > 0
+
     def feed_render(self, pcm_bytes: bytes) -> bool:
         """Tap pre-device render (24 kHz int16 PCM). Never raises.
 
@@ -296,14 +299,7 @@ class RenderReferenceAEC:
         self.engine = engine
 
     def status(self) -> dict[str, Any]:
-        # Field-check fix #12 (M11c): the reference is collected
-        # (fed_samples grows with every TTS turn) but the mic
-        # audio is NEVER cleaned against it — process_mic() has
-        # no caller on the mic path — so the status says so in
-        # plain words instead of letting an engine name plus a
-        # fed-samples counter read as "echo cancellation is
-        # running". processed_samples stays 0 until a caller
-        # actually runs mic audio through process_mic().
+        applied = self._processed_samples > 0
         return {
             "engine": getattr(self.engine, "engine",
                               type(self.engine).__name__),
@@ -314,8 +310,10 @@ class RenderReferenceAEC:
                 "allowed in this wave. NLMS reference runs instead; "
                 "APM wiring is the set_engine slot + CC-1 review."),
             "on_realtime_callback": False,
-            "applied_to_mic": False,
+            "applied_to_mic": applied,
             "note": (
+                "Echo cancellation is running on the mic path."
+                if applied else
                 "Echo cancellation is not running: the render "
                 "reference is collected, but the microphone audio "
                 "is never cleaned against it."),

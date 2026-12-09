@@ -30,6 +30,7 @@ Stdlib-only.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
@@ -46,3 +47,11 @@ async def run_blocking(func: Callable[..., T], *args: Any,
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None, lambda: func(*args, **kwargs))
+
+
+async def run_blocking_in_context(func: Callable[..., T], *args: Any,
+                                  **kwargs: Any) -> T:
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(
+        None, lambda: ctx.run(func, *args, **kwargs))

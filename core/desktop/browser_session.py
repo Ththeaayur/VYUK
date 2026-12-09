@@ -533,8 +533,11 @@ _BOOTSTRAP_NOTE = "Attached to your Chrome to do this."
 _OPEN_URL_BOUNDARY = (
     "open_url opens the system browser, which I can't see or "
     "drive afterwards — a page opened that way is not a "
-    "controllable session, so it can't be searched, clicked, "
-    "typed on or read here."
+    "controllable session, so it can't be searched, typed on "
+    "or read through the browser here. The page is still "
+    "visible on screen, though: click_anywhere can click what "
+    "is visible there with no browser connection (observe the "
+    "screen, pick the link, then click it)."
 )
 
 

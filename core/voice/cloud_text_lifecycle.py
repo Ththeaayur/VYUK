@@ -418,6 +418,9 @@ class GroqSessionLifecycleMixin:
         text = helper._transcribe(pcm_bytes)
         self._last_hearing = getattr(
             helper, "_last_hearing", "uncertain") or "uncertain"
+        self._last_stt_error = getattr(helper, "_last_stt_error", None)
+        if self._last_stt_error is None:
+            self._last_reported_stt_error = None
         return text
 
     async def _speak(self, text: str):
@@ -510,66 +513,114 @@ class GroqSessionLifecycleMixin:
             return await self._process_utterance_turn(
                 pcm_bytes, trailing_silence_s)
 
+    def _cancel_in_flight_turns(self) -> None:
+        current = asyncio.current_task()
+        for task in list(getattr(self, "_turn_tasks", None) or ()):
+            if task is not current and not task.done():
+                task.cancel()
+
+    def _report_stt_failure(self) -> None:
+        error = getattr(self, "_last_stt_error", None)
+        if not error:
+            return
+        if getattr(self, "_last_reported_stt_error", None) == error:
+            return
+        self._last_reported_stt_error = error
+        message = (
+            "I can't hear you right now — speech recognition failed: "
+            f"{error} You can type instead, and I'll keep listening.")
+        if self.on_transcript:
+            self.on_transcript("assistant", message)
+        memory_store.log_message("assistant", message)
+
+    async def _handle_cancel_all(self, text: str) -> bool:
+        try:
+            from .. import failsafe as _failsafe
+
+            if not _failsafe.is_cancel_all_utterance(text):
+                return False
+        except Exception as exc:  # noqa: BLE001
+            print(f"[GroqSession] cancel-all check failed "
+                  f"({exc!r}) — treating the utterance as a stop.")
+        self._cancel_in_flight_turns()
+        try:
+            helper = getattr(self, "_speech_helper", None)
+            if helper is not None:
+                helper._interrupt_playback()
+                helper._speaking = False
+            elif getattr(self, "_audio_manager", None) is not None:
+                self._audio_manager.interrupt_playback()
+        except Exception:  # noqa: BLE001
+            pass
+        self._speaking = False
+        try:
+            from ..skills_games import (game_session_active,
+                                        stop_game_session)
+            if game_session_active():
+                stop_game_session()
+        except Exception:  # noqa: BLE001
+            pass
+        if self.on_transcript:
+            self.on_transcript("assistant", "Stopped.")
+        memory_store.log_message("assistant", "Stopped.")
+        try:
+            await self._speak("Stopped.")
+        except Exception:  # noqa: BLE001
+            pass
+        self._notify_status("LISTENING")
+        return True
+
     async def _process_utterance_turn(self, pcm_bytes: bytes,
                                       trailing_silence_s: float = 0.0):
-        # 10g turn timing: this method owns the turn's stage
-        # timer — STT is marked here, _brain_turn marks its
-        # stages on the same timer, and the finally below
-        # finalizes it (log line + turn-end audit flush).
         from .live_latency import TurnStageTimer, finish_turn_timer
 
         _timer = TurnStageTimer()
         self._notify_status("THINKING")
-        async with self._turn_lock:
-            self._turn_timer = _timer
+        try:
+            loop = asyncio.get_running_loop()
+            _stt_t0 = time.monotonic()
+            text = await loop.run_in_executor(
+                None, self._transcribe, pcm_bytes)
+            _timer.add("stt_ms",
+                       (time.monotonic() - _stt_t0) * 1000.0)
+            if not text:
+                self._report_stt_failure()
+                self._notify_status("LISTENING")
+                return
+            _consult_turn_detector(
+                self, pcm_bytes, text, trailing_silence_s)
             try:
-                loop = asyncio.get_running_loop()
-                _stt_t0 = time.monotonic()
-                text = await loop.run_in_executor(
-                    None, self._transcribe, pcm_bytes)
-                _timer.add("stt_ms",
-                           (time.monotonic() - _stt_t0) * 1000.0)
-                if not text:
-                    self._notify_status("LISTENING")
-                    return
-                # GAPS-25 (V-2): consult the turn detector on the
-                # finished turn — audio, transcript and the trailing
-                # silence that ended it. Observation only: the verdict
-                # is recorded on the session and never gates dispatch;
-                # the turn proceeds exactly as before.
-                _consult_turn_detector(
-                    self, pcm_bytes, text, trailing_silence_s)
-                # Phase 14 (14e, D-A56): the directedness gate —
-                # ambient speech never gets a response (same rule
-                # as the local session: addressed, or inside the
-                # 20 s follow-up window; a stood-down turn is
-                # dropped before the echo and the brain turn).
-                if gate_for(self).decide(
-                        addressed=turn_addresses_her(text)) \
-                        == DIRECTED_STAND_DOWN:
-                    print(f"[GroqSession] Stood down ambient turn: "
-                          f"{text!r}")
-                    self._notify_status("LISTENING")
-                    return
-                # Genuine speech: the user is driving again, so any
-                # injection taint lifts (v5.3 — same rule as local).
-                injection.clear_taint()
-                # Phase 14 (14e, D-A58): the voice turn joins the
-                # session's turn list — after the gate, so a
-                # stood-down turn never lands in it.
-                note_session_turn(self, "user", text)
-                if self.on_transcript:
-                    self.on_transcript("user", text)
-                memory_store.log_message("user", text)
+                from .. import failsafe as _failsafe
+
+                _is_cancel = _failsafe.is_cancel_all_utterance(text)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[GroqSession] cancel-all check failed "
+                      f"({exc!r}) — treating the utterance as a stop.")
+                _is_cancel = True
+            if not _is_cancel and gate_for(self).decide(
+                    addressed=turn_addresses_her(text)) \
+                    == DIRECTED_STAND_DOWN:
+                print(f"[GroqSession] Stood down ambient turn: "
+                      f"{text!r}")
+                self._notify_status("LISTENING")
+                return
+            injection.clear_taint()
+            note_session_turn(self, "user", text)
+            if self.on_transcript:
+                self.on_transcript("user", text)
+            memory_store.log_message("user", text)
+            if _is_cancel:
+                if await self._handle_cancel_all(text):
+                    gate_for(self).note_directed_turn_ended()
+                return
+            async with self._turn_lock:
+                self._turn_timer = _timer
                 from ..hearing import hearing_turn
 
                 with hearing_turn(
                         getattr(self, "_last_hearing", None)
                         or "uncertain"):
                     await self._brain_turn(text)
-                # Phase 14 (14e): the directed turn ended — the
-                # 20 s follow-up window rolls from here.
                 gate_for(self).note_directed_turn_ended()
-            finally:
-                if self._turn_timer is _timer:
-                    finish_turn_timer(self, _timer, "cloud-text")
+        finally:
+            finish_turn_timer(self, _timer, "cloud-text")

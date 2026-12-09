@@ -73,6 +73,16 @@ _BROWSER_LABELS = {"chrome": "Google Chrome",
                    "firefox": "Firefox"}
 
 
+_OPEN_URL_REMINDER = (
+    "That window is in your system browser, which I "
+    "can't see or drive afterwards — but the page is "
+    "visible on screen, so I can still click what is "
+    "visible there with click_anywhere (observe the "
+    "screen, pick the link, then click it). To search, "
+    "type or read on the page itself, connect the "
+    "browser first and use browser_control.")
+
+
 def _open_url_attachable(raw_url: str) -> bool:
     """B2: True only when open_url may take the attached route.
 
@@ -325,14 +335,7 @@ class ToolHandlersCommandUrlMixin:
         clean_url = raw_url
         if not clean_url.startswith(("http://", "https://")):
             clean_url = "https://" + clean_url
-        # v5.52 (item 5): every success return carries the
-        # two-browser boundary reminder — this window is in the
-        # system browser, which VYUK cannot see or drive
-        # afterwards; page interaction belongs to browser_control.
-        reminder = (
-            "That window is in your system browser, which I "
-            "can't see or drive afterwards — to search, click "
-            "or type on a page, I use browser_control instead.")
+        reminder = _OPEN_URL_REMINDER
         wanted = str(browser or "").strip().lower()
         if wanted and wanted != "default":
             controller = _browser_controller(wanted)

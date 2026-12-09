@@ -130,6 +130,11 @@ WHISPER_MODEL_MAX_BYTES = {
 }
 WHISPER_MODEL_MAX_BYTES_DEFAULT = 4_000_000_000
 
+WHISPER_LOAD_RETRY_COOLDOWN_S = 60
+
+_LOAD_LOCK = threading.Lock()
+_LAST_LOAD_FAILURE: dict[str, dict[str, Any]] = {}
+
 
 def _human_bytes(num_bytes: int) -> str:
     """A short size for a log line ("483 MB", "2.5 GB")."""
@@ -316,13 +321,42 @@ def get_whisper_model(model: str | None = None) -> Any | None:
         return cached
     if not faster_whisper_available():
         return None
-    model_obj, kind, note = _load_whisper_model(model_arg)
-    if kind != "ok":
-        if note:
-            print(f"[STT] {note}")
+    with _LOAD_LOCK:
+        cached = _SHARED_MODELS.get(model_arg)
+        if cached is not None:
+            return cached
+        model_obj, kind, note = _load_whisper_model(model_arg)
+        if kind != "ok":
+            if note:
+                print(f"[STT] {note}")
+                _LAST_LOAD_FAILURE[model_arg] = {
+                    "at": time.monotonic(), "note": note}
+            return None
+        _LAST_LOAD_FAILURE.pop(model_arg, None)
+        _SHARED_MODELS[model_arg] = model_obj
+        return model_obj
+
+
+def last_whisper_load_error(model: str | None = None) -> str | None:
+    try:
+        model_arg = resolve_model_arg(model)
+    except Exception:  # noqa: BLE001
         return None
-    _SHARED_MODELS[model_arg] = model_obj
-    return model_obj
+    failure = _LAST_LOAD_FAILURE.get(model_arg)
+    if not failure:
+        return None
+    note = failure.get("note")
+    return str(note) if note else None
+
+
+def whisper_unavailable_note() -> str:
+    try:
+        if not faster_whisper_available():
+            return ("faster-whisper is not installed — voice input is "
+                    "disabled (typed input still works).")
+    except Exception:  # noqa: BLE001
+        return "Whisper model failed to load."
+    return last_whisper_load_error() or "Whisper model failed to load."
 
 
 def warm_whisper_model() -> dict[str, Any]:

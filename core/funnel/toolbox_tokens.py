@@ -330,7 +330,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                          "draft that email", "save a draft reply"),
     "search_email": ("find an email", "look through my mail"),
     "find_files": ("locate a file", "search my documents"),
-    "file_control": ("delete a file", "move a file", "rename"),
+    "file_control": ("delete a file", "move a file", "rename",
+                     "create a file"),
     "quick_math": ("calculate", "what is the sum", "arithmetic"),
     # v5.52 (item 5): "search youtube for …" is a browser-driving
     # request (open the site, use its search) — web_search kept

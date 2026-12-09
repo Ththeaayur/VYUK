@@ -97,7 +97,11 @@ def _stop_current_playback() -> bool:
 # that never lands returns None (fallthrough to the next rung)
 # instead of claiming an unconfirmed play on a page where
 # nothing was clicked.
-_YTM_RESULT_SELECTORS = "ytmusic-card a, a.ytmusic-card, #thumbnail"
+_YTM_RESULT_SELECTORS = (
+    "ytmusic-responsive-list-item-renderer >> nth=0",
+    "ytmusic-card >> nth=0",
+    "ytmusic-thumbnail-renderer >> nth=0",
+)
 _YTM_WAIT_ATTEMPTS = 6
 _YTM_WAIT_SECONDS = 1.0
 # Consent buttons, privacy-first order: rejecting keeps the
@@ -121,10 +125,6 @@ def _ytm_dismiss_consent(browser) -> None:
 
 
 def _ytm_play(query: str) -> str | None:
-    """YouTube Music via her controllable browser. Returns
-    the result text, or None when the rung is unavailable
-    (browser layer refused — e.g. it could not start — or the
-    result click never landed despite a bounded render wait)."""
     try:
         from . import browser
 
@@ -140,47 +140,38 @@ def _ytm_play(query: str) -> str | None:
         _ytm_dismiss_consent(browser)
         landed = False
         for _attempt in range(_YTM_WAIT_ATTEMPTS):
-            clicked = browser.browser_click(
-                _YTM_RESULT_SELECTORS, by="css")
-            if isinstance(clicked, str) and \
-                    clicked.startswith("needs-user-login"):
-                return clicked
-            if isinstance(clicked, str) and clicked.startswith("Clicked"):
-                landed = True
+            for selector in _YTM_RESULT_SELECTORS:
+                clicked = browser.browser_click(
+                    selector, by="selector")
+                if isinstance(clicked, str) and \
+                        clicked.startswith("needs-user-login"):
+                    return clicked
+                if isinstance(clicked, str) and \
+                        clicked.startswith("Clicked"):
+                    landed = True
+                    break
+            if landed:
                 break
-            # Results not rendered yet (or the click missed):
-            # one bounded beat, then retry — never an unbounded
-            # wait, and every browser job carries its own budget
-            # behind _submit.
             try:
                 browser.browser_control("wait",
                                         seconds=_YTM_WAIT_SECONDS)
-            except Exception:  # noqa: BLE001 — the retry stands
+            except Exception:
                 pass
         if not landed:
             return None
         return "ytm"
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
-def _spotify_web_play(query: str) -> str | None:
-    """Spotify web player via her browser. Returns the result
-    text, a needs-user-login terminal string, or None when
-    unavailable.
+_SPOTIFY_WEB_WAIT_ATTEMPTS = 3
+_SPOTIFY_WEB_RESULT_SELECTORS = (
+    '[data-testid="tracklist-row"] >> nth=0',
+    '[data-testid="card"] a >> nth=0',
+)
 
-    R3 (web-rung revival): the track click must LAND
-    (startswith "Clicked", mirroring _ytm_play) — a missed
-    click returns None instead of "spotify-web". The old form
-    returned "spotify-web" on any click outcome, which hid a
-    latent false claim: with no browser attached, goto and
-    click both refuse ("No controllable browser session is
-    active." — caught by NEITHER of the goto prefixes below,
-    "Error"/"Couldn't"), and the rung's triangulation would
-    then fall back to audio evidence alone, so a lingering
-    session could read as a confirmed Spotify play that never
-    happened. The landed-click requirement closes that hole:
-    no attach, no click, no claim."""
+
+def _spotify_web_play(query: str) -> str | None:
     try:
         from . import browser
 
@@ -192,28 +183,47 @@ def _spotify_web_play(query: str) -> str | None:
             return None
         if opened.startswith("needs-user-login"):
             return opened
-        clicked = browser.browser_click(
-            '[data-testid="tracklist-row"], '
-            '[data-testid="card"] a', by="css")
-        if isinstance(clicked, str) and \
-                clicked.startswith("needs-user-login"):
-            return clicked
-        if isinstance(clicked, str) and \
-                clicked.startswith("Clicked"):
-            return "spotify-web"
+        for _attempt in range(_SPOTIFY_WEB_WAIT_ATTEMPTS):
+            for selector in _SPOTIFY_WEB_RESULT_SELECTORS:
+                clicked = browser.browser_click(
+                    selector, by="selector")
+                if isinstance(clicked, str) and \
+                        clicked.startswith("needs-user-login"):
+                    return clicked
+                if isinstance(clicked, str) and \
+                        clicked.startswith("Clicked"):
+                    return "spotify-web"
+            try:
+                browser.browser_control("wait", seconds=1.0)
+            except Exception:
+                pass
         return None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
 # ------------------------------------------------------------ rung 4
 def _local_tracks() -> list[Path]:
-    music = Path.home() / "Music"
-    if not music.is_dir():
-        return []
-    return sorted(
-        p for p in music.rglob("*")
-        if p.is_file() and p.suffix.lower() in _AUDIO_EXTS)
+    home = Path.home()
+    roots = [
+        home / "Music",
+        home / "OneDrive" / "Music",
+        home / "Downloads",
+    ]
+    found: list[Path] = []
+    seen = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for p in sorted(
+                q for q in root.rglob("*")
+                if q.is_file() and q.suffix.lower() in _AUDIO_EXTS):
+            key = str(p).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(p)
+    return found
 
 
 # T11 (field check 2026-11-17): the opener is a launcher, not the

@@ -47,8 +47,11 @@ Licence: own code — nothing adopted (Parent-ruled (licence, 2026-11-14)).
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 import time
+from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Vocabulary
@@ -2390,7 +2393,8 @@ def _cdp_act(action, target, by, role, name, text, confirm):
             return _cdp_click_with_verify(
                 point_target, "point", action=action, target=target, by=by,
                 confirm=True,
-                state_change=_click_is_state_change(name, text, role))
+                state_change=_click_is_state_change(name, text, role),
+                download=_click_is_download(name, text, target))
         return _ok({"action": action, "target": target,
                     "route": "cdp", "status": "ask",
                     "announce": RAW_COORDINATE_ANNOUNCE,
@@ -2422,7 +2426,8 @@ def _cdp_act(action, target, by, role, name, text, confirm):
                          rule="cdp-unknown-by")
         return _cdp_click_with_verify(
             element, click_by, action=action, target=target, by=by,
-            state_change=_click_is_state_change(name, text, role))
+            state_change=_click_is_state_change(name, text, role),
+            download=_click_is_download(name, text, target))
     if action == "type":
         if by in ("dom", "uia_name"):
             type_by = "label"
@@ -2509,9 +2514,12 @@ def _extension_act_result(result, *, action, target, by):
     status = str(result.get("status") or "").strip()
     report = str(result.get("report") or "").strip()
     if action == "click" and status == "clicked":
-        return _ok({"action": action, "target": target, "by": by,
-                    "route": "extension", "status": "clicked",
-                    "report": report or "clicked it in your browser"})
+        clicked = {"action": action, "target": target, "by": by,
+                   "route": "extension", "status": "clicked",
+                   "report": report or "clicked it in your browser"}
+        if result.get("download"):
+            clicked["download"] = True
+        return _ok(clicked)
     if action == "type" and status == "typed":
         return _ok({"action": action, "target": target, "by": by,
                     "route": "extension", "status": "typed",
@@ -2648,7 +2656,8 @@ def _extension_act(action, target, by, role, name, text, confirm):
             return _extension_click_with_verify(
                 {"action": "click", "by": "point", "point": point},
                 None, action=action, target=target, by=by,
-                state_change=_click_is_state_change(name, text, role))
+                state_change=_click_is_state_change(name, text, role),
+                download=_click_is_download(name, text, target))
         return _ok({"action": action, "target": target,
                     "route": "extension", "status": "ask",
                     "announce": RAW_COORDINATE_ANNOUNCE,
@@ -2689,7 +2698,8 @@ def _extension_act(action, target, by, role, name, text, confirm):
         return _extension_click_with_verify(
             descriptor, _extension_scroll_descriptor(descriptor, by),
             action=action, target=target, by=by,
-            state_change=_click_is_state_change(name, text, role))
+            state_change=_click_is_state_change(name, text, role),
+            download=_click_is_download(name, text, target))
     if action == "type":
         if by in ("dom", "uia_name"):
             descriptor = {"name": (str(target or "").strip()
@@ -2956,6 +2966,82 @@ def _click_is_state_change(name="", text="", role=""):
     hay = " ".join(str(v or "") for v in (name, text))
     return bool(re.search(
         r"\b(" + "|".join(_TOGGLE_WORDS) + r")\b", hay, re.IGNORECASE))
+
+
+_DOWNLOAD_EXTS = (".exe", ".msi", ".dmg", ".pkg", ".zip", ".tgz",
+                  ".gz", ".pdf", ".apk", ".whl", ".iso", ".rar",
+                  ".7z", ".doc", ".docx", ".xls", ".xlsx", ".ppt",
+                  ".pptx", ".mp3", ".mp4", ".mov")
+
+
+def _click_is_download(name="", text="", target=""):
+    hay = " ".join(str(v or "") for v in (name, text, target))
+    if re.search(r"\bdownload\b", hay, re.IGNORECASE):
+        return True
+    lowered = hay.lower()
+    return any(ext in lowered for ext in _DOWNLOAD_EXTS)
+
+
+def _downloads_dir():
+    if sys.platform.startswith("win"):
+        base = os.environ.get("USERPROFILE", "")
+        if base:
+            return Path(base) / "Downloads"
+    return Path.home() / "Downloads"
+
+
+def _downloads_snapshot(directory):
+    try:
+        entries = {}
+        for entry in Path(directory).iterdir():
+            try:
+                stat = entry.stat()
+                entries[entry.name] = (stat.st_size, stat.st_mtime_ns)
+            except OSError:
+                continue
+        return entries
+    except OSError:
+        return None
+
+
+def _downloads_new_files(before, after):
+    if before is None or after is None:
+        return []
+    return sorted(
+        name for name, sig in after.items()
+        if name not in before or before[name] != sig)
+
+
+def _downloads_wait_for_new(before, directory, timeout_s=2.0):
+    deadline = time.monotonic() + timeout_s
+    while True:
+        new = _downloads_new_files(
+            before, _downloads_snapshot(directory))
+        if new:
+            return new
+        if time.monotonic() >= deadline:
+            return []
+        time.sleep(0.25)
+
+
+def _download_outcome(result, before, directory):
+    new = _downloads_wait_for_new(before, directory)
+    if new:
+        result["effect_seen"] = True
+        result["download"] = True
+        result["downloaded_file"] = new[0]
+        result["report"] = (
+            (result.get("report") or "clicked it")
+            + " — the download started: " + new[0])
+        return result
+    result["effect_seen"] = None
+    result["download"] = True
+    result["report"] = (
+        (result.get("report") or "clicked it")
+        + " — the page looks unchanged, which is expected for "
+          "a download; the file should appear in your Downloads "
+          "folder")
+    return result
 
 
 def resolve_click_point(x, y, *, space="physical", table_fn=None):
@@ -3317,7 +3403,8 @@ def _cdp_page_signature():
 
 
 def _extension_click_with_verify(descriptor, scroll_descriptor, *,
-                                 action, target, by, state_change=False):
+                                 action, target, by, state_change=False,
+                                 download=False, downloads_dir=None):
     """An extension click with the verify loop: click, then check
     the page text changed. When the page provably did not change,
     retry ONCE with a fresh scroll + fresh live resolution (the
@@ -3330,14 +3417,26 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
     Tier 5 C-M1: a toggle/state-change click (``state_change``)
     is NEVER retried — a second click would undo the first —
     so it reports effect_seen False after the first click.
+    A download click is never retried either — a second click
+    would start the download twice — and the Downloads folder
+    is checked for the new file instead, so the download is
+    tracked rather than reported as no effect.
     """
     before = _extension_page_signature()
+    downloads_before = _downloads_snapshot(
+        downloads_dir or _downloads_dir())
     result = _extension_act_result(
         _extension_send(descriptor), action=action, target=target, by=by)
     if not result.get("ok") or result.get("status") != "clicked":
         return result
+    if result.get("download"):
+        download = True
     after = _extension_page_signature()
     if before is None or after is None:
+        if download:
+            return _download_outcome(
+                result, downloads_before,
+                downloads_dir or _downloads_dir())
         result["effect_seen"] = None
         return result
     if after != before:
@@ -3351,6 +3450,9 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
               "for a toggle/state-change control, so it was not "
               "clicked again")
         return result
+    if download:
+        return _download_outcome(
+            result, downloads_before, downloads_dir or _downloads_dir())
     if scroll_descriptor is not None:
         _extension_send(scroll_descriptor)
     retry = _extension_act_result(
@@ -3364,6 +3466,10 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
         return retry
     retry["effect_seen"] = after2 != before
     if not retry["effect_seen"]:
+        if retry.get("download"):
+            return _download_outcome(
+                retry, downloads_before,
+                downloads_dir or _downloads_dir())
         retry["report"] = (
             (retry.get("report") or "clicked it in your browser")
             + " — but the page looks unchanged after two tries, "
@@ -3372,14 +3478,20 @@ def _extension_click_with_verify(descriptor, scroll_descriptor, *,
 
 
 def _cdp_click_with_verify(element, click_by, *, action, target, by,
-                           confirm=False, state_change=False):
+                           confirm=False, state_change=False,
+                           download=False, downloads_dir=None):
     """A CDP click with the verify loop, same shape as the
     extension one: page-text signature before and after, one
     retry with a fresh resolution when nothing changed, and the
     landed click is never re-reported as a failure (see
     ``effect_seen``). Tier 5 C-M1: a toggle/state-change click
-    is never retried — the second click would undo the first."""
+    is never retried — the second click would undo the first.
+    A download click is never retried either — a second click
+    would start the download twice — and the Downloads folder
+    is checked for the new file instead."""
     before = _cdp_page_signature()
+    downloads_before = _downloads_snapshot(
+        downloads_dir or _downloads_dir())
     result = _cdp_click_outcome(
         _cdp_click(element, click_by, bool(confirm)),
         action=action, target=target, by=by)
@@ -3387,6 +3499,10 @@ def _cdp_click_with_verify(element, click_by, *, action, target, by,
         return result
     after = _cdp_page_signature()
     if before is None or after is None:
+        if download:
+            return _download_outcome(
+                result, downloads_before,
+                downloads_dir or _downloads_dir())
         result["effect_seen"] = None
         return result
     if after != before:
@@ -3400,6 +3516,9 @@ def _cdp_click_with_verify(element, click_by, *, action, target, by,
               "for a toggle/state-change control, so it was not "
               "clicked again")
         return result
+    if download:
+        return _download_outcome(
+            result, downloads_before, downloads_dir or _downloads_dir())
     retry = _cdp_click_outcome(
         _cdp_click(element, click_by, bool(confirm)),
         action=action, target=target, by=by)
@@ -3452,7 +3571,8 @@ def _verify_region_hash(x, y):
         return None
 
 
-def _visible_click_with_verify(x, y, *, route, target):
+def _visible_click_with_verify(x, y, *, route, target, download=False,
+                               downloads_dir=None):
     """The sight/desktop visible click with the reliability
     loop, in order: DPI-resolve the point, bring its window
     forward, click, check the foreground window changed, retry
@@ -3488,6 +3608,8 @@ def _visible_click_with_verify(x, y, *, route, target):
                      rule="bring-to-front-failed")
     before = _foreground_title()
     before_hash = _verify_region_hash(px, py)
+    downloads_before = _downloads_snapshot(
+        downloads_dir or _downloads_dir())
     ok, click_detail = visible_click(px, py)
     if not ok:
         return _fail(click_detail.get("reason",
@@ -3532,6 +3654,12 @@ def _visible_click_with_verify(x, y, *, route, target):
                         "point": (px, py), "effect_seen": True,
                         "report": (report + " — the area around "
                                    "the click changed")})
+    if download:
+        outcome = {"action": "click", "target": target,
+                   "route": route, "status": "clicked",
+                   "point": (px, py), "report": report}
+        return _ok(_download_outcome(
+            outcome, downloads_before, downloads_dir or _downloads_dir()))
     attempted, brought, detail = bring_window_at_point_to_front(px, py)
     if attempted and not brought:
         return _ok({"action": "click", "target": target,
@@ -4189,7 +4317,8 @@ def click_anywhere(action, target="", by="dom", action_class="",
                 # click, foreground check, one retry on no change.
                 return _visible_click_with_verify(
                     int(x_text), int(y_text),
-                    route=live_route, target=target)
+                    route=live_route, target=target,
+                    download=_click_is_download(name, text, target))
             return _ok({"action": action, "target": target,
                         "route": live_route, "status": "ask",
                         "announce": RAW_COORDINATE_ANNOUNCE,

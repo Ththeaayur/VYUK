@@ -743,6 +743,9 @@ class GeminiLiveSessionReceiveMixin:
         _set_active = getattr(audio_manager, "set_mic_consumer_active", None)
         if callable(_set_active):
             _set_active(True)
+        _clean_mic = getattr(audio_manager, "clean_mic_chunk", None)
+        if not callable(_clean_mic):
+            _clean_mic = None
         while self._running and self._session \
                 and getattr(self, "is_connected", True):
             try:
@@ -817,6 +820,9 @@ class GeminiLiveSessionReceiveMixin:
 
                 if not chunk:
                     continue
+
+                if _clean_mic is not None:
+                    chunk = _clean_mic(chunk)
 
                 # Stream audio PCM frame (v5.95 micfix: the
                 # send is bounded — a hung send drops the chunk

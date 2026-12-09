@@ -4,6 +4,7 @@
 import asyncio
 import json
 from typing import Any
+from ..async_executor import run_blocking_in_context
 from ..config import config
 from ..memory import episodes
 from ..brain import planner
@@ -169,7 +170,8 @@ class LocalLiveSessionOllamaMixin:
                         final_text = _tool_progress_report(accomplished)
                         progress_break = True
                         break
-                    result = tools.execute(name, args)
+                    result = await run_blocking_in_context(
+                        tools.execute, name, args)
                     prev_signature = signature  # only EXECUTED calls count
                     if self.on_tool_call:
                         self.on_tool_call(name, args, result)

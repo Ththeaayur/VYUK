@@ -143,6 +143,22 @@ class AudioStreamsPlaybackMixin:
         except Exception as e:  # noqa: BLE001
             return False, f"aec unavailable: {e}"
 
+    def clean_mic_chunk(self, pcm_bytes: bytes) -> bytes:
+        try:
+            aec = getattr(self, "_aec", None)
+            if aec is None:
+                return pcm_bytes
+            has_ref = getattr(aec, "has_reference", None)
+            if callable(has_ref) and not has_ref():
+                return pcm_bytes
+            clean, _report = aec.process_mic(pcm_bytes)
+            if clean.size == 0:
+                return pcm_bytes
+            return np.clip(clean * 32768.0, -32768.0, 32767.0).astype(
+                np.int16).tobytes()
+        except Exception:
+            return pcm_bytes
+
     def front_end_status(self) -> dict[str, Any]:
         """v5.58 front-end status (VAD/ASR/SmartTurn/AEC/NS/loopback).
 

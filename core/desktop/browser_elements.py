@@ -471,7 +471,7 @@ def _base_locator(page, by: str, target: str):
         return page.get_by_label(target)
     if b == "placeholder":
         return page.get_by_placeholder(target)
-    if b == "selector":
+    if b in ("selector", "css"):
         return page.locator(target)
     return page.get_by_text(target)
 

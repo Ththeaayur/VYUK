@@ -7,7 +7,7 @@ import time
 # (travels verbatim); the announce seam lives here whole.
 
 _AUDIO_EXTS = {".mp3", ".flac", ".wav", ".m4a", ".ogg", ".opus",
-               ".wma", ".aac"}
+               ".wma", ".aac", ".aiff", ".aif"}
 
 
 def _settle(seconds: float = 1.2) -> None:

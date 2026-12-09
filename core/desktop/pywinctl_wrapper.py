@@ -168,8 +168,9 @@ class _EngineUnavailable(Exception):
 #       isActive())
 #   active_window() -> window object or None
 #   monitors() -> list of monitor objects (PyMonCtl Monitor
-#       duck-type: name, isPrimary, box, workarea — box/workarea
-#       are Rect-like with .left/.top/.right/.bottom)
+#       duck-type: name, isPrimary, box, workarea — box is
+#       (left, top, width, height), workarea is Rect-like
+#       with .left/.top/.right/.bottom)
 # The real backend adapts PyWinCtl + PyMonCtl; tests inject a
 # fake. Nothing else in this module knows which backend it has.
 
@@ -299,8 +300,9 @@ def _window_info(win, monitors):
 
 def _monitor_dict(mon, index: int) -> dict:
     """A PyMonCtl monitor -> plain dict. ``box`` is the full
-    rect; ``workarea`` is the usable rect (taskbar excluded).
-    Rects are (left, top, right, bottom).
+    rect as (left, top, width, height); ``workarea`` is the
+    usable rect (taskbar excluded) as (left, top, right,
+    bottom).
 
     Canonical monitor-table convention (Phase 10b, item 28e): the
     table is primary-first, indices 1..n, EXCLUSIVE work edges
@@ -314,18 +316,30 @@ def _monitor_dict(mon, index: int) -> dict:
     never the raw PyMonCtl enumeration position."""
     box = mon.box
     work = mon.workarea
+    if hasattr(box, "width"):
+        width = int(box.width)
+        height = int(box.height)
+    else:
+        width = int(box.right) - int(box.left)
+        height = int(box.bottom) - int(box.top)
+    if hasattr(work, "right"):
+        work_right = int(work.right)
+        work_bottom = int(work.bottom)
+    else:
+        work_right = int(work.left) + int(work.width)
+        work_bottom = int(work.top) + int(work.height)
     return {
         "index": index,
         "name": getattr(mon, "name", None),
         "primary": bool(getattr(mon, "isPrimary", index == 1)),
         "left": int(box.left),
         "top": int(box.top),
-        "width": int(box.right - box.left),
-        "height": int(box.bottom - box.top),
+        "width": width,
+        "height": height,
         "work_left": int(work.left),
         "work_top": int(work.top),
-        "work_right": int(work.right),
-        "work_bottom": int(work.bottom),
+        "work_right": work_right,
+        "work_bottom": work_bottom,
     }
 
 

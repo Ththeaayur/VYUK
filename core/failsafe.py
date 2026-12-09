@@ -76,6 +76,12 @@ _stop_event = threading.Event()
 # can never resurrect a stuck old monitor alongside the new
 # one (the same clear-then-spawn race as the mic watchdog).
 _gen = 0
+_trip_kind = ""
+_auto_recoveries = 0
+_last_auto_recovery = ""
+_healthy_since: float | None = None
+AUTO_RECOVER_HEALTHY_S = 5.0
+AUTO_RECOVER_MAX = 3
 
 
 def _default_stop_flag_path() -> Path:
@@ -179,10 +185,11 @@ def start(timeout_s: float | None = None, poll_s: float | None = None) -> None:
     the test suite) lands a system node on the live thread mid-test.
     The clock arms on the first beat() instead (<=2 s after the window
     is up); a hang after that trips exactly as before. R3F3."""
-    global _thread, _last_beat, _gen
+    global _thread, _last_beat, _gen, _healthy_since
     configure(timeout_s=timeout_s, poll_s=poll_s)
     with _lock:
         _last_beat = None
+        _healthy_since = None
         if _thread is not None and _thread.is_alive():
             return
         _gen += 1
@@ -253,6 +260,7 @@ def reset() -> bool:
     again. Returns True when re-armed, False when the flag blocked
     it (callers that ignore the return keep working)."""
     global _tripped, _trip_reason, _last_beat, _rearm_warning
+    global _trip_kind, _healthy_since, _auto_recoveries, _last_auto_recovery
     try:
         flag_path = _stop_flag_path or _default_stop_flag_path()
         flag_present = flag_path.exists()
@@ -266,6 +274,10 @@ def reset() -> bool:
     with _lock:
         _tripped = False
         _trip_reason = ""
+        _trip_kind = ""
+        _healthy_since = None
+        _auto_recoveries = 0
+        _last_auto_recovery = ""
         _rearm_warning = ""
         _last_beat = _now()
     log.info("failsafe re-armed by reset()")
@@ -279,6 +291,12 @@ def status() -> dict:
             "running": _thread is not None and _thread.is_alive(),
             "tripped": _tripped,
             "trip_reason": _trip_reason,
+            "trip_kind": _trip_kind,
+            "auto_recoveries": _auto_recoveries,
+            "last_auto_recovery": _last_auto_recovery,
+            "auto_recovery_exhausted": bool(
+                _tripped and _trip_kind == "heartbeat"
+                and _auto_recoveries >= AUTO_RECOVER_MAX),
             "timeout_s": _timeout_s,
             "seconds_since_beat": (
                 None if _last_beat is None else round(_now() - _last_beat, 2)
@@ -560,14 +578,16 @@ def _resolve_release_button(obj):
     return None
 
 
-def _trip(reason: str) -> None:
+def _trip(reason: str, kind: str = "manual") -> None:
     """Trip the watchdog: set the flag, release input, notify. Idempotent."""
-    global _tripped, _trip_reason
+    global _tripped, _trip_reason, _trip_kind, _healthy_since
     with _lock:
         if _tripped:
             return
         _tripped = True
         _trip_reason = reason
+        _trip_kind = kind
+        _healthy_since = None
         callback = _trip_callback
         listeners = list(_trip_listeners)
     log.warning("failsafe TRIPPED: %s — releasing held input", reason)
@@ -594,9 +614,25 @@ def _trip(reason: str) -> None:
     emit_failsafe(reason)
 
 
-def trip_now(reason: str = "manual trip") -> None:
+def trip_now(reason: str = "manual trip", kind: str = "manual") -> None:
     """Trip immediately (used by the stop-flag check and available to callers)."""
-    _trip(reason)
+    _trip(reason, kind=kind)
+
+
+def _auto_recover() -> None:
+    global _tripped, _trip_reason, _trip_kind, _healthy_since
+    global _auto_recoveries, _last_auto_recovery
+    with _lock:
+        if not _tripped or _trip_kind != "heartbeat":
+            return
+        reason = _trip_reason
+        _tripped = False
+        _trip_reason = ""
+        _trip_kind = ""
+        _healthy_since = None
+        _auto_recoveries += 1
+        _last_auto_recovery = reason
+    log.info("failsafe auto-recovered after heartbeat trip: %s", reason)
 
 
 # ---------------------------------------------------------------------------
@@ -647,13 +683,31 @@ def _monitor_loop(gen=None) -> None:
         try:
             flag_path = _stop_flag_path or _default_stop_flag_path()
             if flag_path.exists():
-                _trip(f"stop flag file present ({flag_path})")
+                _trip(f"stop flag file present ({flag_path})", kind="flag")
             else:
                 with _lock:
                     last = _last_beat
                     timeout = _timeout_s
                 if last is not None and (_now() - last) > timeout:
-                    _trip(f"no heartbeat for over {timeout:.1f}s — the app may be hung")
+                    _trip(f"no heartbeat for over {timeout:.1f}s — the app may be hung",
+                          kind="heartbeat")
+            recover = False
+            with _lock:
+                if (_tripped and _trip_kind == "heartbeat"
+                        and _auto_recoveries < AUTO_RECOVER_MAX
+                        and not flag_path.exists()):
+                    if _last_beat is not None and \
+                            (_now() - _last_beat) <= _timeout_s:
+                        if _healthy_since is None:
+                            _healthy_since = _now()
+                        elif (_now() - _healthy_since) >= AUTO_RECOVER_HEALTHY_S:
+                            recover = True
+                    else:
+                        _healthy_since = None
+                else:
+                    _healthy_since = None
+            if recover:
+                _auto_recover()
         except Exception:  # noqa: BLE001 — the watchdog must never die quietly
             log.debug("failsafe monitor iteration failed", exc_info=True)
         _stop_event.wait(_poll_s)

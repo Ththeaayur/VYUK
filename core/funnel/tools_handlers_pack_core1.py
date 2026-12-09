@@ -35,7 +35,7 @@ class CorePacksMixin:
         # 2. Open URL
         self.register(
             name="open_url",
-            description="Visit a website: open a web page or URL in the user's default browser — or in a named browser (chrome, edge, firefox) when the user asks for one. It opens in the system/default browser, which VYUK cannot see or drive afterwards; to search, click, type or read on a page, use browser_control (it starts VYUK's own controllable browser) instead. To read a page's text without opening it, browser_read; to save a file from a link, download_file.",
+            description="Visit a website: open a web page or URL in the user's default browser — or in a named browser (chrome, edge, firefox) when the user asks for one. It opens in the system/default browser, which VYUK cannot see or drive afterwards — but the page is visible on screen, so click_anywhere can still click what is visible there (observe the screen, pick the link, then click it). To search, type or read on the page itself, use browser_control once the browser is connected. To read a page's text without opening it, browser_read; to save a file from a link, download_file.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -291,7 +291,7 @@ class CorePacksMixin:
         # 12. Write File
         self.register(
             name="write_file",
-            description="Write text content to a file on disk, replacing the file (or adding to its end with append=true). Creates parent directories if needed. To change only part of an existing file use replace_in_file; to read a file back use read_file.",
+            description="Write text content to a file on disk, replacing the file (or adding to its end with append=true). Creates parent directories if needed. The file must be inside a folder VYUK is allowed to use — a write outside the allowed folders is refused, and the refusal names them, so retry inside one of them. To change only part of an existing file use replace_in_file; to read a file back use read_file.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -471,14 +471,15 @@ class CorePacksMixin:
             # per-folder _nova_trash — they move to VYUK's central
             # trash root, recorded in its manifest, and can be
             # restored via control.restore_from_trash.
-            description="Real file management: list a folder, find files by glob pattern, copy/move/rename files, create folders, get file info, or delete (moves to VYUK's central trash, recorded in the trash manifest and restorable, requires confirm). For reading a file's text, read_file; for searching inside files, search_file_contents.",
+            description="Real file management: list a folder, find files by glob pattern, copy/move/rename files, create folders, create a file with content, get file info, or delete (moves to VYUK's central trash, recorded in the trash manifest and restorable, requires confirm). For reading a file's text, read_file; for searching inside files, search_file_contents.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "find", "copy", "move", "rename", "create_folder", "delete", "info"], "description": "File operation to perform"},
+                    "action": {"type": "string", "enum": ["list", "find", "copy", "move", "rename", "create_folder", "create_file", "delete", "info"], "description": "File operation to perform"},
                     "path": {"type": "string", "description": "Source file or folder path"},
                     "destination": {"type": "string", "description": "Destination path for copy/move/rename"},
                     "pattern": {"type": "string", "description": "Glob pattern for find (e.g. '*.pdf')"},
+                    "content": {"type": "string", "description": "Text content for action 'create_file' — the new file is created with exactly this text (default empty)"},
                     "confirm": {"type": "boolean", "description": "Must be true for delete (default false)"},
                     "overwrite": {"type": "boolean", "description": "For copy/move/rename: allow replacing files that already exist at the destination (default false — existing destinations are refused and reported)"},
                 },
