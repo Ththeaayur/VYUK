@@ -90,15 +90,23 @@ jobs:
           curl.exe --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o $tesseractExe $tesseractUrl
           if ($LASTEXITCODE -ne 0) { Write-Error "Download failed: $tesseractUrl (curl exit $LASTEXITCODE)"; exit 1 }
           if (-not (Test-Path $tesseractExe)) { Write-Error "Download produced no file: $tesseractExe"; exit 1 }
-          & ".\$tesseractExe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-          if ($LASTEXITCODE -ne 0) { Write-Error "Tesseract installer failed (exit $LASTEXITCODE)"; exit 1 }
-          $installedDir = "C:\Program Files\Tesseract-OCR"
-          if (-not (Test-Path "$installedDir\tesseract.exe")) { Write-Error "Tesseract not at default location after silent install: $installedDir\tesseract.exe"; exit 1 }
+          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
+          if (-not (Test-Path $sevenZip)) { Write-Error "7-Zip not found on the runner"; exit 1 }
+          $extractDir = Join-Path $PWD "tesseract-extract"
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          & $sevenZip x $tesseractExe -o"$extractDir" -y
+          if ($LASTEXITCODE -ne 0) { Write-Error "7-Zip extraction of the Tesseract installer failed (exit $LASTEXITCODE)"; exit 1 }
+          $found = @(Get-ChildItem -Path $extractDir -Recurse -Filter "tesseract.exe" -File)
+          if ($found.Count -eq 0) { Write-Error "tesseract.exe not found in the extracted Tesseract installer"; exit 1 }
+          $binDir = $found[0].DirectoryName
           New-Item -ItemType Directory -Force -Path "assets\ocr" | Out-Null
-          Copy-Item "$installedDir\tesseract.exe" "assets\ocr\tesseract.exe"
-          $dlls = @(Get-ChildItem "$installedDir\*.dll" -File)
-          if ($dlls.Count -eq 0) { Write-Error "No Tesseract DLLs at default location: $installedDir"; exit 1 }
+          Copy-Item $found[0].FullName "assets\ocr\tesseract.exe"
+          $dlls = @(Get-ChildItem "$binDir\*.dll" -File)
+          if ($dlls.Count -eq 0) { Write-Error "No Tesseract DLLs beside the extracted tesseract.exe"; exit 1 }
           foreach ($dll in $dlls) { Copy-Item $dll.FullName "assets\ocr\" }
+          Remove-Item -Recurse -Force $extractDir
           Remove-Item -Force $tesseractExe
           Get-ChildItem assets\ocr -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length) }
           & "assets\ocr\tesseract.exe" --version
