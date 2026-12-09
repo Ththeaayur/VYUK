@@ -555,7 +555,7 @@ class ChatBubble(QFrame):
         if self._lbl0 is None and self._body_widgets:
             self._lbl0 = self._body_widgets[0]
 
-    def _refit_width(self):
+    def _refit_width(self, measure_text=None):
         """Width for the widest body segment (plain text), the
         sender label, the image, or the timestamp row — whichever
         is widest — clamped to 720px. Assistant group heads add
@@ -570,10 +570,14 @@ class ChatBubble(QFrame):
             else self.font()
         fm = QFontMetrics(font)
         text_w = 0
-        for kind, _lang, seg in self._segments:
-            plain = _rendered_plain(seg)
-            for ln in plain.split("\n"):
+        if measure_text is not None:
+            for ln in _rendered_plain(measure_text).split("\n"):
                 text_w = max(text_w, fm.horizontalAdvance(ln))
+        else:
+            for kind, _lang, seg in self._segments:
+                plain = _rendered_plain(seg)
+                for ln in plain.split("\n"):
+                    text_w = max(text_w, fm.horizontalAdvance(ln))
         who_w = 0
         if self._group_head:
             who_w = QFontMetrics(self.who_lbl.font()).horizontalAdvance(
@@ -686,6 +690,7 @@ class ChatBubble(QFrame):
         display = html + (self._caret_html() if self._caret_on else "")
         self._stream_lbl.setText(
             '<div style="line-height:150%">' + display + '</div>')
+        self._refit_width(plain_text)
 
     def finish_stream(self, final_text: str):
         """The reply is done (or stopped): the streaming label

@@ -297,18 +297,31 @@ async function dispatchAct(command) {
         gate.needs_permission ? { needs_permission: gate.needs_permission } : {});
       return;
     }
+    const isPoint = String(command.by || '').trim().toLowerCase() === 'point';
+    const multiFrame = !isPoint && ((action === 'click' || action === 'type') ||
+      (action === 'scroll' && (command.ref || command.selector || command.name)));
     await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
+      target: { tabId: tab.id, allFrames: multiFrame },
       func: (descriptor) => {
         window.__vyukAct = descriptor;
       },
       args: [command],
     });
     const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
+      target: { tabId: tab.id, allFrames: multiFrame },
       files: ['act.js'],
     });
-    const result = (results && results[0] && results[0].result) || null;
+    const framed = (results || []).map((r) => r.result).filter(Boolean);
+    let result = null;
+    for (let i = 0; i < framed.length; i++) {
+      if (framed[i] && framed[i].ok === true) {
+        result = framed[i];
+        break;
+      }
+    }
+    if (!result) {
+      result = framed[0] || null;
+    }
     if (!result || typeof result !== 'object') {
       actResultError(commandId, 'the page act answered oddly — nothing was done');
       return;

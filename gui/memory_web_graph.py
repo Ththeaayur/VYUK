@@ -602,6 +602,9 @@ def relax_step_3d(data: GraphData, pos: dict, pinned=frozenset(),
 # ---------------------------------------------------------------------------
 
 
+_PLAN_CELL = 64.0
+
+
 def _plan_label_rects(entries: list, obstacles: list | None = None) -> dict:
     """Decide which labels get drawn, and where.
 
@@ -630,19 +633,42 @@ def _plan_label_rects(entries: list, obstacles: list | None = None) -> dict:
     would simply disappear)."""
     placed: dict[str, QRectF] = {}
     placed_rects: list[QRectF] = []
+    obs = list(obstacles or [])
+    rect_grid: dict[tuple[int, int], list[int]] = {}
+    disc_grid: dict[tuple[int, int], list[int]] = {}
+    for _i, (_centre, _radius, _owner) in enumerate(obs):
+        _reach = _radius + 6.0
+        for _cy in range(int((_centre.y() - _reach) // _PLAN_CELL),
+                         int((_centre.y() + _reach) // _PLAN_CELL) + 1):
+            for _cx in range(int((_centre.x() - _reach) // _PLAN_CELL),
+                             int((_centre.x() + _reach) // _PLAN_CELL) + 1):
+                disc_grid.setdefault((_cx, _cy), []).append(_i)
+
+    def _cells(left: float, top: float, right: float, bottom: float):
+        for _cy in range(int(top // _PLAN_CELL),
+                         int(bottom // _PLAN_CELL) + 1):
+            for _cx in range(int(left // _PLAN_CELL),
+                             int(right // _PLAN_CELL) + 1):
+                yield _cx, _cy
 
     def collides(rect: QRectF, entry: dict) -> bool:
         probe = rect.adjusted(-2.0, -2.0, 2.0, 2.0)
-        if any(probe.intersects(other) for other in placed_rects):
-            return True
-        for centre, radius, owner in (obstacles or []):
-            if owner == entry["id"]:
-                continue  # the label's own sphere, by construction
-            cx = min(max(centre.x(), rect.left()), rect.right())
-            cy = min(max(centre.y(), rect.top()), rect.bottom())
-            if ((centre.x() - cx) ** 2 + (centre.y() - cy) ** 2
-                    < (radius + 6.0) ** 2):
-                return True
+        for cy in range(int(probe.top() // _PLAN_CELL),
+                        int(probe.bottom() // _PLAN_CELL) + 1):
+            for cx in range(int(probe.left() // _PLAN_CELL),
+                            int(probe.right() // _PLAN_CELL) + 1):
+                for idx in rect_grid.get((cx, cy), ()):
+                    if probe.intersects(placed_rects[idx]):
+                        return True
+                for idx in disc_grid.get((cx, cy), ()):
+                    centre, radius, owner = obs[idx]
+                    if owner == entry["id"]:
+                        continue
+                    px = min(max(centre.x(), rect.left()), rect.right())
+                    py = min(max(centre.y(), rect.top()), rect.bottom())
+                    if ((centre.x() - px) ** 2 + (centre.y() - py) ** 2
+                            < (radius + 6.0) ** 2):
+                        return True
         return False
 
     def slide(base: QRectF, entry: dict) -> QRectF | None:
@@ -680,6 +706,10 @@ def _plan_label_rects(entries: list, obstacles: list | None = None) -> dict:
                     continue
         placed[entry["id"]] = QRectF(chosen)
         placed_rects.append(QRectF(chosen))
+        _idx = len(placed_rects) - 1
+        for _cx, _cy in _cells(chosen.left(), chosen.top(),
+                               chosen.right(), chosen.bottom()):
+            rect_grid.setdefault((_cx, _cy), []).append(_idx)
     return placed
 
 _LABEL_HALO = QColor(13, 15, 19, 120)

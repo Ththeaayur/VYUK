@@ -22,6 +22,8 @@ for the turn lands.
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtWidgets import QPushButton as _PB
 from PySide6.QtWidgets import QWidget as _QW
 
@@ -30,6 +32,9 @@ from voice_assistant.core.gui_facade import chat_thread as _ct
 from voice_assistant.core.gui_facade import live_session
 
 from .style_tokens import ACCENT
+
+
+_STREAM_PUSH_MIN_INTERVAL_S = 0.1
 
 
 class ChatStreamMixin:
@@ -133,6 +138,12 @@ class ChatStreamMixin:
             if live.get("stopped"):
                 return
             live["reveal"].feed(text)
+            now = time.monotonic()
+            last_push = live.get("last_push_at")
+            if (last_push is not None
+                    and now - last_push < _STREAM_PUSH_MIN_INTERVAL_S):
+                return
+            live["last_push_at"] = now
             revealed = live["reveal"].revealed
             # The current word — the last whole word — is lit
             # with a soft accent; the rest stays plain. No

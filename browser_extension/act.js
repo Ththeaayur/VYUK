@@ -88,9 +88,9 @@
       if (!entry.name) {
         return { moved: true };
       }
-      // Tier 5 C-L16: a truncated CSS path (observe.js stops
-      // at 6 levels) is not a unique anchor — refuse to
-      // re-resolve by it; re-observe instead.
+      // Tier 5 C-L16: a truncated CSS path (observe.js cut it
+      // short at the safety bound) is not a unique anchor —
+      // refuse to re-resolve by it; re-observe instead.
       if (entry.selector_truncated) {
         return { moved: true };
       }
@@ -246,6 +246,22 @@
     return { el: byName };
   }
 
+  function isDownloadLink(el) {
+    if (!el || !el.tagName || el.tagName.toUpperCase() !== 'A') {
+      return false;
+    }
+    if (el.hasAttribute && el.hasAttribute('download')) {
+      return true;
+    }
+    var href = '';
+    try {
+      href = String(el.getAttribute('href') || el.href || '');
+    } catch (err) {
+      href = '';
+    }
+    return /\.(exe|msi|dmg|pkg|zip|tgz|gz|pdf|apk|whl|iso|rar|7z|docx?|xlsx?|pptx?|mp3|mp4|mov)(\?|#|$)/i.test(href);
+  }
+
   function doClick() {
     var resolved = resolveElement();
     if (resolved.error) {
@@ -277,7 +293,11 @@
     } catch (err) {
       return fail('the click did not land: ' + err.message);
     }
-    return done('clicked', "Clicked '" + name + "'.");
+    var outcome = done('clicked', "Clicked '" + name + "'.");
+    if (isDownloadLink(el)) {
+      outcome.download = true;
+    }
+    return outcome;
   }
 
   function doType() {

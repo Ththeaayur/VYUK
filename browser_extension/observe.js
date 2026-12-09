@@ -187,15 +187,29 @@
   function cssPath(el) {
     var parts = [];
     var node = el;
-    // Tier 5 C-L16: the path is built bottom-up and stops at 6
-    // levels — on a deeply nested page that truncated path is
-    // NOT unique (it matches every same-shaped subtree), and
-    // act.js used to treat it as a stable anchor. Report the
-    // truncation: the element record carries
-    // selector_truncated, and act.js refuses a truncated
-    // selector as a sole resolver (ref + name still apply).
-    while (node && node.nodeType === 1 && parts.length < 6) {
+    // Tier 5 C-L16: the path is built bottom-up to the root,
+    // anchoring at the nearest id when one exists — an id is
+    // unique, so the anchored path stays short and unique.
+    // A path cut short by the safety bound is NOT unique (it
+    // matches every same-shaped subtree), and act.js refuses
+    // a truncated selector as a sole resolver (ref + name
+    // still apply). Report the truncation on the record.
+    while (node && node.nodeType === 1 && parts.length < 64) {
       var tag = node.tagName.toLowerCase();
+      var id = node.getAttribute ? node.getAttribute('id') : null;
+      if (id) {
+        var escaped = id;
+        try {
+          if (typeof CSS !== 'undefined' && CSS.escape) {
+            escaped = CSS.escape(id);
+          }
+        } catch (err) {
+          escaped = id;
+        }
+        parts.unshift('#' + escaped);
+        node = null;
+        break;
+      }
       var parent = node.parentElement;
       if (parent) {
         var siblings = parent.children;

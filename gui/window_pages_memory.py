@@ -2406,9 +2406,8 @@ class PagesMemoryMixin:
             QFont(first_font_family(MONO_FONT_STACK)))
         lay.addWidget(self.skills_detail_raw)
         lay.addStretch()
-        actions = QHBoxLayout()
+        actions = FlowLayout(spacing=6)
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(6)
         self.btn_skills_detail_pin = QPushButton("Pin to Home")
         self.btn_skills_detail_pin.setObjectName("chipBtn")
         self.btn_skills_detail_pin.clicked.connect(

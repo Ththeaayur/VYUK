@@ -497,8 +497,7 @@ class ChatThreadMixin:
     def _clear_chat_view_only(self):
         """The view-only clear (the existing _clear_chat_view
         body, without touching the tree): every bubble, card,
-        and system line leaves the layout; the leading stretch
-        stays. Used by _render_visible_thread."""
+        and system line leaves the layout. Used by _render_visible_thread."""
         # Round-2 N6: clear any find glow FIRST, while the
         # glowing bubble still lives — this clear deletes it,
         # and the 1200 ms glow timer would otherwise fire on
@@ -507,8 +506,8 @@ class ChatThreadMixin:
         # itself is also guarded against a dead bubble, so a
         # clear from any other path cannot raise either.)
         self._clear_find_glow()
-        while self.chat_layout.count() > 1:
-            item = self.chat_layout.takeAt(1)
+        while self.chat_layout.count():
+            item = self.chat_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()

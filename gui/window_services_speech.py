@@ -272,6 +272,20 @@ class ServicesSpeechMixin:
         except Exception:  # noqa: BLE001
             pass
 
+    def _telemetry_live(self) -> bool:
+        try:
+            if bool(self.isVisible()) and not bool(self.isMinimized()):
+                return True
+        except Exception:
+            return True
+        try:
+            mini = getattr(self, "mini_orb", None)
+            if mini is not None and bool(mini.isVisible()):
+                return True
+        except Exception:
+            pass
+        return False
+
     def _on_audio_timer(self):
         """Single-shot audio-timer tick (GAPS-30).
 
@@ -286,7 +300,10 @@ class ServicesSpeechMixin:
         try:
             self._sync_audio_telemetry()
         finally:
-            self.audio_timer.start(25)
+            if self._telemetry_live():
+                self.audio_timer.start(25)
+            else:
+                self.audio_timer.start(1000)
 
     def _sync_audio_telemetry(self):
         # The facade re-resolves audio_manager per access (no
@@ -305,11 +322,15 @@ class ServicesSpeechMixin:
             energy = audio_manager.mic_level if not audio_manager.is_muted else 0.0
         bands = audio_manager.display_bands(audio_manager.is_playing)
         self.visualizer.update_audio_data(energy, bands)
+        try:
+            _shown = bool(self.isVisible()) and not bool(self.isMinimized())
+        except Exception:
+            _shown = True
         # v5.18 (Eyes E4): feed the waveform ribbon from the same
         # tick — her voice while she speaks, the room while she
         # listens, a resting line otherwise.
         ribbon = getattr(self, "wave_ribbon", None)
-        if ribbon is not None:
+        if ribbon is not None and _shown:
             try:
                 if audio_manager.is_playing:
                     ribbon.push(audio_manager.speaker_level, "speaking")
@@ -325,7 +346,7 @@ class ServicesSpeechMixin:
         # level. The old mic_meter is deleted with the v6.3 stage.
         try:
             arc = getattr(self, "mic_level_arc", None)
-            if arc is not None:
+            if arc is not None and _shown:
                 lvl = 0.0 if audio_manager.is_playing else (
                     0.0 if audio_manager.is_muted
                     else audio_manager.mic_level)

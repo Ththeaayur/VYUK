@@ -154,8 +154,7 @@ class ChatHistoryMixin:
 
     def _ensure_load_older_button(self):
         """(Re)create the "Load older" button at the top of the
-        transcript (index 1, after the leading stretch) while
-        older history exists. A Load-older rebuild clears the
+        transcript (index 0) while older history exists. A Load-older rebuild clears the
         view, which deletes the previous button with it — but a
         restore WITHOUT a preceding clear (Back to latest with
         no saved tree) leaves the old button in the layout, so
@@ -188,7 +187,7 @@ class ChatHistoryMixin:
         btn.setToolTip("Load 30 more messages from history")
         btn.clicked.connect(self._chat_load_older)
         self._btn_load_older = btn
-        self.chat_layout.insertWidget(1, btn)
+        self.chat_layout.insertWidget(0, btn)
 
     def _chat_load_older(self):
         """P3 (§5): load 30 more messages of history — the limit
@@ -307,9 +306,9 @@ class ChatHistoryMixin:
         return parsed.astimezone().strftime("%H:%M")
     def _clear_chat_view(self):
         """Empty the on-screen chat (bubbles, cards, system lines) —
-        the layout's leading stretch (index 0) stays."""
-        while self.chat_layout.count() > 1:
-            item = self.chat_layout.takeAt(1)
+        every row leaves the layout."""
+        while self.chat_layout.count():
+            item = self.chat_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()

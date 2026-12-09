@@ -115,6 +115,8 @@ class MemoryWeb2DCanvas(QWidget):
         self._tour_timer.setInterval(33)
         self._tour_timer.timeout.connect(self._tour_tick)
         self._facts_hash: str | None = None
+        self._label_plan_cache = None
+        self._label_plan_gen = 0
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._on_tick)
@@ -298,6 +300,7 @@ class MemoryWeb2DCanvas(QWidget):
         node at (or near) its current spot, then re-settle briefly."""
         facts = list(facts or [])
         self._facts_hash = self._hash_facts(facts)
+        self._label_plan_gen += 1
         previous = {nid: xy for nid, xy in self._pos.items()}
         self._data = build_graph(facts)
         self._pos = seed_positions(self._data, previous=previous)
@@ -625,9 +628,12 @@ class MemoryWeb2DCanvas(QWidget):
             return 1.0
         return min(1.0, half / max_r)
 
-    def world_to_screen(self, x: float, y: float) -> QPointF:
+    def world_to_screen(self, x: float, y: float,
+                        fit: float | None = None) -> QPointF:
         centre = QPointF(self.width() / 2.0, self.height() / 2.0)
-        scale = self._zoom * self._fit_scale()
+        if fit is None:
+            fit = self._fit_scale()
+        scale = self._zoom * fit
         return centre + self._pan + QPointF(x * scale, y * scale)
 
     def _screen_to_world(self, point: QPointF) -> QPointF:
@@ -701,6 +707,25 @@ class MemoryWeb2DCanvas(QWidget):
             return node.radius * max(0.8, min(1.15, self._zoom))
         return node.radius * self._zoom
 
+    def _label_plan_key(self):
+        acc = 0
+        ids = []
+        for node in self._data.nodes:
+            ids.append(node.id)
+            xy = self._pos.get(node.id)
+            if xy is None:
+                continue
+            acc = (acc * 31 + int(xy[0] * 10.0)) & 0xFFFFFFFF
+            acc = (acc * 31 + int(xy[1] * 10.0)) & 0xFFFFFFFF
+        cat = self._category_filter
+        return (self._label_plan_gen, tuple(ids), acc, self._zoom,
+                self._pan.x(), self._pan.y(), self.width(),
+                self.height(), self._font_scale, self._search,
+                self._hover, self._selected, self._private,
+                frozenset(self._collapsed),
+                None if cat is None else frozenset(cat),
+                self._time_cutoff)
+
     def _neighbours(self, node_id: str) -> set:
         out = {node_id}
         for edge in self._data.edges:
@@ -747,9 +772,11 @@ class MemoryWeb2DCanvas(QWidget):
                 alpha *= 0.30
             return alpha
 
+        fit = self._fit_scale()
+
         def screen(node_id: str) -> QPointF:
             xy = self._pos[node_id]
-            return self.world_to_screen(xy[0], xy[1])
+            return self.world_to_screen(xy[0], xy[1], fit)
 
         # --- edges: cross-links first (under), then membership.
         for kind in ("cross", "membership"):
@@ -935,8 +962,14 @@ class MemoryWeb2DCanvas(QWidget):
         obstacles = [(screen(node.id), self._display_radius(node),
                       node.id)
                      for node in ordered if node.id in active]
-        for node_id, rect in _plan_label_rects(
-                entries, obstacles=obstacles).items():
+        plan_key = self._label_plan_key()
+        cached = self._label_plan_cache
+        if cached is not None and cached[0] == plan_key:
+            planned = cached[1]
+        else:
+            planned = _plan_label_rects(entries, obstacles=obstacles)
+            self._label_plan_cache = (plan_key, planned)
+        for node_id, rect in planned.items():
             label, font, colour = label_info[node_id]
             # M-21: the label halo follows the theme's bg (on
             # Light a dark halo would read as a smudge).
