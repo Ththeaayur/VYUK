@@ -1,42 +1,9 @@
-# VYUK Windows release build - freeze + installer (Slim, Phase 1).
-#
-# The freeze and Inno Setup only run on Windows, so this builds on a
-# GitHub-hosted Windows runner instead of a dev machine. Run it
-# manually from the Actions tab (workflow_dispatch) on the branch
-# you want to release - normally main.
-#
-# Required repository secrets (Settings > Secrets and variables >
-# Actions) - the OAuth codes for VYUK's own Desktop client. The
-# freeze FAILS loudly without them (VYUK_REQUIRE_OAUTH_CODES=1),
-# because a release without them ships a dead "Continue with
-# Google" button. Values never appear in logs.
-#   GEMINI_OAUTH_CLIENT_ID
-#   GEMINI_OAUTH_CLIENT_SECRET
-#
-# Outputs (Actions > this run > Artifacts):
-#   vyuk-installer-1.0.0 - VYUK-Setup-1.0.0.exe (Inno Setup)
-#   vyuk-frozen-1.0.0    - dist/vyuk (the frozen app, as installed)
-# Plus a DRAFT GitHub Release (tag v1.0.0) with the installer as a
-# Release asset. The release is ALWAYS a draft (draft: true) - this
-# workflow never publishes it: D-INST-10 waits for Google
-# verification before any public release, so a human publishes the
-# draft only after verification passes.
-# The frozen bundle contains the bundled OAuth codes file
-# (_internal/vyuk_oauth_codes.json) - that is the documented
-# Google desktop-app model (a desktop client secret is
-# extractable from any desktop binary by design), same as the
-# installer ships. Do not publish the artifacts publicly beyond
-# the release itself.
-
 name: Build Windows installer
 
 on:
   workflow_dispatch:
 
 permissions:
-  # contents: write is needed ONLY by the draft-Release step at the
-  # end (softprops/action-gh-release creates/updates the v1.0.0
-  # draft release). Every other step only reads the repo.
   contents: write
 
 jobs:
@@ -60,17 +27,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          # Pinned: PyInstaller 6.22.3 is the version the repo's
-          # BUNDLE-layout comments were verified against, and a
-          # real PyPI release (2026-09-12).
           pip install pyinstaller==6.22.3
 
       - name: Install Inno Setup 6
-        # Pinned: Chocolatey package `innosetup` version 6.7.1,
-        # which satisfies the .iss header requirement (Inno Setup
-        # 6.3 or later, installer/vyuk.iss line 3).
         run: choco install innosetup --version=6.7.1 -y
-      
+
       - name: Find mt.exe (Windows SDK) and put it on PATH
         shell: powershell
         run: |
@@ -89,23 +50,6 @@ jobs:
       - name: Stage Whisper (slim installer)
         shell: powershell
         run: |
-          # Slim-only (D-INST-01): the installer bundles Whisper
-          # and NO other model. Whisper is the most necessary part
-          # of VYUK, so the installer must not ship a voice that
-          # cannot hear on first run. The 4-file snapshot
-          # (model.bin ~484 MB - 483,546,902 B per
-          # core/voice/asr.py - plus 3 small sidecar files) comes
-          # from the same repo the app's own first-run downloader
-          # uses (Systran/faster-whisper-small - see
-          # core/voice/local_assets_whisper.py), fetched per-file
-          # with curl.exe -C - so an interrupted staging download
-          # resumes instead of restarting. Mirrors the Mac
-          # workflow's "Stage the Whisper snapshot into
-          # assets/whisper" step. The gate below
-          # (installer/check_lite_pack.py --whisper-only --require
-          # --verify-sha) verifies model.bin against the SHA-256
-          # pin in local_assets_whisper.py and refuses the build
-          # if the snapshot is missing, short, or wrong.
           function Get-StagedFile {
             param([string]$Url, [string]$Dest)
             New-Item -ItemType Directory -Force -Path (Split-Path $Dest -Parent) | Out-Null
@@ -124,18 +68,6 @@ jobs:
       - name: Stage Kokoro (first impression)
         shell: powershell
         run: |
-          # First-impression plan Phase 1: the installer bundles the
-          # Kokoro voice so she speaks on first launch, not after a
-          # download. The 2-file voice (kokoro-v1.0.onnx ~310 MB +
-          # voices-v1.0.bin ~27 MB) comes from the same repo the app's
-          # own first-run downloader uses (thewh1teagle/kokoro-onnx
-          # model-files-v1.0 - see core/voice/local_assets_kokoro.py),
-          # fetched per-file with curl.exe -C - so an interrupted
-          # staging download resumes instead of restarting. The gate
-          # below (installer/check_lite_pack.py --kokoro-only --require
-          # --verify-sha) verifies both files against the SHA-256 pins
-          # in local_assets_kokoro.py and refuses the build if either
-          # is missing, short, or wrong.
           function Get-StagedFile {
             param([string]$Url, [string]$Dest)
             New-Item -ItemType Directory -Force -Path (Split-Path $Dest -Parent) | Out-Null
@@ -148,46 +80,25 @@ jobs:
           Get-StagedFile "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin" "assets\voices\kokoro\voices-v1.0.bin"
           Get-ChildItem assets\voices\kokoro -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length) }
           python installer\check_lite_pack.py --kokoro-only --require --verify-sha
-      
+
       - name: Stage Tesseract (OCR engine)
         shell: powershell
         run: |
-          # Bug 1 (run #35, 2026-12-09): the frozen build shipped no
-          # working OCR — the spec staged only assets/ocr/tessdata
-          # and the gate checked only that the directory exists, so
-          # "what's on my screen" and click-anywhere's OCR rung
-          # were dead on every real PC. This step stages the
-          # Tesseract ENGINE (tesseract.exe + its DLLs) from the
-          # UB-Mannheim Windows build (the de facto standard
-          # Windows Tesseract; the same build the Mac workflow
-          # stages via Homebrew) into assets/ocr/ beside the
-          # repo's tessdata, so the spec's existing assets/ocr/
-          # staging carries it into the frozen bundle. The
-          # installer runs SILENT into a throwaway dir and only
-          # the exe + DLLs are copied — its own tessdata stays
-          # behind, so the repo's pinned eng/hin traineddata are
-          # the ones that ship. Pinned: Tesseract 5.5.3.20260724
-          # (UB-Mannheim wiki, latest as of 2026-12-09). The gate
-          # below (assets\ocr\tesseract.exe --version, plus the
-          # runtime-manifest gate) refuses the build if the engine
-          # is missing or cannot run.
           $tesseractUrl = "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe"
           $tesseractExe = "tesseract-ocr-w64-setup-5.5.3.20260724.exe"
           Write-Host "Downloading $tesseractUrl -> $tesseractExe"
           curl.exe --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o $tesseractExe $tesseractUrl
           if ($LASTEXITCODE -ne 0) { Write-Error "Download failed: $tesseractUrl (curl exit $LASTEXITCODE)"; exit 1 }
           if (-not (Test-Path $tesseractExe)) { Write-Error "Download produced no file: $tesseractExe"; exit 1 }
-          $stageDir = Join-Path $PWD "tesseract-stage"
-          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
-          & ".\$tesseractExe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="$stageDir"
+          & ".\$tesseractExe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
           if ($LASTEXITCODE -ne 0) { Write-Error "Tesseract installer failed (exit $LASTEXITCODE)"; exit 1 }
-          if (-not (Test-Path "$stageDir\tesseract.exe")) { Write-Error "Tesseract installer produced no tesseract.exe under $stageDir"; exit 1 }
+          $installedDir = "C:\Program Files\Tesseract-OCR"
+          if (-not (Test-Path "$installedDir\tesseract.exe")) { Write-Error "Tesseract not at default location after silent install: $installedDir\tesseract.exe"; exit 1 }
           New-Item -ItemType Directory -Force -Path "assets\ocr" | Out-Null
-          Copy-Item "$stageDir\tesseract.exe" "assets\ocr\tesseract.exe"
-          $dlls = @(Get-ChildItem "$stageDir\*.dll" -File)
-          if ($dlls.Count -eq 0) { Write-Error "Tesseract installer produced no DLLs under $stageDir"; exit 1 }
+          Copy-Item "$installedDir\tesseract.exe" "assets\ocr\tesseract.exe"
+          $dlls = @(Get-ChildItem "$installedDir\*.dll" -File)
+          if ($dlls.Count -eq 0) { Write-Error "No Tesseract DLLs at default location: $installedDir"; exit 1 }
           foreach ($dll in $dlls) { Copy-Item $dll.FullName "assets\ocr\" }
-          Remove-Item -Recurse -Force $stageDir
           Remove-Item -Force $tesseractExe
           Get-ChildItem assets\ocr -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length) }
           & "assets\ocr\tesseract.exe" --version
@@ -220,13 +131,10 @@ jobs:
       - name: Gate the embedded manifest in the exe
         run: |
           python installer\dpi_gate.py --exe dist\vyuk\vyuk.exe
-      
+
       - name: Verify the frozen bundle (no secret values printed)
         shell: powershell
         run: |
-          # Slim shape (D-INST-01): Whisper present, OCR present,
-          # GGUF ABSENT. A present GGUF means the slim spec
-          # regressed to blanket staging - fail, do not ship it.
           if (-not (Test-Path "dist\vyuk\vyuk.exe")) { Write-Error "dist\vyuk\vyuk.exe missing after freeze"; exit 1 }
           if (-not (Test-Path "dist\vyuk\_internal\vyuk_oauth_codes.json")) { Write-Error "bundled OAuth codes file missing - sign-in would be dead"; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\whisper\model.bin")) { Write-Error "dist\vyuk\assets\whisper\model.bin missing - the freeze ran without the staged Whisper snapshot"; exit 1 }
@@ -235,21 +143,9 @@ jobs:
           if (-not (Test-Path "dist\vyuk\_internal\llama_cpp\lib\llama.dll")) { Write-Error "dist\vyuk\_internal\llama_cpp\lib\llama.dll missing - the llama_cpp native DLLs did not freeze; the local brain cannot load" ; exit 1 }
           if (-not (Test-Path "dist\vyuk\_internal\llama_cpp\lib\ggml.dll")) { Write-Error "dist\vyuk\_internal\llama_cpp\lib\ggml.dll missing - the llama_cpp native DLLs did not freeze; the local brain cannot load" ; exit 1 }
           if (-not (Test-Path "dist\vyuk\assets\ocr")) { Write-Error "dist\vyuk\assets\ocr missing - OCR tessdata did not freeze"; exit 1 }
-          if (-not (Test-Path "dist\vyuk\assets\ocr\tesseract.exe")) { Write-Error "dist\vyuk\assets\ocr\tesseract.exe missing - the OCR engine did not freeze; screen reading and click-anywhere OCR are dead on a real PC (Bug 1, run #35)"; exit 1 }
+          if (-not (Test-Path "dist\vyuk\assets\ocr\tesseract.exe")) { Write-Error "dist\vyuk\assets\ocr\tesseract.exe missing - the OCR engine did not freeze; screen reading and click-anywhere OCR are dead on a real PC (Bug 1)"; exit 1 }
           if (Test-Path "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf") { Write-Error "dist\vyuk\assets\models\Qwen3-1.7B-Q4_K_M.gguf is PRESENT - the slim spec regressed to blanket staging; Slim bundles Whisper only"; exit 1 }
           Write-Host "Frozen bundle OK: vyuk.exe + bundled OAuth codes + Whisper snapshot + Kokoro voice + llama_cpp DLLs + OCR, no GGUF (Slim)"
-          # G10 (run #35): the single runtime manifest
-          # (installer/runtime_manifest.json) is the gate for
-          # every other required runtime file — the explicit
-          # lines above stay as the fast specific checks, and
-          # this loop checks the rest file by file (G4 PortAudio,
-          # G5 Vosk, G6 Playwright driver, G7 extension files,
-          # G8 reflex page, G9 onnxruntime.dll +
-          # ctranslate2.dll + one av DLL, GUI assets, plugins)
-          # and fails the build naming every missing / short /
-          # wrong-hash file. The manifest entries are the same
-          # files the lines above check, so a file missing from
-          # the frozen bundle fails twice, never zero times.
           $manifest = Get-Content -Raw "installer\runtime_manifest.json" | ConvertFrom-Json
           $root = "dist\vyuk"
           $failures = @()
@@ -309,13 +205,11 @@ jobs:
       - name: Report build sizes (frozen app + installer)
         shell: powershell
         run: |
-          # Phase 0 U-1/U-2: the first green run's sizes are the
-          # measurement - print them in the run log, do not guess.
           $frozen = Get-ChildItem "dist\vyuk" -Recurse -File | Measure-Object -Property Length -Sum
           Write-Host ("Frozen app (dist\vyuk): {0:N0} bytes" -f $frozen.Sum)
           $installer = (Get-Item "installer\Output\VYUK-Setup-1.0.0.exe").Length
           Write-Host ("Installer (VYUK-Setup-1.0.0.exe): {0:N0} bytes" -f $installer)
-      
+
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
