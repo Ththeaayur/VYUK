@@ -187,7 +187,7 @@ class TestRegistration(unittest.TestCase):
         self.assertFalse(_is_read_action("voice_memos", {"action": "x"}))
 
     def test_desktop_priority_64_all_resident(self):
-        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), 64)
+        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), 98)  # Run #35 Bug 2 (2026-12-09): 64 -> 74 -> 98 (full-crack close)
         for name in _NEW:
             self.assertIn(name, DESKTOP_TOOL_PRIORITY)
 
@@ -621,7 +621,7 @@ class TestCensus(unittest.TestCase):
     def test_profiles(self):
         from core.funnel import tool_profiles as profiles  # noqa: E402
         self.assertEqual(
-            len(profiles.profile_declarations(tools, "desktop")), 76)
+            len(profiles.profile_declarations(tools, "desktop")), 110)  # Run #35 Bug 2 (2026-12-09): 76 -> 86 -> 110 (full-crack close)
         self.assertEqual(
             len(profiles.profile_declarations(tools, "assistant")), 74)
 

@@ -149,7 +149,7 @@ class TestRegistration(unittest.TestCase):
                                          {"action": "remove"}))
 
     def test_desktop_priority_64_both_resident(self):
-        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), 64)  #Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), 98)  # Run #35 Bug 2 (2026-12-09): 64 -> 74 -> 98 (full-crack close); Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         self.assertIn("check_money_alerts", DESKTOP_TOOL_PRIORITY)
         self.assertIn("portfolio_tracker", DESKTOP_TOOL_PRIORITY)
 
@@ -576,7 +576,7 @@ class TestCensus(unittest.TestCase):
     def test_profiles(self):
         from core.funnel import tool_profiles as profiles  # noqa: E402
         self.assertEqual(
-            len(profiles.profile_declarations(tools, "desktop")), 76)  # Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+            len(profiles.profile_declarations(tools, "desktop")), 110)  # Run #35 Bug 2 (2026-12-09): 76 -> 86 -> 110 (full-crack close); Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         self.assertEqual(
             len(profiles.profile_declarations(tools, "assistant")), 74)
 

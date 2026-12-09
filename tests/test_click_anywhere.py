@@ -3236,5 +3236,216 @@ class TestHandler(_B1Base):
         self.assertEqual(rd["status"], "read")
 
 
+class TestClickRouteProbe(_B1Base):
+    """Bug 1 (secondary half): the click capability answer is
+    backed by a live route probe, not by the tool existing."""
+
+    def _probe(self, *, extension=False, cdp=False, sight=True,
+               ocr=False, uia=False):
+        """A canned probe_click_routes() result."""
+        return {
+            "routes": {
+                "extension": {"live": extension,
+                              "reason": "" if extension else "dead (test)"},
+                "cdp": {"live": cdp,
+                        "reason": "" if cdp else "dead (test)"},
+                "sight": {"live": sight,
+                          "reason": "" if sight else "dead (test)"}},
+            "ocr": {"live": ocr,
+                    "path": "/usr/bin/tesseract" if ocr else None,
+                    "reason": "" if ocr else "dead (test)"},
+            "uia": {"live": uia,
+                    "reason": "" if uia else "dead (test)"},
+            "live_routes": [n for n, live in
+                            (("extension", extension), ("cdp", cdp),
+                             ("sight", sight)) if live],
+            "summary": "",
+        }
+
+    @contextlib.contextmanager
+    def _mocked_legs(self, *, extension=False, cdp=False, sight=True,
+                     ocr=False, uia=False):
+        """The probe's legs, pinned: no real CDP handshake, no
+        real Tesseract lookup."""
+        with mock.patch.object(
+                _ca, "_extension_available",
+                return_value=(extension, "" if extension else "dead (test)")), \
+                mock.patch.object(
+                    _ca, "_cdp_available",
+                    return_value=(cdp, "" if cdp else "dead (test)")), \
+                mock.patch.object(
+                    _ca, "_sight_available",
+                    return_value=(sight, "" if sight else "dead (test)")), \
+                mock.patch.object(
+                    _ca, "_probe_ocr",
+                    return_value=(ocr, "/usr/bin/tesseract" if ocr else None,
+                                  "" if ocr else "dead (test)")), \
+                mock.patch.object(
+                    _ca, "_probe_uia",
+                    return_value=(uia, "" if uia else "dead (test)")):
+            yield
+
+    def test_probe_sight_only_dead_ocr_summary_is_honest(self):
+        # The diagnosed case: the only live route is sight, and
+        # its OCR rung is dead — the summary must say screen
+        # reading isn't set up and the add-on comes first.
+        with self._mocked_legs(sight=True, ocr=False):
+            probe = _ca.probe_click_routes()
+        self.assertEqual(probe["live_routes"], ["sight"])
+        self.assertFalse(probe["ocr"]["live"])
+        self.assertIsNone(probe["ocr"]["path"])
+        self.assertEqual(
+            probe["summary"],
+            "Screen reading isn't set up — the OCR engine isn't in "
+            "place — and the browser add-on isn't connected, so I "
+            "can't find that icon; connect the browser add-on first.")
+
+    def test_probe_extension_live_summary(self):
+        with self._mocked_legs(extension=True, ocr=False):
+            probe = _ca.probe_click_routes()
+        self.assertEqual(probe["live_routes"][0], "extension")
+        self.assertEqual(
+            probe["summary"],
+            "I can click anywhere in your browser through the "
+            "connected browser add-on.")
+
+    def test_probe_cdp_live_summary(self):
+        with self._mocked_legs(cdp=True):
+            probe = _ca.probe_click_routes()
+        self.assertEqual(
+            probe["summary"],
+            "I can click in your browser through its debugging "
+            "connection — the browser add-on isn't connected.")
+
+    def test_probe_sight_ocr_live_summary(self):
+        with self._mocked_legs(sight=True, ocr=True):
+            probe = _ca.probe_click_routes()
+        self.assertEqual(
+            probe["summary"],
+            "I can click on things on screen by their text or "
+            "control name through screen reading — the browser "
+            "add-on isn't connected.")
+
+    def test_probe_nothing_live_summary(self):
+        with self._mocked_legs(sight=False):
+            probe = _ca.probe_click_routes()
+        self.assertEqual(probe["live_routes"], [])
+        self.assertEqual(
+            probe["summary"],
+            "No click route is live right now — the browser add-on "
+            "isn't connected and screen reading isn't set up; "
+            "connect the browser add-on first.")
+
+    def test_probe_shape_never_raises(self):
+        # Unmocked, on this machine: the documented shape, and
+        # the summary accessor agrees with the probe.
+        probe = _ca.probe_click_routes()
+        self.assertEqual(sorted(probe),
+                         ["live_routes", "ocr", "routes", "summary", "uia"])
+        self.assertEqual(sorted(probe["routes"]),
+                         ["cdp", "extension", "sight"])
+        self.assertIsInstance(probe["summary"], str)
+        self.assertTrue(probe["summary"])
+        self.assertEqual(_ca.click_capability_summary(), probe["summary"])
+
+    def test_tool_description_leads_with_probe_line(self):
+        with self._mocked_legs(sight=True, ocr=False):
+            description = _ca.click_tool_description()
+        # The probe line leads so the 150-char assistant cap
+        # keeps it; the static capability follows.
+        self.assertTrue(description.startswith(
+            "Right now: Screen reading isn't set up"))
+        self.assertIn("Click, type, press, navigate, read, or observe "
+                      "anywhere", description)
+
+    def test_register_all_description_is_probe_backed(self):
+        class _FakeRegistry:
+            def __init__(self):
+                self._tools = {}
+
+            def register(self, name, description, parameters,
+                         handler, **kwargs):
+                self._tools[name] = {
+                    "name": name, "description": description,
+                    "parameters": parameters, "handler": handler}
+
+        registry = _FakeRegistry()
+        _ca.register_all(registry)
+        record = registry._tools["click_anywhere"]
+        self.assertTrue(record["description"].startswith("Right now: "))
+        self.assertIn("Click, type, press, navigate, read, or observe "
+                      "anywhere", record["description"])
+
+    def test_refresh_updates_stale_description(self):
+        class _FakeRegistry:
+            def __init__(self):
+                self._tools = {"click_anywhere": {"description": "stale"}}
+
+        registry = _FakeRegistry()
+        with self._mocked_legs(sight=True, ocr=False):
+            changed = _ca.refresh_tool_description(registry)
+            self.assertTrue(changed)
+            self.assertEqual(
+                registry._tools["click_anywhere"]["description"],
+                _ca.click_tool_description())
+            self.assertFalse(_ca.refresh_tool_description(registry))
+
+    def test_refresh_missing_record_is_noop(self):
+        class _FakeRegistry:
+            def __init__(self):
+                self._tools = {}
+
+        self.assertFalse(_ca.refresh_tool_description(_FakeRegistry()))
+
+    def _vision_unavailable(self, target):
+        return {"status": "unavailable",
+                "reason": "not signed in (test)"}
+
+    def test_pick_browser_refusal_names_dead_ocr(self):
+        obs = {"dom": [], "marks": [], "ocr_words": [],
+               "foreground": "YouTube"}
+        with mock.patch.object(
+                _ca, "probe_click_routes",
+                return_value=self._probe(sight=True, ocr=False)):
+            picked = _ca.pick_browser(
+                obs, "search icon", vision_fn=self._vision_unavailable)
+        self.assertEqual(picked["status"], "refuse")
+        self.assertEqual(picked.get("vision_note"), "not signed in (test)")
+        self.assertIn("ladder is exhausted", picked["reason"])
+        self.assertIn("Screen reading isn't set up — the OCR engine "
+                      "isn't in place", picked["reason"])
+        self.assertIn("connect the browser add-on first",
+                      picked["reason"])
+
+    def test_pick_browser_refusal_silent_when_ocr_live(self):
+        obs = {"dom": [], "marks": [], "ocr_words": [],
+               "foreground": "YouTube"}
+        with mock.patch.object(
+                _ca, "probe_click_routes",
+                return_value=self._probe(sight=True, ocr=True)):
+            picked = _ca.pick_browser(
+                obs, "search icon", vision_fn=self._vision_unavailable)
+        self.assertEqual(picked["status"], "refuse")
+        self.assertIn("ladder is exhausted", picked["reason"])
+        self.assertNotIn("Screen reading isn't set up", picked["reason"])
+
+    def test_pick_desktop_refusal_names_dead_ocr(self):
+        snap = {"stamp": "s1", "controls": [], "marks": [],
+                "ocr_words": []}
+        with mock.patch.object(
+                _ca, "probe_click_routes",
+                return_value=self._probe(sight=True, ocr=False, uia=True)):
+            picked = _ca.pick_desktop(
+                snap, "Save", vision_fn=self._vision_unavailable)
+        self.assertEqual(picked["status"], "refuse")
+        self.assertIn("ladder is exhausted", picked["reason"])
+        self.assertIn("Screen reading isn't set up — the OCR engine "
+                      "isn't in place", picked["reason"])
+        self.assertIn("UIA control names and marks still work",
+                      picked["reason"])
+
+
+
+
 if __name__ == "__main__":
     unittest.main()

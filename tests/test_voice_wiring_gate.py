@@ -403,7 +403,6 @@ INTERNAL_ONLY = {
     "core.desktop.browser_automation": "superseded Playwright wrapper; the live browser path is core/desktop/browser_engine.py (zero importers)",
     "core.desktop.browser_pilot_licences": "licence-verdict DATA, not code that loads a browser engine (audit 4 part F §A5)",
     "core.desktop.editor_truth": "VS Code test-case helper (click-anywhere Batch 1); no production caller",
-    "core.desktop.kokoro_child": "subprocess child — launched by path from core/desktop/kokoro_isolate.py, never imported",
     "core.dev_breadth": "Wave 4 breadth slice, stdlib-only by design (audit 4 part F §A5)",
     "core.developer_diagnostics": "Developer-track shelf (audit 4 part F §A5)",
     "core.developer_flake_programme": "Developer-track shelf (audit 4 part F §A5)",

@@ -173,7 +173,7 @@ def _declarations_without_gimmicks(
 #: keyboard/mouse input, UIA + window-control inspection and
 #: clicking, OCR/vision looks, window management, launch/run,
 #: files, browser control, clipboard — plus app_settings
-#: (v5.52, item 8) and play_music (v5.52, item 4). 59 tools;
+#: (v5.52, item 8) and play_music (v5.52, item 4). 98 tools;
 #: every name is a registered tool (the H13 suite pins both
 #: facts).
 DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
@@ -266,6 +266,34 @@ DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
     # above.
     "notes", "wishlist", "watchlist", "goal_tracker",
     "voice_memos",
+    # Run #35 Bug 2 (2026-12-09): the assistant-core info tools
+    # — web search, weather, mail, calendar/reminder, clock,
+    # speech — same shape as batches 2–4 above. The desktop
+    # profile is the default Live profile, and the domain
+    # routers partition exactly the NON-core tools, so a core
+    # tool absent here is offered nowhere on desktop: a spoken
+    # by-name demand ("do an internet search for AI news") is
+    # answered in words and the tool never runs.
+    "web_search", "get_weather", "get_unread_email", "search_email",
+    "set_reminder", "get_todays_schedule", "get_upcoming_events",
+    "get_email_triage", "world_clock", "speak_text",
+    # Run #35 Bug 2, full-crack close (2026-12-09): the remaining
+    # 24 assistant-core tools — volume, brightness, lock, power,
+    # system info, plans/routines, memory, network, misc — same
+    # shape as the ten above. With these, NO core tool is in the
+    # crack: every CORE_TOOL_PRIORITY tool is resident on desktop
+    # or in a domain router (regression test in
+    # tests/test_tool_profile_crack.py pins the full invariant).
+    # Measured cost: +14 KB on the desktop payload (~195 KB
+    # total, still under the 240,000-byte Live budget).
+    "adjust_volume", "battery_info", "create_plan",
+    "date_calculator", "focus_session", "get_activity_log",
+    "get_system_info", "keep_awake", "list_plans",
+    "list_routines", "lock_screen", "media_control",
+    "network_control", "notify_user", "power_control",
+    "public_ip", "recall_day", "remember_today",
+    "set_brightness", "set_focus_assist", "set_volume_level",
+    "speed_test", "unit_convert", "wifi_info",
 )
 
 #: Backwards-friendly alias (the set, not the ordering claim).
@@ -334,11 +362,14 @@ def desktop_declarations(registry: Any,
     (toolbox.gemini_decl_for_names, cap None), which is the
     old per-tool build moved, not a second copy.
     The registry's budget fitter runs over the result as the
-    GUARD: at ~90 KB the set is far under the 240,000-byte
+    GUARD: at ~195 KB the set is under the 240,000-byte
     budget, so the fit is a no-op and the output equals the
     untrimmed build exactly; if a future registry somehow
     pushed the set over budget, the fit (and only then)
-    would trim, and a still-over list raises ValueError."""
+    would trim, and a still-over list raises ValueError. (The
+    ~195 KB figure is measured on the run #35 set — 98 resident
+    + 11 routers + use_toolbox; re-measure if the resident set
+    grows.)"""
     decls = gemini_decl_for_names(
         registry, (*_resident_without_gimmicks(
             DESKTOP_TOOL_PRIORITY),))

@@ -99,6 +99,60 @@ if (len(sys.argv) >= 3 and sys.argv[1] == "-m"
         from core.browser import bridge_host as _bridge_host
     raise SystemExit(_bridge_host.main(sys.argv[3:]))
 
+
+def _is_kokoro_child_argv(arg: str) -> bool:
+    """True when argv[1] is the Kokoro child script path the launcher
+    spawns (see the dispatch below). Frozen, any path ending in
+    kokoro_child.py is the launcher re-invoking this entry point
+    (sys.executable is vyuk.exe there). Unfrozen, only the real tree
+    path (.../core/desktop/kokoro_child.py) matches, so a stray file
+    of the same name handed to VYUK some other way (e.g. Send to
+    VYUK) is never hijacked into the child."""
+    name = arg.replace("\\", "/")
+    if not name.endswith("kokoro_child.py"):
+        return False
+    if getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"):
+        return True
+    return name.endswith("core/desktop/kokoro_child.py")
+
+
+# Frozen Kokoro-child dispatch (run #35, audit G2+G3): the Kokoro
+# voice child is NOT spawned as "-m ..." — core/desktop/kokoro_isolate.py
+# KokoroChild._spawn runs [sys.executable, <...>/kokoro_child.py]
+# (_default_python, kokoro_isolate.py:153-157, is VYUK_KOKORO_PYTHON or
+# sys.executable; _child_script_path, kokoro_isolate.py:149-150, is the
+# kokoro_child.py sitting next to kokoro_isolate.py; _spawn,
+# kokoro_isolate.py:323, Popen()s the two at :351 with no extra args,
+# and both production callers construct KokoroChild() with no
+# arguments — kokoro_voice.py:457, local_client_voices.py:264). In a
+# frozen build sys.executable IS vyuk.exe, so the launcher re-invokes
+# this very entry point with the child script path as argv[1] — and
+# this dispatch, before any Qt import, turns that invocation into the
+# Kokoro child instead of a second VYUK GUI. The "-m
+# core.desktop.kokoro_child" form is honoured too (same shape as the
+# bridge_host dispatch above), in case the launcher ever switches to
+# it. kokoro_child.main() takes no argv (the protocol is JSON lines
+# on stdin) and returns 0 on stdin EOF. The import runs ONLY in this
+# child process: the GUI process never imports kokoro_child, and
+# kokoro_child itself imports kokoro-onnx only inside main(), so the
+# GPL isolation (tests/test_kokoro_isolate.py) is unchanged. No
+# launcher change was needed — the dispatch alone works, because
+# Popen passes the script path through as argv even when the file
+# itself lives inside the frozen bundle rather than on disk. This
+# half still needs the spec half (G2 collection): the frozen build
+# must contain core.desktop.kokoro_child, or the import below fails
+# and the child exits non-zero with the traceback.
+if ((len(sys.argv) >= 2 and _is_kokoro_child_argv(sys.argv[1]))
+        or (len(sys.argv) >= 3 and sys.argv[1] == "-m"
+            and sys.argv[2] in ("core.desktop.kokoro_child",
+                                "voice_assistant.core.desktop.kokoro_child"))):
+    try:
+        from voice_assistant.core.desktop import (
+            kokoro_child as _kokoro_child)
+    except Exception:  # noqa: BLE001 — dual-import trap
+        from core.desktop import kokoro_child as _kokoro_child
+    raise SystemExit(_kokoro_child.main())
+
 # Presence (v2.1) / Mac Phase 6 (Group C): the auto-start entry
 # (Windows Run key, macOS launchd plist — core/presence.py)
 # launches VYUK with --minimized. Translate the flag into the env var

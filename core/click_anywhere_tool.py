@@ -984,6 +984,12 @@ def pick_browser(observation, target, *, by="dom", vision_fn=None):
         if vision is not None:
             return vision
         picked["vision_note"] = note
+        # Bug 1 (secondary half): a ladder refusal with a dead
+        # OCR engine must name the dead rung — the observation
+        # carries no OCR words because there is no engine, not
+        # because the screen is empty.
+        picked["reason"] = _append_refusal_note(
+            picked.get("reason"), _dead_ocr_note(browser=True))
     return picked
 
 
@@ -1523,6 +1529,11 @@ def pick_desktop(snapshot, target, *, adapter_vocabulary=None,
                     vision["skipped"] = skipped
                 return vision
             picked["vision_note"] = note
+            # Bug 1 (secondary half): as in pick_browser — a
+            # ladder refusal with a dead OCR engine names the
+            # dead rung instead of reading as "nothing here".
+            picked["reason"] = _append_refusal_note(
+                picked.get("reason"), _dead_ocr_note(browser=False))
         if skipped:
             picked["skipped"] = skipped
         return picked
@@ -1838,6 +1849,204 @@ def _route_available(route):
     if route == "desktop":
         return _sight_available()
     return False, "unknown route %r" % route
+
+
+# ---------------------------------------------------------------------------
+# Click-route probe (Bug 1, secondary half): the honest capability
+# answer. The model answers "you can click anywhere right" from
+# this tool's registry description, so that description must be
+# backed by a live probe, not by the tool existing. The probe is
+# cheap local checks only — the route availability functions this
+# module already uses, tesseract_path(), and the UIA engines'
+# import-level availability — no network, no launching Chrome, no
+# screenshot, no model call. It never raises: an unreadable leg
+# reads as dead, with its reason named.
+# ---------------------------------------------------------------------------
+
+def _probe_ocr():
+    """(live, path-or-None, reason): the OCR leg of the probe."""
+    try:
+        from .voice.local_assets_tesseract import tesseract_path
+    except Exception:  # noqa: BLE001 — dual-import trap
+        try:
+            from core.voice.local_assets_tesseract import tesseract_path
+        except Exception:  # noqa: BLE001 — unreadable: dead
+            return False, None, "the OCR engine module is unreadable"
+    try:
+        path = tesseract_path()
+    except Exception as exc:  # noqa: BLE001 — resolution failed: dead
+        return False, None, "the OCR engine could not be resolved (%s)" % exc
+    if path is None:
+        return False, None, "no Tesseract engine resolves on this machine"
+    return True, str(path), ""
+
+
+def _probe_uia():
+    """(live, reason): the UIA leg of the probe — any engine
+    available, without opening anything (engines_status is the
+    import-level check)."""
+    try:
+        from .desktop import uia_engine as _uia
+    except Exception:  # noqa: BLE001 — dual-import trap
+        try:
+            from core.desktop import uia_engine as _uia
+        except Exception:  # noqa: BLE001 — unreadable: dead
+            return False, "the UIA engine module is unreadable"
+    try:
+        status = _uia.engines_status()
+    except Exception as exc:  # noqa: BLE001 — status failed: dead
+        return False, "the UIA engines could not be checked (%s)" % exc
+    live = [name for name, entry in (status or {}).items()
+            if isinstance(entry, dict) and entry.get("available")]
+    if live:
+        return True, ""
+    reasons = [str(entry.get("reason") or "") for entry in
+               (status or {}).values() if isinstance(entry, dict)]
+    return False, ("; ".join(r for r in reasons if r)
+                   or "no UIA engine is available")
+
+
+def probe_click_routes():
+    """Which click routes are actually live right now.
+
+    Returns {"routes": {"extension"/"cdp"/"sight": {"live", "reason"}},
+    "ocr": {"live", "path", "reason"}, "uia": {"live", "reason"},
+    "live_routes": [names in ladder order], "summary": one line}.
+    The summary is the honest capability answer: it names the
+    first live route, and when the only live route is sight with
+    a dead OCR engine it says screen reading isn't set up and
+    the browser add-on should be connected first — never a bare
+    "I can click anywhere". Never raises."""
+    routes = {}
+    for name in ("extension", "cdp", "sight"):
+        try:
+            live, reason = _route_available(name)
+        except Exception as exc:  # noqa: BLE001 — probe failed: dead
+            live, reason = False, "route probe failed: %s" % exc
+        routes[name] = {"live": bool(live), "reason": str(reason or "")}
+    ocr_live, ocr_path, ocr_reason = _probe_ocr()
+    uia_live, uia_reason = _probe_uia()
+    live_routes = [n for n in ("extension", "cdp", "sight")
+                   if routes[n]["live"]]
+    if routes["extension"]["live"]:
+        summary = ("I can click anywhere in your browser through the "
+                   "connected browser add-on.")
+    elif routes["cdp"]["live"]:
+        summary = ("I can click in your browser through its debugging "
+                   "connection — the browser add-on isn't connected.")
+    elif routes["sight"]["live"] and ocr_live:
+        summary = ("I can click on things on screen by their text or "
+                   "control name through screen reading — the browser "
+                   "add-on isn't connected.")
+    elif routes["sight"]["live"]:
+        summary = ("Screen reading isn't set up — the OCR engine isn't "
+                   "in place — and the browser add-on isn't connected, "
+                   "so I can't find that icon; connect the browser "
+                   "add-on first.")
+    else:
+        summary = ("No click route is live right now — the browser "
+                   "add-on isn't connected and screen reading isn't "
+                   "set up; connect the browser add-on first.")
+    return {"routes": routes,
+            "ocr": {"live": ocr_live, "path": ocr_path,
+                    "reason": ocr_reason},
+            "uia": {"live": uia_live, "reason": uia_reason},
+            "live_routes": live_routes,
+            "summary": summary}
+
+
+def click_capability_summary() -> str:
+    """The honest one-line click capability, from a live probe.
+    Never raises — a failed probe says so instead of claiming a
+    route."""
+    try:
+        return str(probe_click_routes()["summary"])
+    except Exception:  # noqa: BLE001 — probe failed: say so
+        return ("I can't tell which click routes are live right now — "
+                "the probe failed; try the click and I'll say what "
+                "happened.")
+
+
+def click_tool_description() -> str:
+    """The registry description: the probe-backed right-now line
+    FIRST, then the static capability. First because the
+    assistant declaration cap (150 chars, toolbox_declarations)
+    truncates from the end — a trailing honest line would never
+    reach the model in capped profiles, and the right-now line
+    is the part the model must not get wrong."""
+    return ("Right now: " + click_capability_summary() + " "
+            + _TOOL_DESCRIPTION)
+
+
+def refresh_tool_description(registry=None) -> bool:
+    """Re-probe and rewrite the registered click_anywhere
+    description when it changed — routes connect and disconnect
+    after registration (the add-on connects mid-session), so a
+    startup-time description goes stale. ``registry`` is the
+    registry to update (the funnel singleton when omitted, the
+    same private-record access register_all already uses).
+    Returns True when the stored description changed. Never
+    raises; a missing registry record is a no-op."""
+    try:
+        if registry is None:
+            try:
+                from .funnel.tools_registry import tools as _tools
+            except Exception:  # noqa: BLE001 — dual-import trap
+                from core.funnel.tools_registry import tools as _tools
+            registry = _tools
+        record = registry._tools.get("click_anywhere")
+        if not isinstance(record, dict):
+            return False
+        fresh = click_tool_description()
+        if record.get("description") == fresh:
+            return False
+        record["description"] = fresh
+        return True
+    except Exception:  # noqa: BLE001 — refresh never sinks a caller
+        return False
+
+
+def _append_refusal_note(reason, note) -> str:
+    """``reason`` + ``note`` as one refusal, punctuated. "" note
+    returns the reason untouched."""
+    note = str(note or "").strip()
+    if not note:
+        return str(reason or "")
+    reason = str(reason or "").rstrip()
+    if reason and not reason.endswith((".", "!", "?")):
+        reason += "."
+    return (reason + " " + note) if reason else note
+
+
+def _dead_ocr_note(*, browser=True) -> str:
+    """The dead-OCR sentence a ladder refusal carries, or "" when
+    OCR is live. Probe-backed: the browser variant names the
+    add-on only when it really is disconnected; the desktop
+    variant names what still works (UIA names / marks)."""
+    try:
+        probe = probe_click_routes()
+    except Exception:  # noqa: BLE001 — no probe: no claim
+        return ""
+    if probe.get("ocr", {}).get("live"):
+        return ""
+    if browser:
+        if not probe.get("routes", {}).get(
+                "extension", {}).get("live"):
+            return ("Screen reading isn't set up — the OCR engine "
+                    "isn't in place — and the browser add-on isn't "
+                    "connected, so I can't find that icon; connect "
+                    "the browser add-on first.")
+        return ("Screen reading isn't set up — the OCR engine isn't "
+                "in place — so text on screen can't be found by its "
+                "words; the browser add-on is connected, so page "
+                "controls still work.")
+    if probe.get("uia", {}).get("live"):
+        return ("Screen reading isn't set up — the OCR engine isn't "
+                "in place — so text on screen can't be found by its "
+                "words; UIA control names and marks still work.")
+    return ("Screen reading isn't set up — the OCR engine isn't in "
+            "place — so text on screen can't be found by its words, "
+            "and no UIA controls are reachable either.")
 
 
 # First-run onboarding (2026-11-16): a dead browser route is
@@ -3803,6 +4012,13 @@ def click_anywhere(action, target="", by="dom", action_class="",
     if action not in ACTIONS:
         return _fail("unknown action %r (expected one of %s)"
                      % (action, ", ".join(ACTIONS)))
+    # Bug 1 (secondary half): the registry description the model
+    # reads is probe-backed, and routes change after registration
+    # (the add-on connects mid-session) — refresh it here so the
+    # next turn's declarations carry the live answer, not the
+    # startup one. Best-effort; a failed refresh never sinks a
+    # click.
+    refresh_tool_description()
     by = str(by or "dom").strip().lower()
     browser = str(browser or "chrome").strip().lower()
     route_given = route is not None and str(route).strip() != ""
@@ -4297,7 +4513,7 @@ def register_all(registry):
     """
     registry.register(
         name="click_anywhere",
-        description=_TOOL_DESCRIPTION,
+        description=click_tool_description(),
         parameters=_PARAMETERS,
         handler=click_anywhere,
     )

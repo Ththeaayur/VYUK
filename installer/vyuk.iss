@@ -45,15 +45,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "smartscreen-note.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\manifest.json"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\background.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\observe.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\act.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\popup.html"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\popup.js"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\host_launcher.exe"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\host_launcher.README.md"; DestDir: "{app}\browser_extension"; Flags: ignoreversion
-Source: "..\dist\vyuk\browser_extension\store\*"; DestDir: "{app}\browser_extension\store"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\vyuk\browser_extension\*"; DestDir: "{app}\browser_extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Registry]
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.vyuk.browser_host"; ValueType: string; ValueName: ""; ValueData: "{app}\browser_extension\com.vyuk.browser_host.json"; Flags: uninsdeletekey

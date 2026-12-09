@@ -43,7 +43,10 @@ written relative to _internal:
   the Whisper small snapshot at assets/whisper/ when present on
   the build machine (the runtime resolves a staged
   <assets>/whisper/ pack via bundled_whisper_path()), plus the
-  OCR tessdata at assets/ocr/ when present; NEVER stage
+  OCR tessdata at assets/ocr/ when present, plus
+  assets/reflex_clicker.html at assets/ (G8, run #35 — the voice
+  reflex game's page, resolved by core/skills_games.py
+  _clicker_page_url()); NEVER stage
   top-level models/ or voices/ — those download on demand
   (GGUF on quota exhaustion or local-only, voices on first use)
   and must never ride in the installer. VYUK_REQUIRE_WHISPER=1
@@ -220,6 +223,24 @@ def _slim_assets_datas():
     ocr_dir = os.path.join(assets_dir, "ocr")
     if os.path.isdir(ocr_dir):
         entries.append((ocr_dir, os.path.join("assets", "ocr")))
+    # G8 (run #35): the voice reflex game's page
+    # (assets/reflex_clicker.html, W-87) rides at assets/ too:
+    # core/skills_games.py _clicker_page_url() resolves it as
+    # bundled_assets_dir() / "reflex_clicker.html" (frozen
+    # <exe_dir>/assets after the workflow's relayout, repo
+    # assets/ in dev). A committed repo file, so it is present
+    # on any real build machine; a missing file is a loud
+    # warning, not a failed freeze — the game refuses honestly
+    # instead of opening its page, and nothing else depends
+    # on it.
+    clicker = os.path.join(assets_dir, "reflex_clicker.html")
+    if os.path.isfile(clicker):
+        entries.append((clicker, "assets"))
+    else:
+        print("WARNING: assets/reflex_clicker.html is missing — "
+              "the 'play the clicker game' voice command will "
+              "refuse honestly instead of opening the game page. "
+              "Restore the file from the repo and re-run.")
     return entries
 
 
@@ -259,13 +280,177 @@ def _llama_cpp_datas():
     return datas
 
 
+def _portaudio_datas():
+    """The PortAudio DLL sounddevice loads via cffi dlopen (G4).
+
+    Run #35 audit: sounddevice is invisible to PyInstaller
+    analysis — core/desktop/call_control.py imports it lazily and
+    the DLL itself is loaded at runtime via cffi dlopen, so no
+    frozen build ever carried it, and on a fresh PC its absence
+    can kill GUI startup (the mic path raises at import time).
+    sounddevice.py selects the DLL by platform (win32/amd64 ->
+    libportaudio64bit.dll, the non-ASIO build) and loads it from
+    _sounddevice_data/portaudio-binaries/ (``import
+    _sounddevice_data`` then ``next(iter(
+    _sounddevice_data.__path__))``), so the DLL must land at
+    _internal/_sounddevice_data/portaudio-binaries/ where the
+    frozen package's __path__ points.
+
+    sounddevice itself is a top-level MODULE (sounddevice.py),
+    not a package — collect_data_files("sounddevice") returns
+    nothing ("not a package") — so collect the
+    _sounddevice_data package instead and keep only the one
+    64-bit DLL; the 32-bit, ASIO and arm64 siblings never load
+    on the target machine. Fails the freeze loudly when
+    sounddevice is not installed on the build machine (nothing
+    collected) or when the DLL is absent from an installed
+    sounddevice — a frozen app that cannot hear is worse than
+    no frozen app."""
+    try:
+        from PyInstaller.utils.hooks import collect_data_files
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(
+            "cannot collect the PortAudio DLL: PyInstaller hooks "
+            f"unavailable ({exc}) — install PyInstaller and retry")
+    collected = collect_data_files("_sounddevice_data")
+    if not collected:
+        raise SystemExit(
+            "sounddevice is not installed on this build machine — "
+            "the frozen app would ship a voice assistant whose "
+            "microphone input (sounddevice, cffi dlopen of "
+            "libportaudio64bit.dll) cannot load, and on a fresh "
+            "PC that can kill GUI startup. Install sounddevice "
+            "(requirements.txt) and re-run.")
+    datas = [(src, dst) for src, dst in collected
+             if src.replace(os.sep, "/").endswith(
+                 "portaudio-binaries/libportaudio64bit.dll")]
+    if not datas:
+        raise SystemExit(
+            "sounddevice is installed but collect_data_files found "
+            "no portaudio-binaries/libportaudio64bit.dll under "
+            "_sounddevice_data/ — the frozen app would ship a "
+            "voice assistant that cannot hear. Check the "
+            "sounddevice wheel on the build machine.")
+    return datas
+
+
+def _vosk_datas():
+    """The Vosk wake-word engine DLLs (G5).
+
+    Run #35 audit: vosk/__init__.py open_dll() dlopens
+    libvosk.dll from os.path.dirname(__file__) — the vosk
+    package dir — after prepending that dir to PATH and
+    os.add_dll_directory, so the MinGW runtimes libvosk.dll
+    links against (libwinpthread-1.dll, libstdc++-6.dll,
+    libgcc_s_seh-1.dll) must sit beside it in the frozen
+    bundle. collect_data_files("vosk") + filter to exactly
+    those four DLLs; dest "vosk" lands them at
+    _internal/vosk/*.dll where the frozen __file__ points.
+    Fails the freeze loudly when vosk is not installed on the
+    build machine (nothing collected) or when ANY of the four
+    is missing from an installed vosk — a partial set is worse
+    than none: libvosk.dll without its runtimes fails its load
+    with a bare Windows error and the wake word dies."""
+    try:
+        from PyInstaller.utils.hooks import collect_data_files
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(
+            "cannot collect the Vosk DLLs: PyInstaller hooks "
+            f"unavailable ({exc}) — install PyInstaller and retry")
+    wanted = ("libvosk.dll", "libwinpthread-1.dll",
+              "libstdc++-6.dll", "libgcc_s_seh-1.dll")
+    collected = collect_data_files("vosk")
+    if not collected:
+        raise SystemExit(
+            "vosk is not installed on this build machine — the "
+            "frozen app would ship a voice assistant with no "
+            "wake-word engine. Install vosk (requirements.txt) "
+            "and re-run.")
+    datas = [(src, dst) for src, dst in collected
+             if os.path.basename(src).lower() in wanted]
+    found = {os.path.basename(src).lower() for src, _dst in datas}
+    missing = [name for name in wanted if name not in found]
+    if missing:
+        raise SystemExit(
+            "vosk is installed but collect_data_files found no "
+            f"{', '.join(missing)} under vosk/ — the frozen app "
+            "would ship a wake-word engine that cannot load. "
+            "Check the vosk wheel on the build machine.")
+    return datas
+
+
+def _playwright_driver_datas():
+    """The Playwright driver: node.exe + driver/package (G6).
+
+    Run #35 audit: playwright/_impl/_driver.py
+    compute_driver_executable() runs [driver/node.exe,
+    driver/package/cli.js] where driver is
+    Path(inspect.getfile(playwright)).parent / "driver" — in
+    the frozen app that is _internal/playwright/driver, so the
+    datas dests below preserve the wheel's layout exactly.
+    collect_data_files("playwright") + keep only driver/ files
+    (node.exe and the whole driver/package tree). cli.js alone
+    cannot start: it requires ./lib/bootstrap,
+    ./lib/coreBundle and ./lib/utilsBundle, so the lib/ bundles
+    ride with it — staging only cli.js would ship a driver
+    that dies on its first require. No ``playwright install``
+    browsers are staged or needed: the driver uses the user's
+    installed Chrome (channel="chrome").
+    Cost: ~103 MB (node.exe ~90 MB) — the price of browser
+    automation in the frozen build; it pushes the installer
+    past the ~1 GB ceiling run #34 sat under, flagged for the
+    release decision, not silently absorbed. Fails the freeze
+    loudly when playwright is not installed on the build
+    machine (nothing collected) or when node.exe or cli.js is
+    missing from an installed playwright."""
+    try:
+        from PyInstaller.utils.hooks import collect_data_files
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(
+            "cannot collect the Playwright driver: PyInstaller "
+            f"hooks unavailable ({exc}) — install PyInstaller "
+            "and retry")
+    collected = collect_data_files("playwright")
+    if not collected:
+        raise SystemExit(
+            "playwright is not installed on this build machine — "
+            "the frozen app would ship browser automation with "
+            "no driver to run it. Install playwright "
+            "(requirements.txt) and re-run.")
+    datas = []
+    for src, dst in collected:
+        # Keep only the driver tree: the path runs
+        # .../site-packages/playwright/driver/... on the build
+        # machine (py.typed and any other package-root data file
+        # is not part of the driver and does not ride).
+        if "/playwright/driver/" in src.replace(os.sep, "/"):
+            datas.append((src, dst))
+    normed = [src.replace(os.sep, "/") for src, _dst in datas]
+    if not any(path.endswith("driver/node.exe") for path in normed):
+        raise SystemExit(
+            "playwright is installed but collect_data_files found "
+            "no driver/node.exe — the frozen app would ship "
+            "browser automation with no Node to run the driver. "
+            "Check the playwright wheel on the build machine.")
+    if not any(path.endswith("driver/package/cli.js")
+               for path in normed):
+        raise SystemExit(
+            "playwright is installed but collect_data_files found "
+            "no driver/package/cli.js — the frozen app would ship "
+            "browser automation with no driver entry point. Check "
+            "the playwright wheel on the build machine.")
+    return datas
+
+
 _SLIM_ASSETS_DATAS = _slim_assets_datas()
 
 a = Analysis(
     [os.path.join(TREE_DIR, "main.py")],
     pathex=[BUILD_DIR],
     binaries=[],
-    datas=_SLIM_ASSETS_DATAS + _llama_cpp_datas() + [
+    datas=_SLIM_ASSETS_DATAS + _llama_cpp_datas() \
+        + _portaudio_datas() + _vosk_datas() \
+        + _playwright_driver_datas() + [
         (os.path.join(TREE_DIR, "gui", "assets"),
          os.path.join("gui", "assets")),
         (os.path.join(TREE_DIR, "plugins"),
@@ -314,6 +499,19 @@ a = Analysis(
     # D-V8) so the suite enforces it too. Entries already
     # reachable statically are harmless duplicates. Spec-only:
     # no frozen build exists to verify against yet.
+    # G2+G3 (run #35): voice_assistant.core.desktop.kokoro_child
+    # is deliberately NOT listed here. Like
+    # core.browser.bridge_host, it is collected by PyInstaller
+    # static analysis from main.py's plain frozen dispatch
+    # import ("-m core.desktop.kokoro_child" ->
+    # from voice_assistant.core.desktop import kokoro_child),
+    # and its function-level `from kokoro_onnx import Kokoro`
+    # pulls the engine in the same way. Listing it here would
+    # break tests/test_packaging_drift.py's
+    # test_hiddenimports_match_derived_exactly (derived == spec
+    # exactly, and the derivation only counts dynamic imports).
+    # If the main.py dispatch ever switches to importlib, the
+    # derivation will find the module and this list must gain it.
     hiddenimports=[
         "keyring",  # Wave 2 Track A (Phase 11, 11-7; Q-01): core/desktop/keyring_store.py imports it lazily, so PyInstaller static analysis never sees it — a frozen build would silently lack keyring and every BYOK key save would fall back to the envelope
         "diskcache",

@@ -570,14 +570,22 @@ class TestManifestAndPackaging(unittest.TestCase):
     def test_iss_ships_extension_and_cleans_up_on_uninstall(self):
         iss = (TREE / "installer" / "vyuk.iss").read_text(
             encoding="utf-8")
-        for shipped in ("browser_extension\\manifest.json",
-                        "browser_extension\\background.js",
-                        "browser_extension\\observe.js",
-                        "browser_extension\\act.js",
-                        "browser_extension\\popup.html",
-                        "browser_extension\\popup.js",
-                        "browser_extension\\host_launcher.exe"):
-            self.assertIn(shipped, iss)
+        # G7 (run #35, 2026-12-09): the .iss ships browser_extension/*
+        # wholesale (recursesubdirs) instead of naming files one by
+        # one — the old per-file list silently omitted icons/ and
+        # extension_ids.json. The wildcard is the assertion now; the
+        # loop below proves the source tree still holds every file
+        # the wildcard must carry.
+        self.assertIn("browser_extension\\*", iss)
+        self.assertIn("recursesubdirs", iss)
+        ext_dir = TREE / "browser_extension"
+        for shipped in ("manifest.json", "background.js",
+                        "observe.js", "act.js", "popup.html",
+                        "popup.js", "host_launcher.exe",
+                        "extension_ids.json"):
+            self.assertTrue((ext_dir / shipped).is_file(), shipped)
+        for icon in ("icon16.png", "icon48.png", "icon128.png"):
+            self.assertTrue((ext_dir / "icons" / icon).is_file(), icon)
         self.assertIn(
             "NativeMessagingHosts\\com.vyuk.browser_host", iss)
         self.assertIn("--register-browser-host", iss)

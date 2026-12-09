@@ -837,7 +837,7 @@ class CensusTests(unittest.TestCase):
     def test_profiles(self):
         from core.funnel import tool_profiles as profiles  # noqa: E402
         self.assertEqual(
-            len(profiles.profile_declarations(tools, "desktop")), 76)
+            len(profiles.profile_declarations(tools, "desktop")), 110)  # Run #35 Bug 2 (2026-12-09): 76 -> 86 -> 110 (full-crack close)
         self.assertEqual(
             len(profiles.profile_declarations(tools, "assistant")), 74)
 

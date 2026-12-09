@@ -127,7 +127,7 @@ class RunPlanToolTests(unittest.TestCase):
         decls = desktop_declarations(TOOLS)
         names = [d["name"] for d in decls]
         self.assertIn("run_plan", names)
-        self.assertEqual(len(names), 76)  # INTENTIONAL — round-3 fix Q6 (2026-11-19): 59 -> 60 — one new tool get_morning_briefing joins the desktop profile; round-3 fix Q5+Q7 (2026-11-19): 60 -> 65 — remember_user_fact, recall_memories, quick_math, run_routine, save_routine join the desktop profile; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+        self.assertEqual(len(names), 110)  # INTENTIONAL — Run #35 Bug 2 (2026-12-09): 76 -> 86 -> 110 (full-crack close) — ten assistant-core info tools join the desktop profile; round-3 fix Q6 (2026-11-19): 59 -> 60 — one new tool get_morning_briefing joins the desktop profile; round-3 fix Q5+Q7 (2026-11-19): 60 -> 65 — remember_user_fact, recall_memories, quick_math, run_routine, save_routine join the desktop profile; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         self.assertIn("run_plan", DESKTOP_TOOL_PRIORITY)
         self.assertIn("run_plan", CORE_TOOL_PRIORITY)
 

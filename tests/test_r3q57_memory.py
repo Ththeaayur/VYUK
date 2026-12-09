@@ -84,7 +84,7 @@ class TestDesktopResidency(unittest.TestCase):
 
     def test_desktop_resident_count_is_64(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         self.assertEqual(
-            len(DESKTOP_TOOL_PRIORITY), 64,  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+            len(DESKTOP_TOOL_PRIORITY), 98,  # Run #35 Bug 2 (2026-12-09): 64 -> 74 -> 98 (full-crack close); Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
             "round-3 fix Q5+Q7 (2026-11-19): 48 -> 53 — the five "
             "memory/routine tools join the desktop profile")
 
@@ -109,7 +109,7 @@ class TestDesktopResidency(unittest.TestCase):
     def test_desktop_offered_is_76(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         decls = profile_declarations(tools, "desktop")
         names = [d["name"] for d in decls]
-        self.assertEqual(len(names), 76)  # 64 resident + 11 routers; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+        self.assertEqual(len(names), 110)  # 98 resident + 11 routers; Run #35 Bug 2 (2026-12-09): 76 -> 86 -> 110 (full-crack close); Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         # + use_toolbox; round-3 fix Q5+Q7 (2026-11-19): 60 -> 65
         self.assertEqual(names[-1], "use_toolbox")
         for tool in FIVE:
