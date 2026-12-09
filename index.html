@@ -87,7 +87,7 @@ summary::-webkit-details-marker{display:none}
 summary::after{content:"+";color:var(--accent);font-size:1.6rem;line-height:1;transition:transform .3s}
 details[open] summary::after{transform:rotate(45deg)}
 details p{margin:.8rem 0 0;color:var(--muted);max-width:36rem}
-footer{border-top:1px solid var(--line);padding:4rem 0 3rem;color:var(--muted);font-size:.92rem;overflow:hidden}
+footer{border-top:1px solid var(--line);padding:4rem 0 3rem;color:var(--muted);font-size:.92rem;overflow:hidden}footer a{position:relative;z-index:2;pointer-events:auto}
 .mark{font-size:clamp(5rem,26vw,24rem);font-weight:200;letter-spacing:.02em;line-height:.9;color:transparent;-webkit-text-stroke:1px var(--line);margin:3rem 0 0;text-align:center}
 #cur{position:fixed;left:0;top:0;width:38px;height:38px;margin:-19px 0 0 -19px;border:1px solid var(--accent);border-radius:50%;pointer-events:none;z-index:50;transition:width .3s,height .3s,margin .3s,background .3s}
 #cur.big{width:76px;height:76px;margin:-38px 0 0 -38px;background:rgba(82,214,200,.12)}
@@ -196,8 +196,8 @@ header{z-index:70}
 .nev li:hover::after{opacity:1}.nev li:hover{animation:nope .35s}
 @keyframes nope{25%{translate:-6px}50%{translate:5px}75%{translate:-3px}}
 .mark{-webkit-text-stroke:1px color-mix(in srgb,var(--accent) 40%,transparent);background:radial-gradient(520px circle at var(--mx,50%) 60%,color-mix(in srgb,var(--accent) 38%,transparent),transparent 62%);-webkit-background-clip:text;background-clip:text}
-#cur::after{content:"";position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px;border-radius:50%;background:var(--accent)}
-.cc,.cc a,.cc button,.cc summary,.cc input,.cc .dots i{cursor:none}
+#cur::after{content:"";position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px;border-radius:50%;background:var(--accent);pointer-events:none}#orb img,#orb canvas{pointer-events:none!important}
+#cur{display:none!important}.cc,.cc a,.cc button,.cc summary,.cc input,.cc .dots i{cursor:auto}
 @media(prefers-reduced-motion:no-preference){@supports(animation-timeline:view()){
 section h2,.rows li,.nev li,.cols .tile,details,.facts li,.tx{animation:rv linear both;animation-timeline:view();animation-range:entry 0% entry 65%}
 @keyframes rv{from{clip-path:inset(0 0 100% 0);translate:0 36px}to{clip-path:inset(-6px)}}}}
@@ -480,15 +480,7 @@ function sc(){var r=demo.getBoundingClientRect(),span=r.height-innerHeight;
  res.textContent=s[1];res.classList.toggle("show",d);res.classList.toggle("no",d&&!!s[2]);
  dr=d&&!!s[2];refuse=dr;orb.classList.toggle("refuse",dr);if(dr)lt=Math.max(lt,.8)}
 ui(0);addEventListener("scroll",sc,{passive:true});sc();
-if(!RM&&!matchMedia("(pointer:coarse)").matches){
-root.style.scrollBehavior="auto";
-var ty=scrollY,cy0=scrollY,wh=0;
-function mxs(){return document.documentElement.scrollHeight-innerHeight}
 
-addEventListener("scroll",function(){if(performance.now()-wh>150&&Math.abs(scrollY-cy0)>3){ty=cy0=scrollY}},{passive:true});
-document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest('a[href^="#"]');if(!a)return;var el=document.querySelector(a.getAttribute("href"));if(el){e.preventDefault();ty=Math.max(0,Math.min(mxs(),el.getBoundingClientRect().top+scrollY));wh=performance.now()}});
-(function lp(n){var d=Math.min((n-(lp.l||n))/1000,.05);lp.l=n;cy0+=(ty-cy0)*(1-Math.exp(-d*6.5));if(Math.abs(ty-cy0)<.1)cy0=ty;if(Math.abs(scrollY-cy0)>.5)scrollTo(0,cy0);requestAnimationFrame(lp)})(performance.now());
-}
 document.querySelectorAll("h1>span").forEach(function(s,k){var t=s.textContent;s.textContent="";for(var i=0;i<t.length;i++){var c=document.createElement("span");c.className="c";c.textContent=t[i];c.style.setProperty("--i",i+k*14);s.appendChild(c)}});
 addEventListener("pointerover",function(e){cu.classList.toggle("big",!!(e.target.closest&&e.target.closest("a,summary,button")))});
 document.querySelectorAll(".btn").forEach(function(b){b.addEventListener("pointermove",function(e){var r=b.getBoundingClientRect();b.style.transform="translate("+(e.clientX-r.left-r.width/2)*.25+"px,"+(e.clientY-r.top-r.height/2)*.35+"px)"});b.addEventListener("pointerleave",function(){b.style.transform=""})});
