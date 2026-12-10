@@ -120,10 +120,10 @@ class TestToolProfileCrackBug2(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertIn(tool, offered, tool)
 
-    def test_desktop_resident_count_is_98(self):
+    def test_desktop_resident_count_is_101(self):
         # Run #35 Bug 2 (2026-12-09): 64 -> 74 (the ten Bug 2
         # tools) -> 98 (the remaining 24 — full-crack close).
-        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), 98)
+        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), 101)
 
 
 if __name__ == "__main__":

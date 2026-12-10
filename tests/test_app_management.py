@@ -238,7 +238,7 @@ class TestInstall(unittest.TestCase):
         mgr = am.AppManagement(backend=fake)
         r = mgr.install("VideoLAN.VLC")
         self.assertFalse(r["ok"])
-        self.assertIn("confirm=true", r["reason"])
+        self.assertIn("needs the user's OK in VYUK's window", r["reason"])
         # Only the resolve search ran; no install call.
         self.assertEqual([c[1] for c in fake.calls], ["search"])
         self.assertEqual(r["state"], "failed")
@@ -248,7 +248,7 @@ class TestInstall(unittest.TestCase):
         mgr = am.AppManagement(backend=fake)
         r = mgr.install("VideoLAN.VLC", confirm=1)
         self.assertFalse(r["ok"])
-        self.assertIn("confirm=true", r["reason"])
+        self.assertIn("needs the user's OK in VYUK's window", r["reason"])
         self.assertEqual([c[1] for c in fake.calls], ["search"])
 
     def test_install_with_confirmation_reports_id_and_landed_version(self):
@@ -319,7 +319,7 @@ class TestUpdate(unittest.TestCase):
         mgr = am.AppManagement(backend=fake)
         r = mgr.update("VideoLAN.VLC")
         self.assertFalse(r["ok"])
-        self.assertIn("confirm=true", r["reason"])
+        self.assertIn("needs the user's OK in VYUK's window", r["reason"])
         self.assertEqual(fake.calls, [])
 
     def test_update_not_installed_refuses(self):
@@ -374,7 +374,7 @@ class TestUpdate(unittest.TestCase):
         mgr = am.AppManagement(backend=fake)
         r = mgr.update_all()
         self.assertFalse(r["ok"])
-        self.assertIn("confirm=true", r["reason"])
+        self.assertIn("needs the user's OK in VYUK's window", r["reason"])
         self.assertEqual(fake.calls, [])
 
     def test_update_all_unreadable_pending_list_refuses_before_mutation(self):
@@ -427,7 +427,7 @@ class TestRemove(unittest.TestCase):
         mgr = am.AppManagement(backend=fake)
         r = mgr.remove("VideoLAN.VLC")
         self.assertFalse(r["ok"])
-        self.assertIn("confirm=true", r["reason"])
+        self.assertIn("needs the user's OK in VYUK's window", r["reason"])
         self.assertEqual(fake.calls, [])
 
     def test_remove_not_installed_refuses(self):
@@ -516,7 +516,7 @@ class TestRewiredTools(unittest.TestCase):
 
     def test_install_without_confirm_refuses_and_keeps_source_suffix(self):
         out = winget_install("VideoLAN.VLC")
-        self.assertIn("confirm=true", out)
+        self.assertIn("needs the user's OK in VYUK's window", out)
         self.assertIn("from winget", out)
         self.assertEqual([c[1] for c in self._fake.calls], ["search"])
 
@@ -567,7 +567,7 @@ class TestRewiredTools(unittest.TestCase):
 
     def test_upgrade_all_without_confirm_refuses(self):
         out = winget_upgrade_all()
-        self.assertIn("confirm=true", out)
+        self.assertIn("needs the user's OK in VYUK's window", out)
         self.assertEqual(self._fake.calls, [])
 
     def test_upgrade_all_up_to_date(self):
@@ -613,7 +613,7 @@ class TestRewiredTools(unittest.TestCase):
 
     def test_uninstall_without_confirm_refuses(self):
         out = uninstall_app("VLC media player")
-        self.assertIn("confirm=true", out)
+        self.assertIn("needs the user's OK in VYUK's window", out)
         self.assertEqual(self._fake.calls, [])
 
     def test_list_installed_apps_lists_winget_rows(self):

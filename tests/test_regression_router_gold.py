@@ -14,10 +14,13 @@ Working queries (must rank the right tool first):
 
 Audited-changed queries (must abstain with the audit's message, not
 hand the model a wrong tool):
-- "translate this text to French" (no language translation tool)
 - "convert a PDF to Word" (no document-format conversion tool)
 - "record my screen" (no video recording tool)
-- "screenshot of the second monitor" (no per-monitor capture tool)
+- "make a PowerPoint presentation" (no presentation-creation tool)
+
+Audit Batch B removed the false denials for translation, second-
+monitor capture, transcription, spreadsheet creation and lights,
+so those queries no longer abstain and are not pinned here.
 
 Stdlib unittest only.
 """
@@ -64,10 +67,10 @@ class TestRouterGoldQueries(unittest.TestCase):
 
     def test_audited_queries_abstain(self):
         cases = [
-            ("translate this text to French", "translates between languages"),
             ("convert a PDF to Word", "converts document formats"),
             ("record my screen", "records video"),
-            ("screenshot of the second monitor", "specific monitor by number"),
+            ("make a PowerPoint presentation",
+             "creates PowerPoint presentations"),
         ]
         for query, fragment in cases:
             out = _toolbox._find(_registry, query)
