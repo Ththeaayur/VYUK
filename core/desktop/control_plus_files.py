@@ -588,7 +588,7 @@ def empty_recycle_bin(confirm: bool = False) -> str:
     """Empty the Windows Recycle Bin. Requires confirm=true."""
     if not confirm:
         return ("Blocked by VYUK's trust layer: emptying the Recycle Bin is "
-                "permanent and needs confirm=true. Ask again with confirmation.")
+                "permanent and needs confirmation. Say yes to confirm it in VYUK's window.")
     if not _is_windows():
         return "The Recycle Bin is a Windows feature — this system is not Windows."
     try:
@@ -649,7 +649,8 @@ def download_file(url: str, destination: str = "",
     url = str(url).strip()
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https"):
-        return f"Refused: only http(s) URLs can be downloaded (got scheme '{parsed.scheme or 'none'}')."
+        return (f"Refused: only http(s) URLs can be downloaded (got scheme '{parsed.scheme or 'none'}'). "
+                "Open the link in your browser to download it there instead.")
     if destination:
         dest = Path(str(destination)).expanduser()
         if dest.is_dir():
@@ -662,7 +663,7 @@ def download_file(url: str, destination: str = "",
     if dest.exists() and not overwrite:
         return (f"Refused: {dest} already exists — the download "
                 "would overwrite it. Pick a different destination, "
-                "or re-call with overwrite=true to replace it.")
+                "or say yes to confirm replacing it in VYUK's window.")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(url, headers={"User-Agent": "NovaAI/1.0"})
@@ -670,7 +671,8 @@ def download_file(url: str, destination: str = "",
         with urllib.request.urlopen(req, timeout=30) as resp:
             length = resp.headers.get("Content-Length")
             if length and int(length) > _MAX_DOWNLOAD_BYTES:
-                return f"Refused: the file is {int(length)} bytes, over VYUK's 25 MB download cap."
+                return (f"Refused: the file is {int(length)} bytes, over VYUK's 25 MB download cap. "
+                        "I can open it in your browser to download it there, or fetch a smaller file.")
             tmp = dest.with_suffix(dest.suffix + ".part")
             with open(tmp, "wb") as fh:
                 while True:
@@ -694,7 +696,8 @@ def download_file(url: str, destination: str = "",
                     if written > _MAX_DOWNLOAD_BYTES:
                         fh.close()
                         tmp.unlink(missing_ok=True)
-                        return "Refused: the download exceeded VYUK's 25 MB cap and was deleted."
+                        return ("Refused: the download exceeded VYUK's 25 MB cap and was deleted. "
+                                "I can open it in your browser to download it there, or fetch a smaller file.")
                     fh.write(chunk)
             # Integrity (v4.4, audit): a clean EOF is not proof of a
             # complete transfer — when the server declared a length,

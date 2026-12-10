@@ -685,8 +685,8 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
                 return (
                     f"Refused: {action} would overwrite {len(collisions)} existing "
                     f"file(s) at the destination (first: {first}{size_txt}). "
-                    "Nothing was changed. Ask again with overwrite=true to "
-                    "replace them."
+                    "Nothing was changed. Say yes to confirm replacing "
+                    "them in VYUK's window."
                 )
 
             done = []       # (source, dest, bytes)
@@ -860,8 +860,9 @@ def file_control(action: str, path: str, destination: str = "", pattern: str = "
         if action == "delete":
             if not confirm:
                 return (
-                    f"Blocked by VYUK's trust layer: deleting '{src}' needs confirm=true. "
-                    "Even then it is moved to the central trash folder, not permanently deleted."
+                    f"Blocked by VYUK's trust layer: deleting '{src}' needs confirmation. "
+                    "Say yes to confirm it in VYUK's window. Even then it is moved to the "
+                    "central trash folder, not permanently deleted."
                 )
             if not src.exists():
                 # F-F203: the delete did not happen, so the verdict

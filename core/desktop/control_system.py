@@ -59,8 +59,8 @@ def close_application(name: str, confirm: bool = False) -> str:
         return "No application name given."
     if not confirm:
         return (
-            f"Blocked by VYUK's trust layer: closing '{name}' needs confirm=true. "
-            "Ask again with confirmation and VYUK will terminate it gracefully."
+            f"Blocked by VYUK's trust layer: closing '{name}' needs confirmation. "
+            "Say yes to confirm it in VYUK's window and VYUK will terminate it gracefully."
         )
     try:
         import psutil
@@ -312,8 +312,8 @@ def power_control(action: str, confirm: bool = False) -> str:
         return f"Unknown power action: '{action}'. Use one of: shutdown, restart, sleep."
     if action in ("shutdown", "restart") and not confirm:
         return (
-            f"Blocked by VYUK's trust layer: '{action}' needs confirm=true. "
-            "Ask again with confirmation if you really mean it."
+            f"Blocked by VYUK's trust layer: '{action}' needs confirmation. "
+            "Say yes to confirm it in VYUK's window if you really mean it."
         )
     if action == "sleep":
         if not _is_windows():
@@ -417,7 +417,7 @@ def open_path(path: str, confirm: bool = False) -> str:
             "Blocked by VYUK's trust layer: opening "
             f"'{target}' would RUN it ({target.suffix} is executable), "
             "not just open a document. If you really mean to run it, "
-            "ask again with confirm=true."
+            "say yes to confirm it in VYUK's window."
         )
     try:
         # R1b: the launch was requested; no read-back exists for

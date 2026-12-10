@@ -224,7 +224,7 @@ DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
     "run_routine", "save_routine",
     # files
     "file_control", "find_files", "open_path", "read_file",
-    "write_file",
+    "write_file", "write_spreadsheet",
     # browser
     "browser_control", "browser_read", "browser_click",
     "browser_type", "browser_select", "browser_press", "open_url",
@@ -257,7 +257,8 @@ DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
     # default Live profile; without these, a spoken named-tool
     # demand is answered in words and the tool never runs.
     "find_free_slots", "snooze_email",
-    "cancel_calendar_event", "reschedule_calendar_event",
+    "create_calendar_event", "cancel_calendar_event",
+    "reschedule_calendar_event",
     # Stage 0 features batch 3 (Group F, 2026-11-22): the money
     # actions — same shape as batch 2 above.
     "check_money_alerts", "portfolio_tracker",
@@ -274,7 +275,8 @@ DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
     # tool absent here is offered nowhere on desktop: a spoken
     # by-name demand ("do an internet search for AI news") is
     # answered in words and the tool never runs.
-    "web_search", "get_weather", "get_unread_email", "search_email",
+    "web_search", "research_writeup", "get_weather",
+    "get_unread_email", "search_email",
     "set_reminder", "get_todays_schedule", "get_upcoming_events",
     "get_email_triage", "world_clock", "speak_text",
     # Run #35 Bug 2, full-crack close (2026-12-09): the remaining

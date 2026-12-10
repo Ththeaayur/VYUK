@@ -1217,8 +1217,8 @@ def mouse_control(action: str, x: int = None, y: int = None, amount: int = 3,
                     f"Mouse '{action}' needs both x and y "
                     "coordinates — without them it would click "
                     "wherever the pointer happens to be. Pass x "
-                    "and y, or re-call with confirm=true to click "
-                    "at the current pointer position."
+                    "and y, or say yes to confirm it in VYUK's "
+                    "window to click at the current pointer position."
                 )
             # H23a: dispatch, then honesty about delivery — an
             # elevated foreground window drops synthetic input

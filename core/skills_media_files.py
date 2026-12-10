@@ -260,7 +260,7 @@ def batch_rename(folder: str, find: str, replace: str, confirm: bool = False,
                 f" ({len(collisions)} blocked by name collisions).{cap_note} "
                 "NOTHING was renamed.\n"
                 + "\n".join(lines)
-                + "\nCall again with confirm=true to rename the unblocked files.")
+                + "\nSay yes to confirm it in VYUK's window to rename the unblocked files.")
     renamed = 0
     errors = []
     for src, new_name in runnable:

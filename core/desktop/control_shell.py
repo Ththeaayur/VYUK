@@ -308,7 +308,8 @@ def _trust_decision(command: str, confirm: bool) -> tuple[str, str | None]:
         if _confirm_required(normalized, _code_view(normalized)):
             return "blocked", (
                 "Blocked by VYUK's trust layer: this command looks destructive "
-                f"('{command}'). If you really mean it, ask again with confirm=true."
+                f"('{command}'). If you really mean it, say yes to confirm "
+                "it in VYUK's window."
             )
     return "run", None
 

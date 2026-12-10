@@ -355,6 +355,15 @@ class GeminiLiveSessionLifecycleMixin:
         full_prompt += f"\n\n{injection.PROMPT_RULE}"
         if router_prompt:
             full_prompt += f"\n\n{router_prompt}"
+        full_prompt += (
+            "\n\nA build is not a goal loop: when the user asks you "
+            "to make or build something, do it as a chain of tool "
+            "calls across turns - create the file, then run it, "
+            "then check the result - and keep going until the job "
+            "is done or a tool refuses.")
+        full_prompt += (
+            "\n\nMulti-step goals: run via saved plans here; "
+            "free-form loops need the text brain.")
         # Conversion Wave 8: context ledger + prompt-cache-first
         # assembly, enforced BEFORE the brain call. The stable
         # prefix (persona + language directive) is assembled

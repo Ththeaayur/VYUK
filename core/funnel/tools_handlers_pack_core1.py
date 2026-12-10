@@ -14,7 +14,7 @@ class CorePacksMixin:
         # 1. Launch Application
         self.register(
             name="launch_application",
-            description="Launch or open a desktop application by common name (e.g., notepad, calculator, chrome, spotify, explorer). Pass arguments to hand the app command-line arguments (e.g. a file path to open); Windows app links (Settings, WhatsApp) can't take arguments and will say so. On macOS it opens the .app by name (Google Chrome for 'chrome', TextEdit for 'notepad') via 'open -a', or a bundle path, and verifies the app is running.",
+            description="Launch or open a desktop application by common name (e.g., notepad, calculator, chrome, spotify, explorer) - or give the full path to a program (.exe, script, game) to launch that. Pass arguments to hand the app command-line arguments (e.g. a file path to open); Windows app links (Settings, WhatsApp) can't take arguments and will say so. On macOS it opens the .app by name (Google Chrome for 'chrome', TextEdit for 'notepad') via 'open -a', or a bundle path, and verifies the app is running.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -291,7 +291,7 @@ class CorePacksMixin:
         # 12. Write File
         self.register(
             name="write_file",
-            description="Write text content to a file on disk, replacing the file (or adding to its end with append=true). Creates parent directories if needed. The file must be inside a folder VYUK is allowed to use — a write outside the allowed folders is refused, and the refusal names them, so retry inside one of them. To change only part of an existing file use replace_in_file; to read a file back use read_file.",
+            description="Write text to a file - including code: use this to write or rewrite a program, script, app or document file - replacing the file (or adding to its end with append=true). Creates parent directories if needed. The file must be inside a folder VYUK is allowed to use — a write outside the allowed folders is refused, and the refusal names them, so retry inside one of them. To change only part of an existing file use replace_in_file; to read a file back use read_file.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -427,7 +427,7 @@ class CorePacksMixin:
         )
         self.register(
             name="run_command",
-            description="Run a shell command on the user's computer and return its output. Destructive commands (recursive delete, shutdown, reg delete) are blocked unless confirm is true; disk format/wipe commands are always refused. Long output is head-truncated by default; pass tail=true to keep the END instead (logs, build output), and max_lines to first trim the output to that many lines from the same end. Pass working_directory to run inside a specific folder — a path that isn't an existing folder is refused and nothing runs. Pass background=true to launch a long command as a managed background job and get a job id back immediately; then call again with action='poll' (output since the last poll plus running/exited state), action='wait' (block up to timeout seconds for the final output tail and exit code), action='cancel' (kill the job's whole process tree) or action='list', with job_id set and command left empty — job actions never re-run the trust layer, which is applied once, at launch.",
+            description="Run a shell command - including running a program, script, app or game you just wrote (e.g. python game.py), installing packages, compiling, or building - and return its output. Destructive commands (recursive delete, shutdown, reg delete) are blocked unless confirm is true; disk format/wipe commands are always refused. Long output is head-truncated by default; pass tail=true to keep the END instead (logs, build output), and max_lines to first trim the output to that many lines from the same end. Pass working_directory to run inside a specific folder — a path that isn't an existing folder is refused and nothing runs. Pass background=true to launch a long command as a managed background job and get a job id back immediately; then call again with action='poll' (output since the last poll plus running/exited state), action='wait' (block up to timeout seconds for the final output tail and exit code), action='cancel' (kill the job's whole process tree) or action='list', with job_id set and command left empty — job actions never re-run the trust layer, which is applied once, at launch.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -471,7 +471,7 @@ class CorePacksMixin:
             # per-folder _nova_trash — they move to VYUK's central
             # trash root, recorded in its manifest, and can be
             # restored via control.restore_from_trash.
-            description="Real file management: list a folder, find files by glob pattern, copy/move/rename files, create folders, create a file with content, get file info, or delete (moves to VYUK's central trash, recorded in the trash manifest and restorable, requires confirm). For reading a file's text, read_file; for searching inside files, search_file_contents.",
+            description="Real file management: list a folder, find files by glob pattern, copy/move/rename files, create folders, create a file with content - including code: use this to write a program, script, app or game file, then run it with run_command, get file info, or delete (moves to VYUK's central trash, recorded in the trash manifest and restorable, requires confirm). For reading a file's text, read_file; for searching inside files, search_file_contents.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -591,11 +591,12 @@ class CorePacksMixin:
         )
         self.register(
             name="open_path",
-            description="Open a file or folder with the operating system's default application (like double-clicking it). To start a program by name instead, launch_application; for a web address, open_url.",
+            description="Open a file or folder with its default app - opening a program or script file RUNS it (ask the user to confirm first)",
             parameters={
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "File or folder path to open"}
+                    "path": {"type": "string", "description": "File or folder path to open"},
+                    "confirm": {"type": "boolean", "description": "Must be true to run a program or script file (default false)"}
                 },
                 "required": ["path"],
             },

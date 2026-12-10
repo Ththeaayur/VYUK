@@ -322,7 +322,7 @@ def winget_install(query: str, confirm: bool = False,
         "Windows 10/11 as 'App Installer', which this PC doesn't have.")
     if unavailable is not None:
         return unavailable
-    if "needs confirm=true" in reason:
+    if "needs the user's OK in VYUK's window" in reason:
         # The wrapper's refusal names the package without its
         # source; this tool's own sentence keeps the
         # ", from <source>" the user has always heard.
@@ -331,8 +331,8 @@ def winget_install(query: str, confirm: bool = False,
         source = result.get("source") or ""
         return (f"Installing '{name}' (package {package_id}"
                 + (f", from {source}" if source else "")
-                + ") downloads software onto this PC and needs confirm=true. "
-                "Ask again with confirmation.")
+                + ") downloads software onto this PC and needs the user's OK in "
+                "VYUK's window. Say yes to confirm it in VYUK's window.")
     return reason
 
 
@@ -395,9 +395,10 @@ def winget_upgrade_all(confirm: bool = False, cancel_token=None) -> str:
 
     result = am.update_all(confirm=confirm, cancel_token=cancel_token)
     reason = result.get("reason") or ""
-    if "needs confirm=true" in reason:
+    if "needs the user's OK in VYUK's window" in reason:
         return ("Updating every app downloads and installs new versions across "
-                "this PC and needs confirm=true. Ask again with confirmation.")
+                "this PC and needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     unavailable = _engine_unavailable_prose(
         reason,
         "winget (the Windows Package Manager) isn't available on this PC, "
@@ -810,7 +811,8 @@ def set_startup_program(name: str, enabled: bool, confirm: bool = False) -> str:
     verb = "Enabling" if enabled else "Disabling"
     if not confirm:
         return (f"{verb} the startup program '{name}' changes what runs at "
-                "sign-in and needs confirm=true. Ask again with confirmation.")
+                "sign-in and needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _set_startup_program_mac(name, enabled)
     if not _is_windows():

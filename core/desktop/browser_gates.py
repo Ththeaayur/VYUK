@@ -54,7 +54,7 @@ def _dangerous_click_verdict(target: str, identity: str,
     return (
         f"Refused: '{target}' looks like a payment or destructive action. "
         "I never click those on a guess — if the user really wants this "
-        "exact click, they must confirm it (pass confirm=true)."
+        "exact click, say yes to confirm it in VYUK's window."
     )
 
 
@@ -146,7 +146,7 @@ def _file_input_verdict(target: str, identity: str,
     return (
         f"Refused: '{target}' attaches a file to the page. I never "
         "attach files on a guess — if the user really wants this "
-        "exact click, they must confirm it (pass confirm=true)."
+        "exact click, say yes to confirm it in VYUK's window."
     )
 
 
@@ -232,8 +232,8 @@ def _dangerous_submit_verdict(tool_name: str, target: str,
     return (
         f"Refused: submitting '{target}' looks like a payment or "
         "destructive action. I never submit those on a guess — if "
-        "the user really wants this exact submit, they must "
-        "confirm it (pass confirm=true)."
+        "the user really wants this exact submit, say yes to "
+        "confirm it in VYUK's window."
     )
 
 
@@ -265,8 +265,8 @@ def _uninspectable_submit_verdict(tool_name: str, target: str,
     return (
         f"Refused: the form behind '{target}' could not be "
         "inspected, so I can't tell whether submitting it is "
-        "safe — if the user really wants this exact submit, they "
-        "must confirm it (pass confirm=true)."
+        "safe — if the user really wants this exact submit, say "
+        "yes to confirm it in VYUK's window."
     )
 
 
@@ -304,8 +304,8 @@ def _raw_point_verdict(target_desc: str,
         "element could be read at that point, so I can't tell "
         "whether it pays, submits or deletes something. I never "
         "click unclassifiable points on a guess — if the user "
-        "really wants this exact click, they must confirm it "
-        "(pass confirm=true)."
+        "really wants this exact click, say yes to confirm it "
+        "in VYUK's window."
     )
 
 

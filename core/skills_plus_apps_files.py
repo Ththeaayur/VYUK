@@ -278,7 +278,8 @@ def uninstall_app(name: str, confirm: bool = False, cancel_token=None) -> str:
     """
     if not confirm:
         return (f"Uninstalling '{name}' removes the app from this PC and needs "
-                "confirm=true. Ask again with confirmation.")
+                "the user's OK in VYUK's window. Say yes to confirm it in "
+                "VYUK's window.")
     wanted = (name or "").strip()
     if not wanted:
         return "Uninstall needs the name of an app (see list_installed_apps)."
@@ -335,12 +336,13 @@ def uninstall_app(name: str, confirm: bool = False, cancel_token=None) -> str:
         from .funnel.tool_result import cancelled_result
         return cancelled_result(result.get("reason") or "")
     reason = result.get("reason") or ""
-    if "needs confirm=true" in reason:
+    if "needs the user's OK in VYUK's window" in reason:
         # Defensive: confirm was already checked above, so the
         # wrapper should never refuse here — but if it does, this
         # tool's own sentence names the app, not the id.
         return (f"Uninstalling '{package_name}' removes the app from this PC and needs "
-                "confirm=true. Ask again with confirmation.")
+                "the user's OK in VYUK's window. Say yes to confirm it in "
+                "VYUK's window.")
     unavailable = _engine_unavailable_prose(
         reason,
         "winget (the Windows Package Manager) isn't available on this PC, "

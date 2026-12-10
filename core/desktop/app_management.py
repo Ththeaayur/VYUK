@@ -630,8 +630,9 @@ class AppManagement:
         if confirm is True:
             return None
         return (
-            f"{what} needs confirm=true — the user must approve this "
-            "exact action first. Ask again with confirmation."
+            f"{what} needs the user's OK in VYUK's window - the user "
+            "must approve this exact action first. Say yes to confirm "
+            "it in VYUK's window."
         )
 
     # -- mutating calls ------------------------------------------------

@@ -709,8 +709,9 @@ class BrowserAutomation:
         if not (clean.startswith("http://")
                 or clean.startswith("https://")):
             return _fail("bad_input",
-                         f"navigate refuses {clean!r} — only http(s) "
-                         "URLs are navigated to", page)
+                         "I can only open http(s) web addresses in the "
+                         "browser. For a file on your computer, use "
+                         "open_path instead.", page)
         # Settle BEFORE navigating away: the current page may still
         # be loading, and navigating off a half-loaded page would
         # silently abandon its in-flight load. 10b ruling #28g:

@@ -162,7 +162,9 @@ def describe_current_files() -> str:
         from .document_memory import OCR_HELD_REASON
 
         return (f"I can see you sent {names}, but I can't read images "
-                f"yet — {OCR_HELD_REASON}")
+                f"yet — {OCR_HELD_REASON}. Open the image on screen and "
+                "ask me what's on it, or paste the text, and I can work "
+                "from that.")
     if any(e["image_held"] for e in _CURRENT_FILES):
         return (f"Got {names} — what do you want to know about it? "
                 f"The photos in there I can't read yet; the rest I can.")

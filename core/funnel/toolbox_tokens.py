@@ -32,9 +32,13 @@ ROUTER_PROMPT = (
     "then action 'describe' for the chosen tool's exact "
     "arguments if you need them, then action 'call' with the "
     "tool name and its arguments — or call the router directly "
-    "when you already know the tool. Both paths run the real "
+    "when you already know the tool. Routers compose: a build "
+    "is several router calls in sequence (create, then run, "
+    "then check), not one call. Both paths run the real "
     "tool with the same confirmations, so a refusal either "
-    "returns is final — report it, never retry around it. "
+    "returns is final - report it, never retry around it, "
+    "unless the refusal is a stale 'no tool' abstention that "
+    "no longer matches the catalogue. "
     # v5.50 (programme item 45): the two round-economy shortcuts.
     "If a find result calls its top match a confident match, "
     "that tool's full declaration is already in the result — "
@@ -322,6 +326,10 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                      "track my goal", "what are my goals"),
     "voice_memos": ("my voice memos", "play my voice memo",
                     "what voice memos do I have", "play that memo"),
+    "transcribe_audio": ("transcribe this audio", "transcribe the recording",
+                         "transcribe my voice memo",
+                         "transcribe this recording"),
+    "transcribe_video": ("transcribe this video", "transcribe the video"),
     "get_unread_email": ("new mail", "unread messages", "check my inbox"),
     "get_email_triage": ("what needs a reply", "which emails need a reply",
                          "triage my inbox", "summarize my emails",
@@ -522,10 +530,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "groups": (("translat",),),
         "forbidden": ("type_text", "uia_type_text", "browser_type"),
         "reason": "typing text is not translating it",
-        "unsupported": ("No tool in the catalogue translates "
-                        "between languages. (morse_translate converts "
-                        "text to Morse code only; it is not language "
-                        "translation.)"),
+        "unsupported": None,
         "exclude_phrases": ("morse",),
     },
     {
@@ -563,10 +568,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "forbidden": ("take_screenshot", "screenshot_region",
                       "capture_window"),
         "reason": "no capture tool targets a monitor by number",
-        "unsupported": ("No tool in the catalogue captures a specific "
-                        "monitor by number. take_screenshot captures "
-                        "the screen; screenshot_region captures a "
-                        "rectangle you give coordinates for."),
+        "unsupported": None,
     },
     {
         "id": "webpage-reading-vs-open-path",
@@ -584,9 +586,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                       "audio_speed_change", "record_audio",
                       "list_audio_devices"),
         "reason": "editing or recording audio is not transcribing it",
-        "unsupported": ("No tool in the catalogue transcribes audio "
-                        "to text. record_audio records; it does not "
-                        "transcribe."),
+        "unsupported": None,
     },
     {
         "id": "email-summary-vs-mail-read",
@@ -603,13 +603,12 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
     {
         "id": "presentation-spreadsheet-creation",
         "groups": (("make", "create", "build"),
-                    ("powerpoint", "presentation", "spreadsheet",
-                     "excel")),
+                    ("powerpoint", "presentation")),
         "forbidden": ("create_plan", "make_sprite_sheet",
                       "make_collage", "make_wallpaper"),
-        "reason": "a plan or an image is not a presentation/spreadsheet",
+        "reason": "a plan or an image is not a presentation",
         "unsupported": ("No tool in the catalogue creates PowerPoint "
-                        "presentations or spreadsheets."),
+                        "presentations."),
     },
     {
         "id": "lights-actuation-vs-pc-power",
@@ -617,10 +616,9 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                     ("light", "lamp", "bedroom")),
         "forbidden": ("power_control",),
         "reason": "this computer's power is not a room light",
-        "unsupported": ("No tool in the catalogue switches lights or "
-                        "home devices on or off. The iot_* tools "
-                        "describe caller-supplied device labels only; "
-                        "power_control is this computer's power."),
+        "unsupported": ("No hub is configured - home_control switches "
+                        "lights once a Home Assistant hub is set up in "
+                        "Settings; without one I can't reach them."),
     },
     {
         "id": "file-version-recovery",

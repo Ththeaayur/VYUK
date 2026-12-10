@@ -8,6 +8,7 @@ their sole user resolves through self.
 # INTENTIONAL (skills split B49): imports exactly the names the moved code
 # resolves by bare name (prover-verified; see prove_tools_handlers_p2.py).
 import atexit
+import logging
 import os
 import shutil
 import subprocess
@@ -23,6 +24,8 @@ from .tools_handlers_frame_launch import (
     _start_apps_inventory,
     _verify_launch,
 )
+
+log = logging.getLogger(__name__)
 
 # Tier 7 (L18): spawned launch children, tracked so they can
 # be reaped (poll() collects a finished child's exit status
@@ -236,8 +239,10 @@ class ToolHandlersCaptureLaunchMixin:
                 _allowed, _why = _cg.ensure_capture_allowed(
                     "screenshot_save")
             except Exception as e:  # noqa: BLE001 — broken guard
-                return (f"Screenshot save refused: the capture "
-                        f"guard could not run ({e}).")
+                log.exception("screenshot save guard could not run")
+                return ("Screenshot save refused: the safety check "
+                        "for saving screenshots could not run, so "
+                        "nothing was saved. Try again.")
             if not _allowed:
                 return f"Screenshot save refused: {_why}"
 

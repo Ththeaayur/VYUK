@@ -37,6 +37,9 @@ def _render_tool_protocol(budget_tokens: int | None = None,
         '{"tool": "<tool name>", "arguments": {<arguments>}}',
         "To answer the user instead, reply with plain text only — no JSON. "
         "One tool per reply; you will see its result before continuing.",
+        "A bigger job is several tool calls in a row - create the file, "
+        "then run it, then check the result. Keep going until the job is "
+        "done or a tool refuses.",
         "",
         "UNTRUSTED CONTENT — " + injection.PROMPT_RULE,
         # Phase 2 (audit 6 B10): tool results arrive inside

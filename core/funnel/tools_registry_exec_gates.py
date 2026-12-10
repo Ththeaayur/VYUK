@@ -94,10 +94,10 @@ class ToolRegistryExecGatesMixin:
             ctx._audit_gate["value"] = "refused:failsafe-unavailable"
             return ctx._audited({"status": "error", "kind": "refused",
                              "message": (
-                                 "VYUK's failsafe could not be consulted "
-                                 f"({_fs_reason}) — this non-read tool was "
-                                 "not run until the safeguard can be "
-                                 "verified. Nothing was run.")})
+                                 "Something inside VYUK broke while "
+                                 "checking the safety of that action, so "
+                                 "I didn't run it. Try again, and if it "
+                                 "keeps happening run the doctor check.")})
         if _fs_state is FailsafeState.TRIPPED and not _is_read:
             self._log_activity(
                 ctx.name,
@@ -282,7 +282,9 @@ class ToolRegistryExecGatesMixin:
                                          f"folder. VYUK will not write into "
                                          f"its own program folders (core, "
                                          f"gui, plugins), and no "
-                                         f"confirmation can override that.")})
+                                         f"confirmation can override that. "
+                                         f"Write it in one of your own "
+                                         f"folders instead, e.g. Documents.")})
 
     def _exec_echo(self, ctx):
         # GAPS-12: MCP calls skip this stage — the echo guard
@@ -334,12 +336,10 @@ class ToolRegistryExecGatesMixin:
             return ctx._audited({
                 "status": "error", "kind": "refused",
                 "message": (
-                    f"Stopped: '{ctx.name}' was refused because "
-                    "the echo guard could not be consulted, so "
-                    "the text could not be verified as not "
-                    "repeating the user's own instruction — "
-                    "nothing was typed or pasted. Fix the guard "
-                    "and retry.")})
+                    "Something inside VYUK broke while checking "
+                    "that text, so I didn't type it. Try again, "
+                    "and if it keeps happening run the doctor "
+                    "check.")})
         if _echo_payload is not None:
             self._log_activity(
                 ctx.name, "error: echo guard — payload repeats the "
