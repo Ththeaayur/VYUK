@@ -28,7 +28,7 @@ of the `gh-pages` branch, never automatic, never from a dev branch.
   no measured sizes, no draft Release). The Windows card says
   so explicitly and its button is an in-page anchor, not a
   download link. Unblocked by: a green Phase 1 runner run and
-  a draft Release with the real `VYUK-Setup-6.3.0.exe`, its
+  a draft Release with the real `VYUK-Setup-1.0.0.exe`, its
   measured size and SHA-256. Do NOT fill in "about 800 MB" —
   that was plan arithmetic, never a measurement.
 - **VirusTotal link** — no link is invented. The page says a

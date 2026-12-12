@@ -31,19 +31,19 @@ SETTING_EXPLANATIONS = (
         "Where VYUK does her thinking — in the cloud or on "
         "this PC. The choice applies the next time you "
         "connect.",
-        "Settings → How VYUK thinks",
+        "Settings → Connections",
         "wiring: reset brain choice to the default engine"),
     SettingExplanation(
         "voice", "Voice",
         "How VYUK sounds when she speaks, and which voice "
         "she uses for each language.",
-        "Settings → Voice",
+        "Settings → Voice & language",
         "wiring: reset voice to the default voice"),
     SettingExplanation(
         "microphone", "Microphone",
         "Which microphone VYUK listens through, and how "
         "sensitive she is to your voice.",
-        "Settings → Microphone",
+        "Settings → Voice & language",
         "wiring: reset microphone to the default device"),
     SettingExplanation(
         "appearance", "Appearance",
@@ -61,7 +61,7 @@ SETTING_EXPLANATIONS = (
         "privacy_security", "Privacy & security",
         "Who VYUK takes orders from, and what needs your "
         "OK first.",
-        "Settings → Privacy & security",
+        "Settings → Privacy & permissions",
         "wiring: reset confirm-gate allowlist"),
     SettingExplanation(
         "continuous_display", "A choice about watching what you do",
@@ -91,6 +91,15 @@ SETTING_EXPLANATIONS = (
         "Her health, at a glance — what passed, what "
         "needs a look, and what to do next.",
         "Settings → Advanced → Doctor",
+        ""),
+    SettingExplanation(
+        "stopping", "Stopping VYUK",
+        "Typed stop and the Stop button stop VYUK on this "
+        "PC. A spoken stop during Gemini Live voice is "
+        "heard by Gemini, not checked on this PC first, "
+        "so use the Stop button when you need a certain "
+        "stop. Closing the window quits VYUK fully.",
+        "Chat → Stop button",
         ""),
     SettingExplanation(
         "report_problem", "Report a problem",

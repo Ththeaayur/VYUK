@@ -68,7 +68,6 @@ LEGACY_ERROR_STATUS = "error"
 REFUSAL_MARKERS = (
     "Blocked by VYUK's trust layer",
     "Refused:",
-    "needs confirm=true",
     "Ask again with confirmation",
     "needs the user's OK in VYUK's window",
 )
@@ -213,6 +212,8 @@ _FAILURE_SENTENCE_RE = re.compile(
 # happen because no browser session is active.
 _FAILURE_OPENERS = (
     "No controllable browser session is active.",
+    "Error:",
+    "Failed:",
 )
 
 

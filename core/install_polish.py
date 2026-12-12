@@ -12,10 +12,11 @@ can explain anything.
    InfoBeforeFile) and in docs/installing-vyuk.md. The copy lives
    here so the installer note, the doc and any in-app surface
    cannot drift apart: tests pin the key phrases in all of them.
-2. Lite-pack first-run progress. The installer bundles the Lite
-   brain pack only (GitHub Releases caps a single asset at 2 GiB);
-   Balanced/Quality download on first run from Hugging Face via
-   the existing downloader, and must never block first use.
+2. Brain-pack first-run progress. The Slim installer bundles
+   Whisper and the Kokoro voice, not a brain pack: the Lite,
+   Balanced and Quality brains download on first run from
+   Hugging Face via the existing downloader, and must never
+   block first use.
    describe_pack_progress() turns the pack_progress() snapshot
    into honest per-stage lines — what is downloading, how big,
    how far, what works meanwhile — using real byte counts only.
@@ -111,12 +112,8 @@ def smartscreen_note_text() -> str:
 # suite pins them equal so a floor change here cannot drift.
 # The GGUF's SHA-256 is pinned in MODEL_TIERS["lite"].
 LITE_PACK_FILES = (
-    ("models/Qwen3-1.7B-Q4_K_M.gguf", 1_000_000_000, "file"),
     ("voices/kokoro/kokoro-v1.0.onnx", 1_000_000, "file"),
     ("voices/kokoro/voices-v1.0.bin", 100_000, "file"),
-    ("voices/en_US-amy-medium.onnx", 50_000_000, "file"),
-    ("voices/en_US-amy-medium.onnx.json", 1, "file"),
-    ("voices/vosk/vosk-model-small-en-us-0.15", 50_000_000, "tree"),
     ("whisper", 10_000_000, "whisper"),
 )
 

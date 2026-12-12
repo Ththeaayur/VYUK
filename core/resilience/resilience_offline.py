@@ -192,6 +192,11 @@ def download_resumable(url: str, dest_path: str,
         return {"status": "error", "error": str(exc),
                 "bytes_written": written,
                 "dest": dest_path}
+    from .. import record_family as _rf
+
+    _rf.record_egress_quiet(
+        "download-site", "download-request",
+        purpose="to download a file", bytes_band=">100KB")
     digest = None
     if expected_sha256 is not None:
         hasher = hashlib.sha256()

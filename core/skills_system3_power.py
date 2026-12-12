@@ -174,8 +174,8 @@ def hibernate_setting(action: str = "status",
         return (f"Unknown hibernate action: '{action}'. "
                 "Use one of: on, off, status.")
     if act != "status" and not confirm:
-        return (f"Changing hibernation ({act}) needs confirm=true — "
-                "ask again with confirmation.")
+        return (f"Changing hibernation ({act}) needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     if _is_macos():
         if act != "status":
             return _mac_refusal(
@@ -245,8 +245,8 @@ def fast_startup_control(action: str = "status",
         return (f"Unknown fast-startup action: '{action}'. "
                 "Use one of: status, on, off.")
     if act != "status" and not confirm:
-        return (f"Changing Fast Startup ({act}) needs confirm=true — "
-                "ask again with confirmation.")
+        return (f"Changing Fast Startup ({act}) needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _mac_refusal(
             "Fast Startup",

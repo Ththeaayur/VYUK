@@ -5,11 +5,18 @@
         [--version 6.4.0] [--url https://.../vyuk-update-6.4.0.zip]
         [--verify]
 
-What it does: zips the app-code tree at --tree (a source checkout,
-or the frozen app's tree when one exists — the tree whose
-core/version.py IS the new version) into the update zip the feed
-points at, and prints the manifest fields for that zip (version,
-url, sha256) as JSON on stdout, plus the zip size and file count.
+What it does: zips the app-code tree at --tree (a source checkout
+whose core/version.py IS the new version) into the update zip the
+feed points at, and prints the manifest fields for that zip
+(version, url, sha256) as JSON on stdout, plus the zip size and
+file count.
+
+Frozen Windows installs do not apply this zip: the frozen app
+cannot load loose .py files, so the updater gates apply off there
+and tells the user to download the new installer instead. This
+builder serves source installs (and any future frozen updater
+that replaces the whole install); a zip built from a frozen tree
+is not a working Windows update.
 
 ZIP SHAPE — bare tree, by design. The extractor
 (core/health/updater_stage._extract_staged) accepts two shapes: a
@@ -18,10 +25,8 @@ one top folder named after the package root. The wrapped shape
 keys on the RUNNING install's directory name, which the release
 machine cannot know — a zip wrapped in the wrong name stages a
 stray folder instead of a package tree. The bare tree has no such
-dependency: the extractor handles it with no prefix, and it is
-the same shape for a source tree and a frozen tree (the frozen
-app's package root holds core/ at its top, exactly like the
-source tree). The verifier (scripts/verify_update_zip.py)
+dependency: the extractor handles it with no prefix. The
+verifier (scripts/verify_update_zip.py)
 checks both shapes with the extractor's own prefix rule, so a
 wrapped zip still verifies — but the builder only ever emits the
 bare shape.
@@ -62,9 +67,8 @@ docs/update-feed/README.md. The verifier includes the install-
 manifest check: the tree must carry a SIGNED
 install_manifest.json (+ .sig, same release key) covering its
 *.py files, because apply_staged() refuses a staged tree whose
-install manifest does not verify — a frozen tree carries one
-from the ship-gate; a source tree needs one made first
-(packaging/gen_install_manifest.py + sign_manifest.py). A
+install manifest does not verify — a source tree needs one made
+first (packaging/gen_install_manifest.py + sign_manifest.py). A
 --public-key override exists for dev/test keys only; release
 runs never pass it — the default is the pinned release key.
 

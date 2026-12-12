@@ -108,12 +108,13 @@ def store_install_ready(browser="chrome"):
     """True when the store listing for ``browser`` is published
     enough that the store page the connect tap opens can install
     the add-on: a store-assigned id is configured in
-    ``browser_extension/extension_ids.json`` (Chrome/Edge), or
-    the Firefox gecko id is configured (its AMO slug is final
-    once the listing exists). None is returned as False — an
-    unreadable config reads as not ready, never as ready.
-    Never raises."""
+    ``browser_extension/extension_ids.json`` (Chrome/Edge). The
+    Firefox gecko id is known before submission, so it never
+    proves an AMO listing exists. An unreadable config reads
+    as not ready, never as ready. Never raises."""
     browser = str(browser or "chrome").lower()
+    if browser not in ("chrome", "edge"):
+        return False
     try:
         from .extension_ids import load_store_ids
         ids = load_store_ids()
@@ -221,12 +222,12 @@ def guidance_for(state, *, browser="chrome", store_ready=None) -> str:
                 "add the VYUK add-on there, then tap 'Check again'.")
         else:
             store_line = (
-                "Tap 'Connect my browser' — one tap, it sets the "
+                "Tap 'Connect my browser' - one tap, it sets the "
                 "browser link up again and checks whether the "
                 "add-on answers. The add-on's store listing isn't "
-                "published yet, so the store page the tap opens "
-                "can't install it yet — that listing is still to "
-                "come, not something this tap finishes today.")
+                "published yet, so there is no store page to "
+                "open; the tap walks you through adding the copy "
+                "VYUK ships, or connecting Chrome directly.")
         return (
             "The browser add-on isn't answering. I can't tell "
             "from here whether it's missing, switched off in your "

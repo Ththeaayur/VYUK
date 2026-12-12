@@ -357,8 +357,9 @@ def grocery_list(action: str = "", item: str = "",
             # and never claim a count the deletes didn't earn.
             if not confirm:
                 return (f"Clearing the grocery list would remove "
-                        f"{_count_word(len(facts))} — ask again with "
-                        f"confirm=true if that's really what you want.")
+                        f"{_count_word(len(facts))} - it needs the user's OK "
+                        "in VYUK's window. Say yes to confirm it in "
+                        "VYUK's window if that's really what you want.")
             removed = 0
             for fact in facts:
                 if _store().delete_fact(fact["id"]):

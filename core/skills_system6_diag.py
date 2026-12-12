@@ -120,9 +120,10 @@ def wifi_dead_spot_map(action: str = "report", room: str = "",
         if readings and not confirm:
             return (f"Starting a new Wi-Fi walk would clear the "
                     f"previous map ({len(readings)} reading"
-                    f"{'s' if len(readings) != 1 else ''}) — it "
-                    "needs confirm=true. Ask again with confirmation "
-                    "to clear it, or 'report' to see the map first.")
+                    f"{'s' if len(readings) != 1 else ''}) - clearing "
+                    "it needs the user's OK in VYUK's window. Say yes "
+                    "to confirm it in VYUK's window, or use 'report' "
+                    "to see the map first.")
         fresh = {"session_started": _now(), "readings": []}
         # F-02: the save result used to be ignored, so a failed
         # write still reported a started (and cleared) walk. A

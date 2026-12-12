@@ -121,6 +121,17 @@ See `docs/CODE_HEALTH.md` for the evidence. In short:
 A registry change touches everything (779 tools): run the registry
 import test, not just the module test.
 
+## Bug hunts and audits: write the list down first
+
+Before fixing anything from a bug hunt or audit, write the full
+finding list to a file: every item, its tier or severity, and the
+evidence for it. Fix from that file and mark items off in it. A
+list that lives only in a chat or in someone's head is lost the
+moment the session ends, and the next audit has to re-hunt the
+same surfaces instead of verifying the list. This rule exists
+because exactly that happened: a hunt's lower-tier items were
+never saved and could not be recovered.
+
 ## Where the decision history lives
 
 The plans live outside the repo, in `~/workspace/` — linked from

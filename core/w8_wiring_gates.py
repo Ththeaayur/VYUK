@@ -107,7 +107,6 @@ LEARNING_EXPIRY_OWED = (
 _REFUSAL_MARKERS = (
     "Blocked by VYUK's trust layer",
     "Refused:",
-    "needs confirm=true",
     "Ask again with confirmation",
     "needs the user's OK in VYUK's window",
 )

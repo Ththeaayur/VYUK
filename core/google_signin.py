@@ -186,172 +186,184 @@ _SCOPE_CAPABILITIES = {
         "creating and changing calendar events",
     "https://www.googleapis.com/auth/gmail.send":
         "sending mail",
+    "https://www.googleapis.com/auth/gmail.readonly":
+        "reading your mail",
+    "https://www.googleapis.com/auth/gmail.compose":
+        "saving mail drafts",
+    "https://www.googleapis.com/auth/calendar.readonly":
+        "reading your calendar",
+    "https://www.googleapis.com/auth/youtube.upload":
+        "uploading videos to YouTube",
+    "https://www.googleapis.com/auth/youtube.force-ssl":
+        "managing your YouTube videos",
 }
 
 
-def _missing_capabilities(granted) -> list[str]:
-    """The capabilities the granted scopes do NOT cover, in
-    VYUK_SCOPES order, deduplicated. [] when nothing is missing
-    or when the grant can't be determined (None — don't guess)."""
+def _missing_capabilities(granted, requested=None) -> list[str]:
     if granted is None:
         return []
     try:
         granted_set = {str(s) for s in granted}
-    except Exception:  # noqa: BLE001 — unusable = don't guess
+    except Exception:
         return []
     missing: list[str] = []
-    for scope in VYUK_SCOPES:
+    for scope in (VYUK_SCOPES if requested is None else requested):
         if scope not in granted_set:
-            capability = _SCOPE_CAPABILITIES.get(scope, scope)
+            capability = _SCOPE_CAPABILITIES.get(
+                scope, "a Google permission VYUK asked for")
             if capability not in missing:
                 missing.append(capability)
     return missing
 
 
-def _restore_token_files(previous: dict) -> None:
-    """Rolls both token files back to their pre-save contents
-    (A2): `previous` maps filename → raw file text, or None when
-    the file did not exist. Best-effort — a failed rollback is
-    reported by the caller, never raised."""
-    for name, old in previous.items():
-        try:
-            path = _token._token_path(name)
-            if old is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_text(old, encoding="utf-8")
-        except Exception:  # noqa: BLE001 — rollback is best-effort
-            pass
+def _snapshot_token_stores() -> dict:
+    return {
+        name: _token._snapshot_token_store(name)
+        for name in (GEMINI_TOKEN_FILENAME, GOOGLE_TOKEN_FILENAME)
+    }
 
 
-def _snapshot_token_files() -> dict:
-    """The current raw contents of both token files (A2) — the
-    rollback baseline for the dual save. Raw text, so a restore
-    is exact (protected envelopes included)."""
-    previous: dict = {}
-    for name in (GEMINI_TOKEN_FILENAME, GOOGLE_TOKEN_FILENAME):
-        try:
-            path = _token._token_path(name)
-            previous[name] = (
-                path.read_text(encoding="utf-8") if path.exists() else None)
-        except Exception:  # noqa: BLE001 — unreadable = absent
-            previous[name] = None
-    return previous
+def _restore_token_stores(previous: dict) -> bool:
+    restored = True
+    for name, snapshot in previous.items():
+        if not _token._restore_token_store(name, snapshot):
+            restored = False
+    return restored
 
 
-def connect_all(reconnect: bool = False) -> str:
-    """Runs the ONE Google consent and saves it to both token
-    files. Opens the system browser for Google's consent page;
-    the user picks the account and approves once.
+def _not_enabled_message(scopes) -> str:
+    unknown = _token._unknown_scopes(scopes)
+    capabilities = []
+    for scope in unknown:
+        capability = _SCOPE_CAPABILITIES.get(
+            scope, "a Google permission VYUK asked for")
+        if capability not in capabilities:
+            capabilities.append(capability)
+    named = ", ".join(capabilities)
+    return (
+        f"That is not enabled yet: {named} needs a Google "
+        "permission that is outside VYUK's verified Google "
+        "scope set, so VYUK will not ask Google for it until "
+        "that permission is added to the verification set. "
+        "Nothing was connected or changed.")
 
-    ``reconnect`` only changes the message: a reconnect
-    re-runs consent WITHOUT revoking or deleting anything
-    first (the old token stays valid until the new one lands),
-    which is the fix for a sign-in that lost a scope or
-    expired beyond refresh. Disconnect (revoke + delete) is
-    a different action and lives in gemini_oauth.disconnect /
-    google_services.disconnect — never here.
-    """
+
+def _connect_with_scopes(scopes, ok_message, *, reconnect=False,
+                         name_account=False, flow_label="Google",
+                         missing_advice=None,
+                         partial_message=None) -> str:
+    unknown = _token._unknown_scopes(scopes)
+    if unknown:
+        return _not_enabled_message(scopes)
     config = client_config()
     if config is None:
         return _NO_CODES
-    previous_email = current_account_email()
+    previous_email = current_account_email() if name_account else None
     try:
-        creds = _token._run_flow(config, VYUK_SCOPES)
+        creds = _token._run_flow(config, list(scopes))
     except ImportError:
         return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
-    except Exception as e:  # noqa: BLE001
-        return f"Couldn't connect to Google ({_auth_detail(e)})."
-    # A3: verify the grant before saving. With
-    # OAUTHLIB_RELAX_TOKEN_SCOPE=1 a narrowed/partial grant used
-    # to be accepted as fully connected, and the missing scope
-    # only surfaced later at send-time. google-auth records what
-    # the server actually granted (creds.granted_scopes); when it
-    # is available, name the missing capabilities. When it is not
-    # available, don't guess — the save proceeds as before.
+    except Exception as e:
+        return f"Couldn't connect {flow_label} ({_auth_detail(e)})."
     missing = _missing_capabilities(
-        getattr(creds, "granted_scopes", None))
-    # A2: the dual save is atomic — snapshot both files first;
-    # if the second save fails (or the saved files don't verify),
-    # the first is rolled back, so the two files can never
-    # disagree about which account is signed in. The old code
-    # saved Gemini first, then Google, with no rollback: a failed
-    # second save left Gemini signed in as the new account while
-    # Google still held the old one.
-    previous = _snapshot_token_files()
+        getattr(creds, "granted_scopes", None), list(scopes))
+    try:
+        previous = _snapshot_token_stores()
+    except Exception as e:
+        return (
+            "Google said yes, but VYUK could not read the current "
+            f"sign-in to protect it ({_auth_detail(e)}) - no "
+            "sign-in was kept.")
     try:
         _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
         _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
-    except Exception as e:  # noqa: BLE001
-        _restore_token_files(previous)
+        from .google_release import note_signin
+
+        note_signin()
+    except Exception as e:
+        restored = _restore_token_stores(previous)
+        kept = ("no sign-in was kept" if restored else
+                "the previous sign-in could not be fully restored")
         return (
             "Google said yes, but VYUK couldn't save the sign-in "
-            f"({_auth_detail(e)}) — no sign-in was kept."
-        )
+            f"({_auth_detail(e)}) - {kept}.")
     if not (_token.is_connected(GEMINI_TOKEN_FILENAME)
             and _token.is_connected(GOOGLE_TOKEN_FILENAME)):
-        _restore_token_files(previous)
+        restored = _restore_token_stores(previous)
+        kept = ("no sign-in was kept" if restored else
+                "the previous sign-in could not be fully restored")
         return (
             "Google said yes, but the saved sign-in didn't verify "
-            "— no sign-in was kept. Try connecting again."
-        )
-    email = current_account_email()
-    base = _RECONNECTED_OK if reconnect else _CONNECTED_OK
-    if email:
-        base = base.replace(
-            "Connected to Google",
-            f"Connected to Google as {email}", 1).replace(
-            "Reconnected to Google",
-            f"Reconnected to Google as {email}", 1)
-    if (previous_email and email and previous_email != email):
-        base += (
-            f" This replaced the previously connected Google "
-            f"account ({previous_email})."
-        )
+            f"- {kept}. Try connecting again.")
+    base = ok_message
+    if missing and partial_message is not None:
+        base = partial_message
+    if name_account:
+        email = current_account_email()
+        if email:
+            base = base.replace(
+                "Connected to Google",
+                f"Connected to Google as {email}", 1).replace(
+                "Reconnected to Google",
+                f"Reconnected to Google as {email}", 1)
+        if (previous_email and email and previous_email != email):
+            base += (
+                " This replaced the previously connected Google "
+                f"account ({previous_email})."
+            )
     if missing:
+        advice = missing_advice or (
+            "Reconnect Google in Settings to grant the missing "
+            "permission.")
         base += (
             " Note: Google granted only part of what VYUK asked "
-            f"for — {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} "
-            "not connected. Reconnect Google in Settings to grant "
-            "the missing permission."
+            f"for - {', '.join(missing)} "
+            f"{'is' if len(missing) == 1 else 'are'} "
+            f"not connected. {advice}"
         )
     return base
 
 
-def connect_youtube_upload() -> str:
-    """Opt-in second consent for YouTube upload (Phase 20, R20-YT-2).
+def connect_all(reconnect: bool = False) -> str:
+    return _connect_with_scopes(
+        VYUK_SCOPES,
+        _RECONNECTED_OK if reconnect else _CONNECTED_OK,
+        reconnect=reconnect, name_account=True)
 
-    Re-runs the Google consent with VYUK_SCOPES + youtube.upload and
-    saves the merged grant to both token files — the same shape as
-    connect_all, one scope wider. include_granted_scopes=true (in
-    _run_flow) means the reconnect ADDS the new scope to the old
-    grant instead of replacing it. The default sign-in never asks
-    for this scope; only this explicit opt-in does. Opens the system
-    browser for Google's consent page.
-    """
+
+def connect_youtube_upload() -> str:
     from .google_services_helpers import YOUTUBE_UPLOAD_SCOPE
 
-    config = client_config()
-    if config is None:
-        return _NO_CODES
-    try:
-        creds = _token._run_flow(config, VYUK_SCOPES
-                                 + [YOUTUBE_UPLOAD_SCOPE])
-    except ImportError:
-        return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
-    except Exception as e:  # noqa: BLE001
-        return f"Couldn't connect YouTube upload ({_auth_detail(e)})."
-    try:
-        _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
-        _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
-    except Exception as e:  # noqa: BLE001
-        return (
-            "Google said yes, but VYUK couldn't save the sign-in "
-            f"({_auth_detail(e)})."
-        )
-    return ("YouTube upload is enabled — VYUK can now upload videos "
-            "to your channel, only when you approve each upload by "
-            "voice, naming its privacy setting.")
+    return _connect_with_scopes(
+        VYUK_SCOPES + [YOUTUBE_UPLOAD_SCOPE],
+        "YouTube upload is enabled - VYUK can now upload videos "
+        "to your channel, only when you approve each upload by "
+        "voice, naming its privacy setting.",
+        flow_label="YouTube upload",
+        missing_advice=(
+            "Ask to enable YouTube upload again to grant the "
+            "missing permission."),
+        partial_message=(
+            "Connected to Google, but YouTube upload is not "
+            "enabled yet."))
+
+
+def connect_youtube_studio() -> str:
+    from .google_services_helpers import YOUTUBE_STUDIO_SCOPE
+
+    return _connect_with_scopes(
+        VYUK_SCOPES + [YOUTUBE_STUDIO_SCOPE],
+        "YouTube Studio management is enabled - VYUK can now "
+        "edit titles and descriptions, list your uploads, and "
+        "delete a video, only when you approve each one by "
+        "voice. Deleting always asks separately.",
+        flow_label="YouTube Studio",
+        missing_advice=(
+            "Ask to enable YouTube Studio again to grant the "
+            "missing permission."),
+        partial_message=(
+            "Connected to Google, but YouTube Studio management "
+            "is not enabled yet."))
 
 
 def reconnect() -> str:

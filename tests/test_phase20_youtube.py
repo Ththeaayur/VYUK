@@ -220,13 +220,14 @@ class TestShowBeforeLiveGate(_Base):
 
 
 class TestScopeAndQuotaRefusals(_Base):
-    def test_scope_missing_refuses_and_names_opt_in(self):
+    def test_scope_missing_refuses_and_names_the_limit(self):
         service = _FakeService()
         out = self._upload(service, client=service,
                            scope_check=_scope_missing)
         self.assertFalse(out["ok"])
         self.assertEqual(out["code"], "scope-missing")
-        self.assertIn("opt-in", out["reason"])
+        self.assertIn("not enabled yet", out["reason"])
+        self.assertIn("verified Google scope set", out["reason"])
         self.assertEqual(service.inserts, [])
 
     def test_signed_out_refuses(self):
@@ -341,14 +342,15 @@ class TestVideoStatus(_Base):
 
 
 class TestUploadStatusAndBadInput(_Base):
-    def test_status_names_opt_in_when_scope_missing(self):
+    def test_status_names_the_limit_when_scope_missing(self):
         out = yu.upload_status(scope_check=_scope_missing,
                                quota_path=str(self.quota),
                                today=self.today)
         self.assertTrue(out["ok"])
         self.assertTrue(out["signed_in"])
         self.assertFalse(out["has_upload_scope"])
-        self.assertIn("opt-in", out["note"])
+        self.assertIn("not enabled yet", out["note"])
+        self.assertIn("verified Google scope set", out["note"])
 
     def test_status_reports_quota_estimate(self):
         out = yu.upload_status(scope_check=_scope_ok,

@@ -274,6 +274,13 @@ def _probe_network():
     """True when 1.1.1.1:53 accepts a TCP connection, else False."""
     try:
         with socket.create_connection(("1.1.1.1", 53), timeout=3):
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "network-host", "network-probe",
+                purpose="background check that the network "
+                        "is up, at most one entry an hour",
+                dedupe_seconds=3600)
             return True
     except Exception:  # noqa: BLE001 — unreachable IS the answer here
         return False
@@ -353,8 +360,24 @@ def _https_fetch_ok() -> bool | None:
             headers={"User-Agent": "VYUK/5.45 diagnosis"})
         try:
             with urllib.request.urlopen(req, timeout=2.5):
+                from . import record_family as _rf
+
+                _rf.record_egress_quiet(
+                    "network-host", "network-probe",
+                    purpose="background check that secure "
+                            "web access works, at most one "
+                            "entry an hour",
+                    dedupe_seconds=3600)
                 return True
         except urllib.error.HTTPError:
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "network-host", "network-probe",
+                purpose="background check that secure "
+                        "web access works, at most one "
+                        "entry an hour",
+                dedupe_seconds=3600)
             return True  # the server answered — HTTPS works
     except Exception:  # noqa: BLE001
         return False

@@ -8,12 +8,10 @@ internal machinery in user-facing copy — "wiring step",
 carried "(Source: ...)" parentheticals on every checklist row.
 The ruling is REPHRASE FOR THE USER, keep the honesty:
 status words are "On" / "Not confirmed yet"; the "(Source: ...)"
-parentheticals go; internal words go; "Still owed" becomes
-"Still to come" with the plain line "a one-click clean
-uninstaller — we'll update this line when it's ready"; the
-uninstall paths stay factual but phrased plainly. Nothing
-that is not yet done may read as done. Copy changes only:
-no behaviour change, no layout change.
+parentheticals go; internal words go; the close button quits
+VYUK and the clean uninstaller exists, so neither reads as
+still to come; the uninstall paths stay factual but phrased
+plainly. Nothing that is not yet done may read as done.
 
 Qt only: the whole suite needs widgets, so without PySide6 every
 class skips (the test_chat_ui / test_rethink_build6 shape).
@@ -130,39 +128,34 @@ class CitizenshipCopyTests(WindowBase):
                     f"card still shows {phrase!r} in: {text!r}")
 
     def test_status_words_are_ruled_ones(self):
-        # The ruled vocabulary: "On" for live rows, "Not
-        # confirmed yet" for rows no live read has confirmed.
         checks = {c.check_id: c for c in citizenship_model()}
         self.assertTrue(checks["tray_quit"].line().startswith("On — "),
                         checks["tray_quit"].line())
+        self.assertEqual(checks["close_to_tray"].title,
+                         "Close button quits VYUK")
         self.assertTrue(
-            checks["close_to_tray"].line().startswith(
-                "Not confirmed yet — "),
+            checks["close_to_tray"].line().startswith("On — "),
             checks["close_to_tray"].line())
+        self.assertIn("quits VYUK fully",
+                      checks["close_to_tray"].line())
         self.assertTrue(
             checks["monitor"].line().startswith(
                 "Not confirmed yet — "),
             checks["monitor"].line())
         rendered = " ".join(_widget_texts(self._card()))
+        self.assertIn("Close button quits VYUK", rendered)
         self.assertIn("Not confirmed yet", rendered)
         self.assertNotIn("Not checked yet", rendered)
 
-    def test_still_to_come_line(self):
-        # The ruling's plain line, verbatim: "Still owed" is
-        # "Still to come", with the one-click uninstaller named
-        # as coming, not done.
+    def test_no_still_to_come_line(self):
         rendered = " ".join(_widget_texts(self._card()))
-        self.assertIn(
-            "Still to come: A one-click clean uninstaller — "
-            "we'll update this line when it's ready.",
-            rendered)
+        self.assertEqual(clean_uninstall_info()["owed"], "")
+        self.assertNotIn("Still to come", rendered)
         self.assertNotIn("Still owed", rendered)
+        self.assertIn("Run the VYUK uninstaller from "
+                      "Windows Settings", rendered)
 
     def test_uninstall_paths_plain_and_factual(self):
-        # The uninstall paths stay factual but phrased plainly:
-        # settings live in the Windows registry under VYUK's
-        # entry — no "QSettings", no org/app names — and the
-        # manual steps name the registry, not "QSettings keys".
         info = clean_uninstall_info()
         for key, value in info.items():
             for phrase in BANNED:
@@ -171,22 +164,28 @@ class CitizenshipCopyTests(WindowBase):
                     f"clean_uninstall_info[{key!r}] still shows "
                     f"{phrase!r}: {value!r}")
         self.assertIn("Windows registry", info["settings_location"])
-        self.assertIn("Windows registry", info["manual_steps"])
+        self.assertIn("Local AppData", info["data_locations"])
+        self.assertIn("Run the VYUK uninstaller from "
+                      "Windows Settings", info["manual_steps"])
+        self.assertIn("Delete my data", info["manual_steps"])
         rendered = " ".join(_widget_texts(self._card()))
         self.assertIn("Windows registry", rendered)
+        self.assertIn("Local AppData", rendered)
+        self.assertIn("Delete my data", rendered)
 
     def test_honesty_holds(self):
-        # The rephrase must not make anything read as done: the
-        # unconfirmed rows are "Not confirmed yet", never "On";
-        # the uninstaller is "Still to come", never present;
-        # the default consent is "Not asked yet".
         checks = {c.check_id: c for c in citizenship_model()}
-        for check_id in ("close_to_tray", "monitor", "mini_orb"):
+        self.assertEqual(checks["close_to_tray"].status, "on")
+        self.assertIn("quits VYUK fully",
+                      checks["close_to_tray"].line())
+        self.assertIn("does not tuck her into the tray",
+                      checks["close_to_tray"].line())
+        for check_id in ("monitor", "mini_orb"):
             self.assertEqual(checks[check_id].status, "unknown")
             self.assertNotIn("On —", checks[check_id].line())
         rendered = " ".join(_widget_texts(self._card()))
-        self.assertNotIn("one-click clean uninstaller is ready",
-                         rendered)
+        self.assertNotIn("Still to come", rendered)
+        self.assertIn("Run the VYUK uninstaller", rendered)
         widget = CitizenshipWidget()
         self._kept.append(widget)
         consent_text = " ".join(_widget_texts(widget))

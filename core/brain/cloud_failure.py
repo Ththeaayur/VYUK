@@ -141,15 +141,20 @@ def cap_hit_message(requests=None, budget=None):
     no number (the caller that has the count always passes
     it). Never raises on unusable counts — a bad count reads
     as no count."""
+    next_step = (" The on-device brain keeps working. Your own "
+                 "provider key in Settings > Advanced is not "
+                 "counted against this limit, or wait until "
+                 "midnight Pacific for the shared limit to reset.")
     try:
         if requests is not None and budget is not None:
-            return ("You've used %d of your %d cloud turns for "
-                    "today — local brain until midnight Pacific."
-                    % (int(requests), int(budget)))
+            return ("You've used %d of your %d cloud turns "
+                    "for today - local brain until midnight "
+                    "Pacific.%s"
+                    % (int(requests), int(budget), next_step))
     except (TypeError, ValueError):
         pass
-    return ("You've used your cloud turns for today — local "
-            "brain until midnight Pacific.")
+    return ("You've used your cloud turns for today - "
+            "local brain until midnight Pacific." + next_step)
 
 
 # Status-text markers for a quota / rate-limit refusal. Moved here

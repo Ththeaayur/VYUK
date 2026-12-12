@@ -154,6 +154,14 @@ def _probe_cloud_reachable() -> bool:
         with socket.create_connection(
                 (_CLOUD_PROBE_HOST, _CLOUD_PROBE_PORT),
                 timeout=_CLOUD_PROBE_TIMEOUT_S):
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "network-host", "network-probe",
+                purpose="background check that the cloud "
+                        "brain is reachable, at most one "
+                        "entry an hour",
+                dedupe_seconds=3600)
             return True
     except Exception:  # noqa: BLE001 — any failure is "unreachable"
         return False

@@ -118,6 +118,11 @@ def search(query, opt_in=False, purpose="commercial", fetcher=None,
             url, headers={"User-Agent": "VYUK/1.0 (Openverse pilot)"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "web-service", "search-query",
+            purpose="to search for openly licensed media")
     kept = []
     dropped = []
     for item in data.get("results", []):

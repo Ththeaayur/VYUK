@@ -351,7 +351,8 @@ class TestWifiRungs(unittest.TestCase):
 
     def test_adapter_restart_needs_confirmation(self):
         text = restart_wifi_adapter(confirm=False)
-        self.assertIn("confirm=true", text)
+        self.assertIn("needs the user's OK in VYUK's window", text)
+        self.assertNotIn("confirm=true", text)
 
     def test_adapter_restart_is_honest_on_non_windows(self):
         text = restart_wifi_adapter(confirm=True)

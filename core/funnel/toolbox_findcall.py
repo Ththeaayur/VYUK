@@ -20,6 +20,26 @@ from .toolbox_embeddings import ranking_scores
 from .toolbox_tokens import core_tool_names
 
 
+def _resident_names() -> set[str]:
+    """The active profile's resident tool names, for _find
+    labelling. Desktop residents are directly callable in the
+    default session even though they are not assistant-core;
+    labelling them toolbox-only told the brain to describe and
+    call tools it already had. The full profile offers the
+    core set directly plus routers, so its direct set is the
+    core set. Any failure falls back to the core set."""
+    try:
+        from .tool_profiles import (current_profile_name,
+                                    resident_names_for_profile)
+
+        names = resident_names_for_profile(current_profile_name())
+        if names:
+            return set(names)
+    except Exception:
+        pass
+    return set(core_tool_names())
+
+
 def _find(registry: Any, query: str) -> str:
     scores = ranking_scores(registry, query)
     # v5.55 (Wave 1, HE-1): MCP tools join the same ranking.
@@ -46,7 +66,7 @@ def _find(registry: Any, query: str) -> str:
     order = {d["name"]: i for i, d in enumerate(registry.get_declarations())}
     hits = sorted(scores,
                   key=lambda n: (-scores[n], order.get(n, 0)))[:8]
-    core = set(core_tool_names())
+    core = _resident_names()
     # Audit fix Batch 2 (ROUTE-01): the ranking mode is stated,
     # never left to look embedding-backed. ranking_scores()
     # above already probed the embedder, so the flags below
@@ -151,8 +171,10 @@ def _describe(registry: Any, name: str) -> str:
                 "Call it with use_toolbox action 'call', "
                 "tool set to this name, and args matching "
                 "the parameters above.")
-    return (f"Unknown tool: {name}. Use action 'find' with a "
-            "few words of what you want to do.")
+    return {"status": "error", "kind": "unknown_tool",
+            "message": (f"Unknown tool: {name}. Use action "
+                        "'find' with a few words of what you "
+                        "want to do.")}
 
 
 def _short_received(value: Any, limit: int = 1000) -> str:
@@ -206,9 +228,12 @@ def _coerce_call_args(dispatcher: str, name: str,
 def _call(registry: Any, name: str, args: Any,
           cancel_token=None) -> str:
     if not name:
-        return "Say which tool to call: tool is required for action 'call'."
+        return {"status": "error", "kind": "validation",
+                "message": "Say which tool to call: tool is "
+                           "required for action 'call'."}
     if name == "use_toolbox":
-        return "Refused: use_toolbox cannot call itself."
+        return {"status": "error", "kind": "refused",
+                "message": "Refused: use_toolbox cannot call itself."}
     known = {d["name"] for d in registry.get_declarations()}
     # v5.55 (Wave 1, HE-1): MCP names bypass the native known
     # check — execute()'s MCP branch resolves (and, when the
@@ -227,7 +252,8 @@ def _call(registry: Any, name: str, args: Any,
     if problem is not None:
         # VYUK's own rejection, not server-sourced content, so
         # it does not go through the A3 MCP wrap below.
-        return problem
+        return {"status": "error", "kind": "validation",
+                "message": problem}
     # B20: the inner call gets the token — a Stop pressed while
     # it runs ends it at its next yield point. A cancelled
     # inner result is returned as the cancelled DICT itself,
@@ -295,9 +321,11 @@ def use_toolbox(action: str = "", query: str = "", tool: str = "",
     if act == "call":
         return _call(registry, (tool or "").strip(), args,
                      cancel_token=cancel_token)
-    return ("use_toolbox needs an action: 'find' (query = a few "
-            "words of what you want to do), 'describe' (tool = "
-            "the tool's name) or 'call' (tool + args).")
+    return {"status": "error", "kind": "validation",
+            "message": ("use_toolbox needs an action: 'find' "
+                        "(query = a few words of what you want "
+                        "to do), 'describe' (tool = the tool's "
+                        "name) or 'call' (tool + args).")}
 
 
 def register_all(registry: Any) -> list[str]:

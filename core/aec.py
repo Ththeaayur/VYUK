@@ -52,6 +52,7 @@ field harness, not asserted here.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import numpy as np
@@ -64,6 +65,7 @@ MAX_DELAY_SAMPLES = 8000  # 500 ms at 16 kHz — beyond this, alignment is hopel
 NLMS_FILTER_LEN = 256
 NLMS_STEP = 0.5
 REFERENCE_RING_SECONDS = 10.0
+REFERENCE_TAIL_SECONDS = 1.0
 
 
 def resample_linear(samples: np.ndarray, src_rate: int,
@@ -199,7 +201,12 @@ class RenderReferenceAEC:
       aec.feed_render(tts_pcm_24k)   # pre-device tap, per enqueue
       clean, report = aec.process_mic(mic_pcm_16k)
     ``feed_render`` resamples 24 -> 16 kHz and keeps a capped
-    ring (default 10 s) of reference audio. ``process_mic``
+    ring (default 10 s) of reference audio. The reference ages
+    out once the enqueued audio should have finished playing
+    (plus a short echo tail): after that, and after
+    ``expire_reference()`` on a playback interrupt, mic audio
+    passes through untouched instead of being cleaned against
+    a stale tail. ``process_mic``
     aligns the reference to the mic by the last estimated delay
     (re-estimated when the caller asks, or every call when the
     ring is fresh — cheap at these sizes) and runs the engine.
@@ -207,15 +214,35 @@ class RenderReferenceAEC:
     without changing this interface.
     """
 
-    def __init__(self, engine: Any | None = None):
+    def __init__(self, engine: Any | None = None, clock=None):
         self.engine = engine if engine is not None else NLMSEchoCanceller()
+        self._clock = clock if clock is not None else time.monotonic
         self._ref_ring = np.zeros(0, dtype=np.float32)
         self._delay = 0
         self._fed_samples = 0
         self._processed_samples = 0
+        self._last_feed_at: float | None = None
+        self._reference_until = 0.0
+
+    def _reference_fresh(self) -> bool:
+        if self._ref_ring.size == 0 or self._last_feed_at is None:
+            return False
+        return self._clock() <= (
+            self._reference_until + REFERENCE_TAIL_SECONDS)
+
+    def expire_reference(self) -> None:
+        self._ref_ring = np.zeros(0, dtype=np.float32)
+        self._delay = 0
+        self._last_feed_at = None
+        self._reference_until = 0.0
 
     def has_reference(self) -> bool:
-        return self._ref_ring.size > 0
+        if self._ref_ring.size == 0:
+            return False
+        if not self._reference_fresh():
+            self.expire_reference()
+            return False
+        return True
 
     def feed_render(self, pcm_bytes: bytes) -> bool:
         """Tap pre-device render (24 kHz int16 PCM). Never raises.
@@ -233,8 +260,15 @@ class RenderReferenceAEC:
             pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
             ref = resample_24k_to_16k(pcm)
             cap = int(REFERENCE_RING_SECONDS * MIC_RATE)
+            if not self._reference_fresh():
+                self.expire_reference()
             self._ref_ring = np.concatenate([self._ref_ring, ref])[-cap:]
             self._fed_samples += int(ref.size)
+            now = float(self._clock())
+            self._last_feed_at = now
+            self._reference_until = (
+                max(now, self._reference_until)
+                + ref.size / float(MIC_RATE))
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -264,6 +298,11 @@ class RenderReferenceAEC:
                 return np.zeros(0, dtype=np.float32), report
             mic = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
             report["samples_in"] = int(mic.size)
+            if not self.has_reference():
+                report["samples_out"] = int(mic.size)
+                report["reference_fresh"] = False
+                return mic, report
+            report["reference_fresh"] = True
             if self._ref_ring.size >= mic.size:
                 ref_seg = self._ref_ring[-mic.size:]
                 delay = estimate_delay_samples(mic, ref_seg)
@@ -322,6 +361,8 @@ class RenderReferenceAEC:
             "apm_frame_samples_16k": APM_FRAME_SAMPLES_16K,
             "chunk_samples": 1024,
             "reference_ring_samples": int(self._ref_ring.size),
+            "reference_fresh": self._reference_fresh(),
+            "reference_tail_seconds": REFERENCE_TAIL_SECONDS,
             "fed_samples_16k": self._fed_samples,
             "processed_samples": self._processed_samples,
             "delay_samples": self._delay,

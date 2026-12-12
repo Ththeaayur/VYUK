@@ -102,8 +102,8 @@ def display_details() -> str:
 def set_resolution(monitor_index: int, width: int, height: int, confirm: bool = False) -> str:
     """Change a monitor's resolution — tested with Windows before applying."""
     if not confirm:
-        return ("Changing the resolution rearranges the desktop and needs "
-                "confirm=true. Ask again with confirmation.")
+        return ("Changing the resolution rearranges the desktop and needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     if not _is_windows():
         return f"Changing the resolution uses Windows display APIs — {_NOT_WINDOWS}"
     try:
@@ -371,8 +371,8 @@ def mouse_settings(action: str = "get", speed: int | None = None,
         return f"Unknown mouse action: '{action}'. Use 'get' or 'set'."
     if act == "set" and not confirm:
         return ("Setting the mouse speed changes a persistent "
-                "Windows setting and needs confirm=true. Ask again "
-                "with confirmation.")
+                "Windows setting and needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     if not _is_windows():
         return f"Mouse speed uses Windows system settings — {_NOT_WINDOWS}"
     import ctypes

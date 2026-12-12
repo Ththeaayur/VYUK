@@ -46,8 +46,8 @@ import re
 # phone / Phone Link.
 EXAMPLES = (
     {"task": "Send a WhatsApp message", "say": "Send a WhatsApp message to Ana saying I'll be ten minutes late",
-     "happens": "VYUK drafts it, shows the exact text for approval, then opens the chat for you to send",
-     "context": "home", "needs": "local"},
+     "happens": "VYUK shows the exact text for approval, then sends it in your WhatsApp Web chat and checks it landed",
+     "context": "home", "needs": "cloud"},
     {"task": "Check my calendar", "say": "What's on my calendar today?",
      "happens": "VYUK reads today's events aloud", "context": "home", "needs": "google"},
     {"task": "Add a calendar event", "say": "Add a meeting with Priya tomorrow at 3pm",
@@ -67,9 +67,9 @@ EXAMPLES = (
     {"task": "Build a spreadsheet", "say": "Build me a monthly budget in Excel",
      "happens": "VYUK writes the workbook, verifies the formulas computed, and reports the totals", "context": "spreadsheet", "needs": "local"},
     {"task": "Fix a bug in code", "say": "Fix the bug in my project",
-     "happens": "VYUK reproduces the failing test, fixes it minimally, and proves it green", "context": "code", "needs": "local"},
+     "happens": "VYUK reproduces the failing test, fixes it minimally, and proves it green", "context": "code", "needs": "cloud"},
     {"task": "Build an app", "say": "Make me a small game and run it",
-     "happens": "VYUK writes the code, runs it, and shows it to you", "context": "code", "needs": "local"},
+     "happens": "VYUK writes the code, runs it, and shows it to you", "context": "code", "needs": "cloud"},
     {"task": "Book a hotel", "say": "Book a hotel in Pune for Friday",
      "happens": "VYUK searches, compares, confirms the exact amount with you, and you pay — VYUK never pays", "context": "home", "needs": "cloud"},
     {"task": "Call someone", "say": "Call Mum on my phone",
@@ -101,7 +101,7 @@ EXAMPLES = (
     {"task": "Type into a form", "say": "Type my address into this form",
      "happens": "VYUK fills the field you name — never a password", "context": "browser", "needs": "local"},
     {"task": "Run a program", "say": "Run the tests in my project",
-     "happens": "VYUK runs the command and reads the result back", "context": "code", "needs": "local"},
+     "happens": "VYUK runs the command and reads the result back", "context": "code", "needs": "cloud"},
     {"task": "Create a file", "say": "Create a file called notes.txt with my shopping list",
      "happens": "VYUK writes the file and confirms where it saved it", "context": "files", "needs": "local"},
     {"task": "Check my PC's health", "say": "Is my PC healthy?",
@@ -123,6 +123,12 @@ _APP_CONTEXTS = (
 
 # A follow-on is offered only when the just-finished task has an
 # obvious next step (D4) — never a tip of the day, never every turn.
+LIVE_STOP_NOTE = (
+    "Typed stop and the Stop button stop VYUK on this PC. "
+    "A spoken stop during Gemini Live voice is heard by "
+    "Gemini, not checked on this PC first, so use the Stop "
+    "button when you need a certain stop.")
+
 FOLLOW_ONS = {
     "Send a WhatsApp message": "Want me to read back what they reply?",
     "Build a spreadsheet": "Want me to check the totals again later?",

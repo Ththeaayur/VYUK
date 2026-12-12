@@ -59,8 +59,18 @@ def _probe_host(opener, url: str) -> str:
     try:
         with _open_response(req, opener, 6) as resp:
             _ = getattr(resp, "status", None)
+        from .. import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "model-host", "network-probe",
+            purpose="to check the download host is reachable")
         return "reachable"
     except urllib.error.HTTPError:
+        from .. import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "model-host", "network-probe",
+            purpose="to check the download host is reachable")
         return "reachable"
     except Exception as e:  # noqa: BLE001 — a probe must not raise
         reason = getattr(e, "reason", e)

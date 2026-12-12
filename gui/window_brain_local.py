@@ -387,6 +387,10 @@ class BrainLocalMixin:
             # of being silently retried at every launch / engine flip.
             if not local_assets.auto_start_allowed():
                 return
+            from voice_assistant.core.gui_facade import power_policy
+
+            if power_policy.detect_metered() is True:
+                return
         except Exception:  # noqa: BLE001 — provisioning is best-effort
             return
         self._setup_local_brain()

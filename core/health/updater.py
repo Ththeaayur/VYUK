@@ -83,7 +83,7 @@ from .. import power_policy  # Phase 3 H1: target stays flat in core/
 from ..version import VERSION, parse_version, version_newer  # Phase 3 H1: target stays flat in core/
 
 # Re-exports — split from this module (Phase B B24); importers unchanged.
-from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _CHECK_TIMEOUT_S, _DOWNLOAD_TIMEOUT_S, _JOURNAL_NAME, _LOOPBACK_HOSTS, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _MARKER_NAME, _PROTECTED_BASENAMES, _STAGING_DIRNAME, _VERSION_REL, _data_dir, _log, _marker_path, _now_iso, _package_root, _read_version_file, _sha256_of, _staging_dir  # noqa: F401
+from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _CHECK_TIMEOUT_S, _DOWNLOAD_PAGE_URL, _DOWNLOAD_TIMEOUT_S, _JOURNAL_NAME, _LOOPBACK_HOSTS, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _MARKER_NAME, _PROTECTED_BASENAMES, _RELEASES_URL, _STAGING_DIRNAME, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_install_message, _manual_install_result, _manual_rollback_message, _marker_path, _now_iso, _package_root, _read_version_file, _sha256_of, _staging_dir  # noqa: F401
 from .updater_transport import _configured_feed_url, _opener_for, _transport_error  # noqa: F401
 from .updater_verify import PINNED_UPDATE_PUBLIC_KEY, UPDATE_FEED_PUBLIC_KEY_HEX, _ED_BASE, _ED_BASE_X, _ED_BASE_Y, _ED_D, _ED_I, _ED_IDENTITY, _ED_L, _ED_Q, _UNTRUSTED_MESSAGE, _ed25519_verify, _ed_add, _ed_decode_point, _ed_encode, _ed_mul, _ed_xrecover, _verify_feed_signature  # noqa: F401
 from .updater_policy import _policy_refusal, metered_state  # noqa: F401

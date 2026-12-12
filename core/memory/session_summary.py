@@ -242,6 +242,13 @@ async def generate_session_summary(transcript: list[dict], client=None,
         if summariser is not None:
             summary = await _call_summariser(summariser, prompt)
         elif client is not None and hasattr(client, "models"):
+            from ..cost_ledger import pool_call_gate
+            try:
+                gate = pool_call_gate("session_summary")
+            except Exception:
+                return None
+            if not gate.get("allowed"):
+                return None
             response = client.models.generate_content(
                 model=model_name, contents=prompt)
             summary = (response.text.strip()

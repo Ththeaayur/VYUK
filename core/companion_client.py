@@ -59,6 +59,13 @@ def _urllib_transport(method, url, body, headers):
         request.add_header(key, value)
     try:
         with urllib.request.urlopen(request, timeout=15) as resp:
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "companion-phone", "companion-session",
+                purpose="to drive another PC on your home "
+                        "network, at most one entry an hour",
+                dedupe_seconds=3600)
             raw_headers = {}
             for key, value in resp.headers.items():
                 raw_headers.setdefault(key, value)

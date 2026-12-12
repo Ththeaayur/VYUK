@@ -16,7 +16,7 @@ Audited-changed queries (must abstain with the audit's message, not
 hand the model a wrong tool):
 - "convert a PDF to Word" (no document-format conversion tool)
 - "record my screen" (no video recording tool)
-- "make a PowerPoint presentation" (no presentation-creation tool)
+- "make a PowerPoint presentation" (composition via python-pptx, no direct tool)
 
 Audit Batch B removed the false denials for translation, second-
 monitor capture, transcription, spreadsheet creation and lights,
@@ -70,7 +70,7 @@ class TestRouterGoldQueries(unittest.TestCase):
             ("convert a PDF to Word", "converts document formats"),
             ("record my screen", "records video"),
             ("make a PowerPoint presentation",
-             "creates PowerPoint presentations"),
+             "python-pptx"),
         ]
         for query, fragment in cases:
             out = _toolbox._find(_registry, query)

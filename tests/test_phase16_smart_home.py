@@ -75,7 +75,7 @@ class _FakeHubClient(ha.HomeAssistantClient):
                 "switch.bedroom_fan",
             })
         config = ha.HomeAssistantConfig(
-            host="192.168.1.10", token="fake-long-lived-token")
+            host="http://192.168.1.10:8123", token="fake-long-lived-token")
         super().__init__(config, scope=scope)
         self._live = {s["entity_id"]: dict(s) for s in _states()}
         self.calls = []
@@ -96,18 +96,6 @@ class _FakeHubClient(ha.HomeAssistantClient):
                 raise ha.HomeAssistantError(
                     "not_found", "no such entity")
             return dict(self._live[entity_id])
-        if method == "GET" and path == "/api/areas":
-            return [{"area_id": "bedroom", "name": "Bedroom"},
-                    {"area_id": "kitchen", "name": "Kitchen"},
-                    {"area_id": "living", "name": "Living room"}]
-        if method == "GET" and path == "/api/devices":
-            return [{"id": "dev-bedroom", "name": "Bedroom lights",
-                     "area_id": "bedroom",
-                     "entities": ["light.bedroom_main",
-                                  "light.bedroom_lamp"]},
-                    {"id": "dev-kitchen", "name": "Kitchen lights",
-                     "area_id": "kitchen",
-                     "entities": ["light.kitchen_main"]}]
         if method == "POST" and path.startswith("/api/services/"):
             domain, service = path.split("/api/services/")[1].split("/")
             entity_id = (data or {}).get("entity_id")
@@ -124,6 +112,54 @@ class _FakeHubClient(ha.HomeAssistantClient):
                     "off" if current == "on" else "on")
             return [dict(self._live[entity_id])]
         raise ha.HomeAssistantError("server", "unexpected " + path)
+
+    def get_registry(self):
+        if self.auth_fail:
+            raise ha.HomeAssistantError(
+                "auth", "the hub refused the token (401)")
+        areas = [
+            {"area_id": "bedroom", "name": "Bedroom", "aliases": [],
+             "floor_id": None, "icon": None, "labels": [],
+             "picture": None},
+            {"area_id": "kitchen", "name": "Kitchen", "aliases": [],
+             "floor_id": None, "icon": None, "labels": [],
+             "picture": None},
+            {"area_id": "living", "name": "Living room",
+             "aliases": [], "floor_id": None, "icon": None,
+             "labels": [], "picture": None},
+        ]
+        devices = [
+            {"id": "dev-bedroom", "area_id": "bedroom",
+             "name": "Bedroom lights", "name_by_user": None,
+             "manufacturer": "Acme", "model": "Bulb",
+             "identifiers": [["acme", "dev-bedroom"]],
+             "config_entries": ["entry1"], "disabled_by": None},
+            {"id": "dev-kitchen", "area_id": "kitchen",
+             "name": "Kitchen lights", "name_by_user": None,
+             "manufacturer": "Acme", "model": "Bulb",
+             "identifiers": [["acme", "dev-kitchen"]],
+             "config_entries": ["entry1"], "disabled_by": None},
+        ]
+        entities = [
+            {"entity_id": "light.bedroom_main",
+             "device_id": "dev-bedroom", "area_id": None,
+             "name": None, "original_name": "Bedroom main light",
+             "platform": "acme", "disabled_by": None,
+             "hidden_by": None},
+            {"entity_id": "light.bedroom_lamp",
+             "device_id": "dev-bedroom", "area_id": None,
+             "name": None, "original_name": "Bedroom lamp",
+             "platform": "acme", "disabled_by": None,
+             "hidden_by": None},
+            {"entity_id": "light.kitchen_main",
+             "device_id": "dev-kitchen", "area_id": None,
+             "name": None, "original_name": "Kitchen main light",
+             "platform": "acme", "disabled_by": None,
+             "hidden_by": None},
+        ]
+        return {"areas": areas,
+                "devices": self._enrich_devices(devices, entities),
+                "entities": entities}
 
 
 class TestHomeList(unittest.TestCase):

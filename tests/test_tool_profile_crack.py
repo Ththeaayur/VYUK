@@ -19,13 +19,15 @@ crack, not just the ten — the remaining 24 assistant-core tools
 memory, network, misc) are resident on desktop too, so the tests
 below pin the FULL invariant: every CORE_TOOL_PRIORITY tool is in
 DESKTOP_TOOL_PRIORITY or in a domain router on the desktop profile.
-Measured cost of the full close: +14 KB on the desktop payload
-(~195 KB total, still under the 240,000-byte Live budget).
 
 Stdlib unittest only. Run via tests/run_tests.py.
 """
 
 from __future__ import annotations
+try:
+    from _census import DESKTOP_RESIDENT_COUNT
+except ImportError:
+    from tests._census import DESKTOP_RESIDENT_COUNT
 
 import unittest
 
@@ -123,7 +125,7 @@ class TestToolProfileCrackBug2(unittest.TestCase):
     def test_desktop_resident_count_is_101(self):
         # Run #35 Bug 2 (2026-12-09): 64 -> 74 (the ten Bug 2
         # tools) -> 98 (the remaining 24 — full-crack close).
-        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), 101)
+        self.assertEqual(len(DESKTOP_TOOL_PRIORITY), DESKTOP_RESIDENT_COUNT)
 
 
 if __name__ == "__main__":

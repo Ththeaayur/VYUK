@@ -5,13 +5,15 @@ The two memory mixins (``window_memory_web`` and
 ``window_memory_learned``) used to query the stores directly and
 render inline: ``memory_store.search_facts`` / ``get_all_facts``
 in ``_refresh_memories``, ``scheduler.get_all_reminders`` in
-``_refresh_reminders`` / ``_refresh_home``. The store query, the
-filtering and the summary strings now live here as pure data
-functions — no Qt, no widgets — and the mixins only render what
-these return. Behaviour is identical: the same query, the same
-category filter, the same "next" choice (first unfired in list
-order, NOT the earliest — that is what ``_refresh_home`` showed)
-and the same summary strings.
+``_refresh_reminders`` / ``_refresh_briefing_from_reminders``.
+The store query, the filtering and the summary strings now
+live here as pure data functions — no Qt, no widgets — and
+the mixins only render what these return. Behaviour is
+identical: the same query, the same category filter, the
+same "next" choice (first unfired in list order, NOT the
+earliest — that is what
+``_refresh_briefing_from_reminders`` showed) and the same
+summary strings.
 
 Defaults resolve lazily through the facade (GAPS-15 boundary)
 so importing this module imports nothing from core; tests pass
@@ -111,7 +113,8 @@ def reminders_view(scheduler=None) -> dict:
     Returns ``{"reminders", "upcoming", "next", "summary"}``: all
     reminders in store order, the unfired ones, the next one for
     the home line (first unfired in list order — the same choice
-    ``_refresh_home`` made), and the one-line summary string
+    ``_refresh_briefing_from_reminders`` made), and the
+    one-line summary string
     ``_refresh_reminders`` showed.
     """
     scheduler = scheduler if scheduler is not None else _default_scheduler()

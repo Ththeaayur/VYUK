@@ -24,6 +24,10 @@ Stdlib unittest only. Run via tests/run_tests.py.
 """
 
 from __future__ import annotations
+try:
+    from _census import CONFIRM_COUNT
+except ImportError:
+    from tests._census import CONFIRM_COUNT
 
 import pathlib
 import unittest
@@ -170,7 +174,7 @@ class TierCompletenessTests(unittest.TestCase):
         self.assertEqual(tools_mod._CONFIRM_GATE_TOOLS, projected,
                          "the confirm set is a projection of the tier "
                          "table — the two can never drift apart")
-        self.assertEqual(len(tools_mod._CONFIRM_GATE_TOOLS), 262,  # INTENTIONAL — Wave 4f merge (2026-12-06): 909 -> 930 — 21 new tools (run_day, daily_nudge, photo captions/search, forget_photos, autostart, folder watch, forget_fact, on_this_day, review, people graph, bookmark, grant, update download/rollback, doctor, private mode, mic calibration, itinerary, relational read); Wave 4e merge (2026-12-06): 896 -> 909 — 13 new tools (study/teach/hands-free/coach/feedback/early-updates/handed-files/missed-approvals/crash-report); Wave 4a+4b+4c merge (2026-12-06): 895 -> 896 — 4b's update_calendar_event (T3, 7 props) + attendees param on create_calendar_event; Wave 4a wiring fix (2026-12-06): 245 -> 246 — connect_google (T2, confirm-gated); Wave 3d wiring fix (2026-12-06): 239 -> 245 — forget_preference + enable_youtube_upload + enable_youtube_studio + edit_youtube_video + delete_youtube_video (T3) + mastery_round (all confirm-gated); Wave 3c wiring fix (2026-12-06): 237 -> 239 — delete_api_key (T3) + disconnect_google (T3); Wave 3b wiring fix (2026-12-06): 228 -> 232 — add_second_person + share_with_second_person + stop_sharing_with_second_person + remove_second_person (15.5, all T2 confirm-gated); Wave 3a wiring fix (2026-12-06): 232 -> 237 — research_writeup + write_spreadsheet + fix_failing_test + booking_trail + run_proof_chain (all T2 confirm-gated); merged census 863/2348/413/450/228/222 -> 876/2400/413/459/237/222; Pin sweep (2026-12-06): 261 -> 262 — creative_rights_update (T2 confirm-gated)
+        self.assertEqual(len(tools_mod._CONFIRM_GATE_TOOLS), CONFIRM_COUNT,  # INTENTIONAL — Wave 4f merge (2026-12-06): 909 -> 930 — 21 new tools (run_day, daily_nudge, photo captions/search, forget_photos, autostart, folder watch, forget_fact, on_this_day, review, people graph, bookmark, grant, update download/rollback, doctor, private mode, mic calibration, itinerary, relational read); Wave 4e merge (2026-12-06): 896 -> 909 — 13 new tools (study/teach/hands-free/coach/feedback/early-updates/handed-files/missed-approvals/crash-report); Wave 4a+4b+4c merge (2026-12-06): 895 -> 896 — 4b's update_calendar_event (T3, 7 props) + attendees param on create_calendar_event; Wave 4a wiring fix (2026-12-06): 245 -> 246 — connect_google (T2, confirm-gated); Wave 3d wiring fix (2026-12-06): 239 -> 245 — forget_preference + enable_youtube_upload + enable_youtube_studio + edit_youtube_video + delete_youtube_video (T3) + mastery_round (all confirm-gated); Wave 3c wiring fix (2026-12-06): 237 -> 239 — delete_api_key (T3) + disconnect_google (T3); Wave 3b wiring fix (2026-12-06): 228 -> 232 — add_second_person + share_with_second_person + stop_sharing_with_second_person + remove_second_person (15.5, all T2 confirm-gated); Wave 3a wiring fix (2026-12-06): 232 -> 237 — research_writeup + write_spreadsheet + fix_failing_test + booking_trail + run_proof_chain (all T2 confirm-gated); merged census 863/2348/413/450/228/222 -> 876/2400/413/459/237/222; Pin sweep (2026-12-06): 261 -> 262 — creative_rights_update (T2 confirm-gated)
                          "the confirm set is 173 tools")
         t3 = sorted(name for name, (tier, _r) in _TIER_TABLE.items()
                     if tier == "T3")

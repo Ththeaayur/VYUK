@@ -206,7 +206,7 @@ class RungoalRetryTests(unittest.TestCase):
         def executor(tool, args):
             calls.append(tool)
             return {"status": "refused", "kind": "not_confirmed",
-                    "message": "needs confirm=true"}
+                    "message": "needs the user's OK in VYUK's window"}
 
         async def pick(goal, observation, history):
             return {"tool": "fake_tool", "args": {}}
@@ -214,7 +214,7 @@ class RungoalRetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = self._ledger(tmp)
             result = self._run(pick, ledger, executor)
-            self.assertIn("halted: needs confirm=true", result)
+            self.assertIn("halted: needs the user's OK in VYUK's window", result)
             self.assertIn("never retried or bypassed", result)
             self.assertEqual(len(calls), 1)
             record = self._goal_record(ledger)
@@ -287,7 +287,7 @@ class RungoalRetryTests(unittest.TestCase):
         def executor(tool, args):
             calls.append(tool)
             return {"status": "success",
-                    "result": "Refused: needs confirm=true"}
+                    "result": "Refused: needs the user's OK in VYUK's window"}
 
         async def pick(goal, observation, history):
             return {"tool": "fake_tool", "args": {}}
@@ -473,7 +473,7 @@ class TransientClassifierTests(unittest.TestCase):
     def test_refused_timeout_unknown_are_not_transient(self):
         for result in (
                 {"status": "refused", "kind": "not_confirmed",
-                 "message": "needs confirm=true"},
+                 "message": "needs the user's OK in VYUK's window"},
                 {"status": "refused", "kind": "refused",
                  "message": "refused"},
                 {"status": "timeout", "outcome": "unknown",
@@ -485,7 +485,7 @@ class TransientClassifierTests(unittest.TestCase):
     def test_refusal_sentence_success_is_not_transient(self):
         self.assertFalse(pp._is_transient_failure(
             {"status": "success",
-             "result": "Refused: needs confirm=true"}))
+             "result": "Refused: needs the user's OK in VYUK's window"}))
 
     def test_legacy_error_maps_by_kind(self):
         self.assertTrue(pp._is_transient_failure(
@@ -493,7 +493,7 @@ class TransientClassifierTests(unittest.TestCase):
              "message": "Execution failed: boom"}))
         self.assertFalse(pp._is_transient_failure(
             {"status": "error", "kind": "not_confirmed",
-             "message": "needs confirm=true"}))
+             "message": "needs the user's OK in VYUK's window"}))
         self.assertFalse(pp._is_transient_failure(
             {"status": "error", "kind": "timeout",
              "message": "cool-down refusal"}))

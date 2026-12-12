@@ -24,7 +24,6 @@ explicit path; no vault writes.
 import json
 import logging
 import os
-import sys
 import tempfile
 from collections import deque
 from datetime import datetime, timezone
@@ -148,31 +147,45 @@ class PeopleGraph:
 
     @classmethod
     def from_json(cls, data):
-        # Guard a non-dict top level (C-7): a list/scalar cannot
-        # be a graph, so fail loudly instead of AttributeError
-        # on data.get.
         if not isinstance(data, dict):
             raise GraphError("graph JSON must be an object, "
                              f"got {type(data).__name__}")
-        graph = cls()
+        if "edges" not in data and "nodes" not in data:
+            raise GraphError(
+                "graph JSON must carry nodes and/or edges, "
+                f"got keys {sorted(str(k) for k in data)}")
         edges = data.get("edges", [])
-        if isinstance(edges, list):
-            for edge in edges:
-                try:
-                    if not isinstance(edge, dict):
-                        raise GraphError("edge is not an object")
-                    graph.add_edge(edge["a"], edge["b"],
-                                   edge["type"], edge["provenance"])
-                except (GraphError, KeyError, TypeError,
-                        AttributeError) as exc:
-                    # One bad edge must not fail the whole load
-                    # (C-7): skip it and report it.
-                    print(f"social_people_graph: skipping bad edge "
-                          f"{edge!r}: {exc}", file=sys.stderr)
+        if not isinstance(edges, list):
+            raise GraphError("graph JSON edges must be a list, "
+                             f"got {type(edges).__name__}")
         nodes = data.get("nodes", [])
-        if isinstance(nodes, list):
-            for node in nodes:
-                graph.nodes.add(str(node))
+        if not isinstance(nodes, list):
+            raise GraphError("graph JSON nodes must be a list, "
+                             f"got {type(nodes).__name__}")
+        graph = cls()
+        for edge in edges:
+            if not isinstance(edge, dict):
+                raise GraphError("graph JSON edge is not an object, "
+                                 f"got {type(edge).__name__}")
+            missing = [key for key in ("a", "b", "type", "provenance")
+                       if key not in edge]
+            if missing:
+                raise GraphError(
+                    "graph JSON edge is missing "
+                    + ", ".join(missing))
+            for key in ("a", "b", "type", "provenance"):
+                if not isinstance(edge[key], str):
+                    raise GraphError(
+                        f"graph JSON edge {key} must be a string, "
+                        f"got {type(edge[key]).__name__}")
+            graph.add_edge(edge["a"], edge["b"],
+                           edge["type"], edge["provenance"])
+        for node in nodes:
+            if not isinstance(node, str) or not node.strip():
+                raise GraphError(
+                    "graph JSON node must be a non-empty string, "
+                    f"got {node!r}")
+            graph.nodes.add(node)
         return graph
 
 

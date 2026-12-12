@@ -6,7 +6,9 @@ through here. Nothing else in the tree stores HA configuration.
 
 Where each piece lives (the split the brief pins):
 - Host: config (.env `HOME_ASSISTANT_HOST`, via save_env_setting) —
-  an HTTPS endpoint, not a secret.
+  a LAN endpoint (http:// or https://), not a secret. Plain HTTP
+  is allowed only on the home network, with the plain warning
+  from core/homeassistant.py shown at setup.
 - Token: the secrets store, never config, never plaintext, never
   in .env, never in data/. The token envelope (whole-file
   protect_text, the google_services_token precedent) lives beside
@@ -52,7 +54,8 @@ _TOKEN_FILENAME = ".vyuk_home_assistant_token"
 # what to do next. Never a raw traceback.
 _ERROR_LINES = {
     "config": "Check the address and token in Settings — the hub "
-              "must use HTTPS with a trusted certificate.",
+              "must be on your home network, using plain HTTP "
+              "there or HTTPS with a trusted certificate.",
     "refused": "Not allowed for this device — it isn't on the "
                "allowlist in Settings, or isn't exposed to Assist.",
     "auth": "The hub rejected the token — check it in Settings.",
@@ -73,7 +76,19 @@ def ha_error_line(error) -> str:
     kind = getattr(error, "kind", None)
     if kind is None:
         kind = str(error or "")
+    detail = str(getattr(error, "detail", "") or "")
+    if kind == "config" and detail:
+        return detail
     return _ERROR_LINES.get(kind, _ERROR_LINES["transport"])
+
+
+def ha_plain_http_warning(host) -> str:
+    """The plain-words warning setup shows when the entered or
+    stored hub address is plain HTTP, "" otherwise. No network
+    call, no token involved."""
+    from . import homeassistant as _ha
+
+    return _ha.plain_http_warning(host)
 
 
 def _token_path() -> Path:
@@ -230,6 +245,7 @@ def load_ha_config() -> dict:
         "allowlist": allowlist,
         "assist_exposed": exposed,
         "configured": bool(host) and token is not None,
+        "warning": ha_plain_http_warning(host),
     }
 
 

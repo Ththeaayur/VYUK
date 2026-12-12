@@ -173,6 +173,16 @@ def check_for_updates(result: dict | None = None) -> str:
             minimum = str(result.get("min_version") or "").strip()
             line += (f" It needs version {minimum} first, so "
                      "install that one before this one.")
+        if result.get("manual_install"):
+            message = str(result.get("message") or "").strip()
+            if message:
+                line += f" {message}"
+            else:
+                url = str(result.get("download_url") or "").strip()
+                line += (" This installed copy cannot update "
+                         "itself in place. Download the new "
+                         f"installer from {url} and run it to "
+                         "update.")
         if notes:
             line += f" {notes}"
         return line

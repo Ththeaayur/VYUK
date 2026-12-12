@@ -30,7 +30,9 @@ class LedgerSentenceTests(unittest.TestCase):
         sentence = pc.ledger_sentence(
             "gemini-cloud", "words+memory-context",
             when="2026-12-05T14:31:00", purpose="to answer")
-        self.assertIn("your words + the facts needed to answer", sentence)
+        self.assertIn(
+            "your words + memory facts (pinned, recent, and "
+            "matching ones)", sentence)
         self.assertIn("Gemini", sentence)
         self.assertIn("14:31", sentence)
         self.assertIn("to answer", sentence)

@@ -56,6 +56,7 @@ google_services_token._save_token_text).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 
 from . import google_services_token as _token
@@ -235,9 +236,13 @@ def signed_in_email() -> str | None:
     id_token (proven by the spike: creds.to_json() has none), so
     the fallback is the userinfo endpoint (GET
     https://openidconnect.googleapis.com/v1/userinfo with the
-    access token — a granted scope), cached per refresh token so
-    the network call happens at most once per sign-in. Returns
-    None when neither yields an address."""
+    access token — a granted scope), cached per sign-in so the
+    network call happens at most once per sign-in. The cache key
+    is a SHA-256 fingerprint of the refresh token, never the
+    token itself, and disconnect clears the cache outright
+    (clear_email_cache), so no token material survives a
+    disconnect in memory. Returns None when neither yields an
+    address."""
     try:
         text = _token._read_token_text(GEMINI_TOKEN_FILENAME)
         if text is None:
@@ -253,8 +258,10 @@ def signed_in_email() -> str | None:
             if email:
                 return email
         refresh = data.get("refresh_token") or ""
-        cached = _EMAIL_CACHE.get("refresh_token")
-        if cached is not None and cached == refresh:
+        fingerprint = hashlib.sha256(
+            refresh.encode("utf-8")).hexdigest() if refresh else ""
+        cached = _EMAIL_CACHE.get("refresh_fingerprint")
+        if cached is not None and fingerprint and cached == fingerprint:
             return _EMAIL_CACHE.get("email")
         token = get_access_token()  # refreshes first when expired
         if not token:
@@ -264,19 +271,32 @@ def signed_in_email() -> str | None:
         req = urllib.request.Request(
             "https://openidconnect.googleapis.com/v1/userinfo",
             headers={"Authorization": f"Bearer {token}"})
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "google-auth", "sign-in",
+            purpose="to read the signed-in account address for "
+                    "the Signed in as line, at most once per "
+                    "sign-in")
         with urllib.request.urlopen(req, timeout=5) as resp:
             info = json.loads(resp.read().decode("utf-8"))
         email = info.get("email") if isinstance(info, dict) else None
-        _EMAIL_CACHE["refresh_token"] = refresh
+        _EMAIL_CACHE["refresh_fingerprint"] = fingerprint
         _EMAIL_CACHE["email"] = email or None
         return email or None
     except Exception:  # noqa: BLE001 — no id_token/email = no address line
         return None
 
 
-# In-process cache for the userinfo fallback above (see
-# signed_in_email): one network fetch per refresh token.
 _EMAIL_CACHE: dict = {}
+
+
+def clear_email_cache() -> None:
+    """Drop the signed-in-email cache whole: the fingerprint and
+    the address. Called by every disconnect path so the
+    no-trace sentence covers memory too, not just the keyring
+    and the token file."""
+    _EMAIL_CACHE.clear()
 
 
 def resolve_auth():
@@ -410,6 +430,20 @@ SIGN_IN_EXPIRED_REFUSAL = (
     "sign in again in Settings. Nothing was sent.")
 
 
+def sign_in_expired_refusal() -> str:
+    """The expired-sign-in refusal, with the Testing expiry
+    sentence appended while VYUK ships in Google Testing
+    (Batch 6): the weekly expiry is expected there, and the
+    brain should say so instead of reporting a fault. The
+    sentence is ASCII-only, as this line is brain-facing."""
+    from .google_release import testing_expiry_sentence
+
+    sentence = testing_expiry_sentence()
+    if not sentence:
+        return SIGN_IN_EXPIRED_REFUSAL
+    return SIGN_IN_EXPIRED_REFUSAL + " " + sentence
+
+
 def build_oauth_client(client_factory=None):
     """The ONE entry point for non-Live Gemini calls (brain track
     Phase 1): resolve the OAuth sign-in and build the client for
@@ -435,7 +469,7 @@ def build_oauth_client(client_factory=None):
                 "refused: the Google sign-in could not be used "
                 "(%s). Nothing was sent." % type(exc).__name__)
     if kind == "oauth_expired":
-        return None, SIGN_IN_EXPIRED_REFUSAL
+        return None, sign_in_expired_refusal()
     return None, NOT_SIGNED_IN_REFUSAL
 
 
@@ -470,9 +504,14 @@ def validate_token(model=None) -> tuple[bool, str, str]:
         info = client.models.get(model=model)
     except Exception as exc:  # noqa: BLE001
         if not get_credentials():
-            return (False, "auth",
-                    "The Google sign-in has expired or was revoked — "
-                    "sign in again.")
+            from .google_release import testing_expiry_sentence
+
+            sentence = testing_expiry_sentence()
+            message = ("The Google sign-in has expired or was "
+                       "revoked — sign in again.")
+            if sentence:
+                message += " " + sentence
+            return (False, "auth", message)
         from .google_services_helpers import _auth_detail
 
         return (False, _classify_key_error(exc), _auth_detail(exc))

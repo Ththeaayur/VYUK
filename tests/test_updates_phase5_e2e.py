@@ -69,10 +69,10 @@ from core.install_polish import (  # noqa: E402
     build_update_manifest, update_manifest_bytes)
 from core.version import VERSION  # noqa: E402
 
-OLD_VERSION = "6.3.0"
+OLD_VERSION = "1.0.0"
 NEW_VERSION = "6.3.1"
 NEW_VERSION_TEXT = 'VERSION = "6.3.1"\n'
-OLD_VERSION_TEXT = 'VERSION = "6.3.0"\n'
+OLD_VERSION_TEXT = 'VERSION = "1.0.0"\n'
 
 
 def _sha_bytes(data: bytes) -> str:

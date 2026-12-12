@@ -350,8 +350,8 @@ def safe_eject_all(confirm: bool = False) -> str:
     Mac: the same flow over ``diskutil`` — external disks are
     ejected and the list is re-read to confirm each one left."""
     if not confirm:
-        return ("Ejecting all removable drives needs confirm=true — "
-                "ask again with confirmation.")
+        return ("Ejecting all removable drives needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
 
     if _is_macos():
         pass  # the Mac drive list comes from _removable_drives below

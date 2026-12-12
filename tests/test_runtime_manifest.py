@@ -163,8 +163,12 @@ class TestRuntimeManifestCoverage(unittest.TestCase):
         manifest = _load_manifest()
         pending = [e["path"] for e in manifest["entries"]
                    if e["status"] == "pending-staging"]
-        self.assertIn("assets/ocr/tesseract.exe", pending)
-        self.assertIn("assets/reflex_clicker.html", pending)
+        self.assertEqual(sorted(pending), [
+            "_internal/python/LICENSE.txt",
+            "_internal/python/python.exe",
+            "_internal/python/python312.dll",
+            "_internal/python/python312.zip",
+        ])
 
 
 if __name__ == "__main__":

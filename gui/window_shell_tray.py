@@ -139,7 +139,7 @@ class ShellTrayMixin:
                 act_doctor.triggered.connect(lambda: self._show_page(7))
                 act_settings = menu.addAction("Settings")
                 act_settings.triggered.connect(lambda: self._show_page(4))
-                act_quit = menu.addAction("Quit")
+                act_quit = menu.addAction("Quit VYUK")
                 act_quit.triggered.connect(self.close)
                 tray.setContextMenu(menu)
                 tray.show()

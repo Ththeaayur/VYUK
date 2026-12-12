@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import urllib.request
 from ..version import VERSION, parse_version, version_newer
-from .updater_paths import _CHECK_TIMEOUT_S, _log  # INTENTIONAL: shared helper/constant
+from .updater_paths import _CHECK_TIMEOUT_S, _DOWNLOAD_PAGE_URL, _frozen_windows, _log, _manual_install_message  # INTENTIONAL: shared helper/constant
 from .updater_policy import _policy_refusal  # INTENTIONAL: shared helper
 from .updater_transport import _configured_feed_url, _opener_for, _transport_error  # INTENTIONAL: shared helpers
 from .updater_verify import _verify_feed_signature  # INTENTIONAL: shared helper
@@ -175,6 +175,7 @@ def check(feed_url: str | None = None) -> dict:
         # The running build is BELOW the minimum this update can be
         # applied from (a stepping-stone release is required first).
         applies = False
+    manual_install = _frozen_windows()
     return {
         "state": "available",
         "version": remote,
@@ -188,4 +189,8 @@ def check(feed_url: str | None = None) -> dict:
         "cohort": _decision["cohort"],
         "rollout_reason": _decision["reason"],
         "current_version": VERSION,
+        "manual_install": manual_install,
+        "download_url": _DOWNLOAD_PAGE_URL if manual_install else None,
+        "message": _manual_install_message(str(remote))
+        if manual_install else "",
     }

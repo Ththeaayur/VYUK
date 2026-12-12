@@ -72,6 +72,23 @@ class _TeeStdout:
                 pass
 
 
+def _doctor_interpreter(doctor_py):
+    import sys
+    from pathlib import Path
+
+    if not Path(doctor_py).is_file():
+        return None
+    if getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"):
+        try:
+            from voice_assistant.core.gui_facade import (
+                bundled_python_path)
+            bundled = bundled_python_path()
+        except Exception:
+            bundled = None
+        return str(bundled) if bundled is not None else None
+    return sys.executable or None
+
+
 def _parse_report(text: str):
     """Parse doctor.py's printed report into (counts, findings).
 
@@ -241,7 +258,8 @@ class _DoctorWorker(QThread):
         import sys
         from pathlib import Path
         doctor_py = Path(getattr(doctor_mod, "__file__", "") or "")
-        if not doctor_py.is_file() or not sys.executable:
+        interpreter = _doctor_interpreter(doctor_py)
+        if interpreter is None:
             return None
         if self.isInterruptionRequested():
             return {"ok": False,
@@ -249,7 +267,7 @@ class _DoctorWorker(QThread):
                              "finished"}
         try:
             self._proc = subprocess.Popen(
-                [sys.executable, str(doctor_py)]
+                [interpreter, str(doctor_py)]
                 + self._subprocess_args(),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, cwd=str(doctor_py.parent))

@@ -42,9 +42,8 @@ def restore_point_before_changes(description: str = "",
     create before changes.
     """
     if not confirm:
-        return ("Creating a restore point needs confirm=true — it "
-                "changes system state, so ask again with "
-                "confirmation.")
+        return ("Creating a restore point needs the user's OK in VYUK's window - it "
+                "changes system state. Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _mac_refusal(
             "System restore points",

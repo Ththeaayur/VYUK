@@ -201,6 +201,9 @@ class BrainSessionStatusMixin:
     async def send_text(self, text: str):
         """Delegates to the active inner session; returns a
         delivery result instead of a silent no-op (Phase 1, F04).
+        A typed bare cancel-all is handled locally here, before
+        any inner sees it, so every brain honours typed stop
+        without the model being asked.
 
         Returns {"status": "accepted"} when the inner session
         took the text, or {"status": "dropped", "reason": ...}
@@ -213,12 +216,107 @@ class BrainSessionStatusMixin:
         done callback — a dropped result is not an exception,
         and an exception is not a drop.
         """
+        if self._inner is not None and await self._handle_typed_cancel_all(text):
+            return {"status": "accepted"}
         if self._inner is not None and self.is_connected:
             result = await self._inner.send_text(text)
             if isinstance(result, dict) and result.get("status"):
                 return result
             return {"status": "accepted"}
         return {"status": "dropped", "reason": "not connected"}
+
+    async def _handle_typed_cancel_all(self, text: str) -> bool:
+        """Typed bare cancel-all, handled locally for every brain.
+
+        A typed "stop" (the tight failsafe predicate) never
+        reaches the model on any engine: inners with their own
+        cancel-all handler (local, lite, cloud-text) run it;
+        the Live inner gets its reply stopped, its in-flight
+        work interrupted and its playback cut here instead.
+        The user line is echoed and logged exactly as the
+        inners' send_text paths echo and log it, so the
+        transcript keeps both sides of the stop. Returns True
+        when the text was a cancel-all."""
+        try:
+            from .. import failsafe as _failsafe
+
+            if not _failsafe.is_cancel_all_utterance(text):
+                return False
+        except Exception as exc:
+            print(f"[BrainSession] cancel-all check failed "
+                  f"({exc!r}) - treating the text as a stop.")
+        inner = self._inner
+        try:
+            from .. import injection as _injection
+
+            _injection.clear_taint()
+        except Exception:
+            pass
+        try:
+            from .context import note_session_turn
+
+            note_session_turn(inner, "user", text)
+        except Exception:
+            pass
+        if self.on_transcript:
+            self.on_transcript("user", text)
+            try:
+                inner._diag_typed_echo_ran = True
+            except Exception:
+                pass
+        try:
+            from ..memory.memory import memory_store
+
+            memory_store.log_message("user", text)
+        except Exception:
+            pass
+        handler = getattr(inner, "_handle_cancel_all", None)
+        if callable(handler):
+            await handler(text)
+            return True
+        stop_reply = getattr(inner, "stop_reply", None)
+        if callable(stop_reply):
+            try:
+                stop_reply()
+            except Exception:
+                pass
+        self.interrupt_in_flight()
+        for candidate in (inner, getattr(inner, "_inner", None)):
+            if candidate is None:
+                continue
+            managers = [getattr(candidate, "_audio_manager", None)]
+            bridge = getattr(candidate, "_filler_bridge", None)
+            if bridge is not None:
+                managers.append(getattr(bridge, "audio_manager", None))
+            for manager in managers:
+                interrupt = getattr(manager, "interrupt_playback", None)
+                if callable(interrupt):
+                    try:
+                        interrupt()
+                    except Exception:
+                        pass
+        try:
+            from ..skills_games import (game_session_active,
+                                        stop_game_session)
+            if game_session_active():
+                stop_game_session()
+        except Exception:
+            pass
+        if self.on_transcript:
+            self.on_transcript("assistant", "Stopped.")
+        try:
+            from ..memory.memory import memory_store
+
+            memory_store.log_message("assistant", "Stopped.")
+        except Exception:
+            pass
+        notify = getattr(inner, "_notify_status", None)
+        if callable(notify):
+            try:
+                notify("LISTENING")
+            except Exception:
+                pass
+        return True
 
     def stop_reply(self) -> bool:
         """Stop the reply in flight (chat UI, 2026-11-16).

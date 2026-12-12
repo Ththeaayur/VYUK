@@ -401,6 +401,16 @@ class AudioStreamsPlaybackMixin:
         self._interrupt_dropped_at = getattr(
             self, "playback_dropped_blocks", 0)
         self._interrupt_event.set()
+        self.expire_aec_reference()
+
+    def expire_aec_reference(self):
+        aec = getattr(self, "_aec", None)
+        expire = getattr(aec, "expire_reference", None)
+        if callable(expire):
+            try:
+                expire()
+            except Exception:
+                pass
 
     def clear_sentence_tracking(self):
         """Drops all sentence tracking WITHOUT touching the queue

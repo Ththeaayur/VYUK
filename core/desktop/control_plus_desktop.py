@@ -296,7 +296,7 @@ def process_control(action: str, name: str = "", pid: int = 0, confirm: bool = F
     if action == "kill_pid":
         if not confirm:
             return ("Blocked by VYUK's trust layer: killing a process by pid "
-                    "needs confirm=true. Ask again with confirmation.")
+                    "needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
         try:
             target_pid = int(pid)
         except (TypeError, ValueError):

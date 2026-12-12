@@ -3,7 +3,7 @@ AppId={{372B5186-6FF8-481E-A5FA-EEF593A5BC5F}
 AppName=VYUK
 AppVersion=1.0.0
 AppVerName=VYUK 1.0.0
-AppPublisher=NovaAI
+AppPublisher=Aayur Gattani
 DefaultDirName={userpf}\VYUK
 DefaultGroupName=VYUK
 DisableDirPage=yes
@@ -47,10 +47,6 @@ Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "smartscreen-note.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\vyuk\browser_extension\*"; DestDir: "{app}\browser_extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-[Registry]
-Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.vyuk.browser_host"; ValueType: string; ValueName: ""; ValueData: "{app}\browser_extension\com.vyuk.browser_host.json"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.vyuk.browser_host"; ValueType: string; ValueName: ""; ValueData: "{app}\browser_extension\com.vyuk.browser_host.json"; Flags: uninsdeletekey
-
 [Icons]
 Name: "{group}\VYUK"; Filename: "{app}\vyuk.exe"
 Name: "{group}\Uninstall VYUK"; Filename: "{uninstallexe}"
@@ -58,8 +54,8 @@ Name: "{autodesktop}\VYUK"; Filename: "{app}\vyuk.exe"; Tasks: desktopicon
 Name: "{usersendto}\VYUK"; Filename: "{app}\vyuk.exe"
 
 [Run]
-Filename: "{app}\vyuk.exe"; Parameters: "--voice-setup"; Description: "{cm:LaunchProgram,VYUK}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\vyuk.exe"; Parameters: "--register-browser-host"; Flags: runhidden skipifsilent
+Filename: "{app}\vyuk.exe"; Parameters: "--voice-setup"; Description: "{cm:LaunchProgram,VYUK}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 var
@@ -75,10 +71,12 @@ begin
     'The licence that follows is the legal text; this paragraph is what a normal person reads.',
     'Your memory stays on your device: settings, memories, notes ' +
     'and history live in VYUK''s data folder on this PC and nowhere ' +
-    'else. What leaves your PC goes to Google, and only to Google; ' +
-    'and only when you use a cloud feature you chose: the Gemini ' +
-    'cloud brain, Gmail, or Google Calendar. With the local brain, ' +
-    'your voice is recognised on this PC and no audio or words go ' +
+    'else. By default, what leaves your PC for a cloud feature ' +
+    'goes to Google: the Gemini cloud brain, Gmail, or Google ' +
+    'Calendar. If you add your own provider key, use research, ' +
+    'or send a message such as WhatsApp, that request goes to ' +
+    'the provider, site, or service you chose instead. With the ' +
+    'local brain, your voice is recognised on this PC and no audio or words go ' +
     'to a cloud brain to think. Sending mail or adding a calendar ' +
     'event always needs your approval first.');
 end;
@@ -232,6 +230,8 @@ begin
     'Software\Google\Chrome\NativeMessagingHosts\com.vyuk.browser_host');
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
     'Software\Microsoft\Edge\NativeMessagingHosts\com.vyuk.browser_host');
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
+    'Software\Mozilla\NativeMessagingHosts\com.vyuk.browser_host');
   RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\VYUK\BrowserHost');
 
   if UninstallDataPage <> nil then

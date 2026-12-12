@@ -233,6 +233,25 @@ class AgentAction:
 
 
 @dataclass(frozen=True)
+class CompanionPairingShown:
+    """Show the phone-companion pairing card on this laptop.
+
+    Carries the pairing URL, the one-start PIN and the QR image
+    path to the main window, which shows them in a dialog on the
+    laptop screen. This is the only surface the PIN is shown on:
+    it never rides a tool result, so it never enters model
+    context and is never spoken. An empty ``pin`` means the
+    companion stopped and any pairing dialog must close. The
+    event is not a state model, so it is never snapshotted into
+    ``latest_state``.
+    """
+
+    url: str = ""
+    pin: str = ""
+    qr_path: str = ""
+
+
+@dataclass(frozen=True)
 class SettingsChanged:
     """One appearance setting changed (GAPS-28 change bus).
 
@@ -267,6 +286,7 @@ EVENT_TYPES: Tuple[Type, ...] = (
     Verifying,
     CursorPath,
     AgentAction,
+    CompanionPairingShown,
     SettingsChanged,
 )
 
@@ -291,6 +311,13 @@ class StateBus(QObject if QT_AVAILABLE else object):
             token = self._next_token
             self._subs.setdefault(event_type, []).append((token, callback))
             return token
+
+    def has_subscribers(self, event_type: Type) -> bool:
+        """True when something is listening for this event type.
+        Producers whose event is a display surface use it to say
+        honestly whether anything can show it."""
+        with self._lock:
+            return bool(self._subs.get(event_type))
 
     def unsubscribe(self, token: int) -> bool:
         """Remove a subscription by token; True when one was removed."""

@@ -280,9 +280,9 @@ def diagnose_cloud(key: str, model: str,
                                "connection failed first: "
                                + classified["caption"])}
         tier_note = (
-            "Google refused with a quota / rate limit — free-tier "
-            "limits are the common cause; turn on billing for the "
-            "key's project in Google AI Studio to lift them. The "
+            "Google refused with a quota / rate limit - the "
+            "key has hit its usage limit for now. Wait a "
+            "while, or use the on-device brain meanwhile. The "
             "tier itself cannot be read from the key, so it stays "
             "unknown."
             if kind == "quota" else

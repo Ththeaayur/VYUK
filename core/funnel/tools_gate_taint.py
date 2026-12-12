@@ -68,6 +68,7 @@ _UNTRUSTED_PRODUCERS: dict[str, str] = {
     # (the other side's files, conflict lists), exactly like find_files.
     # (sync_folder returns discovered filenames too and is NOT listed —
     # a pre-existing gap, not this batch's to fix.)
+    "sync_folder": "filenames",
     "sync_folders_two_way": "filenames",
     # R9-8 elodie port: the organise report and the preview plan name
     # discovered filenames, exactly like find_files.

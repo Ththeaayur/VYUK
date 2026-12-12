@@ -128,6 +128,11 @@ def geocode_city(city: str, timeout: int = 10) -> dict:
         url = _NOMINATIM_URL.format(
             query=urllib.parse.quote(str(city or "").strip()))
         rows = json.loads(_http_get(url, timeout=timeout))
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "location-service", "location-check",
+            purpose="to find that place for the weather")
         if not rows:
             return {"ok": False, "error": "city not found"}
         return {"ok": True, "lat": float(rows[0]["lat"]),
@@ -157,6 +162,11 @@ def weather_for_city(city: str, lat=None, lon=None,
         if not parsed.get("ok"):
             return parsed
         parsed["city"] = str(city or "")
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "weather-service", "weather-request",
+            purpose="for the home weather")
         return parsed
     except Exception as exc:  # noqa: BLE001 — any fetch failure
         return {"ok": False, "error": str(exc)}
@@ -165,7 +175,12 @@ def weather_for_city(city: str, lat=None, lon=None,
 def fetch_news_headlines(limit: int = 5, timeout: int = 10) -> list[dict]:
     """Google News RSS headlines: [{title, source}] — [] on failure."""
     try:
-        return parse_news_rss(_http_get(_NEWS_URL, timeout=timeout),
-                              limit=limit)
+        text = _http_get(_NEWS_URL, timeout=timeout)
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "news-feed", "feed-request",
+            purpose="for the headlines")
+        return parse_news_rss(text, limit=limit)
     except Exception:  # noqa: BLE001 — any fetch failure
         return []

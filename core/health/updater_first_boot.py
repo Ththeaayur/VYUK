@@ -88,7 +88,9 @@ from pathlib import Path
 from ..version import VERSION
 from .updater_apply import _clear_staging, _restore_from_backup
 from .updater_paths import (_APPLIED_NAME, _VERSION_REL, _data_dir,
-                            _log, _package_root, _read_version_file)
+                            _frozen_windows, _log,
+                            _manual_install_message, _package_root,
+                            _read_version_file)
 from .updater_records import (is_version_bad, mark_version_bad,
                               read_and_clear_startup_notice,
                               record_rollback,
@@ -230,6 +232,18 @@ def run_first_boot_gate(applied: dict | None, *,
     if not isinstance(applied, dict) or \
             applied.get("state") != "applied":
         return {"state": "not_applicable"}
+    if bool(getattr(sys, "frozen", False)):
+        version = str(applied.get("to") or "") or None
+        message = _manual_install_message(version) \
+            if _frozen_windows() else (
+                "This installed copy did not update in place, "
+                "so there is no first-boot update proof or "
+                "automatic rollback to report.")
+        _log("first-boot gate not applicable on a frozen "
+             "build; no version proof or rollback claimed")
+        return {"state": "not_applicable",
+                "manual_install": _frozen_windows(),
+                "message": message}
     new_version = str(applied.get("to") or "")
     root = _package_root()
     record = _read_applied()

@@ -5,7 +5,7 @@ Before the fix, a plan step `quick_math "2+"` was ticked done and
 the plan reported "3/3 step(s) done" although it computed nothing:
 quick_math returned its refusal as a plain string, the funnel
 wrapped it as success, and `_execution_succeeded` only recognised
-the five REFUSAL_MARKERS — none of which matches quick_math's
+the REFUSAL_MARKERS — none of which matches quick_math's
 sentence. The routine loop shared the flaw.
 
 The fix has two layers, and this suite pins both:
@@ -40,7 +40,6 @@ class RefusalDetectorTests(unittest.TestCase):
 
     def test_markers_still_detected(self):
         for text in ("Refused: no", "Blocked by VYUK's trust layer",
-                     "needs confirm=true",
                      "Ask again with confirmation",
                      "needs the user's OK in VYUK's window"):
             self.assertTrue(is_refusal_text(text), text)

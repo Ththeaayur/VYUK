@@ -107,24 +107,48 @@ def test_c6_atomic_save_creates_parent_dir(tmp_path):
             if p.endswith(".tmp")] == []
 
 
-def test_c7_load_skips_bad_edge_and_guards_top_level(tmp_path):
-    path = str(tmp_path / "graph.json")
-    with open(path, "w", encoding="utf-8") as handle:
+def test_c7_wrong_shape_load_quarantines_and_refuses(tmp_path):
+    valid_path = str(tmp_path / "valid.json")
+    with open(valid_path, "w", encoding="utf-8") as handle:
         json.dump({"nodes": ["Alice", "Bob", "Carol"],
                    "edges": [
                        {"a": "Alice", "b": "Bob", "type": "friend",
                         "provenance": "user_stated 2026-01-01"},
-                       # Empty provenance: invalid edge, skipped.
-                       {"a": "Alice", "b": "Carol", "type": "friend",
-                        "provenance": ""},
-                       # Missing keys: invalid edge, skipped.
-                       {"a": "Alice"},
                    ]}, handle)
-    graph = load_graph(path)
+    graph = load_graph(valid_path)
     assert graph.neighbours("Alice") == [("Bob", "friend", "out")]
-    assert "Carol" in graph.nodes  # nodes list still honoured
+    assert "Carol" in graph.nodes
+    assert os.path.isfile(valid_path)
+    assert [p for p in os.listdir(tmp_path)
+            if ".corrupt-" in p] == []
+    path = str(tmp_path / "graph.json")
+    payload = {"nodes": ["Alice", "Bob", "Carol"],
+               "edges": [
+                   {"a": "Alice", "b": "Bob", "type": "friend",
+                    "provenance": "user_stated 2026-01-01"},
+                   {"a": "Alice", "b": "Carol", "type": "friend",
+                    "provenance": ""},
+                   {"a": "Alice"},
+               ]}
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    with pytest.raises(GraphError, match="set aside"):
+        load_graph(path)
+    assert not os.path.exists(path)
+    quarantined = [p for p in os.listdir(tmp_path)
+                   if ".corrupt-" in p]
+    assert len(quarantined) == 1
+    with open(os.path.join(tmp_path, quarantined[0]),
+              encoding="utf-8") as handle:
+        assert json.load(handle) == payload
     with pytest.raises(GraphError):
         PeopleGraph.from_json(["not", "a", "dict"])
+    with pytest.raises(GraphError):
+        PeopleGraph.from_json({"unexpected": []})
+    with pytest.raises(GraphError):
+        PeopleGraph.from_json({"nodes": "Alice", "edges": []})
+    with pytest.raises(GraphError):
+        PeopleGraph.from_json({"nodes": [], "edges": {}})
 
 
 def test_c8_no_duplicate_edges():

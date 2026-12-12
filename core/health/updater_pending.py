@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from ..version import VERSION, parse_version
-from .updater_paths import _marker_path, _staging_dir  # INTENTIONAL: shared helpers
+from .updater_paths import _frozen_windows, _marker_path, _staging_dir  # INTENTIONAL: shared helpers
 
 
 # ---------------------------------------------------------------------------
@@ -25,6 +25,8 @@ def _read_marker() -> dict | None:
 
 def pending_update() -> dict | None:
     """The staged update awaiting the next restart, or None."""
+    if _frozen_windows():
+        return None
     marker = _read_marker()
     if marker is None:
         return None

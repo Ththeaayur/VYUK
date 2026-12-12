@@ -265,14 +265,14 @@ class Phase5FeedTests(unittest.TestCase):
         manifest = update_manifest_bytes({
             "version": "6.4.0", "url": FAKE_ZIP_URL,
             "sha256": FAKE_ZIP_SHA, "notes": "new",
-            "min_version": "6.3.0"})
+            "min_version": "1.0.0"})
         srv = self._serve(manifest, sig=self._sign(manifest))
         result = self._check(srv)
         self.assertEqual(result.get("state"), "available", result)
         self.assertEqual(result.get("version"), "6.4.0")
         self.assertEqual(result.get("url"), FAKE_ZIP_URL)
         self.assertEqual(result.get("sha256"), FAKE_ZIP_SHA)
-        self.assertEqual(result.get("min_version"), "6.3.0")
+        self.assertEqual(result.get("min_version"), "1.0.0")
         self.assertTrue(result.get("applies"))
 
     def test_newer_version_bad_sha_is_error(self):

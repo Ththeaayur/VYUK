@@ -141,8 +141,8 @@ def wake_on_lan(mac: str, broadcast: str = "255.255.255.255",
     Powering on another machine needs confirm=true (C-M9)."""
     if not confirm:
         return ("Waking another machine on the network powers it on "
-                "and needs confirm=true. Ask again with "
-                "confirmation.")
+                "and needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     mac_bytes = _parse_mac(mac)
     if mac_bytes is None:
         return (f"'{mac}' doesn't look like a MAC address. Use one of: "

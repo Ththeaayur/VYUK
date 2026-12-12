@@ -48,7 +48,7 @@ from pathlib import Path
 
 from ..version import VERSION, parse_version, version_newer
 from .updater_apply import _clear_staging, _journal_path, _write_journal
-from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _VERSION_REL, _data_dir, _log, _read_version_file
+from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _RELEASES_URL, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_rollback_message, _read_version_file
 from .updater_pending import _read_marker
 from .updater_records import (ROLLBACK_REASONS, last_rollback,
                               record_rollback,
@@ -73,6 +73,12 @@ def rollback_available() -> dict:
     is missing or garbled is skipped, never trusted by directory
     name. Returns {"available": bool, "version": str | None,
     "from_version": str, "backup_dir": str | None}."""
+    if _frozen_windows():
+        return {"available": False, "version": None,
+                "from_version": VERSION, "backup_dir": None,
+                "manual_install": True,
+                "download_url": _RELEASES_URL,
+                "message": _manual_rollback_message()}
     backup_root = _data_dir() / _BACKUP_DIRNAME
     best: tuple[tuple[int, ...], str, object] | None = None
     if backup_root.is_dir():
@@ -121,6 +127,13 @@ def rollback_to_previous(reason: str = "user_requested") -> dict:
     reason."""
     if reason not in ROLLBACK_REASONS:
         reason = "user_requested"
+    if _frozen_windows():
+        message = _manual_rollback_message()
+        _log("rollback refused on frozen Windows: " + message)
+        return {"state": "needs_manual",
+                "manual_install": True,
+                "download_url": _RELEASES_URL,
+                "message": message}
     try:
         avail = rollback_available()
         if not avail.get("available"):

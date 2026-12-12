@@ -270,7 +270,8 @@ class TestGuidance(_AppDataMixin):
         text = _jit.guidance_for(_jit.STATE_NOT_CONNECTED,
                                  browser="chrome", store_ready=False)
         self.assertIn("isn't published yet", text)
-        self.assertIn("can't install it yet", text)
+        self.assertIn("no store page to open", text)
+        self.assertIn("copy VYUK ships", text)
 
     def test_not_connected_store_ready_names_the_store_install(self):
         text = _jit.guidance_for(_jit.STATE_NOT_CONNECTED,

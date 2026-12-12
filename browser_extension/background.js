@@ -32,11 +32,55 @@
 const HOST_NAME = 'com.vyuk.browser_host';
 const ALARM_NAME = 'vyuk-browser-wake';
 const ALARM_PERIOD_MINUTES = 1;
+const GOAL_ACTIVE_KEY = 'vyukGoalActive';
 
-let port = null;          // chrome.runtime.Port | null
-let cache = null;         // rebuilt from the handshake on every reconnect
+let port = null;
+let cache = null;
 let goalActive = false;
-let helloWaiters = [];    // resolvers waiting for the hello round-trip
+let goalEpoch = 0;
+let helloWaiters = [];
+
+function setGoalActive(active) {
+  goalActive = !!active;
+  goalEpoch += 1;
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      const written = chrome.storage.session.set(
+        { [GOAL_ACTIVE_KEY]: goalActive },
+        () => { void chrome.runtime.lastError; });
+      if (written && written.catch) {
+        written.catch(() => {});
+      }
+    }
+  } catch (err) {
+  }
+}
+
+function restoreGoalActive(done) {
+  if (goalActive) {
+    done(true);
+    return;
+  }
+  const epoch = goalEpoch;
+  try {
+    if (!chrome.storage || !chrome.storage.session) {
+      done(false);
+      return;
+    }
+    const read = chrome.storage.session.get(GOAL_ACTIVE_KEY, (items) => {
+      if (epoch === goalEpoch && !chrome.runtime.lastError
+          && items && items[GOAL_ACTIVE_KEY]) {
+        goalActive = true;
+      }
+      done(goalActive);
+    });
+    if (read && read.catch) {
+      read.catch(() => { done(goalActive); });
+    }
+  } catch (err) {
+    done(goalActive);
+  }
+}
 
 // Tier 5 C-M16: goal-start replies ok:true only after the hello
 // handshake has round-tripped (the host answered with its id).
@@ -111,7 +155,7 @@ function onHostMessage(message) {
   // wake alarm was only ever created by the popup path and a
   // goal started from VYUK never armed the worker.
   if (message.kind === 'goal-start') {
-    goalActive = true;
+    setGoalActive(true);
     createWake();
     return;
   }
@@ -125,6 +169,9 @@ function onHostMessage(message) {
     cache.latestPassId = message.latest_pass_id || null;
     if (message.alarm === 'clear') {
       clearWake('no live goal (or paused > 30 min) — alarm cleared');
+    } else if (message.goal) {
+      setGoalActive(true);
+      createWake();
     }
     return;
   }
@@ -134,6 +181,9 @@ function onHostMessage(message) {
     log('host rotated, pause-and-re-gate:', message.status);
     cache = cache || {};
     cache.rotated = message.status;
+    if (message.status && message.status.rotated === false) {
+      clearWake('host rotation failed — no live goal');
+    }
     return;
   }
   if (message.kind === 'observation-ack') {
@@ -422,7 +472,7 @@ function clearWake(reason) {
   chrome.alarms.clear(ALARM_NAME, (wasCleared) => {
     log('wake alarm cleared:', reason, 'wasCleared =', wasCleared);
   });
-  goalActive = false;
+  setGoalActive(false);
   if (port) {
     try { port.disconnect(); } catch (err) { /* already dead */ }
     port = null;
@@ -437,7 +487,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
   if (message.kind === 'goal-start') {
-    goalActive = true;
+    setGoalActive(true);
     createWake();
     ensurePort();
     // Tier 5 C-M16: reply ok:true only after the hello
@@ -469,27 +519,36 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== ALARM_NAME) {
     return;
   }
-  if (!goalActive) {
-    // No goal is running in this worker — nothing to wake for.
-    clearWake('alarm fired with no active goal');
-    return;
-  }
-  const p = ensurePort();
-  if (!p) {
-    log('wake: native port still dead after reconnect attempt');
-    return;
-  }
-  // Ask the host for the live goal; the host applies the clearer
-  // and this worker clears its own alarm when told to.
-  p.postMessage({ v: 1, kind: 'goal-status' });
+  restoreGoalActive((active) => {
+    if (!active) {
+      clearWake('alarm fired with no active goal');
+      return;
+    }
+    createWake();
+    const p = ensurePort();
+    if (!p) {
+      log('wake: native port still dead after reconnect attempt');
+      return;
+    }
+    p.postMessage({ v: 1, kind: 'goal-status' });
+  });
 });
 
 // Reconnect on startup (e.g. after a browser restart mid-goal): the
 // alarm is re-created only when a goal is live — the host's
 // goal-status reply says so, and a dead goal clears the alarm.
-chrome.runtime.onStartup.addListener(() => {
-  const p = ensurePort();
-  if (p) {
-    p.postMessage({ v: 1, kind: 'goal-status' });
-  }
-});
+function resumePersistedGoal() {
+  restoreGoalActive((active) => {
+    if (!active) {
+      return;
+    }
+    createWake();
+    const p = ensurePort();
+    if (p) {
+      p.postMessage({ v: 1, kind: 'goal-status' });
+    }
+  });
+}
+
+chrome.runtime.onStartup.addListener(resumePersistedGoal);
+resumePersistedGoal();

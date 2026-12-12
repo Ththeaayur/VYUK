@@ -141,20 +141,11 @@ def window_control(action: str, title_substring: str = "",
     v5.59 (HA-5): desktop_list / desktop_switch / desktop_move /
     desktop_pin / desktop_unpin ride this same dispatcher (their
     implementation is core/desktop/desktop.py, pyvda, MIT, lazy and
-    optional); the shipped tool schema's action enum does not
-    name them yet, so the funnel refuses them until the
-    coordinator adds the words to that enum — the handler here
-    already accepts them, and direct Python callers (and the
-    suite) can use them now.
+    optional).
 
     Phase 9a: move / resize ride the same dispatcher, routed to
     the existing pywinctl_wrapper.move / resize (which read the
-    geometry back — no move claims success without it). The
-    registry schema does NOT name them yet: exposing them to
-    the brain is census work owned by Phase 9b, which updates
-    the schema enum + handler forwarding + census pins in one
-    commit; until then they are reachable from Python (the
-    9b session driver calls this function directly). Move
+    geometry back — no move claims success without it). Move
     needs left + top (width/height optional, to move-and-
     resize in one call); resize needs width + height.
 

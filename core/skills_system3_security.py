@@ -191,8 +191,8 @@ def firewall_control(action: str = "status",
                 "Use one of: status, enable, disable.")
     if act != "status" and not confirm:
         return (f"Changing the firewall ({act} on all profiles) "
-                "needs confirm=true — disabling it leaves the PC "
-                "unprotected, so ask again with confirmation.")
+                "needs the user's OK in VYUK's window - disabling it leaves the PC "
+                "unprotected. Say yes to confirm it in VYUK's window.")
     if _is_macos():
         if act == "status":
             state = firewall_state()

@@ -15,7 +15,7 @@ verification is still pending, so there is nothing to download today.
 - **Work for you** — calendar through Google, email sending with your approval, multi-step plans, routines, reminders, and a morning briefing. (Mail reading isn't part of the free product — see PRIVACY.md.)
 - **Ask first** — sending, deleting, and spending wait for your yes. Every tool call is written to a tamper-proof ledger.
 
-770+ tools. One voice.
+934 tools. One voice.
 
 ## Get VYUK
 

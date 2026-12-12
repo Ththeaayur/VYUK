@@ -44,6 +44,10 @@ facade load path). The funnel executes write receipts/records
 as every funnel-driving suite does; the leg harness restores
 data/ afterwards.
 """
+try:
+    from _census import ASSISTANT_OFFERED_COUNT, CORE_RESIDENT_COUNT, DESKTOP_OFFERED_COUNT, DESKTOP_RESIDENT_COUNT
+except ImportError:
+    from tests._census import ASSISTANT_OFFERED_COUNT, CORE_RESIDENT_COUNT, DESKTOP_OFFERED_COUNT, DESKTOP_RESIDENT_COUNT
 
 import json
 import pathlib
@@ -84,7 +88,7 @@ class TestDesktopResidency(unittest.TestCase):
 
     def test_desktop_resident_count_is_101(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         self.assertEqual(
-            len(DESKTOP_TOOL_PRIORITY), 101,  # Run #35 Bug 2 (2026-12-09): 64 -> 74 -> 98 (full-crack close); Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+            len(DESKTOP_TOOL_PRIORITY), DESKTOP_RESIDENT_COUNT,  # Run #35 Bug 2 (2026-12-09): 64 -> 74 -> 98 (full-crack close); Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
             "round-3 fix Q5+Q7 (2026-11-19): 48 -> 53 — the five "
             "memory/routine tools join the desktop profile")
 
@@ -99,7 +103,7 @@ class TestDesktopResidency(unittest.TestCase):
         self.assertNotIn("save_routine", CORE_TOOL_PRIORITY)
 
     def test_core_resident_count_is_61(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): resident 61 -> 62 — get_email_triage joins CORE_TOOL_PRIORITY (read); method name left stale, per convention
-        self.assertEqual(len(CORE_TOOL_PRIORITY), 62)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): resident 61 -> 62 — get_email_triage joins CORE_TOOL_PRIORITY (read)
+        self.assertEqual(len(CORE_TOOL_PRIORITY), CORE_RESIDENT_COUNT)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): resident 61 -> 62 — get_email_triage joins CORE_TOOL_PRIORITY (read)
 
     def test_every_desktop_resident_is_registered(self):
         names = {d["name"] for d in tools.get_declarations()}
@@ -109,7 +113,7 @@ class TestDesktopResidency(unittest.TestCase):
     def test_desktop_offered_is_113(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         decls = profile_declarations(tools, "desktop")
         names = [d["name"] for d in decls]
-        self.assertEqual(len(names), 113)  # 98 resident + 11 routers; Run #35 Bug 2 (2026-12-09): 76 -> 86 -> 110 (full-crack close); Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
+        self.assertEqual(len(names), DESKTOP_OFFERED_COUNT)  # 98 resident + 11 routers; Run #35 Bug 2 (2026-12-09): 76 -> 86 -> 110 (full-crack close); Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169
         # + use_toolbox; round-3 fix Q5+Q7 (2026-11-19): 60 -> 65
         self.assertEqual(names[-1], "use_toolbox")
         for tool in FIVE:
@@ -121,7 +125,7 @@ class TestDesktopResidency(unittest.TestCase):
         # 62 resident + 11 routers + use_toolbox (the "62 offered; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): resident 61 -> 62 — get_email_triage joins CORE_TOOL_PRIORITY
         # declarations" pin elsewhere counts router_declarations:
         # 62 resident + use_toolbox, no routers — see below).; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169
-        self.assertEqual(len(names), 74)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): assistant 73 -> 74 — get_email_triage joins CORE_TOOL_PRIORITY
+        self.assertEqual(len(names), ASSISTANT_OFFERED_COUNT)  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Phase 14 (14a, 2026-12-05): assistant 73 -> 74 — get_email_triage joins CORE_TOOL_PRIORITY
         self.assertEqual(names[-1], "use_toolbox")
 
     def test_router_declarations_is_62(self):  #Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169

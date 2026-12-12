@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
+import sys
 from .. import config_spec
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +38,21 @@ _MANIFEST_SIG_NAME = "install_manifest.json.sig"
 # (a broad ".env.*" rejection would refuse our own release zips,
 # which carry .env.example at the tree root).
 _PROTECTED_BASENAMES = {".env", "google_token.json", ".vyuk_secret_key"}
+_DOWNLOAD_PAGE_URL = "https://ththeaayur.github.io/VYUK/"
+_RELEASES_URL = "https://github.com/Ththeaayur/VYUK/releases"
+_LEGACY_STATE_NAMES = (
+    _APPLIED_NAME,
+    _JOURNAL_NAME,
+    "update_bad_versions.json",
+    "update_startup_notice.json",
+    "update_last_rollback.json",
+    "update_install_id",
+    "update_cohorts.json",
+    "update_internal.json",
+    "update_last_check.json",
+    "update_offer.json",
+)
+_migrated_legacy_state: set[tuple[str, str]] = set()
 
 
 def _package_root() -> Path:
@@ -45,8 +62,70 @@ def _package_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent  # Phase 3 H1: module moved one level deeper (core/health/); package root stays at tree root
 
 
+def _frozen_windows() -> bool:
+    return sys.platform.startswith("win") and bool(
+        getattr(sys, "frozen", False))
+
+
+def _manual_install_message(version: str | None = None) -> str:
+    named = f"VYUK {version}" if version else "the new version"
+    return ("This installed copy cannot update itself in "
+            f"place. Download the new installer for {named} "
+            f"from {_DOWNLOAD_PAGE_URL} and run it to update. "
+            "Nothing was downloaded or changed.")
+
+
+def _manual_install_result(version: str | None = None) -> dict:
+    result = {"state": "needs_manual",
+              "manual_install": True,
+              "download_url": _DOWNLOAD_PAGE_URL,
+              "message": _manual_install_message(version)}
+    if version:
+        result["version"] = version
+    return result
+
+
+def _manual_rollback_message() -> str:
+    return ("This installed copy cannot roll back in place. "
+            "To go back to an older version, download that "
+            f"version's installer from {_RELEASES_URL} and run "
+            "it. Nothing was changed.")
+
+
+def _migrate_legacy_state(legacy: Path, target: Path) -> list[str]:
+    copied: list[str] = []
+    try:
+        if not legacy.is_dir() or legacy.resolve() == target.resolve():
+            return copied
+    except OSError:
+        return copied
+    for name in _LEGACY_STATE_NAMES:
+        source = legacy / name
+        dest = target / name
+        try:
+            if dest.exists() or not source.is_file():
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
+            copied.append(name)
+        except OSError:
+            continue
+    return copied
+
+
 def _data_dir() -> Path:
-    return _package_root() / "data"
+    if config_spec.env("NOVA_APP_ROOT").strip():
+        return _package_root() / "data"
+    from .. import config
+
+    target = Path(config.DATA_DIR)
+    if getattr(sys, "frozen", False):
+        legacy = _package_root() / "data"
+        key = (str(legacy), str(target))
+        if key not in _migrated_legacy_state:
+            _migrated_legacy_state.add(key)
+            _migrate_legacy_state(legacy, target)
+    return target
 
 
 def _staging_dir() -> Path:

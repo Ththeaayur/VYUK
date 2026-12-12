@@ -8,7 +8,8 @@ Calendar, the browser or the mic were never actually set up.
 Skipping a piece in the wizard killed the only path back to it.
 
 The close tracks each unfinished piece separately. A piece is:
-* "done" — its live signal holds (a token file, a stored grant);
+* "done" - its live signal holds (a token file, a stored mic
+  grant, a browser route that is actually connected);
 * "declined" — the user explicitly said not now (a wizard skip,
   recorded durably; a stored grant denial for mic/browser);
 * "open" — neither. Only open pieces keep the card up.
@@ -177,6 +178,16 @@ def record_declines(pieces: set[str] | frozenset[str], *,
         pass  # piece open
 
 
+def record_mic_allow_once(*, get_fn: Any = None,
+                          set_fn: Any = None) -> None:
+    """Record an explicit microphone allow-once choice as a
+    resolved setup piece. The grant itself stays session-only
+    and the mic ask still returns next launch, but setup does
+    not read as unfinished for a choice the user already made.
+    A later durable grant still wins and reads done."""
+    record_declines({"mic"}, get_fn=get_fn, set_fn=set_fn)
+
+
 def read_declines(store: dict) -> set[str]:
     """The declined pieces recorded in the store. Unknown ids
     are dropped (a stale id must never resolve a real piece).
@@ -235,12 +246,49 @@ def _token_present(path: Path) -> bool:
         return False
 
 
+def browser_connected() -> bool:
+    """True only when a browser route is actually live: the
+    extension has handshaken, or a CDP session is attached. A
+    flipped browser grant alone is not a connection. Never
+    raises."""
+    try:
+        from .browser.extension_route import extension_probe
+
+        available, _reason = extension_probe()
+        if available:
+            return True
+    except Exception:
+        pass
+    try:
+        from .desktop.browser_enable import _is_connected
+
+        return bool(_is_connected())
+    except Exception:
+        return False
+
+
+def declined_pieces() -> set[str]:
+    """The declined pieces from the live settings store, plus
+    stored mic/browser denials. Never raises."""
+    try:
+        from .config_spec import qsettings_get
+
+        store = {DECLINED_KEY: str(qsettings_get(DECLINED_KEY) or "")}
+        return live_declines(store=store)
+    except Exception:
+        return set()
+
+
 def live_signals(*, data_dir: str | Path | None = None,
-                 grants: Any = None) -> dict[str, bool]:
+                 grants: Any = None,
+                 browser_probe: Any = None) -> dict[str, bool]:
     """The live done-signals for all five pieces. ``data_dir``
     defaults to the install's data/; ``grants`` defaults to
-    core/permission_grants. Never raises — a failed probe reads
-    as not done."""
+    core/permission_grants. The browser piece is done only
+    when a browser route is actually connected (see
+    browser_connected), never on the grant alone.
+    ``browser_probe`` is an injectable zero-arg callable for
+    tests. Never raises - a failed probe reads as not done."""
     try:
         if data_dir is None:
             from .config import DATA_DIR
@@ -254,12 +302,20 @@ def live_signals(*, data_dir: str | Path | None = None,
 
             grants = _pg
         try:
-            browser = grants.get_state("browser") == "granted"
-        except Exception:  # noqa: BLE001 — unreadable is not done
+            if browser_probe is not None:
+                browser = bool(browser_probe())
+            else:
+                browser = browser_connected()
+        except Exception:
             browser = False
         try:
             mic = grants.get_state("microphone") == "granted"
-        except Exception:  # noqa: BLE001 — unreadable is not done
+            if not mic:
+                has_session = getattr(
+                    grants, "has_session_grant", None)
+                if callable(has_session):
+                    mic = bool(has_session("microphone"))
+        except Exception:
             mic = False
         return {"google": google, "gmail": services,
                 "calendar": services, "browser": browser, "mic": mic}

@@ -187,6 +187,9 @@ def _write_offer(result: dict, when: datetime,
             "notes": str(result.get("notes") or ""),
             "min_version": result.get("min_version"),
             "applies": result.get("applies") is not False,
+            "manual_install": bool(result.get("manual_install")),
+            "download_url": result.get("download_url"),
+            "message": str(result.get("message") or ""),
             "updated_at": when.isoformat(timespec="seconds"),
         }, sort_keys=True), encoding="utf-8")
     except Exception:  # noqa: BLE001 — a lost offer never breaks a check

@@ -39,15 +39,9 @@ from core.health import updater_rollback  # noqa: E402
 from core.health import updater_stage  # noqa: E402
 from core.health import updater_verify as uv  # noqa: E402
 
-NEW_VERSION = "6.4.0"
-# The fake root pretends to be an older install (6.2.0) than the
-# running tree (6.3.0): rollback_available() only offers a backup
-# whose version.py reads strictly OLDER than the running build,
-# so a fake root at 6.3.0 could never roll back in this harness
-# (the test_gateB pattern stages 6.4.0 over a live 6.3.0 and
-# never exercises the rollback leg).
-OLD_VERSION_TEXT = 'VERSION = "6.2.0"\n'
-NEW_VERSION_TEXT = 'VERSION = "6.4.0"\n'
+NEW_VERSION = "1.1.0"
+OLD_VERSION_TEXT = 'VERSION = "0.9.0"\n'
+NEW_VERSION_TEXT = 'VERSION = "1.1.0"\n'
 
 
 def _sha_bytes(data: bytes) -> str:

@@ -100,16 +100,24 @@ does a newer version enter the feed.
 **Step 1 — build the installer.** Run the installer workflow
 (`.github/workflows/build-installer.yml`); it freezes the app
 and builds the installer. The frozen app tree it produces is
-`dist\vyuk` — that tree IS the update source. Do not build
-the update zip from a source checkout: the frozen tree is
-what is installed, and the zip must match it byte for byte
-in the files it covers.
+`dist\vyuk`. That tree is NOT an update-zip source: it has no
+`core/version.py`, so the zip builder refuses it, and an
+installed frozen Windows copy cannot apply a tree update in
+place anyway — it refuses honestly and tells the user to
+download the new installer from
+https://ththeaayur.github.io/VYUK/ and run it. For frozen
+Windows installs the installer from this step IS the update;
+publish it as the Release asset and point the feed at it.
 
-**Step 2 — build the update zip.** From the repo root, on the
-release machine:
+**Step 2 — build the update zip (source-tree installs only).**
+The tree zip serves source-checkout installs, whose package
+root is a real source tree. Build it from the source checkout
+for the release (with its signed install manifest in place),
+never from `dist\vyuk`. From the repo root, on the release
+machine:
 
 ```bat
-python scripts\build_update_zip.py --tree dist\vyuk --out releases\ --verify
+python scripts\build_update_zip.py --tree . --out releases\ --verify
 ```
 
 `--verify` runs the pre-publish verifier

@@ -266,30 +266,50 @@ def _offered_declarations(tools_obj, config):
         — resident + domain routers + use_toolbox. "Full"
         means complete coverage through routers, not direct
         declarations for every tool.
-      * router failure (any profile): the desktop set —
-        built without the fitted list, and therefore the
-        most robust set available in exactly the failure
-        case — routed, with the router prompt.
+      * router failure (non-full profile): degrade to a
+        SMALLER set, never retry the identical set that just
+        failed - the assistant set first, then the core set
+        (resident core + use_toolbox, no domain routers).
+        Router-off failures degrade the same way without the
+        use_toolbox declaration.
 
-    Raises ValueError only for a registry so broken that
-    even the desktop set cannot build (propagates to
-    connect's ERROR status). The fitted full list is never
-    consulted here."""
+    Raises only for the full profile, or a registry so
+    broken that even the core set cannot build (propagates
+    to connect's ERROR status). The fitted full list is
+    never consulted here."""
     from ..funnel import tool_profiles as _profiles_mod  # Phase 3 V1b: moved to core/voice/; Phase 3 F2a: tool_profiles moved to core/funnel/
     from ..funnel import toolbox as _toolbox_mod  # Phase 3 V1b: moved to core/voice/; Phase 3 F2a: toolbox moved to core/funnel/
 
-    if not getattr(config, "tool_router", True):
-        profile = _profiles_mod.current_profile_name(config)
-        declarations = _profiles_mod.profile_declarations(
-            tools_obj, profile, include_toolbox=False)
-        return declarations, False, "router-off"
     profile = _profiles_mod.current_profile_name(config)
+    if not getattr(config, "tool_router", True):
+        try:
+            declarations = _profiles_mod.profile_declarations(
+                tools_obj, profile, include_toolbox=False)
+            return declarations, False, "router-off"
+        except Exception as e:
+            if profile == "full":
+                raise
+            error = e
+        try:
+            declarations = _profiles_mod.profile_declarations(
+                tools_obj, "assistant", include_toolbox=False)
+            print(f"[Live] Router unavailable ({error}); offering "
+                  "the assistant set instead.")
+            return declarations, False, "assistant (router fallback)"
+        except Exception as e:
+            error = e
+        declarations = _toolbox_mod.gemini_decl_for_names(
+            tools_obj, list(_toolbox_mod.CORE_TOOL_PRIORITY),
+            description_cap=150)
+        print(f"[Live] Router unavailable ({error}); offering "
+              "the core set instead.")
+        return declarations, False, "core (router fallback)"
     try:
         usage = None
         if profile == "assistant":
             try:
                 usage = _toolbox_mod.activity_usage_counts()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 usage = None
         declarations = _profiles_mod.profile_declarations(
             tools_obj, profile, usage_counts=usage)
@@ -300,13 +320,20 @@ def _offered_declarations(tools_obj, config):
                 "Tool offer refused for profile 'full': "
                 f"{e}") from e
         error = e
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         if profile == "full":
             raise
         error = e
-    # Router failure fallback (any non-full profile): the
-    # desktop set, which needs no fitted list.
+    if profile != "assistant":
+        try:
+            declarations = _profiles_mod.profile_declarations(
+                tools_obj, "assistant")
+            print(f"[Live] Router unavailable ({error}); offering "
+                  "the assistant set instead.")
+            return declarations, True, "assistant (router fallback)"
+        except Exception as e:
+            error = e
+    declarations = _toolbox_mod.router_declarations(tools_obj)
     print(f"[Live] Router unavailable ({error}); offering "
-          f"the desktop set instead.")
-    declarations = _profiles_mod.desktop_declarations(tools_obj)
-    return declarations, True, "desktop (router fallback)"
+          "the core set instead.")
+    return declarations, True, "core (router fallback)"

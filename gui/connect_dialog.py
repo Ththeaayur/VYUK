@@ -81,11 +81,10 @@ def key_test_verdict(kind: str, message: str,
         if provider == "gemini":
             return ("Google refused with a quota / rate limit — this key "
                     "has hit its Live usage limit for now. Wait a while, "
-                    "or turn on billing for the key's project in Google "
-                    "AI Studio.")
+                    "or use the on-device brain meanwhile.")
         return (f"{display} refused with a quota / rate limit — this key "
                 "has hit its usage limit for now. Wait a while, or check "
-                "the key's usage and billing.")
+                "the key's usage limits.")
     if kind == "library":
         if provider == "gemini":
             return ("The Google library isn't installed here, so the key "

@@ -111,14 +111,10 @@ def citizenship_model(settings_values=None):
             "back.",
             "on", "window shell tray menu (Open action)"),
         CitizenshipCheck(
-            "close_to_tray", "Close button minimises to tray",
-            "Whether the window's close button tucks VYUK "
-            "into the tray instead of quitting.",
-            values.get("close_to_tray", "unknown"),
-            values.get("close_to_tray_source",
-                       "not yet confirmed — VYUK's Windows "
-                       "setup confirms how the close button "
-                       "behaves")),
+            "close_to_tray", "Close button quits VYUK",
+            "Closing the window quits VYUK fully. It does "
+            "not tuck her into the tray.",
+            "on", "window shell closeEvent quits the app"),
         CitizenshipCheck(
             "window_geometry", "Window size and position remembered",
             "VYUK reopens at the size and position she was "
@@ -163,18 +159,16 @@ def clean_uninstall_info():
         "settings_location": "the Windows registry, under "
                              "VYUK's entry there",
         "data_locations": (
-            "the install's data/ directory: memories, "
-            "milestones log, activity log, downloaded "
-            "voice data"),
+            "your VYUK data folder under Local AppData: "
+            "memories, milestones log, activity log, "
+            "downloaded voice data"),
         "manual_steps": (
-            "1) Quit VYUK from the tray menu. 2) Remove the "
-            "install folder. 3) Remove VYUK's entry from the "
-            "Windows registry. 4) Remove the data/ directory if you "
-            "want stored facts gone too — deleting it "
-            "deletes everything she remembers."),
-        "owed": (
-            "A one-click clean uninstaller — we'll update "
-            "this line when it's ready."),
+            "1) Quit VYUK. 2) Run the VYUK uninstaller from "
+            "Windows Settings. 3) Choose Delete my data in "
+            "the uninstaller if you want stored facts gone "
+            "too - deleting them deletes everything she "
+            "remembers."),
+        "owed": "",
     }
 
 
@@ -250,8 +244,9 @@ class CitizenshipWidget(QWidget):
             + ". Stored data lives in: " + info["data_locations"]
             + "."))
         card_layout.addWidget(_muted(info["manual_steps"]))
-        card_layout.addWidget(_muted(
-            "Still to come: " + info["owed"]))
+        if info["owed"]:
+            card_layout.addWidget(_muted(
+                "Still to come: " + info["owed"]))
 
     def _on_autostart_changed(self, state):
         if state == Qt.CheckState.Checked.value:

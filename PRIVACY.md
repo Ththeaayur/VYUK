@@ -15,10 +15,13 @@ user-facing privacy sentence in the app.
 - **Your memory stays on your device.** Settings, memories,
   notes, milestones, tokens, keys, receipts and the cost ledger
   live in VYUK's data folder on your PC and nowhere else.
-- **What leaves your PC goes to Google, and only to Google** —
-  and only when you use a cloud feature you chose: the Gemini
-  cloud brain, Gmail, and Google Calendar. Nothing else leaves
-  the machine.
+- **By default, cloud features go to Google** — the Gemini
+  cloud brain, Gmail, and Google Calendar, and only when you
+  use a feature you chose. If you add your own provider key
+  (BYOK), use research, or send a message such as WhatsApp,
+  that request goes to the provider, site, or service you
+  chose instead. Model and update downloads come from the
+  hosts named in this policy.
 - **Sending mail or adding a calendar event always needs your
   approval first** — in a popup, or by voice in a session you
   have proved. VYUK can never delete your mail or events.

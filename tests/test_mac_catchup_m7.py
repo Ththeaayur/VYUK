@@ -28,6 +28,10 @@ by this file.
 """
 
 from __future__ import annotations
+try:
+    from _census import TOOL_COUNT
+except ImportError:
+    from tests._census import TOOL_COUNT
 
 import os
 import sys
@@ -243,7 +247,7 @@ class TestWiringReauditAnchor:
         with open(os.path.join(
                 ROOT, "tests", "_classification_snapshot.json")) as fh:
             snapshot = json.load(fh)
-        assert len(snapshot) == 933
+        assert len(snapshot) == TOOL_COUNT
 
 
 if __name__ == "__main__":

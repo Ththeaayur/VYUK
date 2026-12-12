@@ -233,7 +233,8 @@ def _capture_block_reason() -> str | None:
     try:
         from .. import capture_guard  # Phase 3 D4c: vision hub moved to core/desktop/
 
-        return capture_guard.foreground_capture_block()
+        return capture_guard.foreground_capture_block(
+            full_screen=True)
     except Exception:  # noqa: BLE001 — see docstring
         return None
 

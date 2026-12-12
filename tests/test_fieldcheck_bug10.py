@@ -104,11 +104,15 @@ class Bug10ScreenLookMessageTests(unittest.TestCase):
         field_error = (
             "Could not read the monitor list: monitors_failed: "
             "AttributeError: 'Box' object has no attribute 'right'")
+        from core.funnel.tools_registry_core import (
+            _funnel_dispatch_scope)
+
         handler = ToolHandlersCaptureLaunchMixin()
         with mock.patch.object(
                 vision_mod.vision_manager, "capture_screen",
                 side_effect=RuntimeError(field_error)):
-            result = handler._tool_screen_look()
+            with _funnel_dispatch_scope():
+                result = handler._tool_screen_look()
         self.assertIn("monitors_failed", result)
         self.assertIn("AttributeError", result)
         self.assertNotIn("headless", result.lower())

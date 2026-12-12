@@ -265,6 +265,20 @@ def is_text_provider(provider: str) -> bool:
     return text_provider_row(provider) is not None
 
 
+def ledger_destination(provider: str) -> str:
+    """The privacy-ledger destination enum for a cloud turn on
+    this provider. Groq and Gemini have their own enum values;
+    every BYOK provider rides the "byok:<provider>" form the
+    ledger sentence table already knows, so a BYOK turn is
+    labelled with the provider it actually went to instead of
+    rendering as unlabelled egress. An empty id reads as groq,
+    the cloud-text default."""
+    pid = str(provider or "").strip().lower() or "groq"
+    if pid in ("groq", "gemini"):
+        return pid + "-cloud"
+    return "byok:" + pid
+
+
 def _clean(value) -> str:
     return str(value or "").strip().lower()
 
