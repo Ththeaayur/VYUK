@@ -103,6 +103,10 @@
     "basis": "Ask a question answered from my notes only, quoting the matching passage with its source. Read-only: the study registry read, never a write. Handler core.wave4e_voice_tools.ask_my_notes.",
     "class": "read"
   },
+  "ask_preference": {
+    "basis": "Ask which of two or more equally valid options the owner prefers, when there is no single right answer and the choice is irreversible or defines the outcome — say the task and the options separated by commas, e.g. Handler core.phase17_tools.ask_preference_handler.",
+    "class": "confirm"
+  },
   "ask_screen": {
     "basis": "Ask what's on my screen: answer a question about the screen right now from what's actually visible — the active window, its text, and its controls. Handler core.funnel.tools_handlers_capture_launch.ToolHandlersCaptureLaunchMixin._tool_ask_screen.",
     "class": "read"
@@ -283,6 +287,10 @@
     "basis": "Cancel one event on the user's Google Calendar, by its title (and the day, if it could be more than one) or by its event id. Handler core.google_services_calendar.cancel_event.",
     "class": "confirm"
   },
+  "cancel_timer": {
+    "basis": "Cancel a timer, alarm, or reminder by its label. Handler core.phase21_tools.cancel_timer_handler.",
+    "class": "confirm"
+  },
   "caption_photos": {
     "basis": "Caption the owner's photos with the Phase 17 vision seam \u2014 captions are stored in VYUK's own photo_captions table, unchanged files are skipped by content hash, a failed caption stays pending, never guessed. Handler core.wave4f_voice_tools.caption_photos.",
     "class": "free"
@@ -309,6 +317,10 @@
   },
   "check_port": {
     "basis": "Check whether one TCP port on a host is reachable: tries a real connection and reports open (with the connect time), refused, timed out, or unresolvable as distinct answers. Handler core.skills_network_diag.check_port.",
+    "class": "read"
+  },
+  "check_update_download_progress": {
+    "basis": "How is the update download going? Handler core.update_voice_tools.check_update_download_progress.",
     "class": "read"
   },
   "check_url_blocked": {
@@ -439,6 +451,10 @@
     "basis": "Connect Google — sign in once for both the Gemini brain sign-in and the Calendar/Mail sign-in, opening Google's consent page in the system browser. Says 'already connected', naming the account, instead of silently replacing it — to switch accounts, disconnect first, then connect. Handler core.phase18_voice_tools.connect_google.",
     "class": "confirm"
   },
+  "connect_other_pc": {
+    "basis": "Connect to my other PC: wakes it first when its MAC is recorded (the wake packet has no acknowledgement, so a sleeping PC may still refuse), pairs with the 6-digit PIN on its companion screen — asked every time, never stored — and posts a banner on the other PC saying a remote session is active. Handler core.phase21_tools.connect_other_pc_handler.",
+    "class": "confirm"
+  },
   "connect_wifi": {
     "basis": "Join a Wi-Fi network, including a brand-new one: creates a Windows profile from the network name and password you give (leave the password empty for an open network). Handler core.skills_network_wifi_net.connect_wifi.",
     "class": "confirm"
@@ -543,6 +559,10 @@
     "basis": "Crop ONE image to a pixel box, saving the result as a NEW file — the original is never touched. Handler core.skills_photo_edit.crop_image.",
     "class": "confirm"
   },
+  "crop_to_subject": {
+    "basis": "Crop a photo to the subject: say what to crop to (the dog, the person, the sign) and the on-device vision layer finds its box; the crop gets a 5% margin and the original is never written over. Handler core.phase20_tools.crop_to_subject_handler.",
+    "class": "confirm"
+  },
   "csv_column_stats": {
     "basis": "Summarise one column of a CSV file in a sentence or two. Handler core.skills_files6_csv.csv_column_stats.",
     "class": "read"
@@ -603,6 +623,10 @@
     "basis": "Define a workflow: a named graph of funnel-tool calls with dependencies, trigger rules, retries and timeouts — the 'when X, do Y' engine. Handler core.dagflow.define_workflow_handler.",
     "class": "free"
   },
+  "delete_api_key": {
+    "basis": "Delete one provider's saved API key, verified — keyring + settings + in-memory copies, then a scan that proves no trace remains. Handler core.phase18_voice_tools.delete_provider_key.",
+    "class": "confirm"
+  },
   "delete_plan": {
     "basis": "Delete a plan entirely. Handler core.brain.planner_plans.delete_plan.",
     "class": "confirm"
@@ -639,6 +663,10 @@
     "basis": "Answer a question about a local codebase the user points at, statically and on-device only: the scanner parses source text and never imports, executes, or dynamically loads the scanned project, and no code leaves the machine. Handler core.creative_dev_social_t2.dev_codebase_qa_handler.",
     "class": "read"
   },
+  "dev_workflow": {
+    "basis": "Developer workflows by voice: run_tests (pytest in the background, verdict plus failing test names), git_status (the top changes), build (the repo's build command, asked once and remembered), what_changed (the last five commits plus diff stats). Handler core.phase21_tools.dev_workflow_handler.",
+    "class": "confirm"
+  },
   "diagnostics_preview": {
     "basis": "Build a diagnostics bundle preview that is ALWAYS redacted first: every section passes through the native redaction engine (emails, IPs, paths, API-key shapes replaced by type tags) and the preview shows redacted text plus types-and-counts only, never a redacted value. Handler core.triage3_identity_redact_select.diagnostics_preview_handler.",
     "class": "read"
@@ -646,6 +674,14 @@
   "dice_roller_plus": {
     "basis": "Roll dice in tabletop notation with extras: '3d6+2', 'd20', '2d8-1' — every die is listed and the modifier applied. Handler core.skills_fun_chance_calm.dice_roller_plus.",
     "class": "read"
+  },
+  "disconnect_google": {
+    "basis": "Disconnect Google entirely — signs out of BOTH the Gemini brain sign-in AND the Calendar/Mail sign-in, revoking and deleting both tokens, verified. Handler core.phase18_voice_tools.disconnect_google.",
+    "class": "confirm"
+  },
+  "disconnect_other_pc": {
+    "basis": "Disconnect from the other PC: revokes its session token and forgets it here. Handler core.phase21_tools.disconnect_other_pc_handler.",
+    "class": "confirm"
   },
   "discord_presence": {
     "basis": "Show, clear or report what Discord shows about you (Rich Presence) — the game or activity name, a details line and a state line, with how long it has been up. Handler core.discord_presence._tool_discord_presence.",
@@ -670,6 +706,10 @@
   "disk_write_hogs": {
     "basis": "Name the processes writing most to disk right now: samples per-process disk writes over a few seconds (5 by default, up to 15) and reports the top writers in megabytes, with the sample window stated. Handler core.skills_system6_diag.disk_write_hogs.",
     "class": "read"
+  },
+  "dismiss_alarm": {
+    "basis": "Dismiss a ringing alarm. Handler core.phase21_tools.dismiss_alarm_handler.",
+    "class": "confirm"
   },
   "display_control": {
     "basis": "Display actions: 'info' (screen resolution, any OS with a display), 'set_wallpaper' with an image path (Windows; the saved setting is read back to confirm), 'dark_on' / 'dark_off' to switch the Windows theme — both the app and system theme values are written and read back before the change is claimed (Windows). Handler core.desktop.control_plus_desktop.display_control.",
@@ -783,6 +823,14 @@
     "basis": "Enable YouTube API upload: the opt-in second consent for the youtube.upload scope. Handler core.phase20_tools.enable_youtube_upload_handler.",
     "class": "confirm"
   },
+  "end_focus": {
+    "basis": "End focus mode: cancels the timer, restores the previous quiet-hours window, focuses the minimised windows back, and offers the closed apps for reopening. Handler core.phase21_tools.end_focus_handler.",
+    "class": "confirm"
+  },
+  "enhance_photo": {
+    "basis": "Enhance a photo: say which factor to change — brightness, contrast, colour, sharpness (each a number, 1.0 is unchanged) — or say 'auto' and the on-device vision layer judges the photo first, applies only the conservative factors it can justify, and judges again. Handler core.phase20_tools.enhance_photo_handler.",
+    "class": "confirm"
+  },
   "ent_shelf_list": {
     "basis": "ENTERTAINMENT SHELF CATALOGUE ONLY, NO ASSET BUNDLED, NOTHING PLAYED: catalogue caller-supplied entertainment items (title, kind, source, licence), licence-gated. Handler core.phase5_tools.ent_shelf_list_handler.",
     "class": "read"
@@ -843,6 +891,10 @@
     "basis": "See every deadline the document vault and warranty log hold, in one read: what's already expired and what's expiring within the window (90 days by default), soonest first, each with its date and days remaining. Handler core.skills_admin_vault_logs.expiry_radar.",
     "class": "read"
   },
+  "explore_app": {
+    "basis": "Explore the app in front of me that VYUK has never driven, and remember how it works: read its controls, click the ones your task needs to verify they do what they say, and save the verified ones as a map for next time. Handler core.phase17_tools.explore_app_handler.",
+    "class": "confirm"
+  },
   "extension_approve": {
     "basis": "Approve a registered extension (human approval recorded). Handler core.integration_harness_tools_handlers.extension_approve_handler.",
     "class": "confirm"
@@ -886,6 +938,26 @@
   "eyes_fusion": {
     "basis": "Report the last grounding fusion and capture evidence already noted: fused-text source, element count, frame hash, settled state and evidence digest. Handler core.funnel.tools_handlers_data_services.ToolHandlersDataServicesMixin._tool_eyes_fusion.",
     "class": "read"
+  },
+  "eyes_kinds": {
+    "basis": "Edit what eyes mode reports: add or remove a change kind (new_window, new_dialog, notification, foreground_app_change, button_enabled, focused_text, text_change), or list the current kinds. Handler core.phase21_tools.eyes_kinds_handler.",
+    "class": "confirm"
+  },
+  "eyes_off": {
+    "basis": "Eyes off: stop eyes mode. Handler core.phase21_tools.eyes_off_handler.",
+    "class": "confirm"
+  },
+  "eyes_on": {
+    "basis": "Eyes on: VYUK watches the screen and speaks when something meaningful changes — a dialog appearing, a new window, a notification, the app changing. Handler core.phase21_tools.eyes_on_handler.",
+    "class": "confirm"
+  },
+  "eyes_pause": {
+    "basis": "Quiet for a minute: pause eyes mode without turning it off — it resumes with a fresh baseline, so no flood of stale changes speaks. Handler core.phase21_tools.eyes_pause_handler.",
+    "class": "confirm"
+  },
+  "eyes_set_verbosity": {
+    "basis": "Set eyes verbosity: 1 only important things, 2 adds button and focused-text changes, 3 narrates every text change ('tell me everything'). Handler core.phase21_tools.eyes_set_verbosity_handler.",
+    "class": "confirm"
   },
   "eyes_status": {
     "basis": "Eyes status: is eyes mode on, what is it reporting, what did it last say — a pure read of the loop's live status. Handler core.phase21_tools.eyes_status_handler.",
@@ -1515,6 +1587,10 @@
     "basis": "LEARNING-LAST SPEC ONLY, NO BEHAVIOUR CHANGE, NO APPLICATION: build a spec from caller-supplied field-proven jobs (Wave 6 WORK rule: binder completed, field_proven with a proof reference, at least one evidence entry and one step) plus an exact diff and named regression guards. Handler core.learning_last_tools.learnlast_spec_handler.",
     "class": "read"
   },
+  "legacy_record": {
+    "basis": "The legacy record: six questions decide what happens to your VYUK memories — who gets them, what they get, what gets deleted instead, who is barred, what triggers it, and how the bundle is handed over. Handler core.phase21_tools.legacy_record_handler.",
+    "class": "confirm"
+  },
   "legacy_status": {
     "basis": "Legacy status: which of the six legacy questions are decided and which are still undecided — metadata only, the answers stay encrypted and are never shown. Handler core.phase21_tools.legacy_status_handler.",
     "class": "read"
@@ -1927,6 +2003,10 @@
     "basis": "Measure how responsive the internet connection feels right now: five timed test connections to public DNS servers (1.1.1.1 / 8.8.8.8) give a median latency and jitter, graded excellent / good / fair / slow — or honestly unreachable when every test fails. Handler core.skills_nose.network_quality.",
     "class": "read"
   },
+  "next_slide": {
+    "basis": "Next slide: advance the running presentation by one slide. Handler core.phase21_tools.next_slide_handler.",
+    "class": "confirm"
+  },
   "note_frequency": {
     "basis": "Give the frequency of a musical note: a letter A–G with an optional sharp or flat and an octave, like A4, C#5 or Bb3. Handler core.skills_music.note_frequency.",
     "class": "read"
@@ -1959,6 +2039,10 @@
     "basis": "Read the text currently visible on screen using OCR (her bundled text-reading engine). Handler core.desktop.control_system.ocr_screen.",
     "class": "read"
   },
+  "offline_brain_race": {
+    "basis": "Report what the offline-brain race can and cannot do (owner decision D-79: re-scoped to an honest availability report). Handler core.phase17_tools.offline_brain_race_handler.",
+    "class": "confirm"
+  },
   "ollama_delete": {
     "basis": "Delete a model and its data from the local Ollama server, freeing its disk space. Handler core.ollama_models.ollama_delete.",
     "class": "confirm"
@@ -1982,6 +2066,10 @@
   "open_settings_page": {
     "basis": "Open a Windows Settings page by name: home, bluetooth, wifi, network, display, sound, apps, personalization, update, battery, storage, privacy, accounts, time, gaming, accessibility, startup, notifications or defaultapps. Handler core.skills_desktop_prefs.open_settings_page.",
     "class": "free"
+  },
+  "open_shared_doc": {
+    "basis": "Open our shared doc: the doc opens in your real browser (already signed in), and the verify step is visible collaborator presence — it says plainly when no collaborator cursor is visible yet. Handler core.phase21_tools.open_shared_doc_handler.",
+    "class": "confirm"
   },
   "open_url": {
     "basis": "Visit a website: open a web page or URL in the user's default browser — or in a named browser (chrome, edge, firefox) when the user asks for one. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_open_url.",
@@ -2187,6 +2275,10 @@
     "basis": "Sketch the shape of today (or yesterday) from what the watchers noticed. Handler core.skills_senses_reports.presence_report.",
     "class": "read"
   },
+  "present_file": {
+    "basis": "Present this file: open it, start the slideshow (F5), and — when a meeting app is named — share that window too. Handler core.phase21_tools.present_file_handler.",
+    "class": "confirm"
+  },
   "press_hotkey": {
     "basis": "Press a key or key combination, e.g. Handler core.desktop.control_input.press_hotkey.",
     "class": "free"
@@ -2205,6 +2297,10 @@
   },
   "print_file": {
     "basis": "Print a file on the default printer (documents, PDFs, images — whatever Windows can print for that file type). Handler core.skills_plus_apps_files.print_file.",
+    "class": "confirm"
+  },
+  "print_this": {
+    "basis": "Print this: print the file in the foreground window (Documents / Desktop / Downloads), or the browser tab in front of you (Ctrl+P, then Enter on the dialog). Handler core.phase21_tools.print_this_handler.",
     "class": "confirm"
   },
   "printer_status": {
@@ -2283,6 +2379,10 @@
     "basis": "Read aloud whatever text is currently selected in any app: copies the selection with Ctrl+C, speaks it in the system voice, and puts the clipboard back exactly as it was. Handler core.skills_senses_checks.read_selection_aloud.",
     "class": "free"
   },
+  "read_signin_code": {
+    "basis": "Read the sign-in code off your phone: the code that just arrived by SMS, read through Phone Link's Notifications tab — only inside a sign-in you asked VYUK to complete, only with your yes every time (say approve when asked), and never stored, logged, or spoken back. Handler core.phase21_tools.read_signin_code_handler.",
+    "class": "confirm"
+  },
   "reading_level": {
     "basis": "Estimate how hard a piece of text is to read: a Flesch reading-ease score out of 100 with a plain-English band, a US school-grade estimate, and the word, sentence and syllable counts behind them. Handler core.skills_study_drills.reading_level.",
     "class": "read"
@@ -2314,6 +2414,10 @@
   "record_audio": {
     "basis": "Record the microphone for the given number of seconds (1–120) and save the clip as a .wav file in VYUK's recordings folder. Handler core.skills_media.record_audio.",
     "class": "free"
+  },
+  "red_eye_fix": {
+    "basis": "Remove red-eye from a photo: the strict red-signature mask (bright red, much redder than green and blue) is desaturated to grey. Handler core.phase20_tools.red_eye_fix_handler.",
+    "class": "confirm"
   },
   "reflex_game": {
     "basis": "Play Chrome's Dino game (or the moving-target clicker) with VYUK's real-time reflex loop — the fast loop that reads only what changed on screen many times a second and reacts in milliseconds. Handler core.skills_games.reflex_game.",
@@ -2366,6 +2470,14 @@
   "remember_user_fact": {
     "basis": "Store something the user asked you to remember — a preference, personal fact, habit, instruction, or any passing detail — into long-term persistent memory. Handler core.funnel.tools_handlers_command_url.ToolHandlersCommandUrlMixin._tool_remember_fact.",
     "class": "free"
+  },
+  "remote_control": {
+    "basis": "Do one thing on the connected PC: click, double-click, right-click, scroll, or move (fractions of its screen, or relative moves), type text, press keys, fetch its screen (saved and read back in the same turn, about one frame per second), read or set its clipboard, list or download its files (download-only), media, power, or status. Handler core.phase21_tools.remote_control_handler.",
+    "class": "confirm"
+  },
+  "remove_object": {
+    "basis": "Erase something from a photo: give the box around it in pixels and OpenCV Telea inpainting fills the area from its surroundings. Handler core.phase20_tools.remove_object_handler.",
+    "class": "confirm"
   },
   "remove_second_person": {
     "basis": "Remove the second person (owner only, owner PIN required): their PIN stops working immediately, their profile data is deleted (or archived under the owner's control when delete_data is false), and the removal is written to the audit log. Handler core.profiles._tool_remove_second_person.",
@@ -2555,6 +2667,10 @@
     "basis": "Spell out the notes of a scale from a root note: major, natural minor, harmonic minor, major and minor pentatonic, blues, dorian and mixolydian ('minor' works as a short name for natural minor). Handler core.skills_music.scale_notes.",
     "class": "read"
   },
+  "scan_page": {
+    "basis": "Scan this page: opens the Windows Scan app, clicks Scan, and waits for the file in the scan folder (up to 90 seconds). Handler core.phase21_tools.scan_page_handler.",
+    "class": "confirm"
+  },
   "scan_wifi_networks": {
     "basis": "The Wi-Fi radar: scan the networks in range and report each one's strongest signal, whether it's secured, the channel its loudest access point sits on, and how many access points carry the name — strongest first, up to 25. Handler core.skills_nose.scan_wifi_networks.",
     "class": "read"
@@ -2671,6 +2787,10 @@
     "basis": "Save your own Discord application ID (the Application ID from your application at discord.com/developers/applications, 17 to 19 digits) so discord_presence knows which application to show presence under. Handler core.discord_presence._tool_set_discord_client_id.",
     "class": "free"
   },
+  "set_distractions": {
+    "basis": "Set the apps or sites that distract you (replaces the list, or adds to it). Handler core.phase21_tools.set_distractions_handler.",
+    "class": "confirm"
+  },
   "set_focus_assist": {
     "basis": "Turn Windows Focus Assist (do-not-disturb) on or off. Handler core.skills_plus_voice_focus.set_focus_assist.",
     "class": "free"
@@ -2707,6 +2827,10 @@
     "basis": "Enable or disable a startup program for THIS user's account, reversibly: disabling moves its entry into VYUK's safekeeping (never deletes it), enabling restores it exactly. Handler core.skills_system_apps_startup.set_startup_program.",
     "class": "confirm"
   },
+  "set_timer": {
+    "basis": "Set a timer, an alarm, or a reminder: a duration ('in 20 minutes') is a timer, a clock time ('at 7am') is an alarm, a date and time is a reminder, and a repeat ('every day') repeats it. Handler core.phase21_tools.set_timer_handler.",
+    "class": "confirm"
+  },
   "set_volume_level": {
     "basis": "Set the master volume to an EXACT percentage (0-100), unlike adjust_volume which only steps up/down. Handler core.desktop.control_plus_volume_network.set_volume_level.",
     "class": "free"
@@ -2714,6 +2838,10 @@
   "set_wallpaper": {
     "basis": "Set the Windows desktop wallpaper to an image file, choosing how it fills the screen: fill (default, crops to fit), fit (whole picture, bars if needed), stretch, tile, center, or span (across monitors). Handler core.skills_desktop_prefs.set_wallpaper.",
     "class": "free"
+  },
+  "share_screen": {
+    "basis": "Share my screen in this meeting: clicks the share button in Teams, Zoom, or Meet and verifies the local sharing indicator before claiming it is sharing — a missed button is an honest question, never a blind click. Handler core.phase21_tools.share_screen_handler.",
+    "class": "confirm"
   },
   "share_with_second_person": {
     "basis": "Share one folder with the second person (owner only, owner PIN required): the folder is recorded as shared and indexed into their search, so they can find it. Handler core.profiles._tool_share_with_second_person.",
@@ -2766,6 +2894,10 @@
   "sniff_text": {
     "basis": "Profile a passage of text: word/character counts and reading time, the links and email addresses inside it, a language guess, how much of it is capitalised shouting — and whether it is shaped like a prompt-injection (wording that tries to instruct an AI: 'ignore your previous instructions', fake system prompts and the like). Handler core.skills_nose.sniff_text.",
     "class": "read"
+  },
+  "snooze_alarm": {
+    "basis": "Snooze a ringing alarm (10 minutes by default). Handler core.phase21_tools.snooze_alarm_handler.",
+    "class": "confirm"
   },
   "snooze_email": {
     "basis": "Snooze one of the user's Gmail messages, list snoozed mail, or bring one back early. Handler core.google_services_gmail.snooze_email.",
@@ -2891,6 +3023,10 @@
     "basis": "Start VYUK's phone companion: a small server on the local Wi-Fi only, so the phone browser becomes a remote for this laptop — live screen, touchpad, keyboard, media, clipboard, files and lock/sleep/shutdown. Handler core.companion._tool_start_companion.",
     "class": "free"
   },
+  "start_focus": {
+    "basis": "Focus mode on: close or minimise the apps that distract you (your list, never invented — minimise is the safe default, close is your explicit choice), quiet hours on, and a timer for the session. Handler core.phase21_tools.start_focus_handler.",
+    "class": "confirm"
+  },
   "start_meeting": {
     "basis": "Start recording a live meeting from the microphone and save it as a dated .wav file in VYUK's recordings folder. Handler core.meeting._tool_start_meeting.",
     "class": "free"
@@ -2915,9 +3051,17 @@
     "basis": "Stop the phone companion server. Handler core.companion._tool_stop_companion.",
     "class": "free"
   },
+  "stop_goal": {
+    "basis": "Stop the goal that's running right now: say 'Stop' mid-goal and the run halts at the next step instead of carrying on. Handler core.brain.goal_client_supply.stop_goal_handler.",
+    "class": "free"
+  },
   "stop_meeting": {
     "basis": "Stop the meeting that is recording, transcribe it on this machine with the local speech engine, and write the notes (summary + action items) next to the recording. Handler core.meeting._tool_stop_meeting.",
     "class": "free"
+  },
+  "stop_sharing": {
+    "basis": "Stop sharing my screen: stops the share in the meeting app and verifies the sharing indicator is gone before claiming it stopped. Handler core.phase21_tools.stop_sharing_handler.",
+    "class": "confirm"
   },
   "stop_sharing_with_second_person": {
     "basis": "Stop sharing a folder with the second person (owner only, owner PIN required): the share is revoked immediately and the folder's rows drop out of their search at once, so search stops finding it. Handler core.profiles._tool_stop_sharing_with_second_person.",
@@ -2942,6 +3086,10 @@
   "story_outline": {
     "basis": "Build a three-act story outline by combining coherent fragments from VYUK's own banks: a protagonist (with a want), an inciting incident, an obstacle, a midpoint twist, a climax and a resolution flavour, formatted as Act 1 / Act 2 / Act 3 lines ready to read aloud or write from. Handler core.skills_creative2_words_story.story_outline.",
     "class": "read"
+  },
+  "straighten_photo": {
+    "basis": "Straighten a photo: the on-device vision layer is asked for the horizon tilt in degrees and the photo is rotated by the opposite angle. Handler core.phase20_tools.straighten_photo_handler.",
+    "class": "confirm"
   },
   "strip_image_metadata": {
     "basis": "Save a metadata-free COPY of an image: EXIF (including GPS), ICC colour profile and embedded text chunks are removed by rebuilding the file from its raw pixels, so nothing hidden rides along. Handler core.skills_files3_inspect.strip_image_metadata.",
@@ -3271,6 +3419,10 @@
     "basis": "Suggest a good time to restart for Windows updates — it never schedules or forces anything. Handler core.skills_system6_diag.update_restart_planner.",
     "class": "read"
   },
+  "upload_youtube_video": {
+    "basis": "Upload a video to YouTube: give the file, the title, and the privacy — public, unlisted, or private. Handler core.phase20_tools.upload_youtube_video_handler.",
+    "class": "confirm"
+  },
   "url_encode_decode": {
     "basis": "Percent-encode text so it is safe inside a URL (spaces become '+', '&' becomes '%26'), or decode a URL-encoded string back into plain text. Handler core.skills_dev_convert.url_encode_decode.",
     "class": "read"
@@ -3303,13 +3455,29 @@
     "basis": "Plan advanced vehicle routes the operator describes: time-windowed delivery routes (VRPTW), pickup-and-delivery shipments, multi-depot fleets with different vehicles, and vehicle skills, breaks and working hours. Handler core.vehicle_routes.vehicle_routes.",
     "class": "free"
   },
+  "video_captions": {
+    "basis": "Generate the caption sidecar for a video from its transcript segments (start, end, text): the transcript already IS the captions. Handler core.phase20_tools.video_captions_handler.",
+    "class": "confirm"
+  },
+  "video_cut_timeline": {
+    "basis": "Build the OTIO timeline for DaVinci Resolve Free from explicit keep-ranges: [{source, start, end}] — each range is one clip in the timeline, written next to the footage in a vyuk-job folder with a video profile record. Handler core.phase20_tools.video_cut_timeline_handler.",
+    "class": "confirm"
+  },
   "video_probe": {
     "basis": "Video probe: duration, resolution, streams and codecs of a video file — a read-only probe of a file that already exists. Handler core.phase20_tools.video_probe_handler.",
     "class": "read"
   },
+  "video_silence_cut": {
+    "basis": "Cut the pauses out of a video: give the transcript segments (start, end, text) and the clip, and the gaps longer than threshold_s (default 2 seconds) become the cut list — the kept ranges become an OTIO timeline for DaVinci Resolve Free, written next to the clip in a vyuk-job folder with a job record. Handler core.phase20_tools.video_silence_cut_handler.",
+    "class": "confirm"
+  },
   "virtual_desktop": {
     "basis": "Work with Windows virtual desktops (Task View desktops): 'next' and 'previous' send the Win+Ctrl+arrow shortcuts, 'create' sends Win+Ctrl+D for a new desktop. Handler core.skills_desktop_prefs.virtual_desktop.",
     "class": "free"
+  },
+  "vision_download": {
+    "basis": "Download the on-device vision model so VYUK can understand what is on screen (charts, photos, handwriting) without sending screenshots anywhere. Handler core.phase17_tools.vision_download_handler.",
+    "class": "confirm"
   },
   "vision_status": {
     "basis": "Vision status: whether the local vision model is downloaded and ready, and which rung is active — a pure read of the provisioner state. Handler core.phase17_tools.vision_status_handler.",

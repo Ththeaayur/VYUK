@@ -354,7 +354,7 @@ GAME_PROFILES = {
             # Phase 9.
             "reveal": {
                 "tool": "click_anywhere",
-                "input": "mouse left click (by=point, confirm=true)",
+                "input": "mouse left click (by=point, after the user says yes)",
                 "target": "cell centre from calibration",
             },
             "flag": {
@@ -642,12 +642,12 @@ GAME_PROFILES = {
             },
             "draw": {
                 "tool": "click_anywhere",
-                "input": "mouse left click (by=point, confirm=true)",
+                "input": "mouse left click (by=point, after the user says yes)",
                 "target": "stock screen point",
             },
             "redeal": {
                 "tool": "click_anywhere",
-                "input": "mouse left click (by=point, confirm=true)",
+                "input": "mouse left click (by=point, after the user says yes)",
                 "target": "stock screen point",
             },
         },

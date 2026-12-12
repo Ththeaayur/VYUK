@@ -798,8 +798,24 @@ class ShellAssistantMixin:
         self.btn_finish_setup.setObjectName("primaryBtn")
         self.btn_finish_setup.setAccessibleName("Finish setup")
         self.btn_finish_setup.clicked.connect(
-            lambda _=False: self._run_onboarding())
+            lambda _=False: self._on_finish_setup_clicked())
         _s_row.addWidget(self.btn_finish_setup)
+        self._setup_piece_buttons = {}
+        for _pid, _label in (
+                ("google", "Google sign-in"),
+                ("gmail", "Gmail"),
+                ("calendar", "Calendar"),
+                ("browser", "Browser"),
+                ("mic", "Microphone")):
+            _btn = QPushButton(_label)
+            _btn.setObjectName("chipBtn")
+            _btn.setAccessibleName(f"Set up {_label}")
+            _btn.clicked.connect(
+                lambda _=False, pid=_pid:
+                self._open_setup_piece(pid))
+            _btn.setVisible(False)
+            _s_row.addWidget(_btn)
+            self._setup_piece_buttons[_pid] = _btn
         self.btn_setup_snooze = QPushButton("Remind me later")
         self.btn_setup_snooze.setObjectName("chipBtn")
         self.btn_setup_snooze.setAccessibleName("Remind me later")
@@ -1163,6 +1179,15 @@ class ShellAssistantMixin:
             self._chat_open_find_from_header)
         _top.addWidget(self._btn_chat_find)
         panel_layout.addWidget(self._chat_top_row)
+        self.chat_empty_state = QLabel(
+            "Ask VYUK anything - type below, or say it out "
+            "loud. The starters under the box are real "
+            "commands you can tap.")
+        self.chat_empty_state.setObjectName("muted")
+        self.chat_empty_state.setWordWrap(True)
+        self.chat_empty_state.setAlignment(
+            Qt.AlignmentFlag.AlignCenter)
+        panel_layout.addWidget(self.chat_empty_state)
         panel_layout.addWidget(self.chat_scroll, stretch=1)
         # Phase 2 (chatbox #10): the "new messages" pill, overlaid
         # on the chat viewport; shown only when the user has
@@ -1819,6 +1844,13 @@ class ShellAssistantMixin:
                     and (incomplete or pieces_state.get("unfinished"))
                     and not _snoozed)
                 card.setVisible(show)
+                self._setup_unfinished = list(
+                    pieces_state.get("unfinished") or [])
+                for _pid, _btn in getattr(
+                        self, "_setup_piece_buttons", {}).items():
+                    _btn.setVisible(
+                        bool(show)
+                        and _pid in self._setup_unfinished)
                 body = getattr(self, "_setup_card_body", None)
                 if body is not None and show:
                     if pieces_state.get("unfinished_labels"):
@@ -2048,6 +2080,38 @@ class ShellAssistantMixin:
         try:
             self._refresh_setup_cards()
         except Exception:  # noqa: BLE001 — the card keeps its state
+            pass
+
+    def _open_setup_piece(self, piece):
+        """Route one setup piece to its real surface. The
+        wizard has no browser page, so the browser piece opens
+        the browser connect dialog; Google, Gmail and Calendar
+        share the Settings Your world consent; the mic lives
+        on the Permissions card."""
+        try:
+            if piece == "browser":
+                self._open_browser_connect_dialog()
+            elif piece == "mic":
+                self.show_settings_card("Permissions")
+            elif piece in ("google", "gmail", "calendar"):
+                self.show_settings_card("Your world")
+            else:
+                self._run_onboarding()
+        except Exception:
+            pass
+
+    def _on_finish_setup_clicked(self):
+        """Finish setup goes to the first open piece's real
+        surface. The wizard only reopens when no piece is open
+        and the brain choice itself is what is missing."""
+        unfinished = list(
+            getattr(self, "_setup_unfinished", []) or [])
+        if unfinished:
+            self._open_setup_piece(unfinished[0])
+            return
+        try:
+            self._run_onboarding()
+        except Exception:
             pass
 
     def _on_setup_card_snooze(self):

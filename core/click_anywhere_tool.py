@@ -2400,9 +2400,8 @@ def _cdp_act(action, target, by, role, name, text, confirm):
                     "announce": RAW_COORDINATE_ANNOUNCE,
                     "report": (RAW_COORDINATE_ANNOUNCE + ": the "
                                "only coordinate is a raw screen "
-                               "point — confirm before I click it "
-                               "(re-issue this call with "
-                               "confirm=true to proceed)")})
+                               "point - confirm before I click it: say yes to "
+                               "confirm it in VYUK's window")})
     if action == "click":
         if by == "mark":
             return _fail("a grounding mark needs a fresh observation "
@@ -2663,9 +2662,8 @@ def _extension_act(action, target, by, role, name, text, confirm):
                     "announce": RAW_COORDINATE_ANNOUNCE,
                     "report": (RAW_COORDINATE_ANNOUNCE + ": the "
                                "only coordinate is a raw screen "
-                               "point — confirm before I click it "
-                               "(re-issue this call with "
-                               "confirm=true to proceed)")})
+                               "point - confirm before I click it: say yes to "
+                               "confirm it in VYUK's window")})
     if action == "click":
         if by == "mark":
             return _fail("a grounding mark needs a fresh observation "
@@ -3860,6 +3858,18 @@ def _gemini_vision_text(image_bytes, prompt, *, opener=None,
         "Content-Type": "application/json",
         "Authorization": "Bearer %s" % token,
     }, method="POST")
+    try:
+        from .cost_ledger import pool_call_gate
+    except Exception:
+        from core.cost_ledger import pool_call_gate
+    try:
+        gate = (pool_call_gate("vision") if opener is None
+                else {"allowed": True})
+    except Exception:
+        return None, ("the shared cloud limit could not be "
+                      "checked - no screenshot was sent")
+    if not gate.get("allowed"):
+        return None, str(gate.get("warning") or "")
     opener = opener or urllib.request.urlopen
     try:
         with opener(req, timeout=_VISION_TIMEOUT_S) as resp:
@@ -4324,9 +4334,8 @@ def click_anywhere(action, target="", by="dom", action_class="",
                         "announce": RAW_COORDINATE_ANNOUNCE,
                         "report": (RAW_COORDINATE_ANNOUNCE + ": the "
                                    "only coordinate is a raw screen "
-                                   "point — confirm before I click it "
-                                   "(re-issue this call with "
-                                   "confirm=true to proceed)")})
+                                   "point - confirm before I click it: say yes to "
+                                   "confirm it in VYUK's window")})
         # Field check B2 (2026-11-17): a needs-observation
         # return clicked nothing, so it must NOT read as success
         # — a goal runner reading ok:true treats it as progress

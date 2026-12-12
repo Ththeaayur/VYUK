@@ -25,10 +25,16 @@ What this module builds (the honest remainder):
 * A SIP/VoIP client that connects the flow engine to the
   OPERATOR's own SIP trunk (own stdlib SIP + SDP + RTP + G.711
   mu-law + RFC 2833 DTMF — no library, no second app). The
-  trunk host, port, username and password are operator-supplied
-  PER CALL ONLY, never stored and never echoed (the billing /
-  agent_call precedent). The password is never sent in the
-  clear: SIP digest auth (MD5 challenge-response) only.
+  trunk host, port and username are operator-supplied per call;
+  the password is typed by the operator into a password dialog
+  on this computer at call/serve time, held in memory only for
+  that call or listener, never stored, never echoed, and never
+  accepted as a tool argument, so it cannot transit the cloud
+  model. A trunk JSON carrying a pass field is refused. The
+  password is never sent in the clear: SIP digest auth (MD5
+  challenge-response) only. Registration is refreshed before
+  its granted expiry and removed (Expires 0) on stop; a lapsed
+  registration is reported as lapsed, never as running.
 * A local `run` mode: execute a flow in a text session (the
   operator supplies the caller's replies) so the owner can test
   a receptionist without a phone line.
@@ -109,6 +115,10 @@ _RTP_FRAME_BYTES = 160  # 20 ms of 8 kHz mu-law
 _RTP_FRAME_MS = 20
 _SIP_PORT = 5060
 _SIP_TIMEOUT_S = 5.0
+_REGISTER_EXPIRES_S = 3600
+_REGISTER_REFRESH_FRACTION = 0.5
+_REGISTER_RETRY_MIN_S = 5.0
+_REGISTER_RETRY_MAX_S = 60.0
 # Brain track Phase 1: the old _GEMINI_URL (REST, key in the URL
 # query) is gone — transcription goes through the central OAuth
 # client (core/gemini_oauth.build_oauth_client), model below.
@@ -333,34 +343,77 @@ def digest_authorization(username, password, method, uri, challenge,
     return auth
 
 
-def parse_trunk(trunk_json):
-    """Parse the operator-supplied trunk JSON into a dict
-    {host, port, user, pass}. Refuses URL credentials, a host
-    with a scheme, and a missing host/user/pass — the trunk is
-    host + user + pass as separate fields, never a URL."""
+_TRUNK_PASSWORD_PROMPT = None
+
+
+def register_trunk_password_prompt(prompt):
+    """Register the GUI password-dialog handler for trunk
+    passwords: prompt(host, user) -> str | None, called on the
+    tool thread; the handler marshals its dialog to the GUI
+    thread (the confirm-gate pattern) and returns what the
+    operator typed, or None when cancelled or unavailable.
+    Returns the previous handler. With no handler registered a
+    trunk without a password refuses plainly: the password is
+    never accepted through the tool call, so it cannot enter
+    model context."""
+    global _TRUNK_PASSWORD_PROMPT
+    previous = _TRUNK_PASSWORD_PROMPT
+    _TRUNK_PASSWORD_PROMPT = prompt
+    return previous
+
+
+def parse_trunk(trunk_json, _prompt=None):
+    """Parse the operator-supplied trunk JSON {host, port, user}
+    and collect the password from the operator dialog. A pass
+    field in the JSON is refused outright: tool arguments
+    transit the cloud model, so the password must not ride one.
+    The password is held in memory only, for this call or
+    listener, and is never stored or echoed. Refuses URL
+    credentials and a host with a scheme."""
     try:
         trunk = json.loads(trunk_json)
     except Exception:
-        return None, "trunk must be JSON, e.g. {\"host\": \"...\", \"user\": \"...\", \"pass\": \"...\"}"
+        return None, ("trunk must be JSON, e.g. {\"host\": \"...\", "
+                      "\"user\": \"...\"} - no password field; the "
+                      "password is typed into a dialog on this "
+                      "computer")
     if not isinstance(trunk, dict):
         return None, "trunk must be a JSON object"
+    if str(trunk.get("pass") or ""):
+        return None, ("do not put the trunk password in the tool "
+                      "call - it would transit the cloud model. "
+                      "Leave pass out; the operator types the "
+                      "password into a dialog on this computer")
     host = str(trunk.get("host", "")).strip()
     user = str(trunk.get("user", "")).strip()
-    password = str(trunk.get("pass", ""))
     port = trunk.get("port", _SIP_PORT)
     if not host or "://" in host or "@" in host:
         return None, ("trunk host must be a bare hostname/IP, never a URL "
                       "and never with credentials embedded")
-    if not user or not password:
-        return None, "trunk needs a user and a pass (operator-supplied, per call only)"
+    if not user:
+        return None, "trunk needs a user (operator-supplied, per call only)"
     try:
         port = int(port)
     except (TypeError, ValueError):
         return None, "trunk port must be a number"
     if not 1 <= port <= 65535:
         return None, "trunk port must be 1-65535"
-    return {"host": host, "port": port, "user": user, "pass": password}, ""
-
+    prompt = _prompt if _prompt is not None else _TRUNK_PASSWORD_PROMPT
+    if prompt is None:
+        return None, ("no trunk password dialog is available - open "
+                      "the VYUK window so the operator can type the "
+                      "trunk password on this computer; it is never "
+                      "accepted through the tool call")
+    try:
+        password = prompt(host, user)
+    except Exception:
+        return None, ("the trunk password dialog could not be shown "
+                      "on this computer")
+    if not password:
+        return None, ("no trunk password was entered in the dialog "
+                      "on this computer - nothing was dialled")
+    return {"host": host, "port": port, "user": user,
+            "pass": str(password)}, ""
 
 def clean_number(number):
     """Validate a phone number: digits, +, spaces, dashes, parens
@@ -733,6 +786,15 @@ def transcribe_audio(pcm16_samples, _opener=None, _client_factory=None):
                       "DTMF does not)")
     if not pcm16_samples:
         return None, "no audio captured to transcribe"
+    from .cost_ledger import pool_call_gate
+    try:
+        gate = (pool_call_gate("sip_transcription")
+                if _client_factory is None else {"allowed": True})
+    except Exception:
+        return None, ("refused: the shared cloud limit could not "
+                      "be checked. Nothing was sent.")
+    if not gate.get("allowed"):
+        return None, "refused: " + str(gate.get("warning") or "")
     wav = _wav_bytes(list(pcm16_samples)[:_MAX_CAPTURE_SECONDS * 8000])
     import base64
 
@@ -980,6 +1042,10 @@ class SIPUA:
         self.rtp = RTPSession()
         self.cseq = 0
         self._connected_peer = None
+        self.registered_at = None
+        self.registered_expires_s = None
+        self._register_call_id = None
+        self.pending_requests = []
 
     def _send(self, data: bytes, peer):
         """Send one SIP message to `peer` over a CONNECTED socket.
@@ -1017,12 +1083,17 @@ class SIPUA:
             ("CSeq", "%d %s" % (cseq, method)),
         ]
 
-    def _send_and_wait(self, raw, peer, want_final=True):
+    def _send_and_wait(self, raw, peer, want_final=True,
+                       timeout_s=None):
         """Send one request and wait for a response. Provisional
-        (1xx) responses are skipped when want_final. Returns
+        (1xx) responses are skipped when want_final. Inbound
+        requests arriving while waiting (an INVITE during a
+        registration refresh) are queued in pending_requests for
+        the listener loop instead of being dropped. Returns
         (SIPMessage, addr) or (None, None) on timeout / garbage."""
         self._send(raw, peer)
-        deadline = time.monotonic() + _SIP_TIMEOUT_S
+        wait = _SIP_TIMEOUT_S if timeout_s is None else timeout_s
+        deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             try:
                 self.sock.settimeout(max(0.1, deadline - time.monotonic()))
@@ -1032,7 +1103,10 @@ class SIPUA:
             except OSError:
                 return None, None
             msg = parse_sip(data)
-            if msg is None or not msg.is_response:
+            if msg is None:
+                continue
+            if not msg.is_response:
+                self.pending_requests.append((msg, addr))
                 continue
             if want_final and 100 <= msg.status < 200:
                 continue
@@ -1050,46 +1124,114 @@ class SIPUA:
         headers = list(headers) + [("Authorization", auth)]
         return build_sip_request(method, uri, headers, body)
 
-    def register(self, trunk):
+    def _granted_expires(self, resp, requested):
+        """The expiry the trunk granted: the Contact expires
+        parameter wins, then the Expires header, then what was
+        requested. A trunk may grant less than asked; refreshing
+        on the requested value would let inbound die silently."""
+        contact = resp.header("contact") or ""
+        match = re.search(r"expires\s*=\s*(\d+)", contact)
+        if match:
+            return max(0, int(match.group(1)))
+        header = (resp.header("expires") or "").strip()
+        if header.isdigit():
+            return max(0, int(header))
+        return requested
+
+    def register(self, trunk, expires_s=None, timeout_s=None):
         """REGISTER to the operator's trunk (digest auth when
-        challenged). Returns (True, "") or (False, reason)."""
+        challenged). Refreshes reuse the registration Call-ID
+        with a rising CSeq. On success the granted expiry and
+        the registration time are recorded for the refresh
+        schedule. Returns (True, "") or (False, reason)."""
+        requested = (_REGISTER_EXPIRES_S if expires_s is None
+                     else max(0, int(expires_s)))
         host = trunk["host"]
         peer = (host, trunk["port"])
         uri = "sip:%s" % host
-        call_id = _new_call_id(self.local_ip)
+        if self._register_call_id is None:
+            self._register_call_id = _new_call_id(self.local_ip)
+        call_id = self._register_call_id
+
+        def _headers(cseq):
+            return self._base_headers(
+                trunk, call_id, cseq, "REGISTER") + [
+                ("Contact", "<sip:%s@%s:%d>;expires=%d"
+                            % (trunk["user"], self.local_ip,
+                               self.local_port, requested)),
+                ("Expires", str(requested)),
+            ]
+
         cseq = self._next_cseq()
-        headers = self._base_headers(trunk, call_id, cseq, "REGISTER") + [
-            ("Contact", "<sip:%s@%s:%d>"
-                        % (trunk["user"], self.local_ip, self.local_port)),
-            ("Expires", "3600"),
-        ]
-        raw = build_sip_request("REGISTER", uri, headers)
-        resp, _addr = self._send_and_wait(raw, peer)
+        raw = build_sip_request("REGISTER", uri, _headers(cseq))
+        resp, _addr = self._send_and_wait(raw, peer,
+                                          timeout_s=timeout_s)
         if resp is None:
             return False, "no answer from the trunk (timeout)"
         if resp.status in (401, 407):
             challenge = resp.header("www-authenticate") \
                 or resp.header("proxy-authenticate")
             cseq = self._next_cseq()
-            headers = self._base_headers(trunk, call_id, cseq,
-                                         "REGISTER") + [
-                ("Contact", "<sip:%s@%s:%d>"
-                            % (trunk["user"], self.local_ip,
-                               self.local_port)),
-                ("Expires", "3600"),
-            ]
-            raw = self._with_auth("REGISTER", uri, trunk, call_id, cseq,
-                                  headers, b"", challenge)
+            raw = self._with_auth("REGISTER", uri, trunk, call_id,
+                                  cseq, _headers(cseq), b"",
+                                  challenge)
             if raw is None:
                 return False, "the trunk challenged without a Digest realm/nonce"
-            resp, _addr = self._send_and_wait(raw, peer)
+            resp, _addr = self._send_and_wait(raw, peer,
+                                              timeout_s=timeout_s)
             if resp is None:
                 return False, "no answer from the trunk after auth (timeout)"
         if resp.status == 200:
+            granted = self._granted_expires(resp, requested)
+            if requested == 0:
+                self.registered_at = None
+                self.registered_expires_s = None
+            else:
+                self.registered_at = time.monotonic()
+                self.registered_expires_s = granted
             return True, ""
         return False, "trunk refused REGISTER (%d %s)" % (
             resp.status, resp.start_line.split(" ", 2)[-1])
 
+    def deregister(self, trunk, timeout_s=2.0):
+        """Remove the registration (REGISTER with Expires 0) so
+        the trunk stops routing inbound calls to a listener that
+        is gone. Best effort with a short wait; returns
+        (True, "") or (False, reason) and never raises."""
+        if self.registered_at is None:
+            return True, ""
+        try:
+            ok, reason = self.register(trunk, expires_s=0,
+                                       timeout_s=timeout_s)
+        except Exception as exc:
+            return False, "deregistration failed (%s)" % exc
+        self.registered_at = None
+        self.registered_expires_s = None
+        return ok, reason
+
+    def registration_state(self, now=None):
+        """(state, seconds_left): state is "registered",
+        "lapsed" (granted expiry passed with no successful
+        refresh) or "unregistered"."""
+        if self.registered_at is None \
+                or self.registered_expires_s is None:
+            return "unregistered", None
+        moment = time.monotonic() if now is None else now
+        left = self.registered_at + self.registered_expires_s - moment
+        if left <= 0:
+            return "lapsed", left
+        return "registered", left
+
+    def refresh_due_at(self):
+        """Monotonic time the next refresh is due: half the
+        granted expiry, so one failed refresh still leaves half
+        the window to retry in. None when unregistered."""
+        if self.registered_at is None \
+                or self.registered_expires_s is None:
+            return None
+        return self.registered_at + max(
+            1.0, self.registered_expires_s
+            * _REGISTER_REFRESH_FRACTION)
     def invite(self, number, trunk, offer_sdp):
         """INVITE a number through the trunk. Returns (dialog, "")
         or (None, reason). On 200 OK the ACK is sent and the RTP
@@ -1161,6 +1303,11 @@ class SIPUA:
             self._send(build_sip_request("ACK", uri, ack_headers), peer)
         except OSError:
             pass
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "phone-provider", "voice-call",
+            purpose="for the outbound call you approved")
         dialog = {
             "call_id": call_id, "local_tag": local_tag,
             "remote_tag": _tag_from_header(to_header),
@@ -1681,26 +1828,92 @@ class VoiceAgentStore:
 # ---------------------------------------------------------------------------
 
 _LISTENER = {"thread": None, "stop": None, "ua": None, "trunk": None,
-             "agent_id": None, "busy": False, "started": None, "calls": 0}
+             "agent_id": None, "busy": False, "started": None,
+             "calls": 0, "next_refresh_at": None,
+             "last_refresh_error": ""}
+
+
+def _refresh_registration_if_due(ua, trunk, now=None):
+    """Re-register before the granted expiry when due. Returns
+    True when a refresh was attempted. A failed refresh keeps
+    the old expiry clock running (so status turns lapsed when
+    it passes, never silently running) and schedules a retry
+    inside the remaining window when there is one."""
+    moment = time.monotonic() if now is None else now
+    due = _LISTENER.get("next_refresh_at")
+    if due is None:
+        due = ua.refresh_due_at()
+        _LISTENER["next_refresh_at"] = due
+    if due is None or moment < due:
+        return False
+    try:
+        ok, reason = ua.register(trunk)
+    except Exception as exc:
+        ok, reason = False, "re-registration failed (%s)" % exc
+    if ok:
+        _LISTENER["next_refresh_at"] = ua.refresh_due_at()
+        _LISTENER["last_refresh_error"] = ""
+        return True
+    _LISTENER["last_refresh_error"] = reason
+    _state, left = ua.registration_state(now=moment)
+    if left is not None and left > 0:
+        retry = min(_REGISTER_RETRY_MAX_S,
+                    max(_REGISTER_RETRY_MIN_S, left / 4.0))
+    else:
+        retry = _REGISTER_RETRY_MAX_S
+    _LISTENER["next_refresh_at"] = moment + retry
+    return True
+
+
+def listener_status(now=None):
+    """Honest listener state for status reporting: running only
+    counts as answering when the registration is still valid.
+    A lapsed or failed registration says so, with the reason,
+    because inbound calls stop arriving at expiry."""
+    thread = _LISTENER.get("thread")
+    running = thread is not None and thread.is_alive()
+    ua = _LISTENER.get("ua")
+    state, left = ("unregistered", None)
+    if ua is not None:
+        state, left = ua.registration_state(now=now)
+    return {"running": running,
+            "registration": state,
+            "registration_seconds_left": left,
+            "last_refresh_error":
+                _LISTENER.get("last_refresh_error") or "",
+            "agent_id": _LISTENER.get("agent_id"),
+            "calls": _LISTENER.get("calls", 0),
+            "busy": bool(_LISTENER.get("busy"))}
 
 
 def _serve_loop(stop_event, ua, trunk, agent_id, store,
                 _renderer=None, _opener=None):
     """The listener thread: reads SIP messages off the UA socket.
-    On INVITE, answers with the agent's flow (or 486 when busy)."""
+    On INVITE, answers with the agent's flow (or 486 when busy).
+    Between calls it re-registers before the granted expiry, so
+    inbound keeps working past the first hour; a refresh due
+    during a call runs as soon as the call ends."""
     ua.sock.settimeout(0.5)
     while not stop_event.is_set():
-        try:
-            data, addr = ua.sock.recvfrom(65535)
-        except socket.timeout:
-            continue
-        except OSError:
-            break
-        msg = parse_sip(data)
-        if msg is None or msg.is_response:
-            continue
+        if ua.pending_requests:
+            msg, addr = ua.pending_requests.pop(0)
+        else:
+            if not _LISTENER.get("busy"):
+                try:
+                    _refresh_registration_if_due(ua, trunk)
+                except Exception:
+                    pass
+                ua.sock.settimeout(0.5)
+            try:
+                data, addr = ua.sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            msg = parse_sip(data)
+            if msg is None or msg.is_response:
+                continue
         if msg.method != "INVITE":
-            # Anything else gets a polite refusal, not silence.
             if msg.method in ("BYE", "CANCEL", "OPTIONS"):
                 try:
                     ua._send(
@@ -1722,7 +1935,6 @@ def _serve_loop(stop_event, ua, trunk, agent_id, store,
         finally:
             _LISTENER["busy"] = False
             _LISTENER["calls"] = _LISTENER.get("calls", 0) + 1
-
 
 def _handle_inbound(ua, trunk, agent_id, request, addr, store,
                     _renderer=None, _opener=None):
@@ -1801,6 +2013,11 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
         ua._send("\r\n".join(lines).encode("utf-8") + body, addr)
     except OSError:
         return None
+    from . import record_family as _rf
+
+    _rf.record_egress_quiet(
+        "phone-provider", "voice-call",
+        purpose="for an inbound call your agent answered")
     # Wait briefly for the ACK, then start the media.
     ua.sock.settimeout(2.0)
     try:
@@ -1867,7 +2084,9 @@ def _handle_inbound(ua, trunk, agent_id, request, addr, store,
 def start_listener(trunk, agent_id, store, _sock_factory=None,
                    _renderer=None, _opener=None):
     """Register to the trunk and start answering inbound calls.
-    Returns (True, "") or (False, reason)."""
+    The registration is refreshed before its granted expiry for
+    as long as the listener runs. Returns (True, "") or
+    (False, reason)."""
     if _LISTENER.get("thread") is not None \
             and _LISTENER["thread"].is_alive():
         return False, "the listener is already running"
@@ -1878,8 +2097,11 @@ def start_listener(trunk, agent_id, store, _sock_factory=None,
         return False, reason
     stop_event = threading.Event()
     _LISTENER.update({"thread": None, "stop": stop_event, "ua": ua,
-                      "trunk": trunk, "agent_id": agent_id, "busy": False,
-                      "started": time.time(), "calls": 0})
+                      "trunk": trunk, "agent_id": agent_id,
+                      "busy": False, "started": time.time(),
+                      "calls": 0,
+                      "next_refresh_at": ua.refresh_due_at(),
+                      "last_refresh_error": ""})
     thread = threading.Thread(
         target=_serve_loop,
         args=(stop_event, ua, trunk, agent_id, store, _renderer, _opener),
@@ -1890,23 +2112,35 @@ def start_listener(trunk, agent_id, store, _sock_factory=None,
 
 
 def stop_listener():
-    """Stop the listener (and its SIP registration)."""
+    """Stop the listener and remove its SIP registration
+    (Expires 0) so the trunk stops routing inbound calls here.
+    The trunk dict, password included, is dropped with it."""
     thread = _LISTENER.get("thread")
     ua = _LISTENER.get("ua")
+    trunk = _LISTENER.get("trunk")
+    cleared = {"thread": None, "stop": None, "ua": None,
+               "trunk": None, "agent_id": None, "busy": False,
+               "started": None, "next_refresh_at": None,
+               "last_refresh_error": ""}
     if thread is None or not thread.is_alive():
-        _LISTENER.update({"thread": None, "stop": None, "ua": None,
-                          "trunk": None, "agent_id": None, "busy": False,
-                          "started": None})
+        if ua is not None and trunk is not None:
+            ua.deregister(trunk)
+            ua.close()
+        _LISTENER.update(cleared)
         return True, "the listener was not running"
     _LISTENER["stop"].set()
     thread.join(timeout=3.0)
+    note = ""
     if ua is not None:
+        if trunk is not None:
+            ok, reason = ua.deregister(trunk)
+            if not ok:
+                note = (" Deregistration did not confirm (%s); the "
+                        "trunk registration expires on its own."
+                        % reason)
         ua.close()
-    _LISTENER.update({"thread": None, "stop": None, "ua": None,
-                      "trunk": None, "agent_id": None, "busy": False,
-                      "started": None})
-    return True, "the listener stopped"
-
+    _LISTENER.update(cleared)
+    return True, "the listener stopped" + note
 # ---------------------------------------------------------------------------
 # The funnel handler
 # ---------------------------------------------------------------------------
@@ -2188,7 +2422,11 @@ def _voice_agent_inner(args, action, store, _renderer, _opener,
         store.append_event("serve_start", {"agent_id": agent_id,
                                            "trunk_host": trunk["host"]})
         return ("Listening for calls on %s (agent #%d %r). Inbound "
-                "calls run the agent's flow; stop with 'stop'."
+                "calls run the agent's flow; the registration is "
+                "refreshed before it expires and removed on stop. "
+                "Stop with 'stop'. Plain UDP SIP, no TLS/SRTP: "
+                "audio is unencrypted, so use a private trunk or "
+                "a VPN."
                 % (trunk["host"], agent_id, agent["name"]))
 
     if action == "stop":
@@ -2200,32 +2438,50 @@ def _voice_agent_inner(args, action, store, _renderer, _opener,
     if action == "status":
         counts = store.counts()
         ok, chain_note = store.verify_chain()
-        listener = _LISTENER
-        running = listener.get("thread") is not None \
-            and listener["thread"].is_alive()
+        info = listener_status()
+        running = info["running"]
+        if not running:
+            listener_line = "stopped"
+        elif info["registration"] == "registered":
+            listener_line = (
+                "running (agent #%s, %d calls answered, "
+                "registration valid for about %d more seconds "
+                "and refreshed before expiry)"
+                % (info["agent_id"], info["calls"],
+                   max(0, int(info["registration_seconds_left"]
+                              or 0))))
+        elif info["registration"] == "lapsed":
+            listener_line = (
+                "running but registration LAPSED (agent #%s, %d "
+                "calls answered) - inbound calls may not arrive "
+                "until re-registration succeeds%s"
+                % (info["agent_id"], info["calls"],
+                   ("; last refresh failed: %s"
+                    % info["last_refresh_error"])
+                   if info["last_refresh_error"] else ""))
+        else:
+            listener_line = (
+                "running but not registered (agent #%s) - "
+                "inbound calls will not arrive"
+                % info["agent_id"])
         try:
-            from .desktop import kokoro_voice as _kv  # noqa: F401
+            from .desktop import kokoro_voice as _kv
             tts = "Kokoro TTS available"
         except Exception:
             tts = "Kokoro TTS unavailable (speech on calls needs it)"
         signed_in = _signed_in()
         stt = ("Signed in with Google (speech gather available)"
-               if signed_in else "NOT signed in with Google — speech "
+               if signed_in else "NOT signed in with Google - speech "
                "gather unavailable (DTMF still works)")
         return ("Voice agent status:\n"
                 "agents: %d\nflows: %d\ncalls: %d\nledger events: %d\n"
                 "ledger chain: %s\n"
-                "listener: %s%s\n"
+                "listener: %s\n"
                 "TTS: %s\nSTT: %s"
                 % (counts["agents"], counts["flows"], counts["calls"],
                    counts["events"],
                    "valid" if ok else "BROKEN (%s)" % chain_note,
-                   "running" if running else "stopped",
-                   (" (agent #%s, %d calls answered)"
-                    % (listener.get("agent_id"), listener.get("calls", 0)))
-                   if running else "",
-                   tts, stt))
-
+                   listener_line, tts, stt))
     if action == "events":
         limit = _int_arg(args, "limit", 20)
         if limit is None or not 1 <= limit <= 100:
@@ -2303,4 +2559,5 @@ def _place_call(store, agent_id, flow, steps, greeting, transfer_to,
                          % (entry["step"], entry["kind"], entry["detail"]))
         return "\n".join(lines)
     finally:
+        ua.deregister(trunk)
         ua.close()

@@ -1457,6 +1457,8 @@ def _is_read_action(name: str, args: dict[str, Any] | None) -> bool:
     v5.46 A3 failsafe refusal) so both reuse this module's
     classification instead of inventing a second one."""
     action = str((args or {}).get("action", "")).strip().lower()
+    if name == "use_toolbox":
+        return action in ("find", "describe")
     if name == "task_scheduler_control":
         return action not in ("run", "enable", "disable")
     if name == "game_server":
@@ -1868,6 +1870,9 @@ def _gate_action(name: str, args: dict[str, Any] | None) \
     drift apart unnoticed. The money / plugin / taint /
     provenance-lock overlays are NOT here: they stay in
     _needs_confirmation, on top of classify_call."""
+    if name == "use_toolbox":
+        action = str((args or {}).get("action", "")).strip().lower()
+        return action not in ("find", "describe", "call")
     if name == "window_control":
         action = str((args or {}).get("action", "")).strip().lower()
         return action == "close"

@@ -5,6 +5,7 @@ first-run dialog. Composed into OnboardingDialog by gui/onboarding.py.
 """
 
 import datetime
+import os
 import threading
 
 from PySide6.QtCore import QDir, QEvent, Qt, QTimer, Signal
@@ -36,6 +37,7 @@ from voice_assistant.core.gui_facade import (
     qsettings_get,
 )
 from voice_assistant.core.gui_facade import LANGUAGES, set_preferred_language
+from voice_assistant.core.gui_facade import google_release as _google_release
 from voice_assistant.core.gui_facade import wizard_strings as _wizard_strings
 from .style import (
     ACCENT,
@@ -58,6 +60,56 @@ from .style import (
 )
 from .visualizer import OrbVisualizer
 from .onboarding_widgets import _ChoiceCard, _MicSegments
+
+
+GOOGLE_RELEASE_STATE = _google_release.GOOGLE_RELEASE_STATE
+GOOGLE_RELEASE_STATES = _google_release.GOOGLE_RELEASE_STATES
+GOOGLE_SUPPORT_EMAIL = "vyuk.support@gmail.com"
+
+
+def google_release_state() -> str:
+    """The Google publishing state this build ships in. The
+    source of truth is core/google_release.py, so core expiry
+    copy gates on the same state this page does; the constant
+    there flips to "published" in the release that follows
+    Google verification, and the environment override exists
+    so the published and closed pages can be rehearsed before
+    that release. An unknown value reads as the shipped state,
+    never as a guess."""
+    return _google_release.google_release_state()
+
+
+def google_signin_gate(state=None) -> dict:
+    """What the sign-in page may offer and must say, for one
+    release state. Testing keeps sign-in open for approved test
+    users and says so before the button is pressed, with how to
+    be added and the weekly expiry Google imposes; published
+    drops both notices; closed offers no consent at all."""
+    state = str(state or google_release_state()).strip().lower()
+    if state not in GOOGLE_RELEASE_STATES:
+        state = GOOGLE_RELEASE_STATE
+    testing = state == "testing"
+    return {
+        "state": state,
+        "available": state in ("testing", "published"),
+        "testing": testing,
+        "beta_notice": (
+            "Beta note: Google sign-in is open to approved test "
+            "users only while VYUK is in Google's Testing stage. "
+            "If Google refuses your account, email " +
+            GOOGLE_SUPPORT_EMAIL + " from the Google account you "
+            "want to use and ask to be added as a test user, "
+            "then try again once you are added. You can also "
+            "continue without signing in - the on-PC brain works "
+            "without it."
+            if testing else ""),
+        "expiry_line": (
+            "While VYUK is in Testing, Google expires the "
+            "sign-in about every 7 days, so expect to sign in "
+            "again roughly once a week. That weekly re-sign-in "
+            "is expected while testing lasts, not a fault."
+            if testing else ""),
+    }
 
 
 def onboarding_mic_state(permissions_model_fn=None,
@@ -247,8 +299,9 @@ class PagesMixin:
         layout.addWidget(self._title_block(
             f"Meet {config.assistant_name}",
             "A calm voice assistant that listens, remembers, and gets things "
-            "done — right from your desktop. About 3 minutes, "
-            "including a one-time download."))
+            "done - right from your desktop. Setup itself takes "
+            "a few minutes; the one-time download is "
+            + self._pack_size_text() + "."))
         layout.addStretch()
         return page
 
@@ -431,13 +484,13 @@ class PagesMixin:
         return page
 
     def _google_signin_is_available(self) -> bool:
-        """D1 presentational flag (Phase 2): True when the Google
-        sign-in button may open a real consent. Slice A owns the
-        flag: the dialog sets `self._google_signin_available`
-        (False while the app is in Testing/unpublished, True for
-        the private beta and once verification passes); unset
-        reads True, so a dialog built before the flag exists
-        behaves as today."""
+        """True when the Google sign-in button may open a real
+        consent. The dialog derives `_google_signin_available`
+        from google_signin_gate() at build time: open in Testing
+        (approved test users, with the beta and expiry notices on
+        the page) and once published, shut only when the release
+        state is closed. Unset reads True, so a page built before
+        the flag exists behaves as the shipped Testing build."""
         return bool(getattr(self, "_google_signin_available", True))
 
     def _refresh_signin_page(self):
@@ -482,6 +535,17 @@ class PagesMixin:
             else:
                 status.setText("Not signed in yet.")
                 status.setStyleSheet(f"color: {TEXT_MUTED};")
+        gate = google_signin_gate(
+            getattr(self, "_google_release_state", None))
+        beta_notice = getattr(self, "ob_signin_beta_notice", None)
+        if beta_notice is not None:
+            beta_notice.setText(gate["beta_notice"])
+            beta_notice.setVisible(
+                bool(gate["testing"]) and not signed_in)
+        expiry_line = getattr(self, "ob_signin_expiry_line", None)
+        if expiry_line is not None:
+            expiry_line.setText(gate["expiry_line"])
+            expiry_line.setVisible(bool(gate["testing"]))
         signin = getattr(self, "ob_btn_signin", None)
         if signin is not None:
             signin.setVisible(signed_in or codes)
@@ -497,10 +561,13 @@ class PagesMixin:
             signin.setText("Google sign-in — coming soon")
             if status is not None:
                 status.setText(
-                    "Google sign-in is coming soon — the app is "
+                    "Google sign-in is coming soon - the app is "
                     "still waiting on Google's verification, so "
                     "sign-in is open to test users only for now. "
-                    "The on-PC brain works without it.")
+                    "Email vyuk.support@gmail.com from the Google "
+                    "account you want to use and ask to be added "
+                    "as a test user. The on-PC brain works "
+                    "without it.")
                 status.setStyleSheet(f"color: {TEXT_MUTED};")
         signout = getattr(self, "ob_btn_signout", None)
         if signout is not None:
@@ -711,6 +778,18 @@ class PagesMixin:
         # edge — the E-F303 lesson, kept for this label.
         self.ob_signin_status.setWordWrap(True)
         layout.addWidget(self.ob_signin_status)
+        self.ob_signin_beta_notice = QLabel("")
+        self.ob_signin_beta_notice.setObjectName("muted")
+        self.ob_signin_beta_notice.setWordWrap(True)
+        self.ob_signin_beta_notice.setAccessibleName(
+            "Google sign-in beta notice")
+        layout.addWidget(self.ob_signin_beta_notice)
+        self.ob_signin_expiry_line = QLabel("")
+        self.ob_signin_expiry_line.setObjectName("muted")
+        self.ob_signin_expiry_line.setWordWrap(True)
+        self.ob_signin_expiry_line.setAccessibleName(
+            "Google sign-in expiry notice")
+        layout.addWidget(self.ob_signin_expiry_line)
         self.ob_btn_signin = QPushButton("Continue with Google")
         self.ob_btn_signin.setObjectName("primaryBtn")
         self.ob_btn_signin.setMinimumHeight(34)  # v5.54 (DPI rule)
@@ -809,10 +888,12 @@ class PagesMixin:
         # own tier, and it is best-effort: the on-device brain
         # takes over when the allowance runs out for the day.
         allowance_hint = QLabel(
-            "The cloud brain runs on a shared free allowance — "
-            "limited and best-effort, not unlimited. When it's "
-            "used up for the day, the on-device brain takes over "
-            "until it resets at midnight Pacific.")
+            "The cloud brain runs on a shared free allowance - "
+            "50 cloud turns a day on this device, limited and "
+            "best-effort, not unlimited. When it is used up for "
+            "the day, the on-device brain takes over until it "
+            "resets at midnight Pacific. Your own provider key "
+            "is not counted against this limit.")
         allowance_hint.setObjectName("muted")
         allowance_hint.setWordWrap(True)
         layout.addWidget(allowance_hint)
@@ -1739,11 +1820,40 @@ class PagesMixin:
             self._hello_orb = orb
         except Exception:  # noqa: BLE001 — the title stands without it
             self._hello_orb = None
+        if self._pack_incomplete():
+            _hello_body = (
+                "A calm voice assistant that listens, remembers, "
+                "and gets things done - right from your desktop. "
+                "Setup itself takes a few minutes. Continuing "
+                "starts a one-time background download of "
+                + self._pack_size_text() + ". VYUK keeps working "
+                "while it downloads, and you can pause it. If "
+                "this PC reports a metered connection, the "
+                "download waits instead; VYUK cannot always "
+                "tell, so on a capped connection use Download "
+                "later below.")
+        else:
+            _hello_body = (
+                "A calm voice assistant that listens, remembers, "
+                "and gets things done - right from your desktop. "
+                "Setup itself takes a few minutes.")
         layout.addWidget(self._title_block(
-            f"Meet {config.assistant_name}",
-            "A calm voice assistant that listens, remembers, and gets things "
-            "done — right from your desktop. About 3 minutes, "
-            "including a one-time download."))
+            f"Meet {config.assistant_name}", _hello_body))
+        if self._pack_incomplete():
+            self._download_later_checkbox = QCheckBox(
+                "Download later - do not start the download now")
+            self._download_later_checkbox.setAccessibleName(
+                "Download the on-PC brain later")
+            self._download_later_checkbox.toggled.connect(
+                lambda checked: setattr(
+                    self, "_download_deferred", bool(checked)))
+            layout.addWidget(self._download_later_checkbox)
+            _later_note = QLabel(
+                "You can start it any time from Settings, on "
+                "the brain card. Nothing else in setup changes.")
+            _later_note.setObjectName("muted")
+            _later_note.setWordWrap(True)
+            layout.addWidget(_later_note)
         lang_head = QLabel("Language")
         _lfont = lang_head.font()
         _lfont.setBold(True)
@@ -2088,10 +2198,11 @@ class PagesMixin:
             eff = local_assets.effective_model()
             tier = local_assets.MODEL_TIERS.get(eff.get("tier") or "")
             if tier:
-                # Tier GB + Whisper small (~0.5 GB) + Kokoro (~0.34 GB).
-                total_gb = float(tier["gb"]) + 0.84
-                size_clause = (f" — about {total_gb:.1f} GB "
-                               f"on {(eff['tier'] or '').capitalize()}")
+                size_clause = (
+                    " - about %g GB for the brain on %s, plus "
+                    "smaller ears and voice downloads"
+                    % (float(tier["gb"]),
+                       (eff["tier"] or "").capitalize()))
         except Exception:  # noqa: BLE001 — the size is a nicety
             size_clause = ""
         # Commercial Phase 2: a Lite-bundled install on a PC that

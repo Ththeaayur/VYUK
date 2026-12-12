@@ -3108,35 +3108,55 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001 — cosmetic
             pass
 
+    def _declined_setup_pieces(self):
+        """Setup pieces the user explicitly declined. Declined
+        renders neutral on Home, never as a standing prompt.
+        Never raises."""
+        try:
+            from voice_assistant.core.gui_facade import (
+                setup_pieces as _sp)
+
+            return set(_sp.declined_pieces())
+        except Exception:
+            return set()
+
     def _refresh_home_services(self):
         body = getattr(self, "_home_services_body", None)
         if body is None:
             return
+        declined = self._declined_setup_pieces()
         lines = []
         try:
             from voice_assistant.core.gui_facade import (
-                browser_enable as _be)
-            lines.append("Browser: %s" % (
-                "connected" if _be.is_connected() else "not connected"))
-        except Exception:  # noqa: BLE001
+                setup_pieces as _sp)
+            connected = bool(_sp.browser_connected())
+            if connected:
+                lines.append("Browser: connected")
+            elif "browser" in declined:
+                lines.append("Browser: off (your choice)")
+            else:
+                lines.append("Browser: not connected")
+        except Exception:
             pass
         try:
-            # google_services_calendar has no is_connected — the
-            # Google connection (Calendar included) is
-            # google_services.is_connected, through the facade.
             from voice_assistant.core.gui_facade import (
                 google_services as _gs)
-            lines.append("Calendar: %s" % (
-                "connected" if _gs.is_connected() else "not connected"))
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            from voice_assistant.core.gui_facade import (
-                google_services as _gm)
-            lines.append("Gmail: %s" % (
-                "connected" if _gm.is_connected() else "not connected"))
-        except Exception:  # noqa: BLE001
-            pass
+            google_connected = bool(_gs.is_connected())
+        except Exception:
+            google_connected = None
+        if google_connected is not None:
+            if google_connected:
+                lines.append("Calendar: connected")
+                lines.append("Gmail: connected")
+            else:
+                if "calendar" in declined or "google" in declined:
+                    lines.append("Calendar: off (your choice)")
+                else:
+                    lines.append("Calendar: not connected")
+                if "gmail" in declined or "google" in declined:
+                    lines.append("Gmail: off (your choice)")
+                else:
+                    lines.append("Gmail: not connected")
         body.setText("\n".join(lines) if lines
                      else "Services status unavailable.")
 
@@ -3330,14 +3350,18 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001 — unknown = not connected
             connected = False
         if not connected:
+            declined = self._declined_setup_pieces()
+            if "gmail" in declined or "google" in declined:
+                body.setText("Mail: off (your choice).")
+                return
             try:
                 from voice_assistant.core.gui_facade import (
                     privacy_copy as _pc)
 
                 body.setText(_pc.MAIL_NOT_INCLUDED)
-            except Exception:  # noqa: BLE001 — the fallback line
+            except Exception:
                 body.setText(
-                    "Mail reading isn't switched on yet — connect Google.")
+                    "Mail reading isn't switched on yet - connect Google.")
             return
         parts = []
         try:
@@ -3736,6 +3760,10 @@ class HomeHudMixin:
                 f"{text}</a>"
                 f' · <a href="dismiss" style="color: {accent};">'
                 "dismiss</a>")
+        elif shown.get("action") == "download_page":
+            line.setText(
+                f'<a href="download" style="color: {accent};">'
+                f"{text}</a>")
         else:
             line.setText(
                 f'<a href="about" style="color: {accent};">'
@@ -3764,11 +3792,38 @@ class HomeHudMixin:
             except Exception:  # noqa: BLE001 — line hides on refresh
                 pass
             return
+        if str(link or "") == "download":
+            try:
+                from voice_assistant.core.gui_facade import (
+                    updater_quiet_check as _uqc)
+
+                offer = _uqc.read_offer() or {}
+                url = str(offer.get("download_url") or "").strip()
+                if url:
+                    from PySide6.QtCore import QUrl
+                    from PySide6.QtGui import QDesktopServices
+
+                    if QDesktopServices.openUrl(QUrl(url)):
+                        from voice_assistant.core.gui_facade import (
+                            record_family as _rf)
+
+                        _rf.record_egress_quiet(
+                            "browser", "browser-request",
+                            purpose="to open the update "
+                                    "download page")
+                    return
+            except Exception:
+                pass
+            try:
+                self.show_settings_card("About")
+            except Exception:
+                pass
+            return
         if str(link or "") != "about":
             return
         try:
             self.show_settings_card("About")
-        except Exception:  # noqa: BLE001 — no Settings jump: stay
+        except Exception:
             pass
 
     def _banner_display_text(self):
@@ -5311,25 +5366,32 @@ class HomeHudMixin:
         already matches, so a steady window costs nothing.
         Bounded to two re-pins per (window width, target) so a
         window that genuinely cannot fit the target (minimums
-        over budget) does not spin the event loop."""
+        over budget) does not spin the event loop. In Chat mode
+        the target is the full split width instead of the tier
+        width, so an unpin that loses the layout fight (stage
+        back, chat squeezed) is re-pinned the same way."""
         if getattr(self, "_fixing_chat_width", False):
             return
         try:
             width = self.width()
             if width <= 770:
                 return  # vertical tier: chat is a minimum, not fixed
-            # P9: in Chat mode the chat legitimately fills the
-            # window — the §5 target does not apply, so there is
-            # nothing to re-pin.
-            if bool(getattr(self, "_chat_mode", False)):
-                self._chat_verify_key = None
-                return
-            target = hud_chat_for(width)
+            chat_mode = bool(getattr(self, "_chat_mode", False))
+            if chat_mode:
+                split = getattr(self, "_home_split", None)
+                if split is None:
+                    split = getattr(self, "_chat_splitter", None)
+                if split is None:
+                    self._chat_verify_key = None
+                    return
+                target = split.width() - split.handleWidth()
+            else:
+                target = hud_chat_for(width)
             panel = getattr(self, "chat_panel", None)
-            if panel is None or panel.width() == target:
+            if panel is None or abs(panel.width() - target) <= 2:
                 self._chat_verify_key = None
                 return
-            key = (width, target)
+            key = (width, target, chat_mode)
             if getattr(self, "_chat_verify_key", None) == key:
                 attempts = getattr(self, "_chat_verify_attempts", 0) + 1
             else:

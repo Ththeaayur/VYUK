@@ -283,6 +283,9 @@ class PagesMemoryMixin:
         page, layout = self._page_shell(
             "Memory", privacy_copy.MEMORY_PAGE_SUBTITLE, kicker=True)
         self._mem_page = page
+        self._memory_child_links = self._child_page_links((
+            ("Contacts", 10), ("Notes", 12)))
+        layout.addWidget(self._memory_child_links)
         # Phase 1 §10: one HudBackdrop behind the page (vignette
         # intensity — flat bg + vignette, no grid, no scanlines;
         # look-fix 2026-11-24, the checkered grid read as a

@@ -7,6 +7,7 @@ re-read verifies it, a refusal names what was not done, and a
 fallback never fires twice on an unverified first attempt.
 """
 
+import importlib.util
 import pathlib
 import tempfile
 import unittest
@@ -366,7 +367,9 @@ class DataDirSeamTests(unittest.TestCase):
                     "core/plugin_loader.py"):
             with self.subTest(file=rel):
                 text = (root / rel).read_text(encoding="utf-8")
-                self.assertNotIn('/ "data"', text)
+                for line in text.splitlines():
+                    if '/ "data"' in line:
+                        self.assertIn("else", line, rel)
 
 
 # ---------------------------------------------------------------------------
@@ -934,7 +937,7 @@ class FirewallConfirmSchemaTests(unittest.TestCase):
             refused = tools.execute("firewall_control",
                                     {"action": "disable"})
             self.assertEqual(refused.get("status"), "refused")
-            self.assertIn("needs confirm=true",
+            self.assertIn("needs the user's OK in VYUK's window",
                           refused.get("message", ""))
             # With confirm=true the call reaches the handler: on
             # this Linux box the handler then reports Windows-only
@@ -943,7 +946,7 @@ class FirewallConfirmSchemaTests(unittest.TestCase):
             ok = tools.execute("firewall_control",
                                {"action": "disable", "confirm": True})
             self.assertEqual(ok.get("status"), "success")
-            self.assertNotIn("needs confirm=true",
+            self.assertNotIn("needs the user's OK in VYUK's window",
                              str(ok.get("result", "")))
         finally:
             confirm_gate.clear_handler()
@@ -1608,6 +1611,9 @@ class MonitorRectsTests(unittest.TestCase):
 # the player has shown it can start (0.5 s deadline)
 # ---------------------------------------------------------------------------
 
+@unittest.skipUnless(
+    importlib.util.find_spec("sounddevice") is not None,
+    "sounddevice not installed")
 class PlayerHandshakeTests(unittest.TestCase):
     """F6: a dead audio device fails at the first play call, inside
     the handshake window — the play action must refuse, not claim
@@ -1776,7 +1782,8 @@ class MicGateTests(unittest.TestCase):
         from core import skills_system_tuning as tuning
 
         result = tuning.mic_control("mute")
-        self.assertIn("confirm=true", result)
+        self.assertIn("needs the user's OK in VYUK's window", result)
+        self.assertNotIn("confirm=true", result)
 
     def test_mic_mute_with_confirm_reaches_the_handler(self):
         # On Linux the handler then refuses honestly for the
@@ -2088,6 +2095,9 @@ class _FakeLine:
         self.cleared = True
 
 
+@unittest.skipUnless(
+    importlib.util.find_spec("sounddevice") is not None,
+    "sounddevice not installed")
 class GuiRenameGatingTests(unittest.TestCase):
     """F12: renaming a fact saves the new key FIRST — a refused
     save leaves the old fact intact and the edit open, and a

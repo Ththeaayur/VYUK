@@ -2452,18 +2452,37 @@ def data_egress_lines():
     return [
         ("cloud Gemini Live (BRAIN_ENGINE=gemini, "
          "CLOUD_PROVIDER=gemini)",
-         "microphone audio, screen frames the user shares, and "
-         "tool results go to Google's API"),
+         "microphone audio, screen frames the user shares, "
+         "memory facts (pinned and recent ones at session "
+         "start), and tool results go to Google's API"),
         ("cloud-text / Groq (BRAIN_ENGINE=gemini, "
          "CLOUD_PROVIDER=groq)",
-         "transcripts and tool results go to Groq — speech is "
-         "transcribed on this machine, the text brain runs in "
-         "Groq's cloud"),
+         "transcripts, memory facts (pinned and recent ones at "
+         "session start, then ones matching your words), and "
+         "tool results go to Groq — speech is transcribed on "
+         "this machine, the text brain runs in Groq's cloud"),
+        ("cloud-text / your own key (BYOK: OpenAI, Anthropic "
+         "Claude, xAI Grok, Mistral, DeepSeek)",
+         "the same transcripts, memory facts and tool results "
+         "go to that provider's API under your own key, and "
+         "screenshots too when you ask about the screen — "
+         "speech is transcribed on this machine, the text "
+         "brain runs in that provider's cloud, and you pay "
+         "that provider directly"),
         ("local builtin / lite (BRAIN_ENGINE=local)",
-         "nothing leaves the machine — the brain, ears and voice "
-         "all run on this PC (the ollama backend variant talks "
-         "only to the configured Ollama host, localhost by "
-         "default)"),
+         "no words go to a cloud brain — the brain, ears and "
+         "voice all run on this PC (the ollama backend variant "
+         "talks only to the configured Ollama host, localhost "
+         "by default). That covers thinking only: network "
+         "tools below still leave the machine in this mode"),
+        ("any mode — network tools",
+         "tools that use the network leave the machine in "
+         "every brain mode, local included: web search, page "
+         "fetches, weather, mail and calendar at Google, "
+         "downloads, update checks, and anything you ask "
+         "VYUK to send. The brain mode decides where your "
+         "words are understood, not whether a tool you asked "
+         "for can reach its service"),
     ]
 
 
@@ -2489,6 +2508,9 @@ def check_data_egress():
             selected = f"local (backend: {backend})"
         elif provider == "groq":
             selected = "cloud-text / Groq"
+        elif provider in ("openai", "claude", "xai", "mistral",
+                          "deepseek"):
+            selected = "cloud-text / your own key"
         else:
             selected = "cloud Gemini Live"
     except Exception:  # noqa: BLE001 — selection is a nicety
