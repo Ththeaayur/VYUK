@@ -151,8 +151,10 @@ class ShellFrameMixin(ShellBootMixin):
         holds the single-instance lock, and the next launch can
         only show "already running" with no way back (the orb
         itself is not visible on the owner's PC). Hide the orb
-        and the tray icon first, then quit explicitly. Never
-        raises: a failed hide must not strand the process."""
+        and the tray icon first, run the full teardown through
+        super().closeEvent (the watchers mixin later in the MRO),
+        then quit explicitly. Never raises: a failed hide or
+        teardown step must not strand the process."""
         try:
             mini = getattr(self, "mini_orb", None)
             if mini is not None:
@@ -164,6 +166,10 @@ class ShellFrameMixin(ShellBootMixin):
             if tray is not None:
                 tray.hide()
         except Exception:  # noqa: BLE001 — hide never blocks quit
+            pass
+        try:
+            super().closeEvent(event)
+        except Exception:
             pass
         event.accept()
         QApplication.quit()
@@ -1075,8 +1081,8 @@ class ShellFrameMixin(ShellBootMixin):
         btn_max.clicked.connect(self._toggle_maximize)
         btn_close = QPushButton()
         btn_close.setObjectName("winBtn")
-        btn_close.setAccessibleName("Close window")
-        btn_close.setToolTip("Close window")
+        btn_close.setAccessibleName("Close window and quit VYUK")
+        btn_close.setToolTip("Close window - quits VYUK")
         btn_close.setFixedSize(36, 26)
         btn_close.setIcon(make_icon("x", TEXT_MUTED, 16))
         btn_close.setStyleSheet(f"QPushButton:hover {{ background-color: {with_alpha(DANGER, 160)}; }}")

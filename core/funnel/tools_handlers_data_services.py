@@ -64,6 +64,12 @@ class ToolHandlersDataServicesMixin:
                 # Guinea.
                 with urllib.request.urlopen("https://ipapi.co/json/", timeout=6) as r:
                     geo = json.loads(r.read().decode())
+                from .. import record_family as _rf
+
+                _rf.record_egress_quiet(
+                    "location-service", "location-check",
+                    purpose="to guess your location for the "
+                            "weather")
                 lat = geo.get("latitude")
                 lon = geo.get("longitude")
                 if lat is None or lon is None:

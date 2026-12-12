@@ -783,6 +783,19 @@ class ToolRegistryExecDispatchMixin:
                 return ctx._audited({
                     "status": "refused", "kind": "refused",
                     "message": _refused_text})
+            if (_tr is not None
+                    and _outcome_verified is None
+                    and ctx.name not in _UNTRUSTED_PRODUCERS
+                    and _tr.is_failure_text(result)):
+                self._log_activity(ctx.name, "error: handler failure")
+                _failed_text = str(result)
+                if len(_failed_text) > 4000:
+                    _failed_text = _failed_text[:4000] + (
+                        f"… [truncated, {len(str(result))} chars "
+                        f"total]")
+                return ctx._audited({
+                    "status": "failure", "kind": "handler_error",
+                    "message": _failed_text})
             # Fix 7 (tools loopholes): the outcome verdict rides
             # here, not in the message — the message already
             # carries the honesty in plain words, and these keys

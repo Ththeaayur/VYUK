@@ -16,7 +16,7 @@ word and an update to this record in the same commit.
 | D8 | Overlay minimum OS | Windows 10 version 2004 or later. Older builds keep the tkinter beacon only. |
 | D9 | Ship gate | One long-lived branch. Ship when the guard allowlist is empty, the screenshot sweep passes, Windows snap and DPI pass, and Verifying is either wired or hidden. |
 | D10 | Trademark | No JARVIS, Stark, Iron Man or Arc Reactor wording or artwork shipped or marketed. "Reactor" as an orb style name is fine. No film voice, music or screen art. |
-| D11 | Brand | Ship as VYUK. AppPublisher=NovaAI and Nova legacy names (QSettings NovaAI/Nova, nova_icon) are intended; migrate settings keys if any are renamed. |
+| D11 | Brand | Ship as VYUK. AppPublisher=Aayur Gattani; Nova legacy names (QSettings NovaAI/Nova, nova_icon) are intended; migrate settings keys if any are renamed. |
 | D12 | Sound consent | No sound before the user opts in on first run. When on, the soft set is the default. |
 | D13 | Window silhouette | Main window gets chamfered corners (top-left and bottom-right) instead of a radius, if native resize and Snap Layouts still work (phase D test). Otherwise a 6 px radius with corner brackets. |
 | D14 | Truth rule | No state, readout or animation without an authoritative event. Enforced by the honesty test. |

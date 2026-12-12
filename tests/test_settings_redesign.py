@@ -949,7 +949,7 @@ class SettingsCardTests(unittest.TestCase):
         self.assertTrue(voice_line.text().startswith(
             "You can also say:"))
         about_value = obj._settings_card_value_labels["About"]
-        self.assertIn("6.3.0", about_value.text())
+        self.assertIn("1.0.0", about_value.text())
 
     def test_value_reader_sounds_off(self):
         from PySide6.QtWidgets import QCheckBox

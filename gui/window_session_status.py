@@ -580,24 +580,25 @@ class SessionStatusMixin:
             detail = status.split(
                 "NEEDS-BRAIN-CONSENT:", 1)[1].strip()
         try:
-            from PySide6.QtWidgets import QMessageBox
+            from PySide6.QtWidgets import QDialog
 
-            box = QMessageBox(self)
-            box.setWindowTitle("Download her on-PC brain?")
-            box.setText(detail or (
+            from .design_system.dialogs import HudDialog
+
+            dialog = HudDialog(
+                self, title="Download her on-PC brain?")
+            dialog.add_title("Download her on-PC brain?")
+            dialog.add_body(detail or (
                 "Her on-PC brain lets VYUK work without internet."))
-            box.setInformativeText(
+            dialog.add_body(
                 "VYUK works without it — cloud only — but her "
                 "on-PC brain lets her keep talking with no "
                 "internet and no cloud turns. You can download it "
                 "later from Settings → Brain.")
-            download_btn = box.addButton(
-                "Download", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton(
-                "Skip — cloud only",
-                QMessageBox.ButtonRole.RejectRole)
-            box.exec()
-            if box.clickedButton() is download_btn:
+            dialog.add_buttons([
+                ("download", "Download", "accept", False, False),
+                ("skip", "Skip — cloud only", "reject", True, False),
+            ])
+            if dialog.exec() == QDialog.Accepted:
                 self._setup_local_brain()
                 return
         except Exception:  # noqa: BLE001 — a dialog that cannot open reads as a skip

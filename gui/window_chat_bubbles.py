@@ -53,7 +53,7 @@ class ChatBubblesMixin:
             row = QHBoxLayout()
             bubble = QFrame()
             bubble.setObjectName("bubbleNova")
-            bubble.setMaximumWidth(560)
+            bubble.setMaximumWidth(self._chat_width_cap())
             # Phase 2 (chatbox #13): the placeholder follows the
             # same width rule as a reply, so the swap doesn't snap
             # the column wider.
@@ -343,6 +343,8 @@ class ChatBubblesMixin:
             vw = self.chat_scroll.viewport().width()
         except Exception:  # noqa: BLE001
             vw = 720
+        if getattr(self, "_chat_mode", False):
+            return max(200, min(820, int(vw * 0.86)))
         return max(200, min(560, int(vw * 0.78)))
     def _fit_chat_item(self, widget):
         cw = widget.property("content_w")
@@ -907,7 +909,7 @@ class ChatBubblesMixin:
         row = QHBoxLayout()
         card = QFrame()
         card.setObjectName("resultCard")
-        card.setMaximumWidth(560)
+        card.setMaximumWidth(self._chat_width_cap())
         # Chat UI (2026-11-16): a card is a leaf on the transcript
         # tree like a bubble, so a branch switch re-renders it
         # instead of orphaning it. The live path records a new
@@ -1001,13 +1003,13 @@ class ChatBubblesMixin:
                 if _t is not None:
                     _t.setText("Show less" if state["open"] else "Show more")
                 w = QFontMetrics(_b.font()).horizontalAdvance(_b.text())
-                _card.setProperty("content_w", max(170, min(560, w + 30)))
+                _card.setProperty("content_w", max(170, min(self._chat_width_cap(), w + 30)))
                 self._fit_chat_item(_card)
 
             toggle.clicked.connect(lambda _=False: _flip(_t=toggle))
             c_layout.addWidget(toggle)
         body_w = QFontMetrics(b.font()).horizontalAdvance(shown)
-        card.setProperty("content_w", max(170, min(560, body_w + 30)))
+        card.setProperty("content_w", max(170, min(self._chat_width_cap(), body_w + 30)))
         self._fit_chat_item(card)
         # UI rethink Build 1: a card is a message-like item — 6 px
         # above it, the same as a new message (see _add_bubble).

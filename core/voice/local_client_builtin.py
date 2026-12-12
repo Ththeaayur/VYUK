@@ -166,12 +166,17 @@ class LocalLiveSessionBuiltinMixin:
         if action_note:
             system += f"\n\n{action_note}"
         system += (" You are running on a local model: be extra concise, "
-                   "prefer one tool call at a time. Answer in one or two "
-                   "short spoken sentences. After a tool runs, say what "
-                   "happened in plain words — never read out raw output, "
-                   "JSON, code, or long lists; summarise them. If you "
-                   "cannot do something, say so plainly and offer the "
-                   "closest thing you can do.")
+                   "one tool call per reply, but chain replies for a "
+                   "bigger job - create the file, then run it, then "
+                   "check the result, and keep going until it is done "
+                   "or a tool refuses. Answer in one or two short "
+                   "spoken sentences. After a tool runs, say what "
+                   "happened in plain words - never read out raw "
+                   "output, JSON, code, or long lists; summarise them. "
+                   "Do not refuse a build you can chain from tools; "
+                   "only if a tool refuses or you truly cannot do "
+                   "something, say so plainly and offer the closest "
+                   "thing you can do.")
         # The protocol renders to whatever budget the persona and
         # memories leave AFTER two reserves (v5.19 audit fix): the
         # history floor below (the last two exchanges + the current

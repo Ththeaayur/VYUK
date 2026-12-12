@@ -235,7 +235,7 @@ class CorePacksMixin:
         # 8. Web Search
         self.register(
             name="web_search",
-            description="Perform a live internet search and return a factual summary. The summary is followed by sourced results (title, source and snippet per result) so claims can be cited. Use for current events, facts, definitions. With mode='news', returns dated headlines from a news feed instead of instant answers.",
+            description="Perform a live internet search and return a factual summary; to save a result or a file it links to, download_file with that URL, or write_file with the text. The summary is followed by sourced results (title, source and snippet per result) so claims can be cited. Use for current events, facts, definitions. With mode='news', returns dated headlines from a news feed instead of instant answers.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -447,7 +447,7 @@ class CorePacksMixin:
         )
         self.register(
             name="window_control",
-            description="List open windows, or focus/minimize/maximize/close/move/resize a window whose title contains the given text. Windows only. Move needs left + top (width/height optional, to move-and-resize in one call); resize needs width + height. For exact halves and quarters of the screen, window_snap; to keep a window visible on top, window_always_on_top.",
+            description="List open windows, or focus/minimize/maximize/close/move/resize a window whose title contains the given text, or work with virtual desktops: desktop_list lists them, desktop_switch switches to one, desktop_move moves the matched window to another desktop, desktop_pin/desktop_unpin pin or unpin it across desktops. Windows only. Move needs left + top (width/height optional, to move-and-resize in one call); resize needs width + height. For exact halves and quarters of the screen, window_snap; to keep a window visible on top, window_always_on_top.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -622,7 +622,7 @@ class CorePacksMixin:
         )
         self.register(
             name="screen_look",
-            description="Look at the screen right now in one call: captures a frame, shows it to the model when the current session can view images, and always returns an OCR summary of the visible text plus the active window's title. Scope is 'foreground' by default (the focused window); pass scope 'whole_desktop' for an explicit whole-desktop capture. For saving a screenshot to a file instead, take_screenshot; for OCR alone, ocr_screen.",
+            description="Look at the screen right now in one call: captures a frame, shows it to the model when the current session can view images, returns an OCR summary of the visible text plus the active window's title, and numbers the visible controls ([1], [2], ...) - click one by its number with click_by_mark. Scope is 'foreground' by default (the focused window); pass scope 'whole_desktop' for an explicit whole-desktop capture. For saving a screenshot to a file instead, take_screenshot; for OCR alone, ocr_screen.",
             parameters={"type": "object", "properties": {"scope": {"type": "string", "enum": ["foreground", "whole_desktop"], "description": "What to capture: 'foreground' (the focused window, the default) or 'whole_desktop' (the entire desktop)"}}, "required": []},
             handler=self._tool_screen_look,
         )
@@ -640,7 +640,7 @@ class CorePacksMixin:
         )
         self.register(
             name="ocr_screen",
-            description="Read the text currently visible on screen using OCR (her bundled text-reading engine). For the text inside an image file, ocr_file.",
+            description="Read the text currently visible on screen using OCR (her bundled text-reading engine); to click text you read this way, click_text. For the text inside an image file, ocr_file.",
             parameters={"type": "object", "properties": {}, "required": []},
             handler=control.ocr_screen,
         )

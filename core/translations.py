@@ -976,7 +976,7 @@ def _translate_one(store, conn, project, row, source_lang, target,
               % (source_lang, target, source_text))
     from .prompt_tune import _lm_call as _gemini_call
     answer, err = _gemini_call(prompt, None, _opener=_opener,
-                               _client_factory=_client_factory)
+                               _client_factory=_client_factory, caller="translations")
     if err:
         return None, None, err
     if not answer or not answer.strip():

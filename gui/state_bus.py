@@ -31,6 +31,7 @@ Verified = _bus_mod.Verified
 Verifying = _bus_mod.Verifying
 CursorPath = _bus_mod.CursorPath
 AgentAction = _bus_mod.AgentAction
+CompanionPairingShown = _bus_mod.CompanionPairingShown
 SettingsChanged = _bus_mod.SettingsChanged
 EVENT_TYPES = _bus_mod.EVENT_TYPES
 QT_AVAILABLE = _bus_mod.QT_AVAILABLE
@@ -55,6 +56,7 @@ __all__ = [
     "Verifying",
     "CursorPath",
     "AgentAction",
+    "CompanionPairingShown",
     "SettingsChanged",
     "EVENT_TYPES",
     "QT_AVAILABLE",

@@ -126,6 +126,27 @@ class PagesActivityMixin:
         layout.addSpacing(6)
         return page, layout
 
+    def _child_page_links(self, pairs):
+        """Clickable links to the pages grouped under one
+        sidebar primary, so every stack page is reachable by
+        mouse and not only through Ctrl+K. ``pairs`` is a
+        sequence of (label, stack index)."""
+        wrap = QWidget()
+        wrap.setObjectName("childPageLinks")
+        row = FlowLayout(wrap, spacing=6)
+        buttons = {}
+        for label, index in pairs:
+            btn = QPushButton(label)
+            btn.setObjectName("chipBtn")
+            btn.setAccessibleName(f"Open {label}")
+            btn.clicked.connect(
+                lambda _checked=False, idx=index:
+                self._show_page(idx))
+            row.addWidget(btn)
+            buttons[label] = btn
+        wrap._child_link_buttons = buttons
+        return wrap
+
     def _build_reminders_page(self) -> QWidget:
         # UI Slice 1: this builds the Scheduled-tab CONTENT of the
         # Activity page (stack 1), not a standalone page — the
@@ -537,6 +558,11 @@ class PagesActivityMixin:
         # Reminders still lands here; the "Go to Reminders"
         # palette alias selects the Scheduled tab explicitly.
         page, layout = self._page_shell("Activity", "What VYUK is doing, what's scheduled, and what's done.", kicker=True)
+        self._activity_child_links = self._child_page_links((
+            ("Calendar", 8), ("Inbox", 9), ("Calls", 11),
+            ("Doctor", 7), ("Pulse", 5), ("Senses", 6),
+            ("Finance", 13)))
+        layout.addWidget(self._activity_child_links)
         # Phase 1 (B-A08 + §10): the page is transparent over the
         # shell so the backdrop shows through; the lists are
         # transparent over the backdrop (their viewports are

@@ -212,6 +212,20 @@ class BrainCloudMixin:
 
     def _on_cloud_provider_changed(self):
         provider = self._cloud_provider()
+        if provider != "gemini":
+            try:
+                from voice_assistant.core.gui_facade import (
+                    _provider_key_source as _source)
+                has_key = _source(provider) != "missing"
+            except Exception:
+                has_key = True
+            if not has_key:
+                self._byok_notify(
+                    "No %s key is saved yet, so VYUK will use the "
+                    "on-device brain until you save one below. "
+                    "Your own key is not counted against the "
+                    "shared free Gemini limit."
+                    % self._byok_display(provider))
         config.cloud_provider = provider
         try:
             from voice_assistant.core.gui_facade import save_env_setting
@@ -955,8 +969,7 @@ class BrainCloudMixin:
             label.setText(
                 "Google refused with a quota / rate limit — this key "
                 "has hit its Live usage limit for now. Wait a while, "
-                "or turn on billing for the key's project in Google "
-                "AI Studio.")
+                "or use the on-device brain meanwhile.")
         elif kind == "auth":
             label.setText(
                 "That key was rejected by Google — check it in AI "

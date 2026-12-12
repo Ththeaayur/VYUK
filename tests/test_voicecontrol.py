@@ -638,7 +638,8 @@ class TestC4ClickAnywhereConfirm(unittest.TestCase):
             "click", target="640,480", by="point", name="Next",
             route="desktop")
         self.assertEqual(ask["status"], "ask")
-        self.assertIn("confirm=true", ask.get("report", ""))
+        self.assertIn("say yes to confirm it in VYUK's window", ask.get("report", ""))
+        self.assertNotIn("confirm=true", ask.get("report", ""))
 
         with mock.patch.object(_ca, "visible_click",
                                return_value=(True, {"point": (640, 480)})) as vc:

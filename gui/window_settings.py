@@ -312,7 +312,8 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         except Exception:  # noqa: BLE001 — rail never breaks Settings
             pass
 
-    def _open_settings_search_result(self, title: str):
+    def _open_settings_search_result(self, title: str,
+                                     section=None):
         """A search-result row: clear the search (blocked, so the
         results view does not rebuild mid-jump) and land on the
         card's section + card."""
@@ -325,7 +326,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                 finally:
                     search.blockSignals(False)
             self._settings_searching = False
-            self.show_settings_card(title)
+            self.show_settings_card(title, section=section)
         except Exception:  # noqa: BLE001 — a result row never breaks
             pass
 
@@ -448,8 +449,9 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                     f"Open the {title} setting in "
                     f"{sections.get(title, '')}")
                 btn.clicked.connect(
-                    lambda _checked=False, t=title:
-                    self._open_settings_search_result(t))
+                    lambda _checked=False, t=title,
+                    sec=sections.get(title):
+                    self._open_settings_search_result(t, sec))
                 rows_layout.addWidget(btn)
                 shown += 1
             total = len(ranked_titles or [])
@@ -548,7 +550,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                 " or open Settings and look under Advanced.")
         empty.setVisible(True)
 
-    def show_settings_card(self, title, *, _depth=0):
+    def show_settings_card(self, title, *, _depth=0, section=None):
         """UI P6: jump to a card by its sectionTitle text — the
         card's section opens (and any active search clears),
         the scroll area glides to the card, and the card flashes
@@ -585,7 +587,7 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                     finally:
                         search.blockSignals(False)
                 self._settings_searching = False
-            section = sections.get(title)
+            section = section or sections.get(title)
             if section is None:
                 # A title may have moved since the palette or
                 # Doctor snapshot — fall back to a rescan.
@@ -641,6 +643,23 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
     # there is nothing to move or restore. The names stay here
     # as a comment so a grep for them finds why they are gone.
 
+    def _build_cards_safely(self, name, builder, *layouts):
+        """Run one Settings card builder; a failure degrades to
+        a plain note in that section instead of taking the
+        whole window down at boot."""
+        try:
+            builder(*layouts)
+        except Exception as exc:
+            print(f"[Settings] {name} cards failed to build: {exc!r}")
+            try:
+                label = QLabel(
+                    "This part of Settings could not load. "
+                    "The rest of Settings still works.")
+                label.setWordWrap(True)
+                layouts[0].addWidget(label)
+            except Exception:
+                pass
+
     def _build_settings_page(self) -> QWidget:
         # UI P6 (§4.7, §6.2): Settings is eight sections behind a
         # left rail, one section per page — the ~40 cards on one
@@ -655,6 +674,9 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         # summary header and Top tasks stay at the top of the
         # page, always visible; only the section cards scroll.
         page, layout = self._page_shell("Settings", "Your key, voice, and look — all stored on this device.", kicker=True)
+        self._settings_child_links = self._child_page_links((
+            ("Devices", 14),))
+        layout.addWidget(self._settings_child_links)
 
         # UI rethink Build 3 (§3.4/§6.4): the search box is FIRST on
         # the page — above the summary header and the Top tasks, not
@@ -893,34 +915,42 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
         _results_layout.addStretch()
 
         # Refactor Phase 1 step 5: card sections live in their group mixins; order unchanged.
-        self._build_think_cards(_g_connect)
+        self._build_cards_safely("Brain", self._build_think_cards, _g_connect)
         # UI Phase 5 (D-P5-15): the Home hub card — the one new
         # settings surface, in Connections beside the brain card.
-        self._build_ha_card(_g_connect)
-        self._build_voice_cards(_g_voice, _g_appearance, _g_connect)
-        self._build_notices_cards(_g_notices)
-        self._build_suggestions_cards(_g_notices, _g_advanced)
-        self._build_privacy_cards(_g_privacy)
-        self._build_eyes_cards(_g_privacy)
-        self._build_firstopen_cards(_g_privacy)
-        self._build_browser_cards(_g_privacy)
-        self._build_audit_cards(_g_privacy)
-        self._build_approvals_cards(_g_privacy)
-        self._build_adv_brain_cards(_g_advanced)
+        self._build_cards_safely("Home hub", self._build_ha_card, _g_connect)
+        self._build_cards_safely(
+            "Voice", self._build_voice_cards,
+            _g_voice, _g_appearance, _g_connect)
+        self._build_cards_safely("Notices", self._build_notices_cards, _g_notices)
+        self._build_cards_safely(
+            "Suggestions", self._build_suggestions_cards,
+            _g_notices, _g_advanced)
+        self._build_cards_safely("Privacy", self._build_privacy_cards, _g_privacy)
+        self._build_cards_safely("Eyes", self._build_eyes_cards, _g_privacy)
+        self._build_cards_safely("First open", self._build_firstopen_cards, _g_privacy)
+        self._build_cards_safely("Browser", self._build_browser_cards, _g_privacy)
+        self._build_cards_safely("Audit", self._build_audit_cards, _g_privacy)
+        self._build_cards_safely("Approvals", self._build_approvals_cards, _g_privacy)
+        self._build_cards_safely("Advanced brain", self._build_adv_brain_cards, _g_advanced)
         # Wave 2 Track A (Phase 11, 11-7): the BYOK card sits in
         # Advanced next to the Local brain card.
-        self._build_byok_card(_g_advanced)
-        self._build_adv_cards1(_g_appearance, _g_privacy, _g_voice,
-                               _g_cost, _g_advanced)
+        self._build_cards_safely("Own keys", self._build_byok_card, _g_advanced)
+        self._build_cards_safely(
+            "Appearance", self._build_adv_cards1,
+            _g_appearance, _g_privacy, _g_voice,
+            _g_cost, _g_advanced)
         # UI P6: the cost summary card comes first in Usage & cost,
         # then Power & network (moved out of Advanced).
-        self._build_cost_cards(_g_cost)
-        self._build_adv_cards2(_g_privacy, _g_cost, _g_advanced)
+        self._build_cards_safely("Cost", self._build_cost_cards, _g_cost)
+        self._build_cards_safely(
+            "Advanced", self._build_adv_cards2,
+            _g_privacy, _g_cost, _g_advanced)
         # UI P6: Devices is a link card for now — its page content
         # move needs window_pages_views.py, out of P6 scope. The
         # section exists in the rail and in search; the card is
         # one tap from the page itself.
-        self._build_devices_cards(_g_devices)
+        self._build_cards_safely("Devices", self._build_devices_cards, _g_devices)
 
         # UI P6: cards top-align in each section.
         for _info in self._settings_sections.values():
@@ -970,7 +1000,8 @@ class SettingsMixin(_SettingsThinkMixin, _SettingsVoiceMixin, _SettingsGroupsMix
                 _prev = self._settings_card_titles.get(_lbl.text(), "")
                 self._settings_card_titles[_lbl.text()] = (
                     f"{_prev} {_hay}".strip() if _prev else _hay)
-                self._settings_card_sections[_lbl.text()] = _name
+                if _lbl.text() not in self._settings_card_sections:
+                    self._settings_card_sections[_lbl.text()] = _name
         # Phase 0 field fix: forward unfocused wheel events on the
         # page's value controls to the page scroll area (see
         # _SettingsWheelFilter). Installed here, after every card is

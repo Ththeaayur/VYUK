@@ -17,6 +17,7 @@ from ..brain.context import (
     last_completed_chain, note_session_turn, resolve_referent,
     session_turns)
 from ..memory.memory import memory_store  # Phase 3 V1b: moved to core/voice/
+from ..provider_identity import ledger_destination
 from ..funnel.tools_registry import tools  # Phase 3 V1b: moved to core/voice/; Phase 4 S1b INTENTIONAL: registry split to funnel
 
 # INTENTIONAL (B39 part 2 of 2): methods moved verbatim
@@ -106,7 +107,7 @@ class GroqSessionTurnMixin:
         # entry, beside the cost row, in the same turn. The
         # destination names the actual provider (groq-cloud by
         # default — the Phase 18 literal — or the BYOK provider).
-        _ledger_egress(f"{provider}-cloud", "words+memory-context",
+        _ledger_egress(ledger_destination(provider), "words+memory-context",
                        purpose="to answer your turn",
                        n_chars=len(prompt_text))
         if status == 200:
@@ -460,7 +461,7 @@ class GroqSessionTurnMixin:
             return ""
         try:
             fresh = memory_store.get_memory_context_prompt(
-                utterance=user_text)
+                utterance=user_text, relevant_only=True)
         except TypeError:
             try:
                 fresh = memory_store.get_memory_context_prompt()
@@ -469,6 +470,14 @@ class GroqSessionTurnMixin:
         except Exception:  # noqa: BLE001 — never break a turn
             return ""
         if not fresh or fresh == self._start_memory_block:
+            return ""
+        start_lines = set(
+            (self._start_memory_block or "").splitlines())
+        fact_lines = [
+            line for line in fresh.splitlines()
+            if line.startswith("- ") and "not shown here" not in line]
+        if fact_lines and all(
+                line in start_lines for line in fact_lines):
             return ""
         try:
             from ..brain.context import HARD_BUDGETS_TOKENS  # Phase 3 V1b: moved to core/voice/

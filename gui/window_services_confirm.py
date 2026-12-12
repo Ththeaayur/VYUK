@@ -312,6 +312,43 @@ class ServicesConfirmMixin:
     and the voice-confirm sets.
     """
     # ------------------------------------------------- hardening (v4.3)
+    def _trunk_password_handler(self, host: str, user: str):
+        """voice_agent trunk-password prompt: runs on a tool
+        thread, marshals the password dialog to the GUI thread
+        and waits. The typed password returns to the caller in
+        memory only; it is never stored, logged or shown in any
+        tool result. Cancel or timeout returns None."""
+        lock = getattr(self, "_trunk_password_lock", None)
+        if lock is None:
+            lock = self._trunk_password_lock = threading.Lock()
+        with lock:
+            self._trunk_password_result = None
+            self._trunk_password_event = threading.Event()
+            self.signals.trunk_password_requested.emit(
+                str(host or ""), str(user or ""))
+            self._trunk_password_event.wait(55.0)
+            return self._trunk_password_result
+
+    def _on_trunk_password_requested(self, host: str, user: str):
+        """GUI-thread slot: the trunk password dialog itself."""
+        result = None
+        try:
+            text = HudDialog.prompt(
+                self, "SIP trunk password",
+                "Type the SIP trunk password for %s at %s. It is "
+                "used for this call or listener only, held in "
+                "memory, and never stored or sent to the model."
+                % (user, host),
+                masked=True)
+            if text:
+                result = text
+        except Exception:
+            result = None
+        self._trunk_password_result = result
+        event = getattr(self, "_trunk_password_event", None)
+        if event is not None:
+            event.set()
+
     def _confirm_gate_handler(self, tool_name: str, args_summary: str,
                               request_id=None) -> bool:
         """confirm_gate handler: runs on a brain/worker thread.

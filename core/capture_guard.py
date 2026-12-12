@@ -377,19 +377,141 @@ def window_capture_block(process_name=None, title=None) -> str | None:
         return None
 
 
-def foreground_capture_block() -> str | None:
+_windows_probe = None
+
+
+def set_windows_probe(fn) -> None:
+    """Replace the visible-windows probe (test seam). fn()
+    returns a list of (process_name, title) pairs for every
+    visible window across all monitors, or None when the
+    windows cannot be enumerated. Pass None to restore the
+    default probe."""
+    global _windows_probe
+    _windows_probe = fn
+
+
+def clear_windows_probe() -> None:
+    """Restore the default visible-windows probe."""
+    set_windows_probe(None)
+
+
+def _default_windows_probe():
+    """[(process_name | None, title)] for visible titled
+    windows on every monitor, or None when enumeration is
+    unavailable. Titles come from the window lister the
+    desktop control already trusts; process names are resolved
+    per window on Windows (the denylist's process half needs
+    them — a password manager's title may say nothing)."""
+    try:
+        from .desktop.control_window import _enum_windows
+
+        windows = _enum_windows()
+    except Exception:  # noqa: BLE001 — unavailable, not empty
+        return None
+    if windows is None:
+        return None
+    out = []
+    for item in windows:
+        try:
+            hwnd, title = item
+        except (TypeError, ValueError):
+            continue
+        out.append((_window_process_name(hwnd), title))
+    return out
+
+
+def _window_process_name(hwnd):
+    """Process name owning one window handle, or None. Windows
+    only, same ctypes + psutil shape as the foreground probe;
+    never raises and never logs the name."""
+    try:
+        import ctypes
+        import sys
+
+        if sys.platform != "win32" or not isinstance(hwnd, int):
+            return None
+        user32 = ctypes.windll.user32
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return None
+        import psutil
+
+        return psutil.Process(pid.value).name()
+    except Exception:  # noqa: BLE001 — unknown process, title still checked
+        return None
+
+
+def visible_windows_info():
+    """[(process_name | None, title | None)] across all
+    monitors via the active probe, or None when enumeration is
+    unavailable. Never raises."""
+    probe = _windows_probe
+    try:
+        result = probe() if probe is not None \
+            else _default_windows_probe()
+    except Exception:  # noqa: BLE001 — a broken probe is unavailable
+        return None
+    if result is None:
+        return None
+    out = []
+    for item in result:
+        if isinstance(item, dict):
+            out.append((item.get("process")
+                        or item.get("process_name"),
+                        item.get("title")))
+            continue
+        try:
+            proc, title = item
+        except (TypeError, ValueError):
+            continue
+        out.append((proc, title))
+    return out
+
+
+def foreground_capture_block(full_screen: bool = False) -> str | None:
     """The denylist gate every capture path calls FIRST: an
     honest reason string when the foreground window is a
     sensitive window, else None (proceed). Never raises; an
-    unknown foreground (off-Windows, no seam) is NOT blocked."""
+    unknown foreground (off-Windows, no seam) is NOT blocked
+    for a foreground-scoped capture.
+
+    full_screen=True (Batch 6, F-42) is for captures whose
+    pixels span every monitor: every visible window is checked
+    against the denylist, not just the foreground one, so a
+    password manager open on a second monitor blocks the grab.
+    When the foreground is unknown AND the windows cannot be
+    enumerated, a full-screen capture fails closed with a plain
+    reason — unverifiable is not the same as safe. A successful
+    enumeration that finds no denylisted window is the proof
+    that lets an unknown-foreground full-screen capture proceed."""
     try:
         proc_raw, title_raw = foreground_info()
     except Exception:  # noqa: BLE001
-        return None
+        proc_raw, title_raw = None, None
     blocked = window_capture_block(proc_raw, title_raw)
-    if blocked is None:
+    if blocked is not None:
+        return blocked + " Bring a different window to the front and try again."
+    if not full_screen:
         return None
-    return blocked + " Bring a different window to the front and try again."
+    windows = visible_windows_info()
+    if windows is None:
+        if proc_raw is None and title_raw is None:
+            return (
+                "capture refused — VYUK could not tell which "
+                "windows are open, so it cannot check the "
+                "sensitive-window denylist before a full-screen "
+                "capture. Bring the window you want captured to "
+                "the front and try again.")
+        return None
+    for proc, title in windows:
+        blocked = window_capture_block(proc, title)
+        if blocked is not None:
+            return (
+                blocked + " It is open on one of your screens, "
+                "and a full-screen capture would include it. "
+                "Close or minimise it and try again.")
+    return None
 
 
 # ---------------------------------------------------------------------------

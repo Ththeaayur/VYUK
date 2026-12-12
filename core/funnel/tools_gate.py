@@ -458,6 +458,8 @@ def _session_provenance_lock_gated(name: str, args: dict[str, Any] | None) -> bo
         return False
     if _is_read_action(name, args):
         return False
+    if name == "use_toolbox":
+        return False
     # 10b (same root cause as #25a's COV-02 fix): the taint
     # branch below treats a LOOK as a read — screen_look always,
     # take_screenshot without save_path — and the capture class
@@ -664,6 +666,10 @@ def _needs_confirmation(name: str, args: dict[str, Any] | None) -> bool:
     _pclass = _plugin_gate_class(name)
     if _pclass == "gated":
         return True
+    if name == "use_toolbox" and str(
+            (args or {}).get("action", "")).strip().lower() in (
+            "find", "describe", "call"):
+        return False
     if injection.tainted():
         if injection.taint_kind() == "soft":
             # v5.46 (programme item 2): provenance-tiered taint.

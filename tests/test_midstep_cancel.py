@@ -602,7 +602,10 @@ class CoordinatorCancelTests(unittest.TestCase):
             "            self._on_mission_rail_pause)", page)
         handler = (ROOT / "gui" / "window_memory_activity.py"
                    ).read_text(encoding="utf-8")
-        self.assertIn("coord.cancel_task(task_id)", handler)
+        self.assertIn("cancel_held_task(task_id, live_coordinator=coord)", handler)
+        presenter = (ROOT / "gui" / "pending_approval.py"
+                     ).read_text(encoding="utf-8")
+        self.assertIn("coordinator.cancel_task(task_id)", presenter)
         self.assertIn("coord.pause_task(task_id)", handler)
 
 
@@ -1100,7 +1103,7 @@ class LongToolCancelTests(unittest.TestCase):
                                return_value=True), \
                 mock.patch.object(sys2d, "_run",
                                   return_value=(-3, "", "cancelled")):
-            out = sys2d.create_restore_point(cancel_token=token)
+            out = sys2d.create_restore_point(confirm=True, cancel_token=token)
             self.assertIsInstance(out, dict)
             self.assertEqual(out.get("status"), "cancelled")
         with mock.patch.object(sys6s, "_is_windows",
@@ -1108,7 +1111,7 @@ class LongToolCancelTests(unittest.TestCase):
                 mock.patch.object(sys6s, "_ps_run",
                                   return_value=(-3, "", "cancelled")):
             out = sys6s.restore_point_before_changes(
-                cancel_token=token)
+                confirm=True, cancel_token=token)
             self.assertIsInstance(out, dict)
             self.assertEqual(out.get("status"), "cancelled")
         with mock.patch.object(sys3h, "_is_windows",

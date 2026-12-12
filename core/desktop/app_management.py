@@ -264,7 +264,14 @@ class _WingetBackend:
         return shutil.which("winget") is not None
 
     def run(self, args, timeout_s: int, cancel_token=None):
-        return _run(args, timeout=timeout_s, cancel_token=cancel_token)
+        result = _run(args, timeout=timeout_s,
+                      cancel_token=cancel_token)
+        from .. import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "winget", "app-request",
+            purpose="to manage apps")
+        return result
 
 
 def engine_available() -> bool:

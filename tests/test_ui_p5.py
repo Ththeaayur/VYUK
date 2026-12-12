@@ -347,6 +347,37 @@ class TestHaJoin(unittest.TestCase):
         self.assertEqual(snap["unassigned_states"][0]["entity_id"],
                          "light.ghost")
 
+    def test_entity_registry_area_wins_over_device_area(self):
+        from voice_assistant.core import homeassistant as ha
+        snap = ha.join_snapshot(
+            self.AREAS,
+            [{"name": "Twin lamp", "id": "dev3",
+              "area_id": "kitchen", "name_by_user": "Counter twins"}],
+            self.STATES,
+            [{"entity_id": "light.kitchen", "device_id": "dev3",
+              "area_id": "living_room"},
+             {"entity_id": "light.kitchen2", "device_id": "dev3",
+              "area_id": None},
+             {"entity_id": "switch.fan", "device_id": None,
+              "area_id": "kitchen"}])
+        rooms = {r["area_id"]: r for r in snap["rooms"]}
+        living = rooms["living_room"]["devices"]
+        self.assertEqual([d["name"] for d in living],
+                         ["Counter twins"])
+        self.assertEqual(
+            [v["entity_id"] for v in living[0]["states"]],
+            ["light.kitchen"])
+        kitchen = rooms["kitchen"]["devices"]
+        self.assertEqual(
+            [v["entity_id"] for v in kitchen[0]["states"]],
+            ["light.kitchen2"])
+        self.assertEqual(
+            [v["entity_id"] for v in rooms["kitchen"]["states"]],
+            ["switch.fan"])
+        self.assertEqual(
+            [v["entity_id"] for v in snap["unassigned_states"]],
+            ["light.living_room"])
+
     def test_never_raises_on_odd_shapes(self):
         from voice_assistant.core import homeassistant as ha
         snap = ha.join_snapshot(None, [{"id": "d"}], [None, "x", {}])
@@ -468,6 +499,20 @@ class TestHaConfig(unittest.TestCase):
             "192.168.1.10", "tok")
         self.assertIsNotNone(client)
         self.assertEqual(reason, "")
+        client, reason = hac.build_ha_client_for(
+            "http://192.168.1.10:8123", "tok")
+        self.assertIsNotNone(client)
+        self.assertEqual(reason, "")
+        self.assertIn("unencrypted on that network",
+                      hac.ha_plain_http_warning(
+                          "http://192.168.1.10:8123"))
+        self.assertEqual(
+            hac.ha_plain_http_warning("https://192.168.1.10:8123"),
+            "")
+        client, reason = hac.build_ha_client_for(
+            "http://8.8.8.8:8123", "tok")
+        self.assertIsNone(client)
+        self.assertIn("plain HTTP is refused outside", reason)
 
     def test_configured_only_with_host_and_readable_token(self):
         hac = self._hac
@@ -538,11 +583,6 @@ class _FakeHAHandler(BaseHTTPRequestHandler):
                 self._send_json(200, found[0])
             else:
                 self._send_json(404, {"message": "Entity not found."})
-        elif self.path == "/api/areas":
-            self._send_json(200, [{"name": "Living Room",
-                                   "area_id": "living_room"}])
-        elif self.path == "/api/devices":
-            self._send_json(200, [{"name": "Test bulb", "id": "dev1"}])
         else:
             self._send_json(404, {"message": "Not found."})
 
@@ -603,15 +643,19 @@ class TestHaClientFakeHub(unittest.TestCase):
             assist_exposed=set(exposed or set()))
         return ha.HomeAssistantClient(cfg, scope=scope)
 
-    def test_health_areas_devices_states(self):
+    def test_health_and_states(self):
         client = self._client()
         self.assertEqual(client.health(), {"message": "API running."})
-        self.assertEqual(client.get_areas(),
-                         [{"name": "Living Room",
-                           "area_id": "living_room"}])
-        self.assertEqual(client.get_devices(),
-                         [{"name": "Test bulb", "id": "dev1"}])
         self.assertEqual(len(client.get_states()), 2)
+
+    def test_rest_areas_and_devices_do_not_exist(self):
+        from voice_assistant.core import homeassistant as ha
+        client = self._client()
+        for path in ("/api/areas", "/api/devices"):
+            with self.subTest(path=path):
+                with self.assertRaises(ha.HomeAssistantError) as ctx:
+                    client._request("GET", path)
+                self.assertEqual(ctx.exception.kind, "not_found")
 
     def test_allowlisted_toggle_posts(self):
         client = self._client(
@@ -1042,11 +1086,16 @@ class _FakeHAClient:
     def health(self):
         return {"message": "API running."}
 
-    def get_areas(self):
-        return list(self.areas)
-
-    def get_devices(self):
-        return list(self.devices)
+    def get_registry(self):
+        entities = [
+            {"entity_id": "light.living_room", "device_id": "dev1",
+             "area_id": None, "name": None,
+             "original_name": "Test bulb", "platform": "acme",
+             "disabled_by": None, "hidden_by": None},
+        ]
+        return {"areas": list(self.areas),
+                "devices": list(self.devices),
+                "entities": entities}
 
     def get_states(self):
         return list(self.states)
@@ -1348,3 +1397,11 @@ class TestP5Window(WindowBase):
         self.assertIn("Test connection and save",
                       [b.text() for b in
                        self.window.findChildren(QPushButton)])
+        host.setText("http://192.168.1.10:8123")
+        _qt_app().processEvents()
+        warning = self.window._ha_http_warning
+        self.assertFalse(warning.isHidden())
+        self.assertIn("unencrypted on that network", warning.text())
+        host.setText("https://192.168.1.10:8123")
+        _qt_app().processEvents()
+        self.assertTrue(warning.isHidden())

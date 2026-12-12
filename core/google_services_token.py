@@ -66,7 +66,36 @@ BYOK_SCOPES = [
 # The Advanced path names itself by passing BYOK_SCOPES
 # explicitly (gui/window_brain_services.py); nothing else may
 # pass scopes at all.
-_KNOWN_SCOPES = frozenset(SCOPES) | frozenset(BYOK_SCOPES)
+FROZEN_GOOGLE_SCOPES = [
+    "https://www.googleapis.com/auth/generative-language.retriever",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    "openid",
+    "email",
+    "profile",
+    CALENDAR_EVENTS_READONLY_SCOPE,
+    CALENDAR_EVENTS_SCOPE,
+    GMAIL_SEND_SCOPE,
+    GMAIL_READONLY_SCOPE,
+    GMAIL_COMPOSE_SCOPE,
+]
+
+_KNOWN_SCOPES = frozenset(FROZEN_GOOGLE_SCOPES) | frozenset(BYOK_SCOPES)
+
+
+def _unknown_scopes(scopes) -> list:
+    return [s for s in (scopes or []) if s not in _KNOWN_SCOPES]
+
+
+def _scope_gate_refusal(scopes) -> str | None:
+    unknown = _unknown_scopes(scopes)
+    if not unknown:
+        return None
+    return (
+        "Couldn't connect - the sign-in asked for a scope "
+        f"VYUK doesn't use ({unknown[0]}). VYUK signs in "
+        "with its verified Google scope set, or the Advanced "
+        "own-project set - nothing else.")
 
 GOOGLE_AUTH_REFRESH_TIMEOUT_S = 30
 
@@ -391,6 +420,56 @@ def _save_credentials(creds, token_name="google_token.json") -> None:
     _save_token_text(creds.to_json(), token_name)
 
 
+def _snapshot_token_store(token_name="google_token.json") -> dict:
+    path = _token_path(token_name)
+    file_raw = None
+    if path.exists():
+        file_raw = path.read_text(encoding="utf-8")
+    return {"keyring": _keyring_token_read(token_name),
+            "file": file_raw}
+
+
+def _restore_token_store(token_name, snapshot: dict) -> bool:
+    keyring_old = snapshot.get("keyring")
+    file_old = snapshot.get("file")
+    ok = True
+    if keyring_old is None:
+        gone, _detail = _keyring_token_delete(token_name)
+        ok = ok and gone
+    else:
+        ok = ok and _keyring_token_write(token_name, keyring_old)
+    try:
+        path = _token_path(token_name)
+        if file_old is None:
+            ok = ok and _overwrite_then_unlink(path)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(file_old, encoding="utf-8")
+            try:
+                os.chmod(path, 0o600)
+            except Exception:
+                pass
+            from . import secrets_store
+
+            secrets_store.tighten_windows_file_acl(path)
+    except Exception:
+        ok = False
+    try:
+        path = _token_path(token_name)
+        file_now = (path.read_text(encoding="utf-8")
+                    if path.exists() else None)
+    except Exception:
+        file_now = object()
+    keyring_now = _keyring_token_read(token_name)
+    if keyring_old is not None and keyring_now != keyring_old:
+        ok = False
+    if keyring_old is None and keyring_now is not None:
+        ok = False
+    if file_now != file_old:
+        ok = False
+    return ok
+
+
 def is_connected(token_name="google_token.json", *, probe=False,
                  force_probe=False) -> bool:
     """True when a usable token file exists: it parses, and it either
@@ -516,6 +595,13 @@ def _probe_google_live(token_name="google_token.json"):
         with urllib.request.urlopen(
                 req, timeout=_GOOGLE_LIVE_PROBE_TIMEOUT_S):
             pass  # any 2xx is "live" — the body is never read
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "google-auth", "sign-in",
+            purpose="to check your Google sign-in is live, "
+                    "at most one entry an hour",
+            dedupe_seconds=3600)
         return True
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
@@ -604,6 +690,10 @@ def _run_flow(client_config: dict, scopes=None):
       the cancel path. A user who walks away waits at most
       5 minutes, never forever.
     """
+    requested = list(scopes) if scopes is not None else list(SCOPES)
+    refusal = _scope_gate_refusal(requested)
+    if refusal is not None:
+        raise ValueError(refusal)
     from google_auth_oauthlib.flow import InstalledAppFlow
     try:
         from google_auth_oauthlib.flow import (
@@ -614,14 +704,20 @@ def _run_flow(client_config: dict, scopes=None):
 
     os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
     flow = InstalledAppFlow.from_client_config(
-        client_config, list(scopes) if scopes is not None else SCOPES
+        client_config, requested
     )
     try:
-        return flow.run_local_server(
+        creds = flow.run_local_server(
             host="127.0.0.1", port=0, prompt="consent",
             include_granted_scopes="true",
             access_type="offline",
             timeout_seconds=_CONSENT_TIMEOUT_S)
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "google-auth", "sign-in",
+            purpose="to sign you in to Google")
+        return creds
     except Exception as e:  # noqa: BLE001 — timeout is reworded, rest re-raised
         if _FlowTimeout is not None and isinstance(e, _FlowTimeout):
             raise TimeoutError(
@@ -669,16 +765,9 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
             }
         }
     if scopes is not None:
-        # Phase 18 §5d (D-TOK-2): refuse an unknown scope before
-        # any browser opens — a scope is a name, never a secret,
-        # so naming the refused one is safe.
-        unknown = [s for s in scopes if s not in _KNOWN_SCOPES]
-        if unknown:
-            return (
-                "Couldn't connect — the sign-in asked for a scope "
-                f"VYUK doesn't use ({unknown[0]}). VYUK signs in "
-                "with its $0 scope set, or the Advanced own-project "
-                "set — nothing else.")
+        refusal = _scope_gate_refusal(scopes)
+        if refusal is not None:
+            return refusal
     try:
         creds = _run_flow(client_config, scopes)
     except ImportError:
@@ -686,9 +775,31 @@ def connect(client_config=None, scopes=None, token_name="google_token.json",
     except Exception as e:  # noqa: BLE001
         return f"Couldn't connect to Google ({_auth_detail(e)})."
     try:
+        previous = _snapshot_token_store(token_name)
+    except Exception as e:
+        return (
+            "Google said yes, but VYUK could not read the current "
+            f"sign-in to protect it ({_auth_detail(e)}) - no "
+            "sign-in was kept.")
+    try:
         _save_credentials(creds, token_name)
-    except Exception as e:  # noqa: BLE001
-        return f"Google said yes, but VYUK couldn't save the sign-in ({_auth_detail(e)})."
+    except Exception as e:
+        restored = _restore_token_store(token_name, previous)
+        kept = ("no sign-in was kept" if restored else
+                "the previous sign-in could not be fully restored")
+        return (
+            "Google said yes, but VYUK couldn't save the sign-in "
+            f"({_auth_detail(e)}) - {kept}.")
+    if not is_connected(token_name):
+        restored = _restore_token_store(token_name, previous)
+        kept = ("no sign-in was kept" if restored else
+                "the previous sign-in could not be fully restored")
+        return (
+            "Google said yes, but the saved sign-in didn't verify "
+            f"- {kept}. Try connecting again.")
+    from .google_release import note_signin
+
+    note_signin()
     return connected_ok if connected_ok is not None else _CONNECTED_OK
 
 
@@ -727,6 +838,21 @@ def _other_token_shares_refresh(token_name="google_token.json") -> bool:
         return False
     return _read_refresh_token(other) == mine
 
+def _clear_token_memory_caches(token_name="google_token.json") -> None:
+    """Step (4) of the verified delete, shared with the
+    dead-token cleanup: drop every in-memory cache keyed by or
+    derived from token material — this module's live-probe
+    fingerprint for the slot, and the signed-in-email cache.
+    Never raises."""
+    _LIVE_PROBE_CACHE.pop(token_name, None)
+    try:
+        from . import gemini_oauth as _gemini_oauth
+
+        _gemini_oauth.clear_email_cache()
+    except Exception:  # noqa: BLE001 — cache clear never blocks
+        pass
+
+
 def _token_label(token_name="google_token.json") -> str:
     """The plain-words name of a token slot for sentences."""
     if token_name == "gemini_token.json":
@@ -744,12 +870,16 @@ def disconnect(token_name="google_token.json") -> str:
     reached); (2) delete from the keyring, verified by read-back
     (a missing entry is already gone, not a failure); (3)
     overwrite the old file's bytes, then unlink it; (4) clear
-    in-memory copies — there are none to clear for tokens: this
-    module holds no credential cache (the Credentials objects
-    are per-call locals that drop when the caller drops them,
-    and the next load re-reads the store and finds nothing);
-    (5) verify by scanning — the keyring entry's absence + the
-    file's absence + the self-scan over the logs.
+    in-memory copies — the live-probe cache entry for this
+    token (a token-text fingerprint) and the signed-in-email
+    cache in core/gemini_oauth (Batch 6, F-42: it held the
+    refresh token itself as its key and survived disconnect,
+    contradicting the no-trace sentence). The Credentials
+    objects are per-call locals that drop when the caller
+    drops them, and the next load re-reads the store and finds
+    nothing; (5) verify by scanning — the keyring entry's
+    absence + the file's absence + the self-scan over the
+    logs.
 
     The result is a sentence, not a return code (D-DEL-2): a
     step that fails names the step and what remains, so a delete
@@ -797,13 +927,18 @@ def disconnect(token_name="google_token.json") -> str:
             urllib.request.urlopen(
                 req, timeout=GOOGLE_REVOKE_TIMEOUT_S).close()
             revoked = True
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "google-auth", "sign-in",
+                purpose="to disconnect your Google sign-in")
         except Exception:  # noqa: BLE001 — revocation is a nice-to-have
             pass
     # (2) keyring delete (verified by the store's own read-back).
     keyring_gone, keyring_detail = _keyring_token_delete(token_name)
     # (3) overwrite the file's bytes, then unlink it.
     file_gone = _delete_token_file(token_name)
-    # (4) in-memory copies: none held (see the docstring).
+    _clear_token_memory_caches(token_name)
     # (5) verify: the keyring entry's absence + the file's
     # absence + the self-scan over the logs.
     keyring_absent = _keyring_token_read(token_name) is None
@@ -1045,10 +1180,16 @@ def _load_credentials_detailed(token_name="google_token.json", scopes=None):
             # the surviving copy.
             _keyring_token_delete(token_name)
             _delete_token_file(token_name)
+            _clear_token_memory_caches(token_name)
             detail = (
                 "The stored Google sign-in was revoked or expired "
                 "beyond recovery, so it has been removed — sign in "
                 "again.")
+            from .google_release import first_expiry_sentence
+
+            expiry_sentence = first_expiry_sentence()
+            if expiry_sentence:
+                detail += " " + expiry_sentence
             if _is_client_error(e):
                 detail += (
                     " If signing in again fails the same way, the "

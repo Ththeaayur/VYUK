@@ -488,6 +488,12 @@ class _EbookServer:
             self.thread = threading.Thread(
                 target=server.serve_forever, daemon=True)
             self.thread.start()
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "lan-device", "file-transfer",
+                purpose="so your e-reader can fetch books "
+                        "on your home network")
             return True, ""
 
     def stop(self):

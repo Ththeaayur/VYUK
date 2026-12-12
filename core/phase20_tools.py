@@ -1021,14 +1021,14 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="enable_youtube_upload",
-        description="Enable YouTube API upload: the opt-in second consent for the youtube.upload scope. Opens the system browser for Google's consent page; the scope is added to the existing grant, never replacing it. Say this when an upload fails with scope-missing. This asks first.",
+        description="Enable YouTube API upload: not enabled yet, because uploading videos to YouTube needs a Google permission outside VYUK's verified Google scope set. Opens nothing and changes nothing; it returns that limit in plain words. Uploading through YouTube Studio in the browser still works. This asks first.",
         parameters={"type": "object", "properties": {},
                     "required": []},
         handler=enable_youtube_upload_handler,
     )
     registry.register(
         name="enable_youtube_studio",
-        description="Enable YouTube Studio management: the opt-in second consent for the youtube.force-ssl scope (edit titles and descriptions, list uploads, delete videos). Opens the system browser for Google's consent page; the scope is added to the existing grant, never replacing it. Say this when a Studio action fails with scope-missing. This asks first.",
+        description="Enable YouTube Studio management (edit titles and descriptions, list uploads, delete videos): not enabled yet, because managing your YouTube videos needs a Google permission outside VYUK's verified Google scope set. Opens nothing and changes nothing; it returns that limit in plain words. This asks first.",
         parameters={"type": "object", "properties": {},
                     "required": []},
         handler=enable_youtube_studio_handler,

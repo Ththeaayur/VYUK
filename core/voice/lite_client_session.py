@@ -260,6 +260,18 @@ class LiteLiveSession:
         if self._speech_helper is not None:
             self._speech_helper._running = False
             self._speech_helper._speaking = False
+            try:
+                self._speech_helper._interrupt_playback()
+            except Exception:
+                pass
+        if self._audio_manager is not None:
+            try:
+                self._audio_manager.interrupt_playback()
+            except Exception:
+                pass
+        self._speaking = False
+        for task in list(getattr(self, "_turn_tasks", None) or ()):
+            cancel_waking(task)
         for task in (self._watcher_task, self._mic_task):
             # v5.32: wake the worker loop to deliver the cancel,
             # like the stop event below already does
@@ -272,6 +284,9 @@ class LiteLiveSession:
                 pass  # loop already closed — the session is over anyway
 
     def _teardown(self):
+        for task in list(getattr(self, "_turn_tasks", None) or ()):
+            if task is not None and not task.done():
+                task.cancel()
         for task in (self._watcher_task, self._mic_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -499,6 +514,10 @@ class LiteLiveSession:
         except Exception as exc:  # noqa: BLE001
             print(f"[LiteSession] cancel-all check failed "
                   f"({exc!r}) — treating the utterance as a stop.")
+        if self._upgraded and self._inner is not None:
+            handler = getattr(self._inner, "_handle_cancel_all", None)
+            if callable(handler):
+                return await handler(text)
         self._cancel_in_flight_turns()
         try:
             if self._speech_helper is not None:

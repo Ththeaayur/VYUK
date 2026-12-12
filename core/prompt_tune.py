@@ -210,12 +210,12 @@ def _sign_in_refusal():
     try:
         from .gemini_oauth import (
             NOT_SIGNED_IN_REFUSAL,
-            SIGN_IN_EXPIRED_REFUSAL,
             resolve_auth,
+            sign_in_expired_refusal,
         )
 
         if resolve_auth()[0] == "oauth_expired":
-            return SIGN_IN_EXPIRED_REFUSAL
+            return sign_in_expired_refusal()
         return NOT_SIGNED_IN_REFUSAL
     except Exception:  # noqa: BLE001 — fall back to the plain
         return ("refused: not signed in with Google — sign in in "
@@ -237,7 +237,8 @@ def _lm_model(model):
     return str(getattr(config, "model_name", "") or "").strip()
 
 
-def _lm_call(prompt_text, model, _opener=None, _client_factory=None):
+def _lm_call(prompt_text, model, _opener=None, _client_factory=None,
+             caller="prompt_tune"):
     """One Gemini generateContent call. Returns (text-or-None, error).
 
     Brain track Phase 1: the transport is the central genai
@@ -260,6 +261,15 @@ def _lm_call(prompt_text, model, _opener=None, _client_factory=None):
     model = _lm_model(model)
     if not model:
         return None, "refused: no Gemini model is configured."
+    from .cost_ledger import pool_call_gate
+    try:
+        gate = (pool_call_gate(caller) if _client_factory is None
+                else {"allowed": True})
+    except Exception:
+        return None, ("refused: the shared cloud limit could not "
+                      "be checked. Nothing was sent.")
+    if not gate.get("allowed"):
+        return None, "refused: " + str(gate.get("warning") or "")
     try:
         response = client.models.generate_content(
             model=model, contents=prompt_text)
