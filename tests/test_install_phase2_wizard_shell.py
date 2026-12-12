@@ -450,7 +450,7 @@ class StepHeaderTests(_ShellMixin):
                           dlg._step_label.text())
             self.assertIn(title, dlg._step_label.text())
             self.assertEqual(dlg._step_bar.value(), n)
-            self.assertIn("About 3 minutes",
+            self.assertIn("few minutes",
                           dlg._step_time.text())
             self.assertIn("download", dlg._step_time.text())
 

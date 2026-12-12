@@ -96,8 +96,8 @@ def _test_sign(seed: bytes, message: bytes):
 
 TEST_SEED = bytes(range(32))
 
-OLD_VERSION = "6.3.0"  # == core.version.VERSION in this tree
-NEW_VERSION = "6.4.0"
+OLD_VERSION = "1.0.0"  # == core.version.VERSION in this tree
+NEW_VERSION = "1.1.0"
 
 # The payload .py files every fake bundle carries (so the signed
 # install manifest has something to cover — see the module
@@ -545,8 +545,8 @@ class MacUpdaterCase(unittest.TestCase):
 
     def test_apply_discards_stale_staging(self):
         stale_src = self.root / "stale-src" / "VYUK.app"
-        _write_bundle(stale_src, "6.2.0")
-        self._stage_new(bundle_src=stale_src, version="6.2.0")
+        _write_bundle(stale_src, "0.9.0")
+        self._stage_new(bundle_src=stale_src, version="0.9.0")
         result = updater_mac.apply_staged_mac(
             bundle=self.old_bundle, data_dir=self.data_dir)
         self.assertEqual(result["state"], "none")
@@ -756,13 +756,13 @@ class MacUpdaterCase(unittest.TestCase):
         # 9.9.9 is NEWER than running — still not a target.
         self.assertFalse(updater_mac.rollback_available_mac(
             data_dir=self.data_dir)["available"])
-        older = (self.data_dir / "update_backup" / "6.2.0"
+        older = (self.data_dir / "update_backup" / "0.9.0"
                  / "VYUK.app")
-        _write_bundle(older, "6.2.0")
+        _write_bundle(older, "0.9.0")
         avail = updater_mac.rollback_available_mac(
             data_dir=self.data_dir)
         self.assertTrue(avail["available"])
-        self.assertEqual(avail["version"], "6.2.0")
+        self.assertEqual(avail["version"], "0.9.0")
 
     def test_discard_staged_update(self):
         self._stage_new()

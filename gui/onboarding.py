@@ -3,7 +3,7 @@ First-run onboarding for VYUK (Phase G, Command Deck).
 
 P5: three steps, in order — hello, sign in, voice — under a
 "Step N of 3" label with a progress bar and an honest
-time ("About 3 minutes, including a one-time download"). The
+time and the real one-time download size. The
 old 20-page flow's builders are deleted (Phase 2 slice B, per
 the installer plan's §1.6 disposition): no permission
 gauntlet, no self-test page, no reminder scheduler, no
@@ -78,7 +78,11 @@ from .style import (
     load_bundled_fonts,
 )
 from .onboarding_flow import FlowMixin
-from .onboarding_pages import PagesMixin
+from .onboarding_pages import (
+    PagesMixin,
+    google_release_state,
+    google_signin_gate,
+)
 from .onboarding_widgets import (
     _ChoiceCard,
     # GUI split #13 INTENTIONAL: _MicSegments is kept here for
@@ -277,20 +281,12 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         self.choice_cards: dict[str, _ChoiceCard] = {}
         self._card_markers: dict[str, QLabel] = {}
         self._downloads_kicked = False
-        # Phase 2 slice A (D-INST-10 / D1): the Google sign-in
-        # gate — one presentational flag, default True: test
-        # users CAN sign in during the private beta, and it stays
-        # True once verification passes. When False the sign-in
-        # button shows "coming soon" instead of opening a real
-        # Google consent that would fail for a non-test user.
-        # Presentational only — no OAuth code is touched, and the
-        # flag never hides the "Continue without signing in"
-        # path. Contract with slice B: the flag is this plain
-        # bool attribute; the sign-in page reads it through
-        # PagesMixin._google_signin_is_available() (the method
-        # and the flag have different names by design, so the
-        # flag never shadows the reader).
-        self._google_signin_available = True
+        self._download_deferred = False
+        self._download_metered_deferred = False
+        self._google_release_state = google_release_state()
+        self._google_signin_available = bool(
+            google_signin_gate(self._google_release_state)[
+                "available"])
         # P5: the sign-in page no longer double-presses Continue
         # — a visible "Continue without signing in" button replaces
         # the warn-then-advance dance, so the warn flag is deleted.
@@ -478,8 +474,16 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         self._step_bar.setValue(0)
         self._step_bar.setTextVisible(False)
         root.addWidget(self._step_bar)
-        self._step_time = QLabel(
-            "About 3 minutes, including a one-time download.")
+        if self._setup_page is not None:
+            _step_time_text = (
+                "Setup itself takes a few minutes. Continuing "
+                "also starts a one-time background "
+                "download of " + self._pack_size_text() + ". It "
+                "can take longer on a slow connection, and you "
+                "can pause it or download later instead.")
+        else:
+            _step_time_text = "Setup itself takes a few minutes."
+        self._step_time = QLabel(_step_time_text)
         self._step_time.setObjectName("muted")
         self._step_time.setWordWrap(True)
         root.addWidget(self._step_time)
@@ -648,19 +652,20 @@ class OnboardingDialog(PagesMixin, FlowMixin, HudDialog):
         self._sync_nav()
     @staticmethod
     def _pack_size_text() -> str:
-        """"about 3.3 GB" for this PC's tier (brain tier + Whisper
-        small ~0.5 GB + Kokoro ~0.34 GB, mirroring _setup_body_text),
-        guarded — the card degrades to "a few GB", never breaks."""
         try:
             from voice_assistant.core.gui_facade import local_assets
 
             eff = local_assets.effective_model()
             tier = local_assets.MODEL_TIERS.get(eff.get("tier") or "")
             if tier:
-                return f"about {float(tier['gb']) + 0.84:.1f} GB"
-        except Exception:  # noqa: BLE001 — the size is a nicety
+                return (
+                    "about %g GB for the on-PC brain, plus "
+                    "smaller ears and voice downloads"
+                    % float(tier["gb"]))
+        except Exception:
             pass
-        return "a few GB"
+        return "a few GB for the on-PC brain, plus smaller ears and voice downloads"
+
     @staticmethod
     def _current_profile() -> str:
         """The configured tool profile, normalised by

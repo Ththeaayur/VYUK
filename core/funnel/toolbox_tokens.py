@@ -174,6 +174,9 @@ WORD_SYNONYMS: dict[str, tuple[str, ...]] = {
     "webcam": ("camera",),
     "print": ("printer",),
     "scan": ("ocr", "read", "image"),
+    "light": ("lamp",),
+    "lamp": ("light",),
+    "spreadsheet": ("excel", "xlsx", "sheet"),
     "ocr": ("scan", "text", "image"),
 }
 
@@ -191,7 +194,12 @@ def _expand(tokens: set[str]) -> set[str]:
 #: answers to, beyond its name + description. Data-driven — add
 #: a row, the ranker and the local promotion scorer both see it.
 TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "take_screenshot": ("snap my screen", "capture the display", "show me my screen", "screen grab"),
+    "take_screenshot": ("snap my screen", "capture the display", "show me my screen", "screen grab",
+                        "screenshot the second monitor",
+                        "screenshot another monitor",
+                        "capture the external monitor",
+                        "screenshot the other display",
+                        "second monitor screenshot"),
     "launch_application": ("open an app", "start a program", "run an application"),
     "close_application": ("shut the app", "kill the program", "quit",
                           "close chrome", "shut down chrome",
@@ -410,6 +418,40 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                         "days from today"),
     "get_crypto_price": ("bitcoin price", "crypto cost"),
     "get_stock_quote": ("share price", "stock cost", "market quote"),
+    "home_control": ("turn off the lights", "turn on the lights",
+                     "switch off the bedroom lights",
+                     "switch on the bedroom lights",
+                     "bedroom lights off", "smart lights",
+                     "turn the lamp off", "turn the lamp on"),
+    "create_art": ("draw me a picture", "draw a picture",
+                   "draw something", "make a drawing",
+                   "create artwork", "paint a picture",
+                   "generate art"),
+    "compose_song": ("compose a song", "write a song",
+                     "make a song", "create a song",
+                     "compose music", "compose a tune"),
+    "create_shortcut": ("put a shortcut on the desktop",
+                        "add a shortcut", "desktop shortcut",
+                        "make a shortcut", "create a shortcut"),
+    "social_send": ("send a whatsapp message",
+                    "whatsapp message", "message on whatsapp",
+                    "send whatsapp", "whatsapp chat"),
+    "send_email": ("reply to that email", "reply to an email",
+                   "send a reply", "answer that email",
+                   "email reply"),
+    "write_file": ("write a python script", "write code",
+                   "create a script", "write a program",
+                   "write a script", "python script file"),
+    "create_calendar_event": ("schedule a meeting",
+                              "book a meeting",
+                              "set up a meeting",
+                              "create a calendar event",
+                              "add an event to my calendar",
+                              "schedule an appointment"),
+    "write_spreadsheet": ("create a spreadsheet",
+                          "make a spreadsheet",
+                          "excel spreadsheet",
+                          "spreadsheet file", "xlsx file"),
     "use_toolbox": ("find a tool",),
 }
 
@@ -545,11 +587,23 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                       "file_control"),
         "reason": ("unit/base/case conversion — and generic file "
                    "control — is not document conversion"),
-        "unsupported": ("No tool in the catalogue converts document "
-                        "formats (PDF to Word, Word to PDF, "
-                        "presentations, spreadsheets). read_pdf_text "
-                        "reads a PDF's text layer; it does not "
-                        "rewrite it in another format."),
+        "unsupported": ("No single tool converts document formats "
+                        "directly (PDF to Word, Word to PDF, "
+                        "presentations, spreadsheets). Creating a "
+                        "presentation or spreadsheet file is a "
+                        "composition: write a Python script using "
+                        "python-pptx or openpyxl with write_file, "
+                        "then run it with run_command. That run "
+                        "step depends on the bundled Python "
+                        "runtime, which is staged but not yet in "
+                        "a shipped build, so on an installed copy "
+                        "today it may not run - say that plainly "
+                        "instead of promising the file. There is "
+                        "no python-docx in the bundle, so Word "
+                        "conversion has no such path today. "
+                        "read_pdf_text reads a PDF's text layer; "
+                        "it does not rewrite it in another "
+                        "format."),
     },
     {
         "id": "screen-recording-vs-screenshot",
@@ -565,9 +619,10 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "id": "monitor-capture-vs-screenshot",
         "groups": (("screenshot", "capture", "snap", "photo"),
                     ("second", "other", "external", "dual")),
-        "forbidden": ("take_screenshot", "screenshot_region",
-                      "capture_window"),
-        "reason": "no capture tool targets a monitor by number",
+        "forbidden": ("screenshot_region", "capture_window"),
+        "reason": ("a region or window capture is not a whole "
+                   "monitor capture; take_screenshot takes a "
+                   "monitor argument"),
         "unsupported": None,
     },
     {
@@ -584,8 +639,9 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "groups": (("transcrib",),),
         "forbidden": ("audio_fade", "audio_trim",
                       "audio_speed_change", "record_audio",
-                      "list_audio_devices"),
-        "reason": "editing or recording audio is not transcribing it",
+                      "list_audio_devices", "voice_memos"),
+        "reason": ("editing, recording or listing audio is not "
+                   "transcribing it"),
         "unsupported": None,
     },
     {
@@ -607,8 +663,18 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "forbidden": ("create_plan", "make_sprite_sheet",
                       "make_collage", "make_wallpaper"),
         "reason": "a plan or an image is not a presentation",
-        "unsupported": ("No tool in the catalogue creates PowerPoint "
-                        "presentations."),
+        "unsupported": ("No single tool creates a PowerPoint file "
+                        "directly, but VYUK can build one by "
+                        "composition: write a Python script that "
+                        "uses python-pptx with write_file, then "
+                        "run it with run_command to produce the "
+                        ".pptx file. That run step depends on the "
+                        "bundled Python runtime, which is staged "
+                        "but not yet in a shipped build, so on an "
+                        "installed copy today it may not run - "
+                        "say that plainly instead of promising "
+                        "the file, and offer the script either "
+                        "way."),
     },
     {
         "id": "lights-actuation-vs-pc-power",
@@ -616,9 +682,11 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                     ("light", "lamp", "bedroom")),
         "forbidden": ("power_control",),
         "reason": "this computer's power is not a room light",
-        "unsupported": ("No hub is configured - home_control switches "
-                        "lights once a Home Assistant hub is set up in "
-                        "Settings; without one I can't reach them."),
+        "unsupported": ("home_control switches lights once a Home "
+                        "Assistant hub is set up in Settings; no "
+                        "configured hub was found, so I cannot "
+                        "reach them yet. Set the hub up in "
+                        "Settings first."),
     },
     {
         "id": "file-version-recovery",
@@ -679,6 +747,24 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "forbidden": ("play_music", "media_control"),
         "reason": "playing a game on screen is not playing music",
         "unsupported": None,
+    },
+    {
+        "id": "compose-vs-play-music",
+        "groups": (("compos",),),
+        "forbidden": ("play_music", "media_control"),
+        "reason": "composing a song is not playing one",
+        "unsupported": None,
+    },
+    {
+        "id": "email-reply-vs-triage",
+        "groups": (("reply", "answer"), ("email", "mail")),
+        "forbidden": ("get_email_triage", "snooze_email"),
+        "reason": ("summarising or snoozing mail is not replying "
+                   "to it"),
+        "unsupported": None,
+        "exclude_phrases": ("what needs a reply",
+                            "which emails need a reply",
+                            "need a reply"),
     },
     {
         # Phase 12 (Wave 3 load-bearing fix-up, 2026-12-05):

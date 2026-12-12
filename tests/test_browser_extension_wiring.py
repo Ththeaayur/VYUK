@@ -586,15 +586,20 @@ class TestManifestAndPackaging(unittest.TestCase):
             self.assertTrue((ext_dir / shipped).is_file(), shipped)
         for icon in ("icon16.png", "icon48.png", "icon128.png"):
             self.assertTrue((ext_dir / "icons" / icon).is_file(), icon)
-        self.assertIn(
-            "NativeMessagingHosts\\com.vyuk.browser_host", iss)
+        self.assertNotIn("[Registry]", iss)
+        self.assertNotIn("Root: HKCU", iss)
+        self.assertNotIn("uninsdeletekey", iss)
         self.assertIn("--register-browser-host", iss)
-        # Uninstall removes the Chrome/Edge keys and the VYUK key.
-        # Tier 5 C-(e): the .iss has used
-        # RegDeleteKeyIncludingSubkeys since build #8 (d48c3a4);
-        # the old RegDeleteKeyIncluding assertions were stale.
         self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,\n"
                       "    'Software\\Google\\Chrome\\"
+                      "NativeMessagingHosts\\com.vyuk.browser_host')",
+                      iss)
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,\n"
+                      "    'Software\\Microsoft\\Edge\\"
+                      "NativeMessagingHosts\\com.vyuk.browser_host')",
+                      iss)
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,\n"
+                      "    'Software\\Mozilla\\"
                       "NativeMessagingHosts\\com.vyuk.browser_host')",
                       iss)
         self.assertIn("RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, "
@@ -622,13 +627,19 @@ class _FakeWinreg:
     def __init__(self):
         self.created = []
         self.sets = []
+        self.key_values = []
 
     def CreateKey(self, _root, path):
         self.created.append(path)
-        return mock.MagicMock()
+        key = mock.MagicMock()
+        key._path = path
+        key.__enter__.return_value = key
+        key.__exit__.return_value = False
+        return key
 
-    def SetValueEx(self, _key, name, _reserved, _kind, value):
+    def SetValueEx(self, key, name, _reserved, _kind, value):
         self.sets.append((name, value))
+        self.key_values.append((key._path, name, value))
 
 
 _DEV_ID = "dhijpihjphegakcmkihpofcdlododgdh"
@@ -820,6 +831,210 @@ class TestTier5CFixes(_AppDataMixin):
                 elements.extend(_ca._flatten_observation_frame(fr))
         self.assertEqual(len(elements), 1)
         self.assertEqual(elements[0].get("name"), "Next")
+
+
+class TestBatch4FirefoxAndGoalLifecycle(_AppDataMixin):
+    def _register_win32(self, fake, **kwargs):
+        kwargs.setdefault("python_path", "/fake/vyuk.exe")
+        kwargs.setdefault("launcher_path", "/fake/host_launcher.exe")
+        kwargs.setdefault("manifest_dir", self._tmp.name)
+        with mock.patch.object(sys, "platform", "win32"):
+            sys.modules["winreg"] = fake
+            try:
+                return _reg.register_browser_host(**kwargs)
+            finally:
+                sys.modules.pop("winreg", None)
+
+    def test_win32_firefox_host_registered(self):
+        fake = _FakeWinreg()
+        gecko_id = "vyuk-browser-bridge@ththeaayur.github.io"
+        ok, message = self._register_win32(
+            fake, extension_ids={"chrome": _DEV_ID,
+                                 "firefox": gecko_id})
+        self.assertTrue(ok, message)
+        mozilla_key = ("Software\\Mozilla\\NativeMessagingHosts\\"
+                       "com.vyuk.browser_host")
+        self.assertIn(mozilla_key, fake.created)
+        firefox_manifest = (pathlib.Path(self._tmp.name)
+                            / "com.vyuk.browser_host.firefox.json")
+        written = json.loads(firefox_manifest.read_text(encoding="utf-8"))
+        self.assertEqual(written["allowed_extensions"], [gecko_id])
+        self.assertNotIn("allowed_origins", written)
+        self.assertEqual(written["path"], "/fake/host_launcher.exe")
+        self.assertEqual(written["type"], "stdio")
+        self.assertIn((mozilla_key, "", str(firefox_manifest)),
+                      fake.key_values)
+        chrome_written = json.loads((
+            pathlib.Path(self._tmp.name)
+            / "com.vyuk.browser_host.json").read_text(encoding="utf-8"))
+        self.assertIn(f"chrome-extension://{_DEV_ID}/",
+                      chrome_written["allowed_origins"])
+        self.assertFalse(any(
+            origin.startswith("moz-extension://")
+            for origin in chrome_written["allowed_origins"]))
+        ok, message = self._register_win32(
+            fake, extension_ids={"chrome": _DEV_ID,
+                                 "firefox": gecko_id})
+        self.assertTrue(ok, message)
+        self.assertEqual(
+            json.loads(firefox_manifest.read_text(encoding="utf-8")),
+            written)
+        iss = (TREE / "installer" / "vyuk.iss").read_text(
+            encoding="utf-8")
+        self.assertNotIn("[Registry]", iss)
+        self.assertNotIn(
+            "com.vyuk.browser_host.firefox.json", iss)
+        self.assertIn(
+            "RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,\n"
+            "    'Software\\Mozilla\\NativeMessagingHosts\\"
+            "com.vyuk.browser_host')", iss)
+
+    def test_win32_firefox_only_registration(self):
+        fake = _FakeWinreg()
+        with mock.patch(
+                "core.browser.extension_ids.resolve_extension_ids",
+                return_value={"chrome": None, "edge": None,
+                              "firefox": "vyuk@example.org"}):
+            ok, message = self._register_win32(fake)
+        self.assertTrue(ok, message)
+        self.assertTrue(any("Mozilla" in path for path in fake.created))
+        self.assertFalse(any("Chrome" in path for path in fake.created))
+        self.assertFalse(any("Edge" in path for path in fake.created))
+        self.assertFalse((pathlib.Path(self._tmp.name)
+                          / "com.vyuk.browser_host.json").exists())
+        written = json.loads((
+            pathlib.Path(self._tmp.name)
+            / "com.vyuk.browser_host.firefox.json").read_text(
+                encoding="utf-8"))
+        self.assertEqual(written["allowed_extensions"],
+                         ["vyuk@example.org"])
+        self.assertEqual(dict(fake.sets).get("PythonPath"),
+                         "/fake/vyuk.exe")
+
+    def test_win32_preserved_allowlists(self):
+        manifest_dir = pathlib.Path(self._tmp.name)
+        (manifest_dir / "com.vyuk.browser_host.json").write_text(
+            json.dumps({"allowed_origins": [
+                f"chrome-extension://{_DEV_ID}/",
+                "moz-extension://kept@example.org/"]}),
+            encoding="utf-8")
+        fake = _FakeWinreg()
+        with mock.patch(
+                "core.browser.extension_ids.resolve_extension_ids",
+                return_value={}):
+            ok, message = self._register_win32(fake)
+        self.assertTrue(ok, message)
+        chrome_written = json.loads((
+            manifest_dir / "com.vyuk.browser_host.json").read_text(
+                encoding="utf-8"))
+        self.assertEqual(chrome_written["allowed_origins"],
+                         [f"chrome-extension://{_DEV_ID}/"])
+        firefox_written = json.loads((
+            manifest_dir
+            / "com.vyuk.browser_host.firefox.json").read_text(
+                encoding="utf-8"))
+        self.assertEqual(firefox_written["allowed_extensions"],
+                         ["kept@example.org"])
+        self.assertTrue(any("Mozilla" in path for path in fake.created))
+
+    def _poll_events_once(self, channel, received):
+        rendezvous = json.loads(
+            _channel_mod.rendezvous_path().read_text(encoding="utf-8"))
+        for _attempt in range(5):
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", rendezvous["port"], timeout=10)
+            try:
+                conn.request("GET", "/events", headers={
+                    "X-VYUK-Browser-Token": rendezvous["token"]})
+                resp = conn.getresponse()
+                payload = json.loads(resp.read().decode("utf-8"))
+                received.append(payload.get("command"))
+            except Exception:
+                return
+            finally:
+                conn.close()
+            if received and isinstance(received[-1], dict) and (
+                    received[-1].get("kind") == "goal-end"):
+                return
+
+    def test_session_end_ends_browser_goal(self):
+        channel = self._start_channel()
+        self.assertTrue(_route._SESSION_END_REGISTERED)
+        record = _route.begin_browser_goal({"scope": "test"})
+        self.assertIsNotNone(record)
+        received = []
+        thread = threading.Thread(
+            target=self._poll_events_once,
+            args=(channel, received), daemon=True)
+        thread.start()
+        import time
+        time.sleep(0.2)
+        self.assertTrue(_route.end_browser_session())
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        kinds = [cmd.get("kind") for cmd in received if cmd]
+        self.assertIn("goal-end", kinds)
+        self.assertIsNone(channel.get_goal())
+        self.assertIsNone(channel.server)
+
+    def test_channel_stop_ends_live_goal(self):
+        channel = self._start_channel()
+        channel.set_goal({"state": "running"})
+        received = []
+        thread = threading.Thread(
+            target=self._poll_events_once,
+            args=(channel, received), daemon=True)
+        thread.start()
+        import time
+        time.sleep(0.2)
+        channel.stop()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        kinds = [cmd.get("kind") for cmd in received if cmd]
+        self.assertEqual(kinds, ["goal-end"])
+        self.assertIsNone(channel.get_goal())
+
+    def test_idle_running_goal_expires(self):
+        import time
+        now = time.time()
+        self.assertEqual(_channel_mod.alarm_clear_decision(
+            {"state": "running",
+             "last_activity_at": now - 31 * 60}), "clear")
+        self.assertEqual(_channel_mod.alarm_clear_decision(
+            {"state": "running", "started_at": now - 31 * 60}),
+            "clear")
+        self.assertEqual(_channel_mod.alarm_clear_decision(
+            {"state": "running"}), "keep")
+        channel = self._start_channel()
+        channel.set_goal({"state": "running",
+                          "last_activity_at": now - 31 * 60})
+        self.assertEqual(channel.alarm_decision(), "clear")
+        self.assertIsNone(channel.get_goal())
+        channel.set_goal({"state": "running",
+                          "last_activity_at": now - 31 * 60})
+        channel.touch_goal()
+        self.assertEqual(channel.alarm_decision(), "keep")
+        self.assertIsNotNone(channel.get_goal())
+
+    def test_background_persists_goal_active(self):
+        background = (TREE / "browser_extension"
+                      / "background.js").read_text(encoding="utf-8")
+        self.assertIn("chrome.storage.session.set", background)
+        self.assertIn("chrome.storage.session.get", background)
+        self.assertIn("function setGoalActive(active)", background)
+        self.assertIn("function restoreGoalActive(done)", background)
+        self.assertGreaterEqual(background.count("setGoalActive(true)"), 3)
+        self.assertIn("setGoalActive(false)", background)
+        self.assertEqual(background.count("goalActive = true"), 1)
+        alarm_handler = background.split(
+            "chrome.alarms.onAlarm.addListener", 1)[1]
+        self.assertIn("restoreGoalActive", alarm_handler)
+        self.assertIn("resumePersistedGoal();", background)
+        code = "\n".join(
+            line for line in background.splitlines()
+            if not line.strip().startswith("//"))
+        self.assertNotIn("setTimeout", code)
+        self.assertNotIn("setInterval", code)
 
 
 if __name__ == "__main__":

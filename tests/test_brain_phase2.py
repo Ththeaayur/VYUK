@@ -212,18 +212,17 @@ class TestPersistedCap(_LedgerMixin):
         self.assertEqual(
             reloaded.get_persisted_daily_cloud_requests(), 7)
 
-    def test_env_override_still_wins_over_the_setting(self):
+    def test_persisted_setting_wins_over_env_override(self):
         ledger = self._ledger()
         ledger.set_daily_cloud_request_budget(7)
         with mock.patch.dict(
                 os.environ, {"VYUK_DAILY_CLOUD_REQUEST_BUDGET": "9"}):
             self.assertEqual(
                 CostLedger(db_path=self.path).daily_cloud_request_budget,
-                9)
-            # The setting is still stored underneath the override.
+                7)
             env_ledger = CostLedger(db_path=self.path)
             self.assertEqual(env_ledger.set_daily_cloud_request_budget(7),
-                             9)
+                             7)
             self.assertEqual(
                 env_ledger.get_persisted_daily_cloud_requests(), 7)
         # Override gone: the persisted setting applies again.
@@ -435,21 +434,22 @@ class TestCloudTextGate(_LedgerMixin):
         self.addCleanup(setattr, cth, "_COST_LEDGER", saved)
         return cth
 
-    def test_cloud_text_turn_refuses_at_the_cap(self):
+    def test_byok_cloud_text_turn_passes_at_the_cap(self):
         from core.voice.cloud_text_helpers import (
             _GroqTurnError, _cost_preflight_or_raise)
 
         ledger = self._ledger(budget=2)
         for _ in range(2):
-            _record(ledger, "cloud_text")
+            _record(ledger, "live")
         self._gate(ledger)
+        self.assertIsNone(_cost_preflight_or_raise(
+            "llama-3.3-70b-versatile", "hello", provider="groq"))
         with self.assertRaises(_GroqTurnError) as caught:
             _cost_preflight_or_raise(
-                "gemini-3.8-live", "hello", provider="groq")
+                "gemini-3.8-live", "hello", provider="gemini")
         self.assertTrue(str(caught.exception).startswith(
             "You've used 2 of your 2 cloud turns for today"))
-        self.assertNotIn("free cloud allowance",
-                         str(caught.exception))
+        self.assertIn("own provider key", str(caught.exception))
 
     def test_cloud_text_turn_passes_below_the_cap(self):
         from core.voice.cloud_text_helpers import _cost_preflight_or_raise
@@ -537,11 +537,12 @@ class TestProxyCapStart(_LedgerMixin):
         ledger = self._ledger(budget=2)
         for _ in range(2):
             _record(ledger, "live")
-        proxy, local, cloud_attempts = self._run_start(ledger)
+        proxy, local, cloud_attempts = self._run_start(
+            ledger, provider="gemini")
         self.assertEqual(cloud_attempts, [])
         self.assertTrue(local.started)
         self.assertEqual(proxy._engine, Engine.LOCAL)
-        expected = "You've used 2 of your 2 cloud turns for today — local brain until midnight Pacific."
+        expected = cap_hit_message(2, 2)
         self.assertEqual(
             proxy.provider_status()["fallback_reason"], expected)
         self.assertIn(f"FALLBACK: {expected}", self._emitted)
@@ -564,18 +565,20 @@ class TestProxyCapStart(_LedgerMixin):
 class TestCapHitMessage(unittest.TestCase):
     def test_sentence_names_cap_turns_and_reset(self):
         sentence = cap_hit_message(50, 50)
-        self.assertEqual(
-            sentence,
-            "You've used 50 of your 50 cloud turns for today — "
-            "local brain until midnight Pacific.")
+        self.assertTrue(sentence.startswith(
+            "You've used 50 of your 50 cloud turns for today - "
+            "local brain until midnight Pacific."))
+        self.assertIn("on-device brain keeps working", sentence)
+        self.assertIn("own provider key", sentence)
+        self.assertIn("not counted against this limit", sentence)
         self.assertIn("50 of your 50", sentence)
         self.assertIn("midnight Pacific", sentence)
 
     def test_sentence_without_counts_names_no_number(self):
-        self.assertEqual(
-            cap_hit_message(),
-            "You've used your cloud turns for today — local brain "
-            "until midnight Pacific.")
+        self.assertTrue(cap_hit_message().startswith(
+            "You've used your cloud turns for today - local brain "
+            "until midnight Pacific."))
+        self.assertIn("own provider key", cap_hit_message())
 
     def test_distinct_from_the_other_three_messages(self):
         sentence = cap_hit_message(50, 50)
@@ -654,7 +657,8 @@ class TestAllowanceIndicator(unittest.TestCase):
             None, None,
             allowance=self._status("over", 50, 50))
         self.assertTrue(shown["visible"])
-        self.assertEqual(shown["text"], cap_hit_message(50, 50))
+        self.assertTrue(cap_hit_message(50, 50).startswith(
+            shown["text"]))
 
     def test_ok_hides_when_nothing_to_say(self):
         shown = update_line_for(

@@ -9,16 +9,16 @@ card is never a confirmation, and a stale approval for "unlisted"
 cannot be replayed for "public" (the privacy rides the confirmation
 payload, and any metadata edit means a new show + a new confirm).
 
-Scope (R20-YT-2, opt-in): ``youtube.upload`` (Sensitive, not
-Restricted) is NOT in the default scope set — it is requested only
-by the explicit opt-in (google_signin.connect_youtube_upload). The
-upload refuses honestly when the scope is absent and names the
-opt-in; it never silently signs in. videos.update / videos.delete
-/ channel list need ``youtube.force-ssl`` (Sensitive, not
-Restricted) — also NOT in the default scope set, requested only
-by the explicit opt-in below (connect_youtube_studio, W-82); the
-Studio functions refuse honestly when that scope is absent and
-name the opt-in.
+Scope (F-39): ``youtube.upload`` and ``youtube.force-ssl`` are
+outside the frozen verified Google scope set, so the consent
+entry points refuse honestly as not enabled yet and never ask
+Google for them. Adding either scope to the Console and the
+verification pack is an owner step; only then may it join the
+frozen set in core/google_services_token.py, after which the
+shared consent path in core/google_signin.py serves it with
+snapshot, scope-check, verify and rollback. A token granted
+before the freeze that already carries a YouTube scope still
+works here.
 
 Quota: YouTube Data API default 10,000 units/day/project, 1,600 per
 insert (~6 uploads/day). There is no quota-remaining endpoint, so
@@ -248,10 +248,13 @@ def upload_status(scope_check=None, quota_path=None, today=None):
     if not signed_in:
         note = detail or "Not signed in to Google."
     elif has_scope is False:
-        note = ("Signed in, but the YouTube upload scope was not "
-                "granted. Enable it with the opt-in consent "
-                "(connect_youtube_upload) — the default sign-in "
-                "never asks for it.")
+        note = ("Signed in, but uploading videos to YouTube is "
+                "not enabled yet: it needs a Google permission "
+                "outside VYUK's verified Google scope set, so "
+                "VYUK will not ask Google for it until that "
+                "permission is added to the verification set. "
+                "Uploading through YouTube Studio in the browser "
+                "still works.")
     elif has_scope is None:
         note = detail or "Signed in; scope grant not inspectable."
     else:
@@ -351,11 +354,15 @@ def upload_video(file, title, description="", tags=(), privacy="unlisted",
                     "reason": detail or "Not signed in to Google."}
         if has_scope is False:
             return {"ok": False, "code": "scope-missing",
-                    "reason": ("Signed in, but the YouTube upload scope "
-                               "was not granted — it is an opt-in second "
-                               "consent. Say 'enable YouTube upload' and "
-                               "approve it once; the default sign-in never "
-                               "asks for it. Nothing was uploaded.")}
+                    "reason": ("Uploading videos to YouTube by API "
+                               "is not enabled yet: it needs a Google "
+                               "permission outside VYUK's verified "
+                               "Google scope set, so VYUK will not ask "
+                               "Google for it until that permission is "
+                               "added to the verification set. Nothing "
+                               "was uploaded. The Studio method can "
+                               "drive YouTube Studio in the browser "
+                               "instead.")}
         quota = quota_remaining_estimate(quota_path, today)
         if quota["remaining_estimate"] < INSERT_COST:
             return {"ok": False, "code": "quota-out",
@@ -430,9 +437,12 @@ def upload_video(file, title, description="", tags=(), privacy="unlisted",
                     "quota": quota}
         if _is_scope_error(e):
             return {"ok": False, "code": "scope-missing",
-                    "reason": ("YouTube refused: the sign-in lacks the "
-                               "upload scope (%s). Enable it with the "
-                               "opt-in consent." % e)}
+                    "reason": ("YouTube refused: the sign-in lacks "
+                               "the upload permission (%s), and "
+                               "uploading videos to YouTube by API is "
+                               "not enabled yet because that permission "
+                               "is outside VYUK's verified Google "
+                               "scope set." % e)}
         return {"ok": False, "code": "api-error",
                 "reason": "The YouTube upload failed: %s" % e}
     video_id = (response or {}).get("id")
@@ -540,61 +550,10 @@ def video_status(video_id, client=None):
             "upload_status": upload_status}
 
 
-# ---------------------------------------------------------------------------
-# Studio management (W-82, D-20-3): edit / list / delete by voice.
-# ---------------------------------------------------------------------------
-# The connect function lives HERE, not in google_signin.py:
-# google_signin.py is Wave 3c's file (Phase 18) and this wave
-# does not touch it — the flow below is the same shape as
-# google_signin.connect_youtube_upload, one scope wider, reusing
-# the same client config / token flow. If 3c ever wants it moved,
-# it is one function to relocate.
-
-
 def connect_youtube_studio() -> str:
-    """Opt-in second consent for YouTube Studio management (W-82,
-    R20-YT-2 family).
+    from .google_signin import connect_youtube_studio as _connect
 
-    Re-runs the Google consent with VYUK_SCOPES + youtube.force-ssl
-    and saves the merged grant to both token files — the same shape
-    as connect_youtube_upload, one scope wider. include_granted_
-    scopes=true (in _run_flow) means the reconnect ADDS the new
-    scope to the old grant instead of replacing it. The default
-    sign-in never asks for this scope; only this explicit opt-in
-    does. Opens the system browser for Google's consent page.
-    """
-    from .google_services_helpers import _auth_detail, _LIBS_MISSING
-    from .google_signin import (
-        _NO_CODES,
-        GEMINI_TOKEN_FILENAME,
-        GOOGLE_TOKEN_FILENAME,
-        VYUK_SCOPES,
-        client_config,
-    )
-    from . import google_services_token as _token
-
-    config = client_config()
-    if config is None:
-        return _NO_CODES
-    try:
-        creds = _token._run_flow(config, VYUK_SCOPES
-                                 + [YOUTUBE_STUDIO_SCOPE])
-    except ImportError:
-        return _LIBS_MISSING + " (google-auth-oauthlib is missing)."
-    except Exception as e:  # noqa: BLE001
-        return f"Couldn't connect YouTube Studio ({_auth_detail(e)})."
-    try:
-        _token._save_credentials(creds, GEMINI_TOKEN_FILENAME)
-        _token._save_credentials(creds, GOOGLE_TOKEN_FILENAME)
-    except Exception as e:  # noqa: BLE001
-        return (
-            "Google said yes, but VYUK couldn't save the sign-in "
-            f"({_auth_detail(e)})."
-        )
-    return ("YouTube Studio management is enabled — VYUK can now "
-            "edit titles and descriptions, list your uploads, and "
-            "delete a video, only when you approve each one by "
-            "voice. Deleting always asks separately.")
+    return _connect()
 
 
 def _studio_scope_check():
@@ -635,11 +594,13 @@ def _studio_scope_gate(scope_check=None):
                 "reason": detail or "Not signed in to Google."}
     if has_scope is False:
         return {"ok": False, "code": "scope-missing",
-                "reason": ("Signed in, but the YouTube Studio scope "
-                           "was not granted. Say 'enable YouTube "
-                           "Studio' and approve the consent once — "
-                           "the default sign-in never asks for it. "
-                           "Nothing was changed.")}
+                "reason": ("Managing your YouTube videos is not "
+                           "enabled yet: it needs a Google "
+                           "permission outside VYUK's verified "
+                           "Google scope set, so VYUK will not ask "
+                           "Google for it until that permission is "
+                           "added to the verification set. Nothing "
+                           "was changed.")}
     return {"ok": True}
 
 
@@ -699,8 +660,10 @@ def list_youtube_uploads(max_results=10, client=None,
         if _is_scope_error(e):
             return {"ok": False, "code": "scope-missing",
                     "reason": ("YouTube refused: the sign-in lacks the "
-                               f"Studio scope ({e}). Say 'enable YouTube "
-                               "Studio' and approve the consent once.")}
+                               f"Studio permission ({e}), and managing "
+                               "your YouTube videos is not enabled yet "
+                               "because that permission is outside "
+                               "VYUK's verified Google scope set.")}
         return {"ok": False, "reason": "YouTube list failed: %s" % e}
 
 
@@ -811,8 +774,10 @@ def edit_youtube_video(video_id, title=None, description=None,
         if _is_scope_error(e):
             return {"ok": False, "code": "scope-missing",
                     "reason": ("YouTube refused: the sign-in lacks the "
-                               f"Studio scope ({e}). Say 'enable YouTube "
-                               "Studio' and approve the consent once.")}
+                               f"Studio permission ({e}), and managing "
+                               "your YouTube videos is not enabled yet "
+                               "because that permission is outside "
+                               "VYUK's verified Google scope set.")}
         return {"ok": False, "reason": "YouTube edit failed: %s" % e}
 
 
@@ -861,8 +826,10 @@ def delete_youtube_video(video_id, client=None, scope_check=None,
         if _is_scope_error(e):
             return {"ok": False, "code": "scope-missing",
                     "reason": ("YouTube refused: the sign-in lacks the "
-                               f"Studio scope ({e}). Say 'enable YouTube "
-                               "Studio' and approve the consent once.")}
+                               f"Studio permission ({e}), and managing "
+                               "your YouTube videos is not enabled yet "
+                               "because that permission is outside "
+                               "VYUK's verified Google scope set.")}
         return {"ok": False, "reason": "YouTube delete failed: %s" % e}
 
 

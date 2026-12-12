@@ -307,6 +307,223 @@ def _ledger_taint_snapshot() -> dict:
         return {"state": "unknown", "source": None, "sources": []}
 
 
+EGRESS_DESTINATION_LABELS_EXTRA = {
+    "web-search": "the web search service",
+    "web-page": "a web page",
+    "web-service": "a web service",
+    "weather-service": "the weather service",
+    "location-service": "the location service",
+    "news-feed": "the news feed",
+    "youtube": "YouTube",
+    "download-site": "a download site",
+    "model-host": "the model download host",
+    "winget": "winget (the Windows package manager)",
+    "phone-provider": "your phone provider",
+    "companion-phone": "your phone on your home network",
+    "whatsapp": "WhatsApp",
+    "telegram": "Telegram",
+    "home-assistant": "Home Assistant on your home network",
+    "browser": "your browser",
+    "network-host": "a network host",
+    "lan-device": "a device on your home network",
+    "mcp-server": "an MCP server",
+    "plugin": "a plugin service",
+    "stripe": "Stripe",
+    "agent-service": "another agent service",
+}
+
+EGRESS_WHAT_LABELS_EXTRA = {
+    "search-query": "a search query",
+    "weather-request": "a weather request",
+    "location-check": "a location check",
+    "feed-request": "a feed request",
+    "caption-request": "a caption request",
+    "download-request": "a download request",
+    "mail-request": "a mail request",
+    "calendar-request": "a calendar request",
+    "sign-in": "a sign-in",
+    "app-request": "an app request",
+    "voice-call": "a voice call",
+    "companion-session": "a companion session",
+    "message": "a message",
+    "home-command": "a home command",
+    "network-probe": "a network probe",
+    "browser-request": "a browser request",
+    "tool-call": "a tool call",
+    "payment-request": "a payment request",
+    "agent-message": "an agent message",
+    "video-upload": "a video upload",
+    "file-transfer": "a file transfer",
+}
+
+
+def _ledger_sentence(destination, what, when="", purpose=""):
+    dest = str(destination or "").strip()
+    kind = str(what or "").strip()
+    try:
+        from . import privacy_copy as _pc
+    except Exception:
+        _pc = None
+    if _pc is not None and _pc.is_known_egress_destination(dest) \
+            and _pc.is_known_egress_what(kind):
+        return _pc.ledger_sentence(
+            dest, kind, when=when, purpose=purpose)
+    dest_label = EGRESS_DESTINATION_LABELS_EXTRA.get(dest)
+    if dest_label is None and _pc is not None:
+        dest_label = _pc.EGRESS_DESTINATION_LABELS.get(dest)
+    if dest_label is None and dest.startswith("byok:") \
+            and dest[5:].strip():
+        dest_label = "your %s key's provider" % dest[5:]
+    what_label = EGRESS_WHAT_LABELS_EXTRA.get(kind)
+    if what_label is None and _pc is not None:
+        what_label = _pc.EGRESS_WHAT_LABELS.get(kind)
+    if dest_label is None or what_label is None:
+        stamp = (" at %s" % str(when).strip()) \
+            if str(when or "").strip() else ""
+        return ("Sent something somewhere (unlabelled)%s "
+                "— unlabelled egress, please report this." % stamp)
+    text = "Sent %s to %s" % (what_label, dest_label)
+    if str(when or "").strip():
+        text += " at %s" % str(when).strip()
+    if str(purpose or "").strip():
+        text += " — %s" % str(purpose).strip()
+    return text
+
+
+_egress_dedupe_last: dict = {}
+
+
+def record_egress_quiet(destination, what, purpose="",
+                        bytes_band="<1KB", dedupe_seconds=0):
+    try:
+        if dedupe_seconds:
+            import time as _time
+
+            key = (str(destination), str(what), str(purpose))
+            now = _time.monotonic()
+            last = _egress_dedupe_last.get(key)
+            if last is not None and now - last < dedupe_seconds:
+                return ""
+            _egress_dedupe_last[key] = now
+        return record_egress(
+            destination, what, purpose=purpose,
+            bytes_band=bytes_band)
+    except Exception:
+        return ""
+
+
+TOOL_EGRESS = {
+    "search_email": ("google-gmail", "mail-request"),
+    "get_unread_email": ("google-gmail", "mail-request"),
+    "get_email_triage": ("google-gmail", "mail-request"),
+    "inbox_zero_assist": ("google-gmail", "mail-request"),
+    "unsubscribe_finder": ("google-gmail", "mail-request"),
+    "my_itinerary": ("google-gmail", "mail-request"),
+    "download_email_attachment": ("google-gmail", "mail-request"),
+    "save_email_draft": ("google-gmail", "email"),
+    "get_todays_schedule": ("google-calendar", "calendar-request"),
+    "get_upcoming_events": ("google-calendar", "calendar-request"),
+    "find_free_slots": ("google-calendar", "calendar-request"),
+    "meeting_prep_card": ("google-calendar", "calendar-request"),
+    "deadline_radar": ("google-calendar", "calendar-request"),
+    "cancel_calendar_event": ("google-calendar", "calendar-request"),
+    "reschedule_calendar_event": ("google-calendar",
+                                  "calendar-request"),
+    "update_calendar_event": ("google-calendar", "calendar-request"),
+    "web_search": ("web-search", "search-query"),
+    "get_stock_quote": ("web-service", "search-query"),
+    "get_crypto_price": ("web-service", "search-query"),
+    "security_scan": ("web-service", "tool-call"),
+    "get_weather": ("weather-service", "weather-request"),
+    "packing_list": ("weather-service", "weather-request"),
+    "read_page_aloud": ("web-page", "page-fetch"),
+    "page_word_search": ("web-page", "page-fetch"),
+    "page_watch": ("web-page", "page-fetch"),
+    "price_watch": ("web-page", "page-fetch"),
+    "curl_cffi_read": ("web-page", "page-fetch"),
+    "extract_article": ("web-page", "page-fetch"),
+    "sniff_link": ("web-page", "page-fetch"),
+    "link_unshorten": ("web-page", "page-fetch"),
+    "wayback_lookup": ("web-page", "page-fetch"),
+    "http_headers": ("web-page", "page-fetch"),
+    "website_status": ("web-page", "page-fetch"),
+    "link_health_check": ("web-page", "page-fetch"),
+    "dns_lookup": ("network-host", "network-probe"),
+    "domain_lookup": ("network-host", "network-probe"),
+    "ping_host": ("network-host", "network-probe"),
+    "trace_route": ("network-host", "network-probe"),
+    "check_port": ("network-host", "network-probe"),
+    "ssl_cert_info": ("network-host", "network-probe"),
+    "speed_test": ("network-host", "network-probe"),
+    "network_quality": ("network-host", "network-probe"),
+    "wifi_info": ("network-host", "network-probe"),
+    "ip_geolocate": ("location-service", "location-check"),
+    "public_ip": ("location-service", "location-check"),
+    "rss_digest": ("news-feed", "feed-request"),
+    "summarise_youtube_video": ("youtube", "caption-request"),
+    "upload_youtube_video": ("youtube", "video-upload"),
+    "list_youtube_uploads": ("youtube", "tool-call"),
+    "delete_youtube_video": ("youtube", "tool-call"),
+    "edit_youtube_video": ("youtube", "tool-call"),
+    "download_file": ("download-site", "download-request"),
+    "vision_download": ("model-host", "download-request"),
+    "ollama_pull": ("model-host", "download-request"),
+    "list_app_updates": ("winget", "app-request"),
+    "winget_install": ("winget", "app-request"),
+    "winget_upgrade_all": ("winget", "app-request"),
+    "browser_control": ("browser", "browser-request"),
+    "browser_read": ("browser", "browser-request"),
+    "browser_click": ("browser", "browser-request"),
+    "browser_type": ("browser", "browser-request"),
+    "browser_press": ("browser", "browser-request"),
+    "browser_select": ("browser", "browser-request"),
+    "open_url": ("browser", "browser-request"),
+    "phone_link_call": ("phone-provider", "voice-call"),
+    "wormhole_offer": ("lan-device", "file-transfer"),
+    "wormhole_receive": ("lan-device", "file-transfer"),
+    "ip_camera": ("lan-device", "tool-call"),
+    "stage_lighting": ("lan-device", "tool-call"),
+    "game_server": ("lan-device", "network-probe"),
+    "wake_on_lan": ("lan-device", "network-probe"),
+    "open_shared_doc": ("browser", "browser-request"),
+}
+
+
+def tool_egress_pair(name, args=None):
+    tool = str(name or "").strip()
+    if tool == "social_send":
+        platform = ""
+        if isinstance(args, dict):
+            platform = str(args.get("platform") or "").strip().lower()
+        if platform == "telegram":
+            return ("telegram", "message")
+        return ("whatsapp", "message")
+    if tool in TOOL_EGRESS:
+        return TOOL_EGRESS[tool]
+    if tool.startswith("mcp__"):
+        return ("mcp-server", "tool-call")
+    try:
+        from .funnel.tools_gate_egress import _plugin_gate_class
+
+        if _plugin_gate_class(tool) == "egress":
+            return ("plugin", "tool-call")
+    except Exception:
+        pass
+    return None
+
+
+def record_tool_egress(name, args=None):
+    try:
+        pair = tool_egress_pair(name, args)
+        if pair is None:
+            return ""
+        return record_egress(
+            pair[0], pair[1],
+            purpose="via the %s tool" % str(name).strip())
+    except Exception:
+        return ""
+
+
 def record_egress(destination: str, what: str, purpose: str = "",
                   bytes_band: str = "<1KB", request_id=None,
                   when: str | None = None) -> str:
@@ -376,15 +593,18 @@ def record_egress(destination: str, what: str, purpose: str = "",
         pass  # the purpose is still stored verbatim; the suite
     # pins the masking path with the detector present.
     if _pc is not None:
-        if not _pc.is_known_egress_destination(dest):
+        if not _pc.is_known_egress_destination(dest) \
+                and dest not in EGRESS_DESTINATION_LABELS_EXTRA:
             dest = "unlabelled"
-        if not _pc.is_known_egress_what(kind):
+        if not _pc.is_known_egress_what(kind) \
+                and kind not in EGRESS_WHAT_LABELS_EXTRA:
             kind = "unlabelled"
         if band not in _pc.EGRESS_BYTES_BANDS:
             band = "unknown"
-        sentence = _pc.ledger_sentence(
+        sentence = _ledger_sentence(
             dest, kind, when=stamp, purpose=purpose)
         where = (_pc.EGRESS_DESTINATION_LABELS.get(dest)
+                 or EGRESS_DESTINATION_LABELS_EXTRA.get(dest)
                  or ("your %s key's provider" % dest[5:]
                      if dest.startswith("byok:") else dest))
     else:
@@ -521,7 +741,7 @@ def ledger_entry_sentence(entry: dict) -> str:
     if not isinstance(data, dict):
         data = {}
     if _pc is not None:
-        return _pc.ledger_sentence(
+        return _ledger_sentence(
             data.get("destination", ""), data.get("what", ""),
             when=str(data.get("when") or entry.get("ts") or ""),
             purpose=str(data.get("purpose") or ""))

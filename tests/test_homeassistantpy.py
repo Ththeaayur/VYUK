@@ -50,6 +50,39 @@ SERVICES = [
     {"domain": "light", "services": {"turn_on": {}, "turn_off": {}, "toggle": {}}},
     {"domain": "switch", "services": {"turn_on": {}, "turn_off": {}, "toggle": {}}},
 ]
+AREAS = [
+    {"area_id": "living_room", "name": "Living Room", "aliases": [],
+     "floor_id": None, "icon": None, "labels": [], "picture": None},
+    {"area_id": "kitchen", "name": "Kitchen", "aliases": [],
+     "floor_id": None, "icon": None, "labels": [], "picture": None},
+]
+DEVICES = [
+    {"id": "dev1", "area_id": "living_room", "name": "Test bulb",
+     "name_by_user": "Sofa bulb", "manufacturer": "Acme",
+     "model": "Bulb 1", "identifiers": [["acme", "dev1"]],
+     "config_entries": ["entry1"], "disabled_by": None},
+    {"id": "dev2", "area_id": None, "name": "Orphan plug",
+     "name_by_user": None, "manufacturer": "Acme",
+     "model": "Plug 1", "identifiers": [["acme", "dev2"]],
+     "config_entries": ["entry1"], "disabled_by": None},
+]
+ENTITIES = [
+    {"entity_id": "light.living_room", "device_id": "dev1",
+     "area_id": None, "name": None, "original_name": "Test bulb",
+     "platform": "acme", "disabled_by": None, "hidden_by": None},
+    {"entity_id": "switch.fan", "device_id": "dev2",
+     "area_id": "kitchen", "name": None, "original_name": "Fan",
+     "platform": "acme", "disabled_by": None, "hidden_by": None},
+    {"entity_id": "sensor.kitchen_temp", "device_id": None,
+     "area_id": "kitchen", "name": None,
+     "original_name": "Kitchen temperature", "platform": "acme",
+     "disabled_by": None, "hidden_by": None},
+]
+REGISTRY = {
+    "config/area_registry/list": AREAS,
+    "config/device_registry/list": DEVICES,
+    "config/entity_registry/list": ENTITIES,
+}
 
 
 # ---------------------------------------------------------------- fake REST
@@ -96,10 +129,6 @@ class _FakeHAHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"message": "Entity not found."})
         elif self.path == "/api/services":
             self._send_json(200, SERVICES)
-        elif self.path == "/api/areas":
-            self._send_json(200, [{"name": "Living Room", "area_id": "living_room"}])
-        elif self.path == "/api/devices":
-            self._send_json(200, [{"name": "Test bulb", "id": "dev1"}])
         else:
             self._send_json(404, {"message": "Not found."})
 
@@ -171,10 +200,14 @@ def _ws_read_frame(conn, buf):
 
 
 class _FakeWSServer(threading.Thread):
-    """Minimal WebSocket server: handshake, auth_ok, subscribe result,
-    then one event. Records what the client sent."""
+    """Minimal WebSocket server speaking Home Assistant's shape:
+    auth_required first, auth, auth_ok, then result envelopes for
+    subscribe_events and the config registry list commands. Any
+    other command answers success False with an error object, the
+    way a real hub answers an unknown command. Records what the
+    client sent. Plain (no TLS) when server_context is None."""
 
-    def __init__(self, server_context, token_ok=True):
+    def __init__(self, server_context=None, token_ok=True):
         super().__init__(daemon=True)
         self.server_context = server_context
         self.token_ok = token_ok
@@ -182,71 +215,91 @@ class _FakeWSServer(threading.Thread):
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
-        self.sock.listen(1)
-        self.received = []  # decoded client JSON messages
+        self.sock.listen(5)
+        self.received = []
         self.ready = threading.Event()
 
     def run(self):
         self.ready.set()
-        try:
-            conn, _ = self.sock.accept()
-        except OSError:
-            return
-        try:
-            conn = self.server_context.wrap_socket(conn, server_side=True)
-        except ssl.SSLError:
-            conn.close()
-            return
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,),
+                             daemon=True).start()
+
+    def _serve(self, conn):
+        if self.server_context is not None:
+            try:
+                conn = self.server_context.wrap_socket(
+                    conn, server_side=True)
+            except ssl.SSLError:
+                conn.close()
+                return
         with conn:
             conn.settimeout(10.0)
             buf = b""
-            while b"\r\n\r\n" not in buf:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    return
-                buf += chunk
-            head, buf = buf.split(b"\r\n\r\n", 1)
-            key = None
-            for line in head.decode("latin-1").split("\r\n"):
-                if line.lower().startswith("sec-websocket-key:"):
-                    key = line.split(":", 1)[1].strip()
-            accept = base64.b64encode(hashlib.sha1(
-                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
-            ).digest()).decode("ascii")
-            conn.sendall(
-                b"HTTP/1.1 101 Switching Protocols\r\n"
-                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                b"Sec-WebSocket-Accept: " + accept.encode("ascii") + b"\r\n\r\n")
             try:
-                # auth
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                head, buf = buf.split(b"\r\n\r\n", 1)
+                key = None
+                for line in head.decode("latin-1").split("\r\n"):
+                    if line.lower().startswith("sec-websocket-key:"):
+                        key = line.split(":", 1)[1].strip()
+                accept = base64.b64encode(hashlib.sha1(
+                    (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+                ).digest()).decode("ascii")
+                conn.sendall(
+                    b"HTTP/1.1 101 Switching Protocols\r\n"
+                    b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    b"Sec-WebSocket-Accept: " + accept.encode("ascii") + b"\r\n\r\n")
+                conn.sendall(_ws_frame(json.dumps(
+                    {"type": "auth_required",
+                     "ha_version": "2026.11.0"}).encode("utf-8")))
                 _, payload, buf = _ws_read_frame(conn, buf)
                 msg = json.loads(payload.decode("utf-8"))
                 self.received.append(msg)
                 if msg.get("access_token") == TOKEN and self.token_ok:
-                    conn.sendall(_ws_frame(json.dumps({"type": "auth_ok"}).encode("utf-8")))
+                    conn.sendall(_ws_frame(json.dumps(
+                        {"type": "auth_ok",
+                         "ha_version": "2026.11.0"}).encode("utf-8")))
                 else:
                     conn.sendall(_ws_frame(json.dumps(
-                        {"type": "auth_invalid", "message": "Invalid access token"}).encode("utf-8")))
+                        {"type": "auth_invalid",
+                         "message": "Invalid access token"}).encode("utf-8")))
                     return
-                # subscribe
-                _, payload, buf = _ws_read_frame(conn, buf)
-                msg = json.loads(payload.decode("utf-8"))
-                self.received.append(msg)
-                conn.sendall(_ws_frame(json.dumps(
-                    {"id": msg.get("id"), "type": "result", "success": True, "result": []}).encode("utf-8")))
-                # one event
-                conn.sendall(_ws_frame(json.dumps(
-                    {"id": msg.get("id"), "type": "event",
-                     "event": {"event_type": "state_changed",
-                               "data": {"entity_id": "light.living_room", "new_state": {"state": "off"}}}}).encode("utf-8")))
-                # wait for the client to close (or time out)
-                try:
-                    while True:
-                        opcode, _, buf = _ws_read_frame(conn, buf)
-                        if opcode == 8:
-                            return
-                except (ConnectionError, socket.timeout, OSError):
-                    return
+                while True:
+                    opcode, payload, buf = _ws_read_frame(conn, buf)
+                    if opcode == 8:
+                        return
+                    msg = json.loads(payload.decode("utf-8"))
+                    self.received.append(msg)
+                    kind = msg.get("type")
+                    if kind == "subscribe_events":
+                        conn.sendall(_ws_frame(json.dumps(
+                            {"id": msg.get("id"), "type": "result",
+                             "success": True, "result": None}).encode("utf-8")))
+                        conn.sendall(_ws_frame(json.dumps(
+                            {"id": msg.get("id"), "type": "event",
+                             "event": {"event_type": "state_changed",
+                                       "data": {"entity_id": "light.living_room",
+                                                "new_state": {"state": "off"}}}}).encode("utf-8")))
+                    elif kind in REGISTRY:
+                        conn.sendall(_ws_frame(json.dumps(
+                            {"id": msg.get("id"), "type": "result",
+                             "success": True,
+                             "result": REGISTRY[kind]}).encode("utf-8")))
+                    else:
+                        conn.sendall(_ws_frame(json.dumps(
+                            {"id": msg.get("id"), "type": "result",
+                             "success": False,
+                             "error": {"code": "unknown_command",
+                                       "message": "Unknown command."}}).encode("utf-8")))
             except (ConnectionError, socket.timeout, OSError, ValueError):
                 return
 
@@ -310,13 +363,59 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(ha.HomeAssistantError):
             ha.HomeAssistantConfig(host="127.0.0.1", token=TOKEN, scheme="ftp")
 
-    def test_http_endpoint_refused_before_network(self):
-        for endpoint in ("http://127.0.0.1", "http://192.168.1.10:8123"):
+    def test_http_on_lan_allowed_with_plain_warning(self):
+        for endpoint in ("http://127.0.0.1", "http://192.168.1.10:8123",
+                         "http://10.0.0.5:8123",
+                         "http://172.16.0.9:8123"):
+            with self.subTest(endpoint=endpoint):
+                cfg = ha.HomeAssistantConfig(host=endpoint, token=TOKEN)
+                self.assertEqual(cfg.scheme, "http")
+                self.assertIn("unencrypted on that network",
+                              cfg.warning)
+                self.assertEqual(
+                    ha.plain_http_warning(endpoint), cfg.warning)
+        cfg = ha.HomeAssistantConfig(host="http://192.168.1.10",
+                                     token=TOKEN)
+        self.assertEqual(cfg.base_url, "http://192.168.1.10:8123")
+        cfg = ha.HomeAssistantConfig(host="192.168.1.10",
+                                     token=TOKEN, scheme="http",
+                                     port=8123)
+        self.assertEqual(cfg.base_url, "http://192.168.1.10:8123")
+
+    def test_http_off_lan_refused_before_network(self):
+        for endpoint in ("http://8.8.8.8:8123",
+                         "http://example.com:8123"):
             with self.subTest(endpoint=endpoint):
                 with self.assertRaises(ha.HomeAssistantError) as cm:
                     ha.HomeAssistantConfig(host=endpoint, token=TOKEN)
                 self.assertEqual(cm.exception.kind, "config")
-                self.assertIn("HTTPS", str(cm.exception))
+                self.assertIn("plain HTTP is refused outside",
+                              str(cm.exception))
+                self.assertIn("HTTPS is required", str(cm.exception))
+        with self.assertRaises(ha.HomeAssistantError):
+            ha.HomeAssistantConfig(host="8.8.8.8", token=TOKEN,
+                                   scheme="http")
+
+    def test_https_has_no_plain_http_warning(self):
+        cfg = ha.HomeAssistantConfig(
+            host="https://192.168.1.10:8123", token=TOKEN)
+        self.assertEqual(cfg.warning, "")
+        self.assertEqual(ha.plain_http_warning(cfg.base_url), "")
+
+    def test_token_never_sent_over_http_off_lan_even_if_mutated(self):
+        cfg = ha.HomeAssistantConfig(
+            host="http://192.168.1.10:8123", token=TOKEN)
+        cfg.host = "8.8.8.8"
+        client = ha.HomeAssistantClient(cfg)
+        with patch("http.client.HTTPConnection",
+                   side_effect=AssertionError("socket opened")), \
+             patch("socket.create_connection",
+                   side_effect=AssertionError("socket opened")):
+            with self.assertRaises(ha.HomeAssistantError) as cm:
+                client.health()
+            self.assertEqual(cm.exception.kind, "config")
+            with self.assertRaises(ha.HomeAssistantError):
+                ha.HomeAssistantWebSocket(cfg).connect()
 
     def test_https_endpoint_parses_host_and_port(self):
         cfg = ha.HomeAssistantConfig(
@@ -357,7 +456,14 @@ class TestConfig(unittest.TestCase):
         status = ha.home_assistant_status(cfg)
         self.assertTrue(status["configured"])
         self.assertEqual(status["host"], "127.0.0.1")
+        self.assertEqual(status["warning"], "")
         self.assertNotIn(TOKEN, json.dumps(status))
+        http_cfg = ha.HomeAssistantConfig(
+            host="http://192.168.1.10:8123", token=TOKEN)
+        http_status = ha.home_assistant_status(http_cfg)
+        self.assertEqual(http_status["scheme"], "http")
+        self.assertIn("unencrypted on that network",
+                      http_status["warning"])
 
 
 class TestRest(_FakeRestMixin, unittest.TestCase):
@@ -382,11 +488,17 @@ class TestRest(_FakeRestMixin, unittest.TestCase):
             client.get_state("light.nope")
         self.assertEqual(cm.exception.kind, "not_found")
 
-    def test_get_services_areas_devices(self):
+    def test_get_services(self):
         client = self.client()
         self.assertEqual(client.get_services()[0]["domain"], "light")
-        self.assertEqual(client.get_areas()[0]["name"], "Living Room")
-        self.assertEqual(client.get_devices()[0]["name"], "Test bulb")
+
+    def test_rest_areas_and_devices_do_not_exist_on_a_real_hub(self):
+        client = self.client()
+        for path in ("/api/areas", "/api/devices"):
+            with self.subTest(path=path):
+                with self.assertRaises(ha.HomeAssistantError) as cm:
+                    client._request("GET", path)
+                self.assertEqual(cm.exception.kind, "not_found")
 
     def test_wrong_token_is_auth_error(self):
         cfg = ha.HomeAssistantConfig(host="127.0.0.1", token="wrong-token", port=self.port)
@@ -533,6 +645,231 @@ class TestWebSocket(unittest.TestCase):
             ws.receive()
         self.assertEqual(cm.exception.kind, "transport")
 
+
+
+class _CombinedPlainHubHandler(_FakeHAHandler):
+    def do_GET(self):
+        if self.path != "/api/websocket":
+            super().do_GET()
+            return
+        type(self).requests.append(
+            (self.command, self.path, dict(self.headers), b""))
+        key = self.headers.get("Sec-WebSocket-Key")
+        accept = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+        ).digest()).decode("ascii")
+        conn = self.connection
+        conn.sendall(
+            b"HTTP/1.1 101 Switching Protocols\r\n"
+            b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Accept: " + accept.encode("ascii") + b"\r\n\r\n")
+        self.close_connection = True
+        buf = b""
+        try:
+            conn.sendall(_ws_frame(json.dumps(
+                {"type": "auth_required",
+                 "ha_version": "2026.11.0"}).encode("utf-8")))
+            _, payload, buf = _ws_read_frame(conn, buf)
+            msg = json.loads(payload.decode("utf-8"))
+            if msg.get("access_token") != TOKEN:
+                conn.sendall(_ws_frame(json.dumps(
+                    {"type": "auth_invalid",
+                     "message": "Invalid access token"}).encode("utf-8")))
+                return
+            conn.sendall(_ws_frame(json.dumps(
+                {"type": "auth_ok",
+                 "ha_version": "2026.11.0"}).encode("utf-8")))
+            while True:
+                opcode, payload, buf = _ws_read_frame(conn, buf)
+                if opcode == 8:
+                    return
+                msg = json.loads(payload.decode("utf-8"))
+                kind = msg.get("type")
+                if kind in REGISTRY:
+                    conn.sendall(_ws_frame(json.dumps(
+                        {"id": msg.get("id"), "type": "result",
+                         "success": True,
+                         "result": REGISTRY[kind]}).encode("utf-8")))
+                else:
+                    conn.sendall(_ws_frame(json.dumps(
+                        {"id": msg.get("id"), "type": "result",
+                         "success": False,
+                         "error": {"code": "unknown_command",
+                                   "message": "Unknown command."}}).encode("utf-8")))
+        except (ConnectionError, socket.timeout, OSError, ValueError):
+            return
+
+
+class TestRegistryOverWebSocket(unittest.TestCase):
+    def _plain_client(self):
+        server = _FakeWSServer()
+        server.start()
+        server.ready.wait(timeout=5.0)
+        self.addCleanup(server.stop)
+        cfg = ha.HomeAssistantConfig(
+            host=f"http://127.0.0.1:{server.port}", token=TOKEN)
+        return ha.HomeAssistantClient(cfg), server
+
+    def test_areas_devices_entities_come_from_registries(self):
+        client, server = self._plain_client()
+        registry = client.get_registry()
+        self.assertEqual(
+            [a["name"] for a in registry["areas"]],
+            ["Living Room", "Kitchen"])
+        devices = {d["id"]: d for d in registry["devices"]}
+        self.assertEqual(devices["dev1"]["name"], "Sofa bulb")
+        self.assertEqual(devices["dev1"]["entities"],
+                         ["light.living_room"])
+        self.assertEqual(devices["dev2"]["entities"], ["switch.fan"])
+        self.assertEqual(len(registry["entities"]), 3)
+        sent = [m.get("type") for m in server.received]
+        self.assertEqual(sent, [
+            "auth",
+            "config/area_registry/list",
+            "config/device_registry/list",
+            "config/entity_registry/list"])
+
+    def test_get_areas_and_get_devices_use_registries(self):
+        client, server = self._plain_client()
+        self.assertEqual(client.get_areas()[0]["area_id"],
+                         "living_room")
+        self.assertEqual(client.get_devices()[0]["entities"],
+                         ["light.living_room"])
+        sent = [m.get("type") for m in server.received]
+        self.assertNotIn("config/area_registry/list", sent[2:])
+        self.assertIn("config/device_registry/list", sent)
+        self.assertIn("config/entity_registry/list", sent)
+
+    def test_registry_join_places_entities_by_entity_area(self):
+        client, _server = self._plain_client()
+        registry = client.get_registry()
+        states = STATES + [{
+            "entity_id": "sensor.kitchen_temp", "state": "21",
+            "attributes": {"friendly_name": "Kitchen temperature"}}]
+        snap = ha.join_snapshot(registry["areas"],
+                                registry["devices"], states,
+                                registry["entities"])
+        rooms = {r["name"]: r for r in snap["rooms"]}
+        self.assertEqual(
+            rooms["Living Room"]["devices"][0]["name"], "Sofa bulb")
+        kitchen_devices = rooms["Kitchen"]["devices"]
+        self.assertEqual([d["id"] for d in kitchen_devices], ["dev2"])
+        self.assertEqual(
+            kitchen_devices[0]["states"][0]["entity_id"], "switch.fan")
+        self.assertEqual(
+            [v["entity_id"] for v in rooms["Kitchen"]["states"]],
+            ["sensor.kitchen_temp"])
+        self.assertEqual(snap["unassigned_devices"], [])
+        self.assertEqual(snap["unassigned_states"], [])
+
+    def test_unknown_registry_command_names_hub_error(self):
+        server = _FakeWSServer()
+        server.start()
+        server.ready.wait(timeout=5.0)
+        self.addCleanup(server.stop)
+        cfg = ha.HomeAssistantConfig(
+            host=f"http://127.0.0.1:{server.port}", token=TOKEN)
+        ws = ha.HomeAssistantWebSocket(cfg).connect()
+        try:
+            with self.assertRaises(ha.HomeAssistantError) as cm:
+                ws.command("config/nope/list")
+            self.assertEqual(cm.exception.kind, "server")
+            self.assertIn("unknown_command", str(cm.exception))
+        finally:
+            ws.close()
+
+
+class TestPlainHttpHub(unittest.TestCase):
+    def setUp(self):
+        _FakeHAHandler.requests = []
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), _CombinedPlainHubHandler)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _client(self, scope=None):
+        cfg = ha.HomeAssistantConfig(
+            host=f"http://127.0.0.1:{self.port}", token=TOKEN)
+        return ha.HomeAssistantClient(cfg, scope=scope)
+
+    def test_stock_http_hub_health_states_and_home_list(self):
+        client = self._client()
+        self.assertEqual(client.health()["message"], "API running.")
+        self.assertEqual(len(client.get_states()), 2)
+        speech = ha.home_list(client)
+        self.assertIn("Living Room", speech)
+        self.assertIn("Fan (off, visible, not allowlisted)", speech)
+        paths = [r[1] for r in _FakeHAHandler.requests]
+        self.assertIn("/api/websocket", paths)
+        self.assertNotIn("/api/areas", paths)
+        self.assertNotIn("/api/devices", paths)
+
+    def test_plain_http_service_call_still_gated(self):
+        client = self._client()
+        with self.assertRaises(ha.HomeAssistantError) as cm:
+            client.call_service("light", "turn_off",
+                                "light.living_room")
+        self.assertEqual(cm.exception.kind, "refused")
+        posts = [r for r in _FakeHAHandler.requests if r[0] == "POST"]
+        self.assertEqual(posts, [])
+
+
+class TestHttpsRegistryAndCertificate(unittest.TestCase):
+    def setUp(self):
+        self._tls_tmp = tempfile.TemporaryDirectory()
+        self._server_context, client_context = create_test_tls_contexts(
+            Path(self._tls_tmp.name))
+        self._client_context_patcher = patch(
+            "ssl.create_default_context", return_value=client_context)
+        self._client_context_patcher.start()
+
+    def tearDown(self):
+        self._client_context_patcher.stop()
+        self._tls_tmp.cleanup()
+
+    def test_https_registry_listing_still_works(self):
+        server = _FakeWSServer(self._server_context)
+        server.start()
+        server.ready.wait(timeout=5.0)
+        self.addCleanup(server.stop)
+        cfg = ha.HomeAssistantConfig(
+            host=f"https://127.0.0.1:{server.port}", token=TOKEN)
+        registry = ha.HomeAssistantClient(cfg).get_registry()
+        self.assertEqual(registry["areas"][0]["name"], "Living Room")
+        self.assertEqual(registry["devices"][0]["entities"],
+                         ["light.living_room"])
+
+    def test_self_signed_certificate_names_problem_and_alternative(self):
+        _FakeHAHandler.requests = []
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeHAHandler)
+        server.socket = self._server_context.wrap_socket(
+            server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self._client_context_patcher.stop()
+        try:
+            cfg = ha.HomeAssistantConfig(
+                host=f"https://127.0.0.1:{server.server_address[1]}",
+                token=TOKEN)
+            with self.assertRaises(ha.HomeAssistantError) as cm:
+                ha.HomeAssistantClient(cfg).health()
+            self.assertEqual(cm.exception.kind, "config")
+            self.assertIn("certificate could not be verified",
+                          str(cm.exception))
+            self.assertIn("self-signed", str(cm.exception))
+            self.assertIn("http://127.0.0.1:8123", str(cm.exception))
+            self.assertIn("unencrypted", str(cm.exception))
+        finally:
+            self._client_context_patcher.start()
 
 class TestDoctorAndSurface(unittest.TestCase):
     def test_doctor_reports_not_configured_pass(self):

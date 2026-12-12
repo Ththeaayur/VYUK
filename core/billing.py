@@ -320,6 +320,12 @@ def _call(method, path, api_key, params=None, _opener=None):
     bad = _assert_test_mode(parsed)
     if bad:
         return None, bad
+    if _opener is None:
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "stripe", "payment-request",
+            purpose="for a payment action you approved")
     return parsed, None
 
 

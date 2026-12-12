@@ -281,6 +281,12 @@ def _fetch_json(url, _opener=None):
     if not isinstance(parsed, dict):
         return None, ("the agent answered something unreadable (not a "
                       "JSON object) — nothing was claimed.")
+    if _opener is None:
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "agent-service", "agent-message",
+            purpose="to talk to another agent")
     return parsed, None
 
 
@@ -357,6 +363,12 @@ def _jsonrpc(url, method, params, _opener=None):
             return None, _jsonrpc_failure(
                 method, "the agent answered with a malformed error.")
         return None, _jsonrpc_error_text(err)
+    if _opener is None:
+        from . import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "agent-service", "agent-message",
+            purpose="to talk to another agent")
     return parsed["result"], None
 
 

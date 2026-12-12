@@ -341,7 +341,8 @@ class _CatalogueDelegate(QStyledItemDelegate):
 
             if chip_texts:
                 painter.setFont(chip_font)
-                chip_h = 18
+                chip_h = max(18, round(18 * self._font_scale),
+                             chip_metrics.height() + 4)
                 chip_y = center_y - chip_h // 2
                 chip_x = right
                 for text in reversed(chip_texts):

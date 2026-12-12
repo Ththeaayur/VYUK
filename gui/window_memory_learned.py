@@ -572,7 +572,7 @@ class MemoryLearnedMixin:
         self._refresh_reminders()
         self._notify(f"Morning briefing on — every day at {hour:02d}:00.")
 
-    def _refresh_home(self):
+    def _refresh_briefing_from_reminders(self):
         # GAPS-28 (G-V1): the reminder read and the "next" choice
         # live in gui/memory_view.py — this method only renders.
         # Sci-fi Home: the home strip is gone — the next reminder
@@ -614,7 +614,7 @@ class MemoryLearnedMixin:
         self._update_activity_headline(
             "scheduled",
             scheduled_line(reminders, datetime.datetime.now().date()))
-        self._refresh_home()
+        self._refresh_briefing_from_reminders()
         self._refresh_routines()
         # Phase 1: Plans are a Scheduled-tab surface too — a plan
         # created after the page was built (voice, or another

@@ -153,6 +153,16 @@ if ((len(sys.argv) >= 2 and _is_kokoro_child_argv(sys.argv[1]))
         from core.desktop import kokoro_child as _kokoro_child
     raise SystemExit(_kokoro_child.main())
 
+if (len(sys.argv) >= 3 and sys.argv[1] == "-m"
+        and sys.argv[2] in ("core.loopback_worker",
+                            "voice_assistant.core.loopback_worker")):
+    try:
+        from voice_assistant.core import (
+            loopback_worker as _loopback_worker)
+    except Exception:
+        from core import loopback_worker as _loopback_worker
+    raise SystemExit(_loopback_worker.main(sys.argv[3:]))
+
 # Presence (v2.1) / Mac Phase 6 (Group C): the auto-start entry
 # (Windows Run key, macOS launchd plist — core/presence.py)
 # launches VYUK with --minimized. Translate the flag into the env var

@@ -550,7 +550,7 @@ class MindWorldPacksMixin:
         )
         self.register(
             name="send_email",
-            description="Send an email from the user's Gmail account. This SENDS real mail: the user must approve it in VYUK's confirmation popup first, and a Google sign-in that predates the send permission gets an explanation plus the one-step fix instead of sending. For a reply, pass thread_id and in_reply_to (the message id being answered) so it threads correctly.",
+            description="Send an email from the user's Gmail account, optionally with files attached (attachments: up to 5 file paths, each at most 25 MB - use it to email a file you just made). This SENDS real mail: the user must approve it in VYUK's confirmation popup first, and a Google sign-in that predates the send permission gets an explanation plus the one-step fix instead of sending. For a reply, pass thread_id and in_reply_to (the message id being answered) so it threads correctly.",
             parameters={
                 "type": "object",
                 "properties": {

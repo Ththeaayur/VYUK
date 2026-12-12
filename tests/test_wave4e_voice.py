@@ -559,7 +559,7 @@ class TestCoachVoice(_TmpData, unittest.TestCase):
         speech = _result(_call("what_can_i_say", {}))
         self.assertIn("Here's what you can say:", speech)
         self.assertIn(str(len(tools.get_declarations())), speech)
-        self.assertIn("things I can do in all", speech)
+        self.assertIn("tools in all", speech)
 
     def test_what_can_i_say_about_one_thing(self):
         # "Send an email" needs the Google sign-in, so an unsigned
@@ -604,7 +604,11 @@ class TestFeedbackVoice(_TmpData, unittest.TestCase):
             "category": "did the wrong thing"}))
         self.assertIn("Filed as a problem report", speech)
         self.assertIn("pending", speech)
-        self.assertIn("Settings", speech)
+        self.assertIn("Nothing has been sent", speech)
+        self.assertIn("Privacy and permissions", speech)
+        self.assertIn("Feedback and crash reports card", speech)
+        self.assertIn("vyuk.support@gmail.com", speech)
+        speech.encode("ascii")
         from core.feedback_report import pending_reports
 
         stored = pending_reports()

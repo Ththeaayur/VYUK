@@ -569,7 +569,7 @@ def _ask(transcript, question, _opener=None, _client_factory=None):
         chars=len(transcript), transcript=sliced,
         question=str(question).strip())
     text, err = _gemini_call(prompt, None, _opener=_opener,
-                            _client_factory=_client_factory)
+                            _client_factory=_client_factory, caller="media_chat")
     if err is not None:
         return None, err, truncated
     if text is None or not str(text).strip():
@@ -589,7 +589,7 @@ def _summarize(transcript, length, _opener=None, _client_factory=None):
         budget=_MAX_PROMPT_TRANSCRIPT_CHARS,
         chars=len(transcript), transcript=sliced)
     text, err = _gemini_call(prompt, None, _opener=_opener,
-                            _client_factory=_client_factory)
+                            _client_factory=_client_factory, caller="media_chat")
     if err is not None:
         return None, err, truncated
     if text is None or not str(text).strip():

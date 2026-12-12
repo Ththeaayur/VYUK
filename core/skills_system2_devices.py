@@ -103,9 +103,8 @@ def create_restore_point(description: str = "VYUK restore point",
     """
     desc = _clean_restore_description(description)
     if not confirm:
-        return ("Creating a restore point needs confirm=true — it "
-                "changes system state, so ask again with "
-                "confirmation.")
+        return ("Creating a restore point needs the user's OK in VYUK's window - it "
+                "changes system state. Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _mac_refusal(
             "System restore points",
@@ -292,9 +291,8 @@ def task_scheduler_control(action: str = "list", name: str = "",
         return (f"Unknown scheduled-task action: '{action}'. "
                 "Use one of: list, run, enable, disable.")
     if act != "list" and not confirm:
-        return (f"Scheduled-task '{act}' needs confirm=true — it "
-                "runs or changes a task on this PC, so ask again "
-                "with confirmation.")
+        return (f"Scheduled-task '{act}' needs the user's OK in VYUK's window - it "
+                "runs or changes a task on this PC. Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _task_scheduler_control_mac(act, name, include_microsoft)
     if not _is_windows():
@@ -642,9 +640,8 @@ def vpn_control(action: str = "status", name: str = "",
         return (f"Unknown VPN action: '{action}'. "
                 "Use one of: status, connect, disconnect.")
     if act != "status" and not confirm:
-        return (f"VPN '{act}' needs confirm=true — it changes how "
-                "this PC's traffic is routed, so ask again with "
-                "confirmation.")
+        return (f"VPN '{act}' needs the user's OK in VYUK's window - it changes how "
+                "this PC's traffic is routed. Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _vpn_control_mac(act, name)
     if not _is_windows():

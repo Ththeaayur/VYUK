@@ -273,18 +273,32 @@ class ServicesSpeechMixin:
             pass
 
     def _telemetry_live(self) -> bool:
+        return self._telemetry_interval_ms() == 25
+
+    def _telemetry_interval_ms(self) -> int:
         try:
-            if bool(self.isVisible()) and not bool(self.isMinimized()):
-                return True
+            shown = bool(self.isVisible()) and not bool(
+                self.isMinimized())
         except Exception:
-            return True
+            shown = True
+        mini = getattr(self, "mini_orb", None)
         try:
-            mini = getattr(self, "mini_orb", None)
-            if mini is not None and bool(mini.isVisible()):
-                return True
+            orb_shown = mini is not None and bool(mini.isVisible())
         except Exception:
-            pass
-        return False
+            orb_shown = False
+        if not shown:
+            return 25 if orb_shown else 1000
+        try:
+            page = self.pages.currentIndex()
+        except Exception:
+            page = 0
+        if page == 0:
+            return 25
+        status = str(getattr(self, "_status_raw", "") or "").upper()
+        if any(word in status for word in (
+                "SPEAKING", "LISTENING", "THINKING")):
+            return 25
+        return 250
 
     def _on_audio_timer(self):
         """Single-shot audio-timer tick (GAPS-30).
@@ -300,10 +314,7 @@ class ServicesSpeechMixin:
         try:
             self._sync_audio_telemetry()
         finally:
-            if self._telemetry_live():
-                self.audio_timer.start(25)
-            else:
-                self.audio_timer.start(1000)
+            self.audio_timer.start(self._telemetry_interval_ms())
 
     def _sync_audio_telemetry(self):
         # The facade re-resolves audio_manager per access (no

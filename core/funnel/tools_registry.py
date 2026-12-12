@@ -213,6 +213,14 @@ class ToolRegistry(ToolHandlersMixin, ToolRegistryCoreMixin, ToolRegistryHelpers
         for stage in EXECUTE_STAGES:
             result = getattr(self, stage)(ctx)
             if result is not None:
+                if isinstance(result, dict) \
+                        and result.get("status") == "success":
+                    try:
+                        from .. import record_family as _rf
+
+                        _rf.record_tool_egress(ctx.name, ctx.args)
+                    except Exception:
+                        pass
                 return result
         return result
 

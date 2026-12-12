@@ -442,13 +442,43 @@ def _playwright_driver_datas():
     return datas
 
 
+def _bundled_python_datas():
+    python_dir = os.path.join(TREE_DIR, "assets", "python")
+    if os.path.isdir(python_dir):
+        if not os.path.isfile(os.path.join(python_dir, "python.exe")):
+            raise SystemExit(
+                "assets/python/ is staged but holds no python.exe "
+                "- refusing the freeze, or the release ships a "
+                "bundled Python folder the proof chains cannot "
+                "run. Re-stage the embeddable Python distribution "
+                "(see the workflow's 'Stage bundled Python' step) "
+                "and re-run.")
+        return [(python_dir, "python")]
+    if os.environ.get("VYUK_REQUIRE_BUNDLED_PYTHON", "").strip() == "1":
+        raise SystemExit(
+            "VYUK_REQUIRE_BUNDLED_PYTHON=1 but no embeddable "
+            "Python is staged at assets/python/ on this build "
+            "machine - refusing the freeze, or the release ships "
+            "an app whose fix-a-bug proof chains cannot run any "
+            "test code. Stage the embeddable Python distribution "
+            "(see the workflow's 'Stage bundled Python' step) "
+            "and re-run.")
+    print("WARNING: no embeddable Python staged at "
+          "assets/python/ - the frozen app will refuse the "
+          "fix-a-bug proof chains honestly instead of running "
+          "tests. Set VYUK_REQUIRE_BUNDLED_PYTHON=1 on release "
+          "builds to make this a failure, not a warning.")
+    return []
+
+
 _SLIM_ASSETS_DATAS = _slim_assets_datas()
 
 a = Analysis(
     [os.path.join(TREE_DIR, "main.py")],
     pathex=[BUILD_DIR],
     binaries=[],
-    datas=_SLIM_ASSETS_DATAS + _llama_cpp_datas() \
+    datas=_SLIM_ASSETS_DATAS + _bundled_python_datas() \
+        + _llama_cpp_datas() \
         + _portaudio_datas() + _vosk_datas() \
         + _playwright_driver_datas() + [
         (os.path.join(TREE_DIR, "gui", "assets"),

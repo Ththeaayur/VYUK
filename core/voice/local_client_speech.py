@@ -300,6 +300,9 @@ class LocalLiveSessionSpeechMixin:
             samples = np.concatenate(
                 [np.asarray(block).ravel() for block in blocks]
             ).astype(np.float32) / 32768.0
+            expire = getattr(mgr, "expire_aec_reference", None)
+            if callable(expire):
+                expire()
             fade_n = min(samples.size, _BARGE_FADE_SAMPLES)
             curve = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_n)))
             mgr.enqueue_playback(_float_to_pcm(samples[:fade_n] * curve))

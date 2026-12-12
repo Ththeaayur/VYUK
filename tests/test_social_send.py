@@ -61,6 +61,12 @@ def _loader():
 DISCLOSED = privacy_copy.message_with_disclosure("hello Mum, test")
 
 
+def _probe(header, body=""):
+    text = (header + " " + body).strip()
+    return {"text": text, "header_text": header,
+            "pane_text": text}
+
+
 class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="ss_test_"))
@@ -101,7 +107,9 @@ class _Base(unittest.TestCase):
     def _open(self, draft_id, text=None, screen=None, va=3):
         text = self.approved_text if text is None else text
         if screen is None:
-            screen = "Mum +91 98765 43210 " + text
+            screen = _probe("Mum +91 98765 43210", text)
+        elif isinstance(screen, str):
+            screen = _probe(screen)
         return ss.social_send(
             "open", text=text, draft_id=draft_id,
             _reader=lambda: screen,
@@ -111,7 +119,9 @@ class _Base(unittest.TestCase):
     def _verify(self, draft_id, text=None, screen=None):
         text = self.approved_text if text is None else text
         if screen is None:
-            screen = "Mum " + text
+            screen = _probe("Mum", text)
+        elif isinstance(screen, str):
+            screen = _probe(screen)
         return ss.social_send("verify", text=text, draft_id=draft_id,
                               _reader=lambda: screen)
 
@@ -125,7 +135,9 @@ class _Base(unittest.TestCase):
         # defaults to the same approved text.
         text = self.approved_text if text is None else text
         if screen is None:
-            screen = "Mum +91 98765 43210 " + text
+            screen = _probe("Mum +91 98765 43210", text)
+        elif isinstance(screen, str):
+            screen = _probe(screen)
         calls = []
 
         def _presser():
@@ -192,44 +204,56 @@ class ResolveTests(_Base):
 class GuardTests(_Base):
     def test_match_on_name_and_text(self):
         ok, reason = ss.guard_check(
-            "Mum +91 98765 43210 hello Mum, test",
+            _probe("Mum +91 98765 43210", "hello Mum, test"),
             "Mum", "919876543210", "hello Mum, test")
         self.assertTrue(ok)
         self.assertEqual(reason, "match")
 
     def test_match_on_number_alone(self):
-        # An unsaved number: the header shows the bare number.
         ok, _reason = ss.guard_check(
-            "+91 98765 43210 hello there", "",
+            _probe("+91 98765 43210", "hello there"), "",
             "919876543210", "hello there")
         self.assertTrue(ok)
 
     def test_match_on_spaced_number(self):
         ok, _reason = ss.guard_check(
-            "+91 98765 43210 hello there", "Mum",
+            _probe("+91 98765 43210", "hello there"), "Mum",
             "919876543210", "hello there")
         self.assertTrue(ok)
 
     def test_wrong_conversation_refuses(self):
         ok, reason = ss.guard_check(
-            "Alice +91 11111 11111 hello Mum, test",
+            _probe("Alice +91 11111 11111", "hello Mum, test"),
             "Mum", "919876543210", "hello Mum, test")
         self.assertFalse(ok)
         self.assertEqual(reason, "header_mismatch")
 
-    def test_message_mentioning_the_name_does_not_satisfy_header(self):
-        # The trap the prover caught: "hello Mum, test" contains
-        # "Mum", so the name must be checked with the message
-        # itself removed from the read-back.
+    def test_name_only_in_chat_list_refuses(self):
+        probe = {"text": "Mum Alice hello Mum, test",
+                 "header_text": "Alice online",
+                 "pane_text": "Alice hello Mum, test"}
         ok, reason = ss.guard_check(
-            "Alice hello Mum, test",
+            probe, "Mum", "919876543210", "hello Mum, test")
+        self.assertFalse(ok)
+        self.assertEqual(reason, "header_mismatch")
+
+    def test_whole_screen_text_without_header_refuses(self):
+        ok, reason = ss.guard_check(
+            "Mum +91 98765 43210 hello Mum, test",
+            "Mum", "919876543210", "hello Mum, test")
+        self.assertFalse(ok)
+        self.assertEqual(reason, "header_unverifiable")
+
+    def test_message_mentioning_the_name_does_not_satisfy_header(self):
+        ok, reason = ss.guard_check(
+            _probe("Alice", "hello Mum, test"),
             "Mum", "919876543210", "hello Mum, test")
         self.assertFalse(ok)
         self.assertEqual(reason, "header_mismatch")
 
     def test_wrong_prefilled_text_refuses(self):
         ok, reason = ss.guard_check(
-            "Mum +91 98765 43210 a different message",
+            _probe("Mum +91 98765 43210", "a different message"),
             "Mum", "919876543210", "hello Mum, test")
         self.assertFalse(ok)
         self.assertEqual(reason, "box_mismatch")
@@ -243,16 +267,16 @@ class GuardTests(_Base):
 
     def test_a_short_name_does_not_match_a_longer_word(self):
         ok, _reason = ss.guard_check(
-            "Alice hello there", "Al", "919876543210", "hello there")
+            _probe("Alice", "hello there"), "Al", "919876543210",
+            "hello there")
         self.assertFalse(ok)
 
     def test_thread_contains_is_normalised(self):
         self.assertTrue(ss.thread_contains(
-            "Mum  hello   Mum, test", "hello Mum, test"))
+            _probe("Mum", "hello   Mum, test"), "hello Mum, test"))
         self.assertFalse(ss.thread_contains(None, "hello Mum, test"))
         self.assertFalse(ss.thread_contains(
-            "Mum something else", "hello Mum, test"))
-
+            _probe("Mum", "something else"), "hello Mum, test"))
 
 class PrepareTests(_Base):
     def test_prepare_returns_the_draft_for_approval(self):
@@ -356,9 +380,9 @@ class VerifyTests(_Base):
         self.assertTrue(self._open(draft).get("ok"))
         # Nothing sent yet and the thread does not show the
         # message: pending, not done.
-        out = ss.social_send("verify", text=DISCLOSED,
-                             draft_id=draft,
-                             _reader=lambda: "Mum +91 98765 43210")
+        out = ss.social_send(
+            "verify", text=DISCLOSED, draft_id=draft,
+            _reader=lambda: _probe("Mum +91 98765 43210"))
         self.assertEqual(out.get("outcome"), "pending")
         self.assertTrue(ss.note_press_enter_heard())
         out = self._verify(draft)
@@ -373,9 +397,9 @@ class VerifyTests(_Base):
         # The message is in the thread but no send was confirmed:
         # it may be an earlier message, so it is unverified, never
         # done.
-        out = ss.social_send("verify", text=DISCLOSED,
-                             draft_id=draft,
-                             _reader=lambda: "Mum " + DISCLOSED)
+        out = ss.social_send(
+            "verify", text=DISCLOSED, draft_id=draft,
+            _reader=lambda: _probe("Mum", DISCLOSED))
         self.assertFalse(out.get("ok"))
         self.assertEqual(out.get("outcome"), "unverified")
 
@@ -776,14 +800,15 @@ class RealChainReceiptTests(unittest.TestCase):
         disclosed = out["text"]
         opened = ss.social_send(
             "open", text=disclosed, draft_id=draft,
-            _reader=lambda: "Mum +91 98765 43210 " + disclosed,
+            _reader=lambda: _probe("Mum +91 98765 43210",
+                                   disclosed),
             _opener=lambda url: True,
             _va_reader=lambda _k, _v: 3)
         self.assertTrue(opened.get("ok"), str(opened))
         self.assertTrue(ss.note_press_enter_heard())
         verified = ss.social_send(
             "verify", text=disclosed, draft_id=draft,
-            _reader=lambda: "Mum " + disclosed)
+            _reader=lambda: _probe("Mum", disclosed))
         self.assertEqual(verified.get("outcome"), "done", str(verified))
         receipts = rf.read_events("social_send_receipt", limit=5)
         self.assertTrue(receipts)

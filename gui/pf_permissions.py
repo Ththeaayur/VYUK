@@ -57,6 +57,27 @@ PERMISSION_DEFS = (
 
 _PERMISSION_TITLES = {pid: title for pid, title, _ in PERMISSION_DEFS}
 
+STARTS_OFF_IDS = ("microphone", "camera")
+STARTS_ON_IDS = ("screen", "files", "browser", "home_devices")
+
+
+def defaults_summary() -> str:
+    """The fresh-install posture in one plain statement, so the
+    asymmetry is a conscious visible state rather than a
+    discovery: microphone and camera start off and stay off
+    until switched on here; screen, files, browser control and
+    home devices start on and stay on until switched off here.
+    The defaults themselves are unchanged — this only says
+    them out loud where the switches live."""
+    return (
+        "How a fresh install starts: Microphone and Camera "
+        "start OFF and stay off until you switch them on here. "
+        "Screen, Files, Browser control and Home devices start "
+        "ON — VYUK can use them when you ask — and stay on "
+        "until you switch them off here. A half-on switch "
+        "means you have not chosen yet, so the starting state "
+        "above is the one in force.")
+
 
 def _load_grants():
     """The grants store module, either import mode (the GUI
@@ -278,20 +299,34 @@ class PermissionEntry:
     def is_known(self):
         return self.state in (PERMISSION_GRANTED, PERMISSION_DENIED)
 
+    def default_line(self):
+        """Which way this sense starts on a fresh install,
+        stated per row so the posture is visible before any
+        switch is touched."""
+        if self.permission_id in STARTS_OFF_IDS:
+            return ("Starts off — stays off until you switch "
+                    "it on here.")
+        if self.permission_id == "home_devices":
+            return ("Starts on for devices you connect — "
+                    "nothing is connected until you add it; "
+                    "switch off here to block it.")
+        return ("Starts on — VYUK can use this when you ask, "
+                "until you switch it off here.")
+
     def state_line(self):
         if self.state == PERMISSION_GRANTED:
             return "On — VYUK can use this right now."
         if self.state == PERMISSION_DENIED:
             return "Off — VYUK cannot use this."
+        if self.permission_id in STARTS_OFF_IDS:
+            return ("Not set yet — off until you switch it "
+                    "on here.")
         if self.permission_id == "home_devices":
-            # D10: no home devices exist yet, so an unknown
-            # home-devices grant is "nothing connected yet",
-            # not "ask each time" — there is nothing to ask
-            # about until the first device lands.
-            return ("Nothing connected yet — no home devices "
-                    "have been connected.")
-        return ("Not set yet — VYUK will ask each time a "
-                "use comes up.")
+            return ("Not set yet — on for devices you connect; "
+                    "nothing is connected until you add it.")
+        return ("Not set yet — on by default: VYUK can use "
+                "this when you ask, until you switch it off "
+                "here.")
 
     def os_state_line(self):
         """The OS side, rendered separately from the VYUK-side
@@ -591,8 +626,15 @@ def apply_mic_first_use_choice(choice, notify=None,
     if choice == "allow_once":
         try:
             pg.grant_session_only("microphone")
-        except Exception:  # noqa: BLE001 — no grant, no mic
+        except Exception:
             return "not_now"
+        try:
+            from voice_assistant.core.gui_facade import (
+                setup_pieces as _sp)
+
+            _sp.record_mic_allow_once()
+        except Exception:
+            pass
         return "allow_once"
     try:
         pg.decline_session("microphone")
@@ -647,11 +689,12 @@ class PermissionsWidget(QWidget):
         layout.setSpacing(12)
         card, card_layout = _card(
             layout, "Permissions",
-            "Everything VYUK can touch, on one page. A "
-            "switch that reads as half-on means the "
-            "permission is not set yet — VYUK does not "
-            "guess. Flip a switch and press Apply; changes "
+            "Everything VYUK can touch, on one page. "
+            + defaults_summary()
+            + " Flip a switch and press Apply; changes "
             "take effect immediately.")
+        self.defaults_label = _muted(defaults_summary())
+        card_layout.addWidget(self.defaults_label)
         for entry in self.entries:
             row = QHBoxLayout()
             switch = QCheckBox(entry.title)
@@ -662,6 +705,7 @@ class PermissionsWidget(QWidget):
             row.addStretch()
             card_layout.addLayout(row)
             card_layout.addWidget(_muted(entry.used_for))
+            card_layout.addWidget(_muted(entry.default_line()))
             # State and source on separate lines: the
             # combined line (~98 chars) clips at narrow card
             # widths because the nested HudPanel layout does

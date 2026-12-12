@@ -571,6 +571,13 @@ class ChatNavMixin:
         # The quiet rule: a streaming reply freezes the chips.
         if getattr(self, "_chat_quiet_streaming", False):
             return
+        empty = getattr(self, "chat_empty_state", None)
+        if empty is not None:
+            try:
+                empty.setVisible(
+                    not getattr(self, "_chat_has_messages", False))
+            except Exception:
+                pass
         layout = getattr(self, "_chip_layout", None)
         if layout is None:
             return
@@ -746,6 +753,12 @@ class ChatNavMixin:
     def _mark_chat_has_messages(self):
         was_empty = not getattr(self, "_chat_has_messages", False)
         self._chat_has_messages = True
+        empty = getattr(self, "chat_empty_state", None)
+        if empty is not None:
+            try:
+                empty.setVisible(False)
+            except Exception:
+                pass
         if was_empty:
             # The chip row switches from starters to follow-ups —
             # and stays visible (Phase 2, chatbox #18).

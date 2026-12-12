@@ -593,6 +593,10 @@ class ChatBubble(QFrame):
             avatar_w = _AVATAR_SIZE + _AVATAR_GAP
         w = max(150, min(_BUBBLE_MAX_W,
                          max(text_w, who_w, time_w) + 38 + avatar_w))
+        if getattr(self, "_stream_lbl", None) is not None:
+            floor = max(340, getattr(self, "_stream_w_floor", 0))
+            w = max(w, min(_BUBBLE_MAX_W, floor))
+            self._stream_w_floor = w
         self._content_w = w
         self.setFixedWidth(w)
         self.setProperty("content_w", w)
@@ -653,6 +657,8 @@ class ChatBubble(QFrame):
             self._caret_timer.timeout.connect(self._blink_caret)
             self._caret_timer.start()
         self._stream_lbl.setVisible(True)
+        self._stream_w_floor = max(340, self.width())
+        self._refit_width(self._plain_text)
         self._update_time_visibility()
 
     def _caret_html(self):
