@@ -1722,6 +1722,19 @@ class DoctorPage(QWidget):
         never a secret value (D-P4-23)."""
         kind = spec["kind"]
         if kind == "pip":
+            if getattr(sys, "frozen", False):
+                return {"ok": False,
+                        "evidence": "the frozen app has no pip to "
+                                    "install it with"}
+            try:
+                from voice_assistant.core.gui_facade import (
+                    record_family as _rf)
+                _rf.record_egress_quiet(
+                    "download-site", "download-request",
+                    purpose="to install the missing package you "
+                            "approved in Doctor")
+            except Exception:
+                pass
             try:
                 proc = subprocess.run(
                     [sys.executable, "-m", "pip", "install",

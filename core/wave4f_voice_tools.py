@@ -719,6 +719,10 @@ def download_update() -> str:
             from .update_voice_tools import (
                 check_for_updates as _check_line)
             return _check_line(result)
+        if result.get("manual_install"):
+            from .update_voice_tools import (
+                check_for_updates as _check_line)
+            return _check_line(result)
         try:
             staged = updater.download_and_stage(result)
         except Exception as exc:  # noqa: BLE001
@@ -738,6 +742,11 @@ def download_update() -> str:
         # first, falling back to detail/error.
         detail = (staged.get("message") or staged.get("detail")
                   or staged.get("error") or "")
+        if stage_state == "needs_manual":
+            return (detail
+                    or "This installed copy cannot update itself "
+                       "in place. Download the new installer "
+                       "and run it to update.")
         if stage_state == "metered_unknown":
             # Speak the engine's honest line verbatim and do NOT
             # auto-confirm: no download has started, and only an
@@ -788,6 +797,11 @@ def rollback_update() -> str:
                                   if reason_line else ""))
     if state == "none":
         return "There's no previous build to roll back to."
+    if state == "needs_manual":
+        return (result.get("message")
+                or "This installed copy cannot roll back in "
+                   "place. Reinstall the version you want by "
+                   "hand.")
     detail = result.get("detail") or result.get("error") or ""
     return ("I couldn't roll back%s."
             % (": " + detail if detail else ""))

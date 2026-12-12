@@ -1389,8 +1389,9 @@ class DevicesPage(QWidget):
     """Devices / Smart Home — the Home Assistant client, dormant by
     default. Not-configured first (D10 honest-empty); connected
     reads and controls only after a configured instance is verified
-    (lab: loopback fake hub; field: real hub — owed). No WebSocket,
-    no timer, no polling: manual refresh + on-show re-read only.
+    (lab: loopback fake hub; field: real hub — owed). Rooms and
+    devices come from the WebSocket registries on each read; no
+    timer, no polling: manual refresh + on-show re-read only.
     Connection state comes from a live health() call, never a
     stored flag (D-P5-16); a failed re-read keeps the last good
     states with a "Last updated …" stamp (S-P5-05)."""
@@ -1505,8 +1506,10 @@ class DevicesPage(QWidget):
 
         def _read():
             client.health()
-            return {"areas": client.get_areas(),
-                    "devices": client.get_devices(),
+            registry = client.get_registry()
+            return {"areas": registry.get("areas"),
+                    "devices": registry.get("devices"),
+                    "entities": registry.get("entities"),
                     "states": client.get_states()}
 
         worker = _PageWorker(self, _read)
@@ -1526,7 +1529,7 @@ class DevicesPage(QWidget):
         import datetime as _dt
         self._snapshot = self._join(
             result.get("areas"), result.get("devices"),
-            result.get("states"))
+            result.get("states"), result.get("entities"))
         self._last_good_at = _dt.datetime.now().astimezone()
         self._render_connected()
 
@@ -1621,7 +1624,10 @@ class DevicesPage(QWidget):
         rooms = snap.get("rooms") or []
         unassigned_devices = snap.get("unassigned_devices") or []
         unassigned_states = snap.get("unassigned_states") or []
-        if not rooms and not unassigned_devices and not unassigned_states:
+        room_states = [v for r in rooms
+                       for v in (r.get("states") or [])]
+        if (not rooms and not unassigned_devices
+                and not unassigned_states and not room_states):
             from .design_system.empty import EmptyState
             empty = EmptyState(
                 sentence="This hub has no rooms or devices yet.",
@@ -1638,7 +1644,10 @@ class DevicesPage(QWidget):
             for device in room.get("devices") or []:
                 self._body.addWidget(
                     self._device_row(device, room.get("name") or ""))
-            if not room.get("devices"):
+            for view in room.get("states") or []:
+                self._body.addWidget(
+                    self._entity_row(view, room.get("name") or ""))
+            if not room.get("devices") and not room.get("states"):
                 self._body.addWidget(_row_sub(
                     "No devices in this room."))
         if unassigned_devices:
@@ -1652,23 +1661,26 @@ class DevicesPage(QWidget):
             title.setObjectName("sectionTitle")
             self._body.addWidget(title)
             for view in unassigned_states:
-                card, lay = _card_row(self._body)
-                head = QHBoxLayout()
-                head.addWidget(_row_title(view.get("entity_id") or ""))
-                head.addStretch()
-                head.addWidget(self._pill_for(view.get("state") or ""))
-                lay.addLayout(head)
-                lay.addWidget(_row_sub(
-                    f"{view.get('name') or ''} · Last seen "
-                    f"{view.get('last_seen') or '—'}"))
-                btns = QHBoxLayout()
-                details = _chip("Details")
-                details.clicked.connect(
-                    lambda _c=False, v=view:
-                        self._open_entity_detail(v))
-                btns.addWidget(details)
-                btns.addStretch()
-                lay.addLayout(btns)
+                self._body.addWidget(self._entity_row(view, ""))
+
+    def _entity_row(self, view, room_name):
+        card, lay = _card_row(self._body)
+        head = QHBoxLayout()
+        head.addWidget(_row_title(view.get("entity_id") or ""))
+        head.addStretch()
+        head.addWidget(self._pill_for(view.get("state") or ""))
+        lay.addLayout(head)
+        lay.addWidget(_row_sub(
+            f"{view.get('name') or ''} · Last seen "
+            f"{view.get('last_seen') or '—'}"))
+        btns = QHBoxLayout()
+        details = _chip("Details")
+        details.clicked.connect(
+            lambda _c=False, v=view, r=room_name: self._open_entity_detail(v, r))
+        btns.addWidget(details)
+        btns.addStretch()
+        lay.addLayout(btns)
+        return card
 
     def _device_row(self, device, room_name):
         card, lay = _card_row(self._body)
@@ -1729,11 +1741,11 @@ class DevicesPage(QWidget):
         layout.addWidget(close)
         _open_drawer(self._win, self._drawer, self._main)
 
-    def _open_entity_detail(self, view):
+    def _open_entity_detail(self, view, room_name=""):
         if _is_private():
             return
         layout = self._drawer_body(view.get("entity_id") or "Entity")
-        self._entity_block(layout, view, "")
+        self._entity_block(layout, view, room_name)
         close = _chip("Close")
         close.clicked.connect(
             lambda: _close_drawer(self._win, self._drawer, self._main))

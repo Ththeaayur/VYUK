@@ -547,8 +547,10 @@ class SettingsAdvCardsMixin:
             _g_advanced, "Report a problem",
             "Bundle diagnostics, preview exactly what is inside, "
             "and export it only with your consent. Nothing is "
-            "sent anywhere automatically — there is no support "
-            "backend; the export is a file you can attach.")
+            "sent anywhere automatically - there is no support "
+            "backend. Export the file and attach it, or open an "
+            "email draft addressed to vyuk.support@gmail.com "
+            "and send it yourself.")
         self.btn_report_problem = QPushButton("Report a problem…")
         self.btn_report_problem.clicked.connect(self._open_report_problem)
         report.addWidget(self.btn_report_problem)
@@ -611,11 +613,16 @@ class SettingsAdvCardsMixin:
         # permissions now (it is about what leaves the PC).
         feedback = self._settings_card(
             _g_privacy, "Feedback & crash reports",
-            "Sends only the feedback label and a hash of the turn "
-            "— never the words. Crash reports carry only the crash "
-            "signature — never what you said or did. Off unless "
-            "you turn it on; separate from sign-in.")
-        self.chk_feedback_reporting = HudSwitch(text="Send feedback & crash reports")
+            "Recorded on this PC only: answer feedback is a label "
+            "plus a hash of the turn (never the words), crash "
+            "reports are a signature only, and problem reports "
+            "keep your redacted words. Nothing leaves this PC "
+            "until you preview a pending report below, approve "
+            "it, and send it yourself to vyuk.support@gmail.com "
+            "or export it to a file. Off unless you turn it on; "
+            "separate from sign-in.")
+        self.chk_feedback_reporting = HudSwitch(
+            text="Record feedback and crash reports on this PC")
         try:
             from voice_assistant.core.gui_facade import config as _cfg
 
@@ -630,7 +637,59 @@ class SettingsAdvCardsMixin:
         self._feedback_reporting_status.setObjectName("cardHint")
         self._feedback_reporting_status.setWordWrap(True)
         feedback.addWidget(self._feedback_reporting_status)
+        self._feedback_pending_label = QLabel("")
+        self._feedback_pending_label.setObjectName("cardHint")
+        self._feedback_pending_label.setWordWrap(True)
+        feedback.addWidget(self._feedback_pending_label)
+        self.lst_feedback_pending = QListWidget()
+        self.lst_feedback_pending.setAccessibleName(
+            "Pending feedback reports")
+        self.lst_feedback_pending.setMaximumHeight(110)
+        self.lst_feedback_pending.currentRowChanged.connect(
+            self._on_feedback_pending_selected)
+        feedback.addWidget(self.lst_feedback_pending)
+        self._feedback_preview = QPlainTextEdit()
+        self._feedback_preview.setReadOnly(True)
+        self._feedback_preview.setAccessibleName(
+            "Feedback report preview")
+        self._feedback_preview.setPlaceholderText(
+            "Select a pending report to preview exactly what "
+            "would be sent. Nothing is sent from this card until "
+            "you approve a report and open the email draft or "
+            "export it yourself.")
+        self._feedback_preview.setMaximumHeight(150)
+        feedback.addWidget(self._feedback_preview)
+        _feedback_row = FlowLayout(spacing=6)
+        self.btn_feedback_approve = QPushButton("Approve")
+        self.btn_feedback_approve.clicked.connect(
+            self._on_feedback_approve)
+        _feedback_row.addWidget(self.btn_feedback_approve)
+        self.btn_feedback_email = QPushButton(
+            "Open email draft to support")
+        self.btn_feedback_email.clicked.connect(
+            self._on_feedback_email)
+        _feedback_row.addWidget(self.btn_feedback_email)
+        self.btn_feedback_export = QPushButton("Export to file")
+        self.btn_feedback_export.clicked.connect(
+            self._on_feedback_export)
+        _feedback_row.addWidget(self.btn_feedback_export)
+        self.btn_feedback_delete = QPushButton("Delete")
+        self.btn_feedback_delete.clicked.connect(
+            self._on_feedback_delete)
+        _feedback_row.addWidget(self.btn_feedback_delete)
+        self.btn_feedback_refresh = QPushButton("Refresh list")
+        self.btn_feedback_refresh.clicked.connect(
+            lambda: self._refresh_feedback_pending())
+        _feedback_row.addWidget(self.btn_feedback_refresh)
+        feedback.addLayout(_feedback_row)
+        self._feedback_action_status = QLabel("")
+        self._feedback_action_status.setObjectName("cardHint")
+        self._feedback_action_status.setWordWrap(True)
+        feedback.addWidget(self._feedback_action_status)
+        self._feedback_pending_reports = []
+        self._feedback_session_approved = set()
         self._refresh_feedback_reporting_status()
+        self._refresh_feedback_pending()
 
         # v5.65 (Wave 10 — PF-4 / PF-13 / PF-6): distribution cards.
         # Data portability: export a complete bundle (settings +
@@ -941,7 +1000,13 @@ class SettingsAdvCardsMixin:
 
             from voice_assistant.core import support_link as _sl
 
-            QDesktopServices.openUrl(QUrl(_sl.support_url()))
+            if QDesktopServices.openUrl(QUrl(_sl.support_url())):
+                from voice_assistant.core.gui_facade import (
+                    record_family as _rf)
+
+                _rf.record_egress_quiet(
+                    "browser", "browser-request",
+                    purpose="to open the support page")
         except Exception:  # noqa: BLE001 — Help never breaks Settings
             pass
 
@@ -1022,11 +1087,14 @@ class SettingsAdvCardsMixin:
         card = self._settings_card(
             _g_connect, "Home hub",
             "Connect a Home Assistant instance on your network. "
-            "Public-internet hubs are refused; HTTPS with a trusted "
-            "certificate is required. "
-            "Enter an address such as "
-            "https://192.168.1.10:8123. The token is stored protected, "
-            "never in plaintext, and never shown again.")
+            "Public-internet hubs are refused. Enter an address "
+            "such as http://192.168.1.10:8123 - plain HTTP is "
+            "allowed on your home network, and the token then "
+            "travels unencrypted on that network, so anything "
+            "else on the network could read it. HTTPS with a "
+            "trusted certificate also works. The token is stored "
+            "protected, never in plaintext, and never shown "
+            "again.")
         self._ha_config_mod = _hac
         host_row = QHBoxLayout()
         host_label = QLabel("Hub address")
@@ -1034,11 +1102,18 @@ class SettingsAdvCardsMixin:
         host_row.addWidget(host_label)
         self._ha_host_edit = QLineEdit()
         self._ha_host_edit.setPlaceholderText(
-            "https://192.168.1.10:8123")
+            "http://192.168.1.10:8123")
         self._ha_host_edit.setAccessibleName(
             "Home Assistant hub address")
         host_row.addWidget(self._ha_host_edit, stretch=1)
         card.addLayout(host_row)
+        self._ha_http_warning = QLabel("")
+        self._ha_http_warning.setObjectName("cardHint")
+        self._ha_http_warning.setWordWrap(True)
+        self._ha_http_warning.setVisible(False)
+        card.addWidget(self._ha_http_warning)
+        self._ha_host_edit.textChanged.connect(
+            lambda _t="": self._ha_update_http_warning())
         token_row = QHBoxLayout()
         token_label = QLabel("Long-lived access token")
         token_label.setObjectName("cardHint")
@@ -1136,6 +1211,16 @@ class SettingsAdvCardsMixin:
             return entered
         token, _status = self._ha_config_mod.load_ha_token()
         return token or ""
+
+    def _ha_update_http_warning(self):
+        warning = ""
+        try:
+            warning = self._ha_config_mod.ha_plain_http_warning(
+                self._ha_host_edit.text())
+        except Exception:
+            warning = ""
+        self._ha_http_warning.setText(warning)
+        self._ha_http_warning.setVisible(bool(warning))
 
     def _ha_refresh_card(self):
         """Fill the card from the stored config (on build, and
@@ -1336,11 +1421,15 @@ class SettingsAdvCardsMixin:
             return
         self._ha_token_edit.clear()
         self._ha_refresh_card()
-        self._ha_status.setText(
+        saved_line = (
             f"Saved — connected to {host}. "
             f"{len(self._ha_discovered)} entit"
             f"{'y' if len(self._ha_discovered) == 1 else 'ies'} "
             "found on the hub.")
+        warning = hac.ha_plain_http_warning(host)
+        if warning:
+            saved_line += " " + warning
+        self._ha_status.setText(saved_line)
         try:
             self._refresh_settings_card_values()
         except Exception:  # noqa: BLE001 — the value line is a nicety
@@ -1623,11 +1712,15 @@ class SettingsAdvCardsMixin:
         except Exception:  # noqa: BLE001 — an unreadable store
             crash_count = 0  # reads as empty
         if on:
-            text = ("On — feedback labels and crash signatures may "
-                    "be recorded locally.")
+            text = ("On - feedback and crash signatures may be "
+                    "recorded on this PC. Recording sends nothing; "
+                    "a report leaves only when you approve it below "
+                    "and send or export it yourself.")
         else:
-            text = ("Off — nothing is recorded. Turn it on to send "
-                    "feedback on an answer or record a crash.")
+            text = ("Off - nothing is recorded. Turn it on to "
+                    "record feedback on this PC or record a crash "
+                    "signature. Reports already filed below can "
+                    "still be previewed, approved and sent.")
         if crash_count:
             text += (f" {crash_count} crash signature"
                      f"{'s' if crash_count != 1 else ''} recorded "
@@ -1636,6 +1729,256 @@ class SettingsAdvCardsMixin:
             label.setText(text)
         except Exception:  # noqa: BLE001 — a status line never
             pass  # breaks Settings
+
+    def _feedback_report_key(self, report):
+        return (
+            str(report.get("kind") or ""),
+            str(report.get("generated_at") or ""),
+            str(report.get("turn_hash")
+                or report.get("words_redacted") or ""))
+
+    def _feedback_report_ready(self, report):
+        try:
+            from voice_assistant.core.gui_facade import (
+                feedback_report as _fr)
+
+            if _fr.report_is_approved(report):
+                return True
+        except Exception:
+            pass
+        approved = getattr(self, "_feedback_session_approved", set())
+        return self._feedback_report_key(report) in approved
+
+    def _selected_feedback_report(self):
+        listing = getattr(self, "lst_feedback_pending", None)
+        reports = getattr(self, "_feedback_pending_reports", [])
+        if listing is None:
+            return None, None
+        index = listing.currentRow()
+        if not 0 <= index < len(reports):
+            return None, None
+        return index, reports[index]
+
+    def _set_feedback_action_status(self, text):
+        label = getattr(self, "_feedback_action_status", None)
+        if label is not None:
+            try:
+                label.setText(text)
+            except Exception:
+                pass
+
+    def _sync_feedback_pending_buttons(self):
+        _index, report = self._selected_feedback_report()
+        ready = report is not None and self._feedback_report_ready(
+            report)
+        states = (
+            ("btn_feedback_approve",
+             report is not None and not ready),
+            ("btn_feedback_email", ready),
+            ("btn_feedback_export", ready),
+            ("btn_feedback_delete", report is not None),
+        )
+        for name, enabled in states:
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(bool(enabled))
+
+    def _refresh_feedback_pending(self, select_index=None):
+        listing = getattr(self, "lst_feedback_pending", None)
+        if listing is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                feedback_report as _fr)
+
+            reports = _fr.pending_reports()
+            titles = [_fr.pending_report_title(report)
+                      for report in reports]
+        except Exception:
+            reports = []
+            titles = []
+        self._feedback_pending_reports = reports
+        listing.blockSignals(True)
+        try:
+            listing.clear()
+            for title in titles:
+                listing.addItem(title)
+            if reports:
+                if select_index is None:
+                    select_index = len(reports) - 1
+                select_index = max(
+                    0, min(select_index, len(reports) - 1))
+                listing.setCurrentRow(select_index)
+        finally:
+            listing.blockSignals(False)
+        label = getattr(self, "_feedback_pending_label", None)
+        if label is not None:
+            if reports:
+                label.setText(
+                    f"Pending reports: {len(reports)} filed on "
+                    "this PC and not sent. Select one, preview "
+                    "exactly what would be sent, approve it, then "
+                    "open the email draft or export it. Delete a "
+                    "report here once you have sent it.")
+            else:
+                label.setText(
+                    "Pending reports: none. A report you file by "
+                    "voice will wait here, unsent, until you "
+                    "preview and approve it.")
+        self._on_feedback_pending_selected(listing.currentRow())
+
+    def _on_feedback_pending_selected(self, _row):
+        preview = getattr(self, "_feedback_preview", None)
+        _index, report = self._selected_feedback_report()
+        if preview is not None:
+            if report is None:
+                preview.setPlainText("")
+            else:
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        feedback_report as _fr)
+
+                    preview.setPlainText(
+                        _fr.report_preview_text(report))
+                except Exception:
+                    preview.setPlainText(
+                        "This report cannot be previewed safely, "
+                        "so it cannot be sent. Delete it here.")
+        self._sync_feedback_pending_buttons()
+
+    def _on_feedback_approve(self):
+        index, report = self._selected_feedback_report()
+        if index is None or report is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                feedback_report as _fr)
+
+            approved = _fr.approve_pending_report(index)
+        except Exception:
+            approved = None
+        if approved is None:
+            self._set_feedback_action_status(
+                "Approval failed - the report is unchanged and "
+                "nothing was sent.")
+            return
+        if not hasattr(self, "_feedback_session_approved"):
+            self._feedback_session_approved = set()
+        self._feedback_session_approved.add(
+            self._feedback_report_key(approved))
+        self._refresh_feedback_pending(select_index=index)
+        self._set_feedback_action_status(
+            "Approved. Nothing has been sent yet - open the "
+            "email draft to vyuk.support@gmail.com and send it "
+            "yourself, or export the report to a file.")
+
+    def _on_feedback_email(self):
+        _index, report = self._selected_feedback_report()
+        if report is None or not self._feedback_report_ready(report):
+            self._set_feedback_action_status(
+                "Approve the selected report first - nothing "
+                "was sent.")
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                feedback_report as _fr)
+
+            draft = _fr.feedback_mailto(report)
+        except Exception:
+            draft = None
+        if not draft:
+            self._set_feedback_action_status(
+                "The email draft could not be built - nothing "
+                "was sent.")
+            return
+        try:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            opened = QDesktopServices.openUrl(QUrl(draft["mailto"]))
+        except Exception:
+            opened = False
+        if opened:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    record_family as _rf)
+
+                _rf.record_egress_quiet(
+                    "diagnostics", "diagnostics",
+                    purpose="you approved it; it sends when "
+                            "you press send in your mail app")
+            except Exception:
+                pass
+            self._set_feedback_action_status(
+                "Email draft opened, addressed to "
+                "vyuk.support@gmail.com with the previewed text "
+                "as the body. It sends only when you press send "
+                "in your mail app. Delete the report here once "
+                "you have sent it.")
+        else:
+            self._set_feedback_action_status(
+                "No mail app opened the draft - nothing was "
+                "sent. Export the report to a file instead and "
+                "attach it to an email to "
+                "vyuk.support@gmail.com.")
+
+    def _on_feedback_export(self):
+        _index, report = self._selected_feedback_report()
+        if report is None or not self._feedback_report_ready(report):
+            self._set_feedback_action_status(
+                "Approve the selected report first - nothing "
+                "was exported.")
+            return
+        try:
+            from .design_system.dialogs import HudDialog
+
+            path = HudDialog.pick_file(
+                self, "Export feedback report",
+                "Choose where to save the approved report. The "
+                "file holds exactly the previewed text.",
+                "Text files (*.txt)", save=True,
+                initial="vyuk-feedback-report.txt")
+        except Exception:
+            path = None
+        if not path:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                feedback_report as _fr)
+
+            written = _fr.export_report(report, path)
+        except Exception:
+            written = None
+        if written is None:
+            self._set_feedback_action_status(
+                "Export failed - no file was written.")
+        else:
+            self._set_feedback_action_status(
+                f"Exported to {written}. The file holds exactly "
+                "the previewed text; attach it to an email to "
+                "vyuk.support@gmail.com when you are ready.")
+
+    def _on_feedback_delete(self):
+        index, report = self._selected_feedback_report()
+        if index is None or report is None:
+            return
+        try:
+            from voice_assistant.core.gui_facade import (
+                feedback_report as _fr)
+
+            deleted = _fr.delete_pending_report(index)
+        except Exception:
+            deleted = False
+        if not deleted:
+            self._set_feedback_action_status(
+                "Delete failed - the report is still filed here.")
+            return
+        approved = getattr(self, "_feedback_session_approved", set())
+        approved.discard(self._feedback_report_key(report))
+        self._refresh_feedback_pending(
+            select_index=max(0, index - 1))
+        self._set_feedback_action_status(
+            "Deleted from this PC. Nothing was sent.")
 
 def _about_hint_text(skill_count, engine: str) -> str:
     """About-page hint, pure (no Qt): the count is live-or-absent,

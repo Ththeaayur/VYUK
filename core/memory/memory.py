@@ -1170,7 +1170,8 @@ class MemoryStore:
 
     def get_memory_context_prompt(self, max_chars: int = 6000,
                                   utterance: str | None = None,
-                                  query: str | None = None) -> str:
+                                  query: str | None = None,
+                                  relevant_only: bool = False) -> str:
         """The memory block both brains fold into their system
         context (cloud: live_client at session start; local:
         local_client on every turn). Framing is a safety property
@@ -1184,7 +1185,18 @@ class MemoryStore:
         a large fact store could flood the system context; the
         local path applies its own tighter budget on top. Whole
         fact lines drop from the end and the drop is disclosed
-        in the block, so the brain knows more exists."""
+        in the block, so the brain knows more exists.
+
+        relevant_only (Batch 6, F-41): with an utterance, only
+        pinned facts and facts sharing tokens with the utterance
+        are included; unrelated facts are left out entirely
+        instead of filling the budget most-recent-first, and the
+        omission is disclosed in the block. The cloud per-turn
+        refresh passes it, so a cloud turn carries the facts
+        matching the words, not a 6000-char pinned-plus-recent
+        fill. Without an utterance it changes nothing: a
+        session-start block has no words to match against and
+        keeps the pinned-plus-recent order the copy describes."""
         facts = [f for f in self.get_all_facts()
                  if str(f.get("category") or "").lower()
                  != "session_summary"]
@@ -1236,11 +1248,24 @@ class MemoryStore:
             (f for f, s in scored
              if not self._fact_is_pinned(f) and s == 0),
             key=_recency, reverse=True)
-        ordered = (pinned + [f for f, _s in relevant] + rest)
+        omitted_unrelated = 0
+        if relevant_only and ask_tokens:
+            ordered = pinned + [f for f, _s in relevant]
+            omitted_unrelated = len(rest)
+            if not ordered and not summary_lines:
+                return ""
+        else:
+            ordered = (pinned + [f for f, _s in relevant] + rest)
         fact_lines = [
             f"- [{f['category'].title()}] {f['key']}: {f['value']}"
             for f in ordered
         ]
+        if omitted_unrelated:
+            fact_lines.append(
+                f"- ({omitted_unrelated} other remembered item(s) "
+                "not shown here because they do not match this "
+                "turn - ask about a topic and the relevant facts "
+                "will surface.)")
 
         # The summaries block is ALWAYS included when it exists
         # (its own small cap above); it does not compete inside

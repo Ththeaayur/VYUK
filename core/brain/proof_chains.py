@@ -487,6 +487,7 @@ def render_booking_trail(trail: dict) -> str:
 import ast
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -495,6 +496,7 @@ import wave
 from .teach import live_chain, profile_builder
 
 __all__ = [
+    "bundled_python_path",
     "libreoffice_engine_values",
     "parse_unittest_failure",
     "reproduce_test",
@@ -577,9 +579,17 @@ def libreoffice_engine_values(path, model: dict, *, timeout: int = 180) -> dict:
 
 def _run_capture(cmd, cwd, timeout: int = 120) -> tuple[int, str]:
     """Run ``cmd`` in ``cwd``; return (returncode, combined output)."""
+    kwargs: dict = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NO_WINDOW", 0)
+    if cmd and str(cmd[0]) != sys.executable:
+        kwargs["env"] = {
+            key: value for key, value in os.environ.items()
+            if key not in ("PYTHONHOME", "PYTHONPATH")}
     try:
         proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout, **kwargs)
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
     except subprocess.TimeoutExpired:
         return -1, "the test run timed out"
@@ -589,7 +599,43 @@ def _run_capture(cmd, cwd, timeout: int = 120) -> tuple[int, str]:
         return -1, f"could not run the test command: {exc}"
 
 
-def _pytest_available() -> bool:
+def _is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False)
+                or hasattr(sys, "_MEIPASS"))
+
+
+def bundled_python_path() -> Path | None:
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates = (
+        exe_dir / "_internal" / "python" / "python.exe",
+        exe_dir / "python" / "python.exe",
+        exe_dir / "_internal" / "python" / "python",
+        exe_dir / "python" / "python",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+_FROZEN_NO_PYTHON_REASON = (
+    "I cannot run tests from the installed app yet: this build "
+    "has no bundled Python interpreter, and the app program "
+    "itself cannot run test code. The fix-a-bug proof needs a "
+    "build that ships the bundled Python, or a source checkout "
+    "where a real Python is available.")
+
+
+def _test_interpreter() -> str | None:
+    if not _is_frozen():
+        return sys.executable
+    bundled = bundled_python_path()
+    return str(bundled) if bundled is not None else None
+
+
+def _pytest_available(interpreter: str | None = None) -> bool:
+    if interpreter is not None and interpreter != sys.executable:
+        return False
     import importlib.util
     return importlib.util.find_spec("pytest") is not None
 
@@ -646,18 +692,22 @@ def _derive_test_file(test: str, repo_path) -> str | None:
     return str(candidate) if candidate.exists() else None
 
 
-def _neighbour_failures(runner: str, test_file, repo_path) -> set:
+def _neighbour_failures(runner: str, test_file, repo_path,
+                        interpreter: str | None = None) -> set:
     """Failure-set of the whole test file (the neighbour suite)."""
     if not test_file:
         return set()
+    interpreter = interpreter or _test_interpreter()
+    if interpreter is None:
+        return set()
     if runner == "pytest":
         _rc, output = _run_capture(
-            [sys.executable, "-m", "pytest", str(test_file), "-q"],
+            [interpreter, "-m", "pytest", str(test_file), "-q"],
             repo_path)
         return set(re.findall(r"FAILED (\S+::\S+)", output or ""))
     module = Path(str(test_file)).stem
     _rc, output = _run_capture(
-        [sys.executable, "-m", "unittest", module], repo_path)
+        [interpreter, "-m", "unittest", module], repo_path)
     failures = set()
     for match in _UNITTEST_FAIL_RE.finditer(output or ""):
         # group(2) is already the full dotted id.
@@ -682,18 +732,21 @@ def reproduce_test(test: str, repo_path, test_file=None) -> dict:
                 "reason": f"no repo at {repo_path}"}
     if not (test or "").strip():
         return {"ok": False, "reason": "no test was named to reproduce"}
+    interpreter = _test_interpreter()
+    if interpreter is None:
+        return {"ok": False, "reason": _FROZEN_NO_PYTHON_REASON}
     test_file = test_file or _derive_test_file(test, repo)
-    if _pytest_available():
+    if _pytest_available(interpreter):
         runner = "pytest"
         _rc, output = _run_capture(
-            [sys.executable, "-m", "pytest", str(test), "-q"], repo)
+            [interpreter, "-m", "pytest", str(test), "-q"], repo)
         failure = parse_test_failure(output)
         test_id = (failure or {}).get("test") or test
     else:
         runner = "unittest"
         dotted = (test or "").replace(".py", "").replace("::", ".")
         _rc, output = _run_capture(
-            [sys.executable, "-m", "unittest", dotted], repo)
+            [interpreter, "-m", "unittest", dotted], repo)
         failure = parse_unittest_failure(output)
         test_id = (failure or {}).get("test") or dotted
     if failure is None:
@@ -702,7 +755,7 @@ def reproduce_test(test: str, repo_path, test_file=None) -> dict:
                           "there is no bug to fix here (or the run "
                           "errored before the test ran)",
                 "runner": runner, "output_tail": (output or "")[-1000:]}
-    before = _neighbour_failures(runner, test_file, repo)
+    before = _neighbour_failures(runner, test_file, repo, interpreter)
     return {"ok": True, "test": test_id, "failure": failure,
             "before_failures": sorted(before), "runner": runner,
             "output_tail": (output or "")[-1000:]}
@@ -758,14 +811,17 @@ def verify_test_fix(test: str, repo_path, test_file=None,
         before = set(_as_list(before_failures, "before_failures"))
     except ValueError as exc:
         return {"ok": False, "reason": str(exc)}
+    interpreter = _test_interpreter()
+    if interpreter is None:
+        return {"ok": False, "reason": _FROZEN_NO_PYTHON_REASON}
     test_file = test_file or _derive_test_file(test, repo)
     _rc, diff_text = _run_capture(["git", "-C", str(repo), "diff"],
                                   repo)
     offending = check_minimal_diff(diff_text, suspects)
-    if _pytest_available():
+    if _pytest_available(interpreter):
         runner = "pytest"
         _rc, output = _run_capture(
-            [sys.executable, "-m", "pytest", str(test), "-q"], repo)
+            [interpreter, "-m", "pytest", str(test), "-q"], repo)
         failure = parse_test_failure(output)
         test_id = (failure or {}).get("test") or test
         fixed_now = failure is None
@@ -773,11 +829,11 @@ def verify_test_fix(test: str, repo_path, test_file=None,
         runner = "unittest"
         dotted = (test or "").replace(".py", "").replace("::", ".")
         _rc, output = _run_capture(
-            [sys.executable, "-m", "unittest", dotted], repo)
+            [interpreter, "-m", "unittest", dotted], repo)
         failure = parse_unittest_failure(output)
         test_id = (failure or {}).get("test") or dotted
         fixed_now = failure is None
-    after = _neighbour_failures(runner, test_file, repo)
+    after = _neighbour_failures(runner, test_file, repo, interpreter)
     comparison = compare_failure_sets(before, after, test_id)
     # compare_failure_sets derives "fixed" from set membership;
     # the re-run above is the same fact — keep them consistent.

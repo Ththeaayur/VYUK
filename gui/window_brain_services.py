@@ -674,6 +674,40 @@ class BrainServicesMixin:
                         else "Check for updates")
             btn.setEnabled(True)
 
+    def _open_update_download_page(self, info=None):
+        """Open the installer download page for a manual
+        install update. The engine message already names the
+        page; this is the one-tap link to it. Never raises."""
+        info = info if isinstance(info, dict) else (
+            getattr(self, "_update_info", None) or {})
+        url = str(info.get("download_url") or "").strip()
+        label = getattr(self, "update_label", None)
+        if not url:
+            if label is not None:
+                message = str(info.get("message") or "").strip()
+                if message:
+                    label.setText(message)
+            return False
+        try:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            opened = bool(QDesktopServices.openUrl(QUrl(url)))
+            if opened:
+                try:
+                    from voice_assistant.core.gui_facade import (
+                        record_family as _rf)
+
+                    _rf.record_egress_quiet(
+                        "browser", "browser-request",
+                        purpose="to open the update download "
+                                "page")
+                except Exception:
+                    pass
+            return opened
+        except Exception:
+            return False
+
     def _on_updates_clicked(self):
         """About card update button (v5.2 — a real updater now, not a
         placebo). Two-step by state: with no staged offer it runs the
@@ -685,6 +719,9 @@ class BrainServicesMixin:
             return
         label = getattr(self, "update_label", None)
         info = getattr(self, "_update_info", None)
+        if isinstance(info, dict) and info.get("manual_install"):
+            self._open_update_download_page(info)
+            return
         self._update_busy = True
         _btn_updates = getattr(self, "btn_updates", None)
         if _btn_updates is not None:
@@ -798,6 +835,18 @@ class BrainServicesMixin:
                 if notes:
                     line += f" {notes}"
                 label.setText(line)
+            elif info.get("manual_install"):
+                self._update_info = info
+                line = (f"VYUK {version} is available"
+                        + (f" (you have {current})" if current
+                           else "")
+                        + ".")
+                if reason:
+                    line += f" {reason}"
+                if notes:
+                    line += f" {notes}"
+                label.setText(line)
+                btn.setText("Open download page")
             else:
                 self._update_info = info
                 line = (f"VYUK {version} is available"
@@ -986,7 +1035,18 @@ class BrainServicesMixin:
             return
         info = getattr(self, "_update_info", None) or {}
         version = str(info.get("version", "")).strip()
-        if state == "staged":
+        if state in ("needs_manual", "manual_install"):
+            label.setText((payload or "").strip() or str(
+                info.get("message") or "").strip())
+            if not isinstance(info, dict) or not info:
+                info = {"manual_install": True}
+            else:
+                info = dict(info)
+                info["manual_install"] = True
+            self._update_info = info
+            btn.setText("Open download page")
+            btn.setEnabled(True)
+        elif state == "staged":
             label.setText(
                 f"VYUK {version} is downloaded — restart VYUK to install it.")
             btn.setText("Ready to install on restart")

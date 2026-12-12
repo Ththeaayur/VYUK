@@ -674,7 +674,7 @@ def _translate_segments(segments, source_lang, target_lang, _opener=None,
         prompt = _TRANSLATE_PROMPT.format(src=source_lang, dst=target_lang,
                                           lines=lines)
         text, err = _gemini_call(prompt, None, _opener=_opener,
-                                 _client_factory=_client_factory)
+                                 _client_factory=_client_factory, caller="audio_localise")
         if err is not None:
             return None, err
         if text is None or not str(text).strip():

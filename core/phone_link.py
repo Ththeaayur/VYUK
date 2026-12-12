@@ -545,8 +545,44 @@ class PhoneLinkDriver:
         return False, "this driver cannot open the Calls tab"
 
     def search_and_call(self, number, name):
-        """(True, detail) when Call was tapped for the number."""
-        return False, "this driver cannot place a call"
+        tree = self._wait_tree(
+            _SETUP_MARKERS + _PERMISSION_MARKERS + ("search",))
+        if any(m in tree for m in _SETUP_MARKERS):
+            return False, ("Phone Link is showing its pair-your-phone "
+                           "screen — no phone is paired")
+        if any(m in tree for m in _PERMISSION_MARKERS):
+            return False, ("Phone Link is asking for calls permission "
+                           "— allow it in the app first")
+        typed_detail = ""
+        def type_probe():
+            nonlocal typed_detail
+            try:
+                from .desktop.uia_type import uia_type_text
+                for field in _SEARCH_NAMES:
+                    typed = uia_type_text(
+                        field, number,
+                        window_title=PHONE_LINK_WINDOW_TITLE)
+                    typed_detail = str(typed or "")
+                    if "0 match" not in typed_detail.lower() \
+                            and "no match" not in typed_detail.lower():
+                        return typed_detail
+            except Exception as exc:
+                typed_detail = "could not type the number (%s)" % exc
+            return None
+        typed, _attempts = _poll_until(
+            type_probe, timeout=self._poll_timeout,
+            interval=self._poll_interval,
+            sleep=self._sleep, clock=self._clock)
+        if typed is None:
+            return False, (
+                "timed out waiting for a search box in Phone "
+                "Link's Calls tab - the app's layout may have "
+                "changed (%s)" % typed_detail)
+        self._wait_tree(("call",), timeout=3.0)
+        ok, detail = self._click_any(_CALL_BUTTON_NAMES)
+        if not ok:
+            return False, detail
+        return True, "Call tapped for %s" % (name or number)
 
     def read_call_state(self):
         """{"state", "detail"} — state in {"in_call", "dialing",
@@ -610,6 +646,28 @@ def _tree_text(state_detail: str) -> str:
 # control names can change with an app update. They live in one
 # place so a field correction is a one-line change, not a hunt.
 _NOTIFICATIONS_NAV_NAME = "Notifications"
+_CALLS_NAV_NAMES = ("Calls", "Call")
+_SEARCH_NAMES = ("Search", "Search contacts", "Find a contact",
+                 "Type a name or number")
+_CALL_BUTTON_NAMES = ("Call", "Voice call", "Dial")
+_END_CALL_NAMES = ("End call", "Hang up", "End")
+_NOTIFICATIONS_NAV_NAMES = ("Notifications", "Notification")
+
+
+def _poll_until(probe, timeout=10.0, interval=0.4,
+                sleep=None, clock=None):
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    deadline = clock() + max(0.0, float(timeout))
+    attempts = 0
+    while True:
+        attempts += 1
+        result = probe()
+        if result:
+            return result, attempts
+        if clock() >= deadline:
+            return None, attempts
+        sleep(min(float(interval), max(0.0, deadline - clock())))
 # Lines that are app chrome, never a notification, dropped by
 # the parser before grouping. Names only — the app names
 # "messages", "calls" and "photos" are deliberately NOT here:
@@ -802,6 +860,11 @@ def extract_signin_code(text: str) -> dict:
 
 
 class WindowsPhoneLinkDriver(PhoneLinkDriver):
+    _poll_timeout = 12.0
+    _poll_interval = 0.4
+    _sleep = staticmethod(time.sleep)
+    _clock = staticmethod(time.monotonic)
+
     """The real driver: GUI automation of the Phone Link app.
 
     Windows-only. Every Windows seam is imported lazily inside
@@ -919,14 +982,59 @@ class WindowsPhoneLinkDriver(PhoneLinkDriver):
         except Exception:  # noqa: BLE001 — tree unreadable
             return ""
 
+    def _click_any(self, names, timeout=None):
+        last = (False, "no control tried")
+        def probe():
+            nonlocal last
+            for name in names:
+                ok, detail = self._uia_click(name)
+                last = (ok, detail)
+                if ok:
+                    return last
+            return None
+        result, _attempts = _poll_until(
+            probe,
+            timeout=self._poll_timeout if timeout is None else timeout,
+            interval=self._poll_interval,
+            sleep=self._sleep, clock=self._clock)
+        if result is not None:
+            return result
+        return False, (
+            "timed out waiting for a usable %s control in "
+            "Phone Link (%s)" % (names[0], last[1]))
+
+    def _wait_tree(self, markers, timeout=None):
+        def probe():
+            tree = _tree_text(self._read_tree())
+            if tree and any(m in tree for m in markers):
+                return tree
+            return None
+        result, _attempts = _poll_until(
+            probe,
+            timeout=self._poll_timeout if timeout is None else timeout,
+            interval=self._poll_interval,
+            sleep=self._sleep, clock=self._clock)
+        return result or ""
+
     def open_calls(self):
-        ok, detail = self._uia_click(_CALLS_NAV_NAME)
+        ok, detail = self._click_any(_CALLS_NAV_NAMES)
         if not ok:
+            tree = self._wait_tree(_SETUP_MARKERS, timeout=2.0)
+            if any(m in tree for m in _SETUP_MARKERS):
+                return False, ("Phone Link opened on its "
+                               "pair-your-phone screen - no "
+                               "phone is paired")
             return False, detail
-        tree = _tree_text(self._read_tree())
+        tree = self._wait_tree(
+            _SETUP_MARKERS + _PERMISSION_MARKERS
+            + ("search", "call"))
         if any(m in tree for m in _SETUP_MARKERS):
             return False, ("Phone Link opened on its pair-your-phone "
                            "screen — no phone is paired")
+        if not tree:
+            return False, ("Calls was tapped, but Phone Link did "
+                           "not settle into a readable Calls tab "
+                           "in time - unverified")
         return True, "Calls tab opened"
 
     def search_and_call(self, number, name):
@@ -976,16 +1084,17 @@ class WindowsPhoneLinkDriver(PhoneLinkDriver):
                 "detail": "Phone Link shows no active call"}
 
     def end_call(self):
-        ok, detail = self._uia_click(_END_CALL_NAME)
+        ok, detail = self._click_any(_END_CALL_NAMES)
         if not ok:
             return False, detail
         return True, "End call tapped"
 
     def open_notifications(self):
-        ok, detail = self._uia_click(_NOTIFICATIONS_NAV_NAME)
+        ok, detail = self._click_any(_NOTIFICATIONS_NAV_NAMES)
         if not ok:
             return False, detail
-        tree = _tree_text(self._read_tree())
+        tree = self._wait_tree(
+            _SETUP_MARKERS + ("notification",))
         if any(m in tree for m in _SETUP_MARKERS):
             return False, ("Phone Link opened on its pair-your-phone "
                            "screen — no phone is paired")

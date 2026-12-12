@@ -101,14 +101,18 @@ of honest outcomes (done / unverified / failed) and the guard
 idea, which are ideas, not code.
 
 Field check owed (cannot be done from the lab): on his Windows
-machine, with real WhatsApp — a real message to a real person
+machine, with real WhatsApp - a real message to a real person
 sent by VYUK's own press, the guard proven on the right
-conversation, a deliberate wrong-conversation test refused, and
-the Voice Access step proven (the owner says "press Enter" and
-the message sends). Phase 14 (14b) pays that debt with the
+conversation, a deliberate wrong-conversation test refused (the
+intended name visible only in the chat list must refuse), the
+header geometry proven at his window sizes and display scaling,
+and the Voice Access step proven (the owner says "press Enter"
+and the message sends). Phase 14 (14b) pays that debt with the
 real-send proof; the open-tab question (D-A48) is probed there
-too — whether wa.me reuses the logged-in WhatsApp Web session
-or opens a second one.
+too - whether wa.me reuses the logged-in WhatsApp Web session
+or opens a second one. Until that check, session reuse is
+untested: if wa.me opens a fresh logged-out session, the header
+cannot verify and the send refuses rather than guessing.
 """
 
 from __future__ import annotations
@@ -181,7 +185,7 @@ _VA_CONFIG_VALUE = "Configuration"
 # Seams (module-level overridables, following the tree's seam
 # discipline — cf. connector_sync.sync_state_path). Tests replace
 # these; production code never touches them.
-screen_reader = None       # callable() -> str | None (screen text)
+screen_reader = None
 registry_reader = None     # callable(key, value) -> int | str | None
 url_opener = None          # callable(url) -> bool
 # Phase 14 (14b): the Enter press seam. callable() -> str, the
@@ -312,31 +316,25 @@ def is_press_enter_phrase(text) -> bool:
     return _norm(text) in _PRESS_ENTER_PHRASES
 
 
-def _header_matches(screen_text, recipient_name, number_digits,
+def _header_matches(header_text, recipient_name, number_digits,
                     exclude_text="") -> bool:
-    """The conversation-header half of the guard (factored out
-    of ``guard_check``, Wave 4a W-50, so the read action can
-    prove the open thread is the right person's without a
-    message to check): does the screen read-back show the
-    recipient's name (as whole words — a bare substring would
-    let "Al" match "Alice") OR the resolved number (which may
-    appear spaced, dashed or parenthesised)?
+    """Does the OPEN conversation header text show the recipient?
 
-    ``exclude_text`` is removed from the corpus first: the
-    header evidence must come from text that is NOT the message
-    itself, or a message mentioning the recipient ("hello Mum")
-    would satisfy the header check for a wrong conversation.
-    (Residual limit, stated honestly: the read-back is the whole
-    screen, so a name visible elsewhere on it — e.g. another row
-    in the chat list — could still satisfy the header check; the
-    box check must also pass for a send, and the field check's
-    deliberate wrong-conversation test must prove the guard
-    refuses in practice.) An empty read-back is False, never a
-    pass: no eyes means no proof.
+    ``header_text`` is only the header region of the open
+    conversation pane (see ``extract_header_text``), never the
+    whole screen: a name in the chat list, in another window, or
+    in the browser address bar is not evidence about which
+    conversation is open. The name must match as whole words (a
+    bare substring would let "Al" match "Alice"), or the resolved
+    number must appear (spaced, dashed or parenthesised; WhatsApp
+    shows the bare number when it is not in contacts).
+    ``exclude_text`` is removed first so the message itself
+    mentioning the recipient ("hello Mum") cannot satisfy the
+    header check. Empty header text is False, never a pass.
     """
-    if screen_text is None or not str(screen_text).strip():
+    if header_text is None or not str(header_text).strip():
         return False
-    corpus = _norm(screen_text)
+    corpus = _norm(header_text)
     header_corpus = (corpus.replace(_norm(exclude_text), "")
                      if str(exclude_text or "").strip() else corpus)
     name_ok = False
@@ -351,35 +349,180 @@ def _header_matches(screen_text, recipient_name, number_digits,
     return bool(name_ok or number_ok)
 
 
-def guard_check(screen_text, recipient_name, number_digits, text):
-    """The conversation guard (pure): does the screen read-back
-    prove the open conversation is the right person's AND the
+_PANE_LEFT_FRACTION = 0.30
+_CHROME_MIN_PX = 64
+_CHROME_FRACTION = 0.085
+_HEADER_BAND_FRACTION = 0.28
+_CHROME_LINE_MARKERS = ("wa.me", "web.whatsapp", "t.me/",
+                        "web.telegram", "whatsapp.com")
+
+
+def _word_box(word):
+    if not isinstance(word, dict):
+        return None
+    text = str(word.get("text") or word.get("word") or "").strip()
+    if not text:
+        return None
+    try:
+        left = float(word["left"])
+        top = float(word["top"])
+        right = float(word["right"])
+        bottom = float(word["bottom"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if right <= left or bottom <= top:
+        return None
+    return {"text": text, "left": left, "top": top,
+            "right": right, "bottom": bottom}
+
+
+def _word_lines(boxes):
+    lines = []
+    for box in sorted(boxes, key=lambda b: (b["top"], b["left"])):
+        height = box["bottom"] - box["top"]
+        placed = False
+        for line in lines:
+            tolerance = max(6.0, 0.6 * max(height, line["height"]))
+            if abs(box["top"] - line["top"]) <= tolerance:
+                line["boxes"].append(box)
+                line["height"] = max(line["height"], height)
+                placed = True
+                break
+        if not placed:
+            lines.append({"top": box["top"], "height": height,
+                          "boxes": [box]})
+    for line in lines:
+        line["boxes"].sort(key=lambda b: b["left"])
+        line["text"] = " ".join(b["text"] for b in line["boxes"])
+    lines.sort(key=lambda line: line["top"])
+    return lines
+
+
+def _pane_boxes(words, rect):
+    if not rect:
+        return None, None, None
+    try:
+        win_left, win_top, win_right, win_bottom = (
+            float(v) for v in rect)
+    except (TypeError, ValueError):
+        return None, None, None
+    width = win_right - win_left
+    height = win_bottom - win_top
+    if width <= 0 or height <= 0:
+        return None, None, None
+    boxes = [b for b in (_word_box(w) for w in (words or []))
+             if b is not None]
+    pane_left = win_left + _PANE_LEFT_FRACTION * width
+    chrome_bottom = win_top + max(_CHROME_MIN_PX,
+                                  _CHROME_FRACTION * height)
+    pane = [b for b in boxes
+            if (b["left"] + b["right"]) / 2.0 >= pane_left
+            and b["top"] >= chrome_bottom
+            and b["left"] < win_right
+            and b["top"] < win_bottom]
+    return pane, win_top, height
+
+
+def extract_header_text(words, rect):
+    """The open conversation header text, from OCR word boxes and
+    the foreground window rect, or None when it cannot be
+    isolated. WhatsApp Web and Telegram Web put the chat list in
+    a left pane and the open conversation in the right pane with
+    its header at the top of that pane, below the browser chrome.
+    Only the topmost lines of the right pane count, so the chat
+    list, the address bar (whose wa.me URL carries the intended
+    number even when another chat is open) and messages further
+    down the thread cannot satisfy the guard. The geometry is
+    proportional and fail-closed: a layout it cannot read yields
+    None and the send refuses; the exact fractions still need
+    proving on the owner's real browser and window sizes.
+    """
+    pane, win_top, height = _pane_boxes(words, rect)
+    if not pane:
+        return None
+    band_bottom = win_top + _HEADER_BAND_FRACTION * height
+    lines = [line for line in _word_lines(pane)
+             if line["top"] <= band_bottom
+             and not any(marker in _norm(line["text"])
+                         for marker in _CHROME_LINE_MARKERS)]
+    if not lines:
+        return None
+    first = lines[0]
+    limit = first["top"] + max(36.0, 2.4 * first["height"])
+    header_lines = [line["text"] for line in lines
+                    if line["top"] <= limit]
+    joined = " ".join(header_lines).strip()
+    return joined or None
+
+
+def extract_pane_text(words, rect):
+    """All readable text in the open conversation pane (right
+    pane, below the browser chrome), in reading order, or None
+    when the pane cannot be isolated. The pre-filled message and
+    the thread read-back are checked here, not on the whole
+    screen, so a chat-list preview cannot satisfy them."""
+    pane, _win_top, _height = _pane_boxes(words, rect)
+    if not pane:
+        return None
+    joined = " ".join(line["text"] for line in _word_lines(pane))
+    return joined.strip() or None
+
+
+def _normalise_probe(probe):
+    if probe is None:
+        return None
+    if isinstance(probe, dict):
+        text = probe.get("text")
+        if text is None or not str(text).strip():
+            return None
+        return {"text": str(text),
+                "header_text": probe.get("header_text"),
+                "pane_text": probe.get("pane_text")}
+    if not str(probe).strip():
+        return None
+    return {"text": str(probe), "header_text": None,
+            "pane_text": None}
+
+
+def guard_check(probe, recipient_name, number_digits, text):
+    """The conversation guard (pure): does the screen probe prove
+    the OPEN conversation is the right person's AND the
     pre-filled text is the approved text?
 
-    Returns (ok, reason). The header proves the conversation when
-    it shows the recipient's name OR the resolved number (WhatsApp
-    shows the bare number when the number is not in contacts — the
-    guard compares the number, which is what was resolved, so it
-    still works). The box proves the text when the approved text
-    appears, normalised. An empty read-back is a failure, never a
-    pass: no eyes means no proof.
+    ``probe`` is {"text", "header_text", "pane_text"} from
+    ``read_screen_probe``. A plain string (whole-screen text with
+    no header isolation) can never pass: the name appearing
+    somewhere on screen, including the chat-list row, does not
+    prove which conversation Enter would send to. Returns
+    (ok, reason) with reason one of could_not_read_screen,
+    header_unverifiable, header_mismatch, box_mismatch, match.
     """
-    if screen_text is None or not str(screen_text).strip():
+    normalised = _normalise_probe(probe)
+    if normalised is None:
         return False, "could_not_read_screen"
-    if not _header_matches(screen_text, recipient_name, number_digits,
-                           exclude_text=text):
+    header_text = normalised.get("header_text")
+    if header_text is None or not str(header_text).strip():
+        return False, "header_unverifiable"
+    if not _header_matches(header_text, recipient_name,
+                           number_digits, exclude_text=text):
         return False, "header_mismatch"
-    if _norm(text) not in _norm(screen_text):
+    box_corpus = normalised.get("pane_text") or normalised["text"]
+    if _norm(text) not in _norm(box_corpus):
         return False, "box_mismatch"
     return True, "match"
 
 
-def thread_contains(screen_text, text) -> bool:
-    """True when the approved text appears in the thread read-back
-    (normalised). Used by verify; an empty read-back is False."""
-    if screen_text is None or not str(screen_text).strip():
+def thread_contains(probe, text) -> bool:
+    """True when the approved text appears in the open
+    conversation pane read-back (normalised). A structured probe
+    is checked in its pane text; a plain string keeps the old
+    whole-text behaviour for this helper only (verify adds the
+    header requirement on top). Empty read-back is False."""
+    normalised = _normalise_probe(probe)
+    if normalised is None:
         return False
-    return _norm(text) in _norm(screen_text)
+    corpus = normalised.get("pane_text") or normalised["text"]
+    return _norm(text) in _norm(corpus)
 
 
 # ---------------------------------------------------------------------------
@@ -524,14 +667,20 @@ def resolve_recipient(recipient, contacts_loader=None):
 # Screen read-back (seam) — the guard's eyes
 # ---------------------------------------------------------------------------
 
-def _default_screen_text() -> str | None:
-    """The screen as text: the foreground window title + focused
-    control (the UIA probe, desktop_snapshot) plus the OCR text
-    of a screenshot (the tree's native OCR pipeline). Best-effort
-    and never raising: None means "no eyes here" (the lab, a
-    headless run, a missing OCR engine) — the guard treats that
-    as a failure, never a pass."""
-    parts: list[str] = []
+def _default_screen_probe():
+    """The structured screen probe: whole-screen OCR text plus
+    the isolated open-conversation header and pane text. The OCR
+    word boxes carry true screen coordinates and the foreground
+    window rect anchors the geometry, so the header comes from
+    the top of the conversation pane only. When either the boxes
+    or the rect are unavailable the header stays None and the
+    guard refuses: whole-screen text alone cannot prove which
+    conversation is open. Best-effort and never raising; None
+    means no eyes here.
+    """
+    parts = []
+    words = None
+    rect = None
     try:
         from .desktop.uia_discover import desktop_snapshot
         snap = desktop_snapshot()
@@ -540,7 +689,7 @@ def _default_screen_text() -> str | None:
                 value = snap.get(key)
                 if value:
                     parts.append(str(value))
-    except Exception:  # noqa: BLE001 — the probe is best-effort
+    except Exception:
         pass
     try:
         from .desktop import vision_capture as _vc
@@ -559,23 +708,40 @@ def _default_screen_text() -> str | None:
                     texts.append(text.strip())
             if texts:
                 parts.append(" ".join(texts))
-    except Exception:  # noqa: BLE001 — OCR is a fallback, not a gate
-        pass
-    joined = " ".join(p for p in parts if p.strip())
-    return joined or None
+        try:
+            rect = _vc.foreground_window_rect()
+        except Exception:
+            rect = None
+    except Exception:
+        words = None
+    joined = " ".join(part for part in parts if part.strip())
+    if not joined:
+        return None
+    return {"text": joined,
+            "header_text": extract_header_text(words, rect),
+            "pane_text": extract_pane_text(words, rect)}
 
 
-def read_screen_text(reader=None) -> str | None:
-    """The screen as text, via the injected reader (tests) or the
-    real acquisition (production). Never raises; None means no
-    eyes here."""
+def read_screen_probe(reader=None):
+    """The screen probe, via the injected reader (tests) or the
+    real acquisition (production). A reader may return a probe
+    dict or a plain string; a plain string normalises to a probe
+    with no header, which the guard refuses. Never raises; None
+    means no eyes here."""
     fn = reader if reader is not None else screen_reader
     try:
         if fn is not None:
-            return fn()
-        return _default_screen_text()
-    except Exception:  # noqa: BLE001 — read-back never breaks a call
+            return _normalise_probe(fn())
+        return _default_screen_probe()
+    except Exception:
         return None
+
+
+def read_screen_text(reader=None) -> str | None:
+    """The whole-screen text part of the probe, for callers that
+    only need text. Never raises; None means no eyes here."""
+    probe = read_screen_probe(reader=reader)
+    return probe["text"] if probe else None
 
 
 # ---------------------------------------------------------------------------
@@ -724,27 +890,31 @@ def _receipts(limit: int = _RECEIPT_LIMIT) -> list:
 
 _TOOL_DESCRIPTION = (
     "WhatsApp send via the official wa.me Click to Chat link "
-    "(SOCIAL — Phase 1, approved design; Phase 14 (14b) promotes "
+    "(SOCIAL Phase 1, approved design; Phase 14 (14b) promotes "
     "the fallback to the primary path by owner order): prepare "
-    "resolves the recipient from contact cards (never guesses — a "
-    "missing number or an ambiguous name refuses) and drafts the "
-    "exact text for approval; open opens wa.me/<number>?text=... "
-    "and verifies the conversation header and the pre-filled text "
-    "before arming; send re-runs the guard and presses Enter "
-    "through the desktop input ladder, recording a send_attempted "
-    "receipt; verify reads the thread back and reports done only "
-    "when the message is seen in the thread AND the send was "
-    "confirmed (VYUK's own press, the owner's spoken 'press "
-    "Enter' via Windows Voice Access, or a tap on the one-tap "
-    "path). The owner may still send by voice instead — the choice "
-    "is per send. read (Wave 4a, W-50) opens a named person's "
-    "thread and returns the recent incoming messages as read, "
-    "newest at the end. Telegram (Wave 4a, W-51, D-51) sends the "
-    "same way over the official t.me link. Confirm-gated; receipts "
-    "only (who, when, platform, done/unverified/failed — never the "
-    "message text). No calls, no groups, no automatic replies, no "
-    "Messenger/Instagram yet (D-51: Telegram next, the others "
-    "deferred)."
+    "resolves the recipient from contact cards (never guesses - "
+    "a missing number or an ambiguous name refuses) and drafts "
+    "the exact text for approval; open opens "
+    "wa.me/<number>?text=... and verifies the OPEN conversation "
+    "header (the top of the conversation pane, not the chat "
+    "list) and the pre-filled text before arming, refusing "
+    "plainly and sending nothing when the header cannot be "
+    "verified; send re-runs that guard and presses Enter "
+    "through the desktop input ladder, recording a "
+    "send_attempted receipt; verify reads the thread back and "
+    "reports done only when the message is seen in the thread "
+    "AND the send was confirmed (VYUK's own press, the owner's "
+    "spoken 'press Enter' via Windows Voice Access, or a tap on "
+    "the one-tap path). The owner may still send by voice "
+    "instead - the choice is per send. read (Wave 4a, W-50) "
+    "opens a named person's thread, verifies its header, and "
+    "returns the recent incoming messages as read, newest at "
+    "the end. Telegram (Wave 4a, W-51, D-51) sends the same way "
+    "over the official t.me link. Confirm-gated; receipts only "
+    "(who, when, platform, done/unverified/failed - never the "
+    "message text). No calls, no groups, no automatic replies, "
+    "no Messenger/Instagram yet (D-51: Telegram next, the "
+    "others deferred)."
 )
 
 
@@ -985,7 +1155,7 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
                      draft_id=state.get("draft_id"))
     # The guard: read the conversation back and prove it is the
     # right one BEFORE anyone sends anything.
-    screen = read_screen_text(reader=_reader)
+    screen = read_screen_probe(reader=_reader)
     guard_ok, guard_reason = guard_check(
         screen, name, number, given_text)
     if not guard_ok:
@@ -999,8 +1169,13 @@ def _action_open(draft_id, text, _reader=None, _opener=None,
                              "not be read back, so the open chat "
                              "was not proven to be the right one",
                          "header_mismatch": "the open conversation "
-                             "does not show the recipient's name or "
-                             "number",
+                             "header does not show the recipient's "
+                             "name or number, so Enter could send "
+                             "to the wrong conversation",
+                         "header_unverifiable": "the open "
+                             "conversation header could not be read "
+                             "on its own, so the conversation was "
+                             "not proven to be the right one",
                          "box_mismatch": "the pre-filled message "
                              "does not match the approved text",
                      }.get(guard_reason, guard_reason),
@@ -1106,7 +1281,7 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
     # the pre-filled text must STILL match before anything is
     # pressed. A guard failure clears the draft — the chain
     # restarts from prepare, nothing is typed anywhere.
-    screen = read_screen_text(reader=_reader)
+    screen = read_screen_probe(reader=_reader)
     guard_ok, guard_reason = guard_check(
         screen, name, number, given_text)
     if not guard_ok:
@@ -1120,8 +1295,13 @@ def _action_send(draft_id, text, _reader=None, _presser=None):
                              "not be read back, so the open chat "
                              "was not proven to be the right one",
                          "header_mismatch": "the open conversation "
-                             "does not show the recipient's name or "
-                             "number",
+                             "header does not show the recipient's "
+                             "name or number, so Enter could send "
+                             "to the wrong conversation",
+                         "header_unverifiable": "the open "
+                             "conversation header could not be read "
+                             "on its own, so the conversation was "
+                             "not proven to be the right one",
                          "box_mismatch": "the pre-filled message "
                              "does not match the approved text",
                      }.get(guard_reason, guard_reason),
@@ -1199,7 +1379,7 @@ def _action_verify(draft_id, text, _reader=None):
     # still has to prove it landed.
     pressed = bool(state.get("vyuk_pressed"))
     confirmed = heard or pressed
-    screen = read_screen_text(reader=_reader)
+    screen = read_screen_probe(reader=_reader)
     if screen is None:
         if confirmed:
             # The send was confirmed (owner's "press Enter" or
@@ -1224,7 +1404,9 @@ def _action_verify(draft_id, text, _reader=None):
                               "and no send has been confirmed — "
                               "say 'press Enter' to send, then "
                               "verify again"})
-    in_thread = thread_contains(screen, given_text)
+    in_thread = thread_contains(screen, given_text) and \
+        _header_matches(screen.get("header_text"), name, number,
+                        exclude_text=given_text)
     # Phase 19 item 4 (D4): the verify step checks the sent text
     # still contains the disclosure — a send whose disclosure was
     # stripped by the app or the platform is reported as
@@ -1374,16 +1556,16 @@ def _action_read(recipient, platform, _reader=None, _opener=None,
                      % (platform_display, name)
                      + (open_error or "the browser reported the "
                                       "link did not open"))
-    screen = read_screen_text(reader=_reader)
-    if screen is None or not str(screen).strip():
-        return _fail("the thread could not be read — the screen "
+    screen = read_screen_probe(reader=_reader)
+    if screen is None:
+        return _fail("the thread could not be read - the screen "
                      "could not be read back, so nothing is claimed "
                      "about %s's messages" % name)
-    if not _header_matches(screen, name, number):
-        return _fail("the open conversation does not show %s — "
-                     "the thread was not proven to be theirs, so "
-                     "nothing is read aloud" % name)
-    text = str(screen).strip()
+    if not _header_matches(screen.get("header_text"), name, number):
+        return _fail("the open conversation header does not show "
+                     "%s - the thread was not proven to be theirs, "
+                     "so nothing is read aloud" % name)
+    text = str(screen.get("pane_text") or screen["text"]).strip()
     truncated = len(text) > _READ_MAX_CHARS
     if truncated:
         text = text[-_READ_MAX_CHARS:]

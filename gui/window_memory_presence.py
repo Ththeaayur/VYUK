@@ -457,9 +457,9 @@ class MemoryPresenceMixin:
             mini.on_hide = lambda: self._set_mini_orb_visible(False)
             self.mini_orb = mini
             mini.set_state(self._status_raw or "DISCONNECTED")
-        except Exception as exc:  # noqa: BLE001
-            print(f"[Presence] mini orb unavailable: {exc}")
+        except Exception as exc:
             self.mini_orb = None
+            self._report_mini_orb_unavailable(exc)
 
         # Wave 3 (H-03): the HUD feed — a 1 s GUI-thread timer
         # that reads the three HUD sources (last-heard, live task,
@@ -536,9 +536,44 @@ class MemoryPresenceMixin:
         if bool(qsettings_get("presence/connect_on_launch", settings=self.settings)):
             QTimer.singleShot(800, self._connect_on_launch_once)
 
+    def _report_mini_orb_unavailable(self, detail=None):
+        """Surface a mini-orb construction failure: log it, put
+        both toggles back to off so they match reality, and say
+        so in plain words on the presence card and the Settings
+        feedback line. Never raises."""
+        if detail is not None:
+            print(f"[Presence] mini orb unavailable: {detail}")
+            self._mini_orb_error = str(detail)
+        try:
+            action = getattr(self, "tray_mini_action", None)
+            if action is not None:
+                action.setChecked(False)
+            chk = getattr(self, "chk_mini_orb", None)
+            if chk is not None and chk.isChecked():
+                chk.blockSignals(True)
+                chk.setChecked(False)
+                chk.blockSignals(False)
+        except Exception:
+            pass
+        message = ("The mini orb could not start, so it is off. "
+                   "Restart VYUK to try again.")
+        try:
+            self._set_presence_status(message)
+        except Exception:
+            pass
+        try:
+            note = getattr(self, "_note_settings_feedback", None)
+            if callable(note):
+                note(message)
+        except Exception:
+            pass
+
     def _maybe_show_mini_orb(self):
         mini = getattr(self, "mini_orb", None)
         if mini is None:
+            if bool(qsettings_get("presence/mini_orb",
+                                   settings=self.settings)):
+                self._report_mini_orb_unavailable()
             return
         if bool(qsettings_get("presence/mini_orb", settings=self.settings)):
             mini.show()
@@ -698,8 +733,11 @@ class MemoryPresenceMixin:
         shows/hides the orb, and keeps the tray item + Settings
         checkbox in sync."""
         visible = bool(visible)
-        qsettings_set("presence/mini_orb", visible, settings=self.settings)
         mini = getattr(self, "mini_orb", None)
+        if visible and mini is None:
+            self._report_mini_orb_unavailable()
+            return
+        qsettings_set("presence/mini_orb", visible, settings=self.settings)
         if mini is not None:
             mini.show() if visible else mini.hide()
         action = getattr(self, "tray_mini_action", None)

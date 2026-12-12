@@ -731,13 +731,16 @@ def _register_all_into(registry) -> None:
             "Answer phone calls with a voice agent the owner builds: "
             "write call scripts (say / gather / branch / transfer / "
             "hangup) and run them on a real phone line through the "
-            "operator's own SIP trunk (trunk credentials are supplied "
-            "per call, never stored). 'call' and 'serve' ask first."
+            "operator's own SIP trunk (host and user supplied per "
+            "call; the trunk password is typed by the operator "
+            "into a dialog on this computer, never accepted as a "
+            "tool argument and never stored). 'call' and 'serve' "
+            "ask first."
         ),
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "description": "One of: 'agent' (add/list/get/remove a voice agent), 'flow' (add/list/get/remove a call script), 'run' (run a flow in a local text session), 'call' (place a call through the operator's SIP trunk and run the agent's flow — asks first), 'serve' (register to the trunk and answer inbound calls — asks first), 'stop' (stop the listener), 'status' (counts + listener state + TTS/STT availability) or 'events' (the ledger)"},
+                "action": {"type": "string", "description": "One of: 'agent' (add/list/get/remove a voice agent), 'flow' (add/list/get/remove a call script), 'run' (run a flow in a local text session), 'call' (place a call through the operator's SIP trunk and run the agent's flow - asks first), 'serve' (register to the trunk and answer inbound calls - asks first), 'stop' (stop the listener), 'status' (counts + listener state + TTS/STT availability) or 'events' (the ledger)"},
                 "mode": {"type": "string", "description": "With 'agent'/'flow', one of 'add', 'list', 'get' or 'remove'"},
                 "agent_id": {"type": "integer", "description": "With 'agent' get/remove, 'call' or 'serve', the agent number"},
                 "name": {"type": "string", "description": "With 'agent'/'flow' add, the name (at most 80 chars)"},
@@ -746,7 +749,7 @@ def _register_all_into(registry) -> None:
                 "steps": {"type": "string", "description": "With 'flow' add, the flow steps as JSON (say/gather/branch/transfer/hangup, at most 50 steps)"},
                 "inputs": {"type": "string", "description": "With 'run', the caller's replies as a JSON list, e.g. [\"1\"]"},
                 "number": {"type": "string", "description": "With 'call', the number to dial (digits, +, spaces, dashes, parens, 3-32 chars)"},
-                "trunk": {"type": "string", "description": "With 'call'/'serve', the operator's SIP trunk as JSON {host, port, user, pass} — supplied per call, never stored"},
+                "trunk": {"type": "string", "description": "With 'call'/'serve', the operator's SIP trunk as JSON {host, port, user} - never include a password; the operator types it into a dialog on this computer"},
                 "transfer_to": {"type": "string", "description": "With 'agent' add or 'call', the number a transfer goes to (the agent's configured transfer_to only)"},
                 "timeout_s": {"type": "integer", "description": "With 'call', the most seconds the call may run (120 if left out, max 300)"},
                 "limit": {"type": "integer", "description": "With 'events', most events shown (20 if left out, max 100)"},

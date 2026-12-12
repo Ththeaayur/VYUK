@@ -11,7 +11,7 @@ DORMANCY + D10 (owner ruling 2026-11-04: home devices visible but
 honest, "nothing connected yet", until first device):
 - No module-level client, no auto-discovery, no network call on import
   or on boot. A client exists only when explicitly constructed with
-  an HTTPS endpoint + long-lived access token.
+  a LAN endpoint + long-lived access token.
 - No funnel tools: PERMISSION_TOOL_MAP["home_devices"] is empty by
   D10 honest-empty. This module is a Python-level API + a doctor
   check; it never becomes a voice-callable device tool.
@@ -33,9 +33,15 @@ honest, "nothing connected yet", until first device):
 - The token is never logged and never appears in repr. There is no
   token storage in this module. The Settings surface stores it via
   core/home_assistant_config.py and the protected secrets store.
-- The REST and WebSocket clients always use HTTPS with normal
-  certificate verification: the long-lived bearer token is never
-  sent over cleartext HTTP.
+- HTTPS uses normal certificate verification, never silently
+  disabled. Plain HTTP is allowed only to a private/LAN address,
+  with a plain warning at setup that the hub token then travels
+  unencrypted on that network. The token is never sent over HTTP
+  to a non-private address, and non-LAN hubs are refused outright.
+- Areas, devices and entities come from the WebSocket registries
+  (config/area_registry/list, config/device_registry/list,
+  config/entity_registry/list). Home Assistant has no REST
+  endpoints for them.
 
 Provenance: the upstream client's REST shape (Bearer auth over
 http.client, bounded reads, JSON constant rejection) and its agent
@@ -43,7 +49,8 @@ allowlist shape (actions disabled by default, explicit tool-name
 allowlist) were read at /tmp/ha_upstream (client.py, transport.py,
 agent.py, websocket_transport.py) and re-implemented here in VYUK's
 own code, adapted to the HM-1 gate. The upstream CLI, conversation
-tools and registry-discovery specs were NOT taken.
+tools were NOT taken; the registry commands are Home Assistant's
+own documented WebSocket API.
 """
 
 from __future__ import annotations
@@ -64,8 +71,54 @@ from . import reach
 MAX_BODY_BYTES = 10 * 1024 * 1024
 # A single WebSocket frame larger than this is refused.
 MAX_FRAME_BYTES = 1024 * 1024
-# HTTPS is mandatory because the client always sends the bearer token.
 DEFAULT_PORT = 443
+DEFAULT_HTTP_PORT = 8123
+PLAIN_HTTP_WARNING = (
+    "Plain HTTP on your home network: the hub token travels "
+    "unencrypted on that network, so anything else on the network "
+    "could read it. HTTPS is required for any hub outside your "
+    "home network.")
+
+
+def plain_http_warning(endpoint_or_scheme) -> str:
+    value = str(endpoint_or_scheme or "").strip().lower()
+    if value == "http" or value.startswith("http://"):
+        return PLAIN_HTTP_WARNING
+    return ""
+
+
+def _certificate_error(host: str) -> "HomeAssistantError":
+    return HomeAssistantError(
+        "config",
+        "the hub's HTTPS certificate could not be verified - it may "
+        "be self-signed, and VYUK will not ignore certificate "
+        "errors. Use a certificate this computer trusts, or use "
+        "plain HTTP on your home network instead (for example "
+        "http://%s:8123), knowing the token then travels "
+        "unencrypted on that network." % host)
+
+
+def _assert_token_transport_allowed(config) -> None:
+    scheme = str(getattr(config, "scheme", "") or "").lower()
+    if scheme == "https":
+        if not reach.is_lan_target(config.host).ok:
+            raise HomeAssistantError(
+                "config",
+                "host refused by the LAN gate: non-LAN Home "
+                "Assistant target refused; LAN-only")
+        return
+    if scheme == "http":
+        if reach.is_lan_target(config.host).ok:
+            return
+        raise HomeAssistantError(
+            "config",
+            "plain HTTP is refused outside your home network: the "
+            "hub token would travel unencrypted, so HTTPS is "
+            "required there - and VYUK only connects to hubs on "
+            "your home network.")
+    raise HomeAssistantError(
+        "config", "Home Assistant address must start with http:// "
+        "or https://")
 
 
 class HomeAssistantError(Exception):
@@ -105,11 +158,14 @@ class HomeAssistantConfig:
     """Connection settings for one Home Assistant instance.
 
     ``host`` must be a strict LAN target (HM-1: RFC1918 + loopback +
-    link-local; unresolvable or public hosts refuse fail-closed).
-    ``token`` is a long-lived access token, supplied explicitly by
-    the owner — never read from the environment, never logged, never
-    stored by this module. The endpoint must use HTTPS with normal
-    certificate and hostname verification.
+    link-local; unresolvable or public hosts refuse fail-closed),
+    given either bare or as an http:// or https:// endpoint with an
+    optional port. ``token`` is a long-lived access token, supplied
+    explicitly by the owner - never read from the environment,
+    never logged, never stored by this module. Plain HTTP is
+    allowed only because the host is on the home network, and
+    ``warning`` then carries the plain-words warning setup must
+    show. HTTPS keeps normal certificate and hostname verification.
     """
 
     host: str
@@ -119,9 +175,12 @@ class HomeAssistantConfig:
     timeout: float = 10.0
 
     def __post_init__(self) -> None:
-        if self.scheme != "https":
+        scheme = str(self.scheme or "").strip().lower()
+        if scheme not in ("http", "https"):
             raise HomeAssistantError(
-                "config", "Home Assistant credentials require HTTPS")
+                "config", "Home Assistant address must start with "
+                "http:// or https://")
+        self.scheme = scheme
         endpoint = str(self.host or "").strip()
         if "://" in endpoint:
             try:
@@ -129,21 +188,23 @@ class HomeAssistantConfig:
                 endpoint_port = parsed.port
             except ValueError as exc:
                 raise HomeAssistantError(
-                    "config", f"invalid HTTPS endpoint: {exc}") from exc
-            if parsed.scheme.lower() != "https":
+                    "config", f"invalid hub endpoint: {exc}") from exc
+            if parsed.scheme.lower() not in ("http", "https"):
                 raise HomeAssistantError(
-                    "config", "Home Assistant credentials require HTTPS")
+                    "config", "Home Assistant address must start "
+                    "with http:// or https://")
             if parsed.username is not None or parsed.password is not None:
                 raise HomeAssistantError(
                     "config", "credentials must not be embedded in the endpoint")
             if (not parsed.hostname or parsed.path not in ("", "/")
                     or parsed.query or parsed.fragment):
                 raise HomeAssistantError(
-                    "config", "use an HTTPS host and optional port, without a path")
+                    "config", "use a hub host and optional port, without a path")
             if (self.port is not None and endpoint_port is not None
                     and self.port != endpoint_port):
                 raise HomeAssistantError(
                     "config", "endpoint port conflicts with the configured port")
+            self.scheme = parsed.scheme.lower()
             self.host = parsed.hostname
             if self.port is None:
                 self.port = endpoint_port
@@ -158,27 +219,38 @@ class HomeAssistantConfig:
             raise HomeAssistantError("config", "a long-lived access token is required (empty token refused)")
         if not isinstance(self.timeout, (int, float)) or self.timeout <= 0:
             raise HomeAssistantError("config", f"timeout must be positive, got {self.timeout!r}")
-        # Strict LAN gate, before any socket is opened.
         lan = reach.is_lan_target(self.host)
         if not lan.ok:
+            if self.scheme == "http":
+                raise HomeAssistantError(
+                    "config",
+                    "plain HTTP is refused outside your home "
+                    "network: the hub token would travel "
+                    "unencrypted, so HTTPS is required there - "
+                    "and VYUK only connects to hubs on your home "
+                    "network.")
             raise HomeAssistantError("config", f"host refused by the LAN gate: {lan.detail}")
+
+    @property
+    def warning(self) -> str:
+        return plain_http_warning(self.scheme)
 
     @property
     def effective_port(self) -> int:
         if self.port is not None:
             return self.port
-        return 443 if self.scheme == "https" else DEFAULT_PORT
+        return 443 if self.scheme == "https" else DEFAULT_HTTP_PORT
 
     @property
     def base_url(self) -> str:
-        return f"https://{self.authority}"
+        return f"{self.scheme}://{self.authority}"
 
     @property
     def authority(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
         return f"{host}:{self.effective_port}"
 
-    def __repr__(self) -> str:  # never leak the token
+    def __repr__(self) -> str:
         return (f"HomeAssistantConfig(host={self.host!r}, port={self.effective_port}, "
                 f"scheme={self.scheme!r}, token=<redacted>)")
 
@@ -212,12 +284,14 @@ class HomeAssistantClient:
 
     def _connection(self) -> http.client.HTTPConnection:
         cfg = self._config
+        _assert_token_transport_allowed(cfg)
         if cfg.scheme == "https":
             import ssl
             ctx = ssl.create_default_context()
             return http.client.HTTPSConnection(cfg.host, cfg.effective_port,
                                                timeout=cfg.timeout, context=ctx)
-        raise HomeAssistantError("config", "Home Assistant credentials require HTTPS")
+        return http.client.HTTPConnection(cfg.host, cfg.effective_port,
+                                          timeout=cfg.timeout)
 
     def _request(self, method: str, path: str, data: object = None) -> object:
         cfg = self._config
@@ -232,6 +306,11 @@ class HomeAssistantClient:
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
             raw = self._read_bounded(resp)
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "home-assistant", "home-command",
+                purpose="to talk to your home hub")
             if resp.status in (401, 403):
                 raise HomeAssistantError("auth", f"{method} {path}: hub rejected the token (HTTP {resp.status})")
             if resp.status == 404:
@@ -246,7 +325,12 @@ class HomeAssistantClient:
             raise
         except socket.timeout as exc:
             raise HomeAssistantError("timeout", f"{method} {path}: timed out ({exc})") from exc
-        except (OSError, http.client.HTTPException) as exc:
+        except Exception as exc:
+            import ssl
+            if isinstance(exc, ssl.SSLCertVerificationError):
+                raise _certificate_error(cfg.host) from exc
+            if not isinstance(exc, (OSError, http.client.HTTPException)):
+                raise
             raise HomeAssistantError("transport", f"{method} {path}: {type(exc).__name__}: {exc}") from exc
         finally:
             conn.close()
@@ -310,19 +394,85 @@ class HomeAssistantClient:
             raise HomeAssistantError("server", f"get_services: expected a list, got {type(value).__name__}")
         return [s for s in value if isinstance(s, dict)]
 
+    def _registry_lists(self, commands) -> dict:
+        ws = HomeAssistantWebSocket(self._config)
+        try:
+            ws.connect()
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "home-assistant", "home-command",
+                purpose="to read your home hub lists")
+            out = {}
+            for key, command in commands:
+                value = ws.command(command)
+                if not isinstance(value, list):
+                    raise HomeAssistantError(
+                        "server",
+                        f"{command}: expected a list, got "
+                        f"{type(value).__name__}")
+                out[key] = [row for row in value
+                            if isinstance(row, dict)]
+            return out
+        finally:
+            ws.close()
+
+    @staticmethod
+    def _enrich_devices(devices, entities) -> list[dict]:
+        by_device = {}
+        for entity in entities:
+            device_id = str(entity.get("device_id") or "")
+            entity_id = str(entity.get("entity_id") or "")
+            if device_id and entity_id:
+                by_device.setdefault(device_id, []).append(entity_id)
+        enriched = []
+        for device in devices:
+            row = dict(device)
+            row["entities"] = sorted(
+                by_device.get(str(device.get("id") or ""), []))
+            if device.get("name_by_user"):
+                row["name"] = device["name_by_user"]
+            enriched.append(row)
+        return enriched
+
     def get_areas(self) -> list[dict]:
-        """Return areas (GET /api/areas)."""
-        value = self._request("GET", "/api/areas")
-        if not isinstance(value, list):
-            raise HomeAssistantError("server", f"get_areas: expected a list, got {type(value).__name__}")
-        return [a for a in value if isinstance(a, dict)]
+        """Return areas from the WebSocket area registry
+        (config/area_registry/list). Home Assistant has no REST
+        endpoint for areas."""
+        return self._registry_lists(
+            (("areas", "config/area_registry/list"),))["areas"]
+
+    def get_entities(self) -> list[dict]:
+        """Return entities from the WebSocket entity registry
+        (config/entity_registry/list)."""
+        return self._registry_lists(
+            (("entities", "config/entity_registry/list"),))["entities"]
 
     def get_devices(self) -> list[dict]:
-        """Return devices (GET /api/devices)."""
-        value = self._request("GET", "/api/devices")
-        if not isinstance(value, list):
-            raise HomeAssistantError("server", f"get_devices: expected a list, got {type(value).__name__}")
-        return [d for d in value if isinstance(d, dict)]
+        """Return devices from the WebSocket device registry
+        (config/device_registry/list), each enriched with the
+        entity ids the entity registry links to it. Home
+        Assistant has no REST endpoint for devices."""
+        lists = self._registry_lists((
+            ("devices", "config/device_registry/list"),
+            ("entities", "config/entity_registry/list")))
+        return self._enrich_devices(lists["devices"],
+                                    lists["entities"])
+
+    def get_registry(self) -> dict:
+        """Return {"areas", "devices", "entities"} from the three
+        WebSocket registries over one connection. Devices are
+        enriched as in get_devices."""
+        lists = self._registry_lists((
+            ("areas", "config/area_registry/list"),
+            ("devices", "config/device_registry/list"),
+            ("entities", "config/entity_registry/list")))
+        return {
+            "areas": lists["areas"],
+            "devices": self._enrich_devices(lists["devices"],
+                                            lists["entities"]),
+            "entities": lists["entities"],
+        }
 
     # -- actions (HM-1 gate first, always) -------------------------------
 
@@ -381,9 +531,7 @@ class HomeAssistantWebSocket:
         """Open the WebSocket and authenticate. Raises
         HomeAssistantError on handshake failure or auth_invalid."""
         cfg = self._config
-        if cfg.scheme != "https":
-            raise HomeAssistantError(
-                "config", "Home Assistant credentials require HTTPS")
+        _assert_token_transport_allowed(cfg)
         deadline = timeout if timeout is not None else cfg.timeout
         try:
             raw = socket.create_connection((cfg.host, cfg.effective_port), timeout=deadline)
@@ -396,6 +544,9 @@ class HomeAssistantWebSocket:
             ctx = ssl.create_default_context()
             try:
                 raw = ctx.wrap_socket(raw, server_hostname=cfg.host)
+            except ssl.SSLCertVerificationError as exc:
+                raw.close()
+                raise _certificate_error(cfg.host) from exc
             except ssl.SSLError as exc:
                 raw.close()
                 raise HomeAssistantError("transport", f"WebSocket TLS failed: {exc}") from exc
@@ -431,6 +582,11 @@ class HomeAssistantWebSocket:
             raise HomeAssistantError("transport", "WebSocket handshake: bad Sec-WebSocket-Accept")
 
     def _authenticate(self, deadline: float) -> None:
+        first = self.receive(deadline)
+        if first.get("type") == "auth_invalid":
+            raise HomeAssistantError("auth", f"hub rejected the token: {first.get('message', '')}")
+        if first.get("type") != "auth_required":
+            raise HomeAssistantError("server", f"unexpected auth reply: {first.get('type')!r}")
         self._send({"type": "auth", "access_token": self._config.token}, deadline)
         msg = self.receive(deadline)
         if msg.get("type") == "auth_invalid":
@@ -554,6 +710,32 @@ class HomeAssistantWebSocket:
                 raise HomeAssistantError("server", "WebSocket message was not an object")
             return value
 
+    def command(self, command_type: str, timeout: float | None = None,
+                **fields):
+        """Send one command and return its result. Messages that
+        are not this command's result (events, other ids) are
+        skipped. A failed result raises HomeAssistantError with
+        the hub's error code and message named."""
+        deadline = timeout if timeout is not None else self._config.timeout
+        cmd_id = self.send({"type": command_type, **fields}, deadline)
+        while True:
+            msg = self.receive(deadline)
+            if msg.get("id") != cmd_id or msg.get("type") != "result":
+                continue
+            if msg.get("success"):
+                return msg.get("result")
+            error = msg.get("error") or {}
+            if not isinstance(error, dict):
+                error = {}
+            code = str(error.get("code") or "")
+            detail = str(error.get("message") or "the hub refused "
+                         "the command")
+            kind = "auth" if code in ("unauthorized",
+                                      "invalid_auth") else "server"
+            raise HomeAssistantError(
+                kind, f"{command_type}: {detail} ({code})"
+                if code else f"{command_type}: {detail}")
+
     def subscribe_events(self, event_type: str | None = None,
                          timeout: float | None = None) -> int:
         """Subscribe to hub events; returns the command id. The
@@ -596,45 +778,54 @@ def home_assistant_status(config: HomeAssistantConfig | None = None) -> dict:
                       "To enable: run a Home Assistant instance on your LAN "
                       "and configure its URL + long-lived access token.",
             "host": None,
+            "scheme": None,
+            "warning": "",
         }
     return {
         "configured": True,
         "reason": "instance configured (not connected — the client connects on explicit use only)",
         "detail": "Dormant until used: no background connection, no auto-discovery.",
         "host": config.host,
+        "scheme": config.scheme,
+        "warning": config.warning,
     }
 
 
-def join_snapshot(areas, devices, states):
-    """Join one Home Assistant snapshot into rooms (UI Phase 5,
-    §4.3) — pure, no network, never raises on odd shapes.
+def join_snapshot(areas, devices, states, entities=None):
+    """Join one Home Assistant snapshot into rooms - pure, no
+    network, never raises on odd shapes.
 
-    The join is by entity/device id ONLY, from the linkage the
-    responses themselves carry: a device's `entities` list, or a
-    state's `device_id`. A missing join is never papered over:
-    - a device with no linked state shows "Unknown" (its
-      `state_text` is "Unknown", `states` is empty);
-    - a state with no device is returned under
+    Linkage comes from the registries: an entity registry row
+    links entity_id to device_id and may carry its own area_id,
+    which wins over the device's area_id (Home Assistant's own
+    rule). Without entity rows, a device's `entities` list or a
+    state's `device_id` links them, as before. A missing join is
+    never papered over:
+    - a device with no linked state shows "Unknown";
+    - a state with no device but an area sits in that room's
+      `states`; with neither, it is returned under
       `unassigned_states` with its entity id as-is;
     - a device with no area lands under `unassigned_devices`
-      ("No room assigned"), never under a guessed room.
-    Areas with no devices are still listed (an empty room is a
-    real room). Device names use the hub's `name` when supplied,
-    else the device id; state names use
-    `attributes.friendly_name` when supplied, else the entity id
-    (P5-22). `last_seen` is the hub's `last_updated` /
-    `last_changed` as reported, never computed.
+      ("No room assigned"), never under a guessed room. A device
+      whose entities sit in different rooms appears in each, with
+      only that room's states.
+    Areas with no devices are still listed. Device names use
+    `name_by_user`, then `name`, then the device id; state names
+    use `attributes.friendly_name`, else the entity id.
+    `last_seen` is the hub's `last_updated` / `last_changed` as
+    reported, never computed.
 
-    Returns {"rooms": [{"area_id", "name", "devices": [{"id",
-    "name", "area_id", "states": [{entity_id, name, state,
-    last_seen}], "state_text"}]}], "unassigned_devices": [...],
-    "unassigned_states": [...]}. `state_text` is the first linked
-    state's state, "Unknown" when there is none, or "Mixed" when
-    linked states disagree.
+    Returns {"rooms": [{"area_id", "name", "devices": [...],
+    "states": [...]}], "unassigned_devices": [...],
+    "unassigned_states": [...]}. A device view is {"id", "name",
+    "area_id", "states", "state_text"}; `state_text` is the one
+    linked state value, "Unknown" when there is none, or "Mixed"
+    when linked states disagree.
     """
     areas = [a for a in (areas or []) if isinstance(a, dict)]
     devices = [d for d in (devices or []) if isinstance(d, dict)]
     states = [s for s in (states or []) if isinstance(s, dict)]
+    entities = [e for e in (entities or []) if isinstance(e, dict)]
 
     def _state_view(state):
         attrs = state.get("attributes") or {}
@@ -650,19 +841,25 @@ def join_snapshot(areas, devices, states):
                              or state.get("last_changed") or ""),
         }
 
-    # entity_id -> state view, and entity_id -> device id (only
-    # where the responses link them).
     state_by_entity = {}
     for state in states:
         view = _state_view(state)
         if view["entity_id"]:
             state_by_entity[view["entity_id"]] = view
     entity_device = {}
+    entity_area = {}
+    for entity in entities:
+        entity_id = str(entity.get("entity_id") or "")
+        if not entity_id:
+            continue
+        if entity.get("device_id"):
+            entity_device[entity_id] = str(entity["device_id"])
+        if entity.get("area_id"):
+            entity_area[entity_id] = str(entity["area_id"])
     for state in states:
         dev = state.get("device_id")
         if dev and state.get("entity_id"):
-            entity_device[str(state["entity_id"])] = str(dev)
-    device_entities = {}
+            entity_device.setdefault(str(state["entity_id"]), str(dev))
     for device in devices:
         dev_id = str(device.get("id") or "")
         if not dev_id:
@@ -672,13 +869,27 @@ def join_snapshot(areas, devices, states):
             for ent in ents:
                 if str(ent):
                     entity_device.setdefault(str(ent), dev_id)
+    device_by_id = {str(d.get("id") or ""): d for d in devices
+                    if d.get("id")}
 
-    def _device_view(device):
+    def _effective_area(entity_id):
+        if entity_id in entity_area:
+            return entity_area[entity_id]
+        owner = entity_device.get(entity_id)
+        device = device_by_id.get(owner or "")
+        if device is not None:
+            return str(device.get("area_id") or "")
+        return ""
+
+    def _device_view(device, area_id):
         dev_id = str(device.get("id") or "")
         linked = []
         for entity_id, owner in entity_device.items():
-            if owner == dev_id and entity_id in state_by_entity:
-                linked.append(state_by_entity[entity_id])
+            if owner != dev_id or entity_id not in state_by_entity:
+                continue
+            if _effective_area(entity_id) != area_id:
+                continue
+            linked.append(state_by_entity[entity_id])
         linked.sort(key=lambda v: v["entity_id"])
         if not linked:
             state_text = "Unknown"
@@ -687,35 +898,49 @@ def join_snapshot(areas, devices, states):
             state_text = values.pop() if len(values) == 1 else "Mixed"
         return {
             "id": dev_id,
-            "name": str(device.get("name") or dev_id or "Unnamed device"),
-            "area_id": str(device.get("area_id") or ""),
+            "name": str(device.get("name_by_user")
+                        or device.get("name") or dev_id
+                        or "Unnamed device"),
+            "area_id": area_id,
             "states": linked,
             "state_text": state_text,
         }
 
+    def _device_areas(device):
+        dev_id = str(device.get("id") or "")
+        found = {_effective_area(e) for e, owner
+                 in entity_device.items() if owner == dev_id}
+        if not found:
+            found = {str(device.get("area_id") or "")}
+        return found
+
     rooms = []
+    placed = set()
     for area in areas:
         area_id = str(area.get("area_id") or "")
-        members = [_device_view(d) for d in devices
-                   if str(d.get("area_id") or "") == area_id]
+        members = [_device_view(d, area_id) for d in devices
+                   if area_id and area_id in _device_areas(d)]
+        room_states = []
+        for entity_id in sorted(state_by_entity):
+            if entity_device.get(entity_id) in device_by_id:
+                continue
+            if _effective_area(entity_id) == area_id and area_id:
+                room_states.append(state_by_entity[entity_id])
+                placed.add(entity_id)
         rooms.append({
             "area_id": area_id,
             "name": str(area.get("name") or area_id or "Unnamed room"),
             "devices": members,
+            "states": room_states,
         })
     unassigned_devices = [
-        _device_view(d) for d in devices
-        if not str(d.get("area_id") or "")]
-    # Linked only where the owning device actually exists in this
-    # snapshot: a state naming a device the hub did not return is
-    # still unassigned (shown with its entity id as-is), never
-    # silently dropped.
-    device_ids = {str(d.get("id") or "") for d in devices if d.get("id")}
+        _device_view(d, "") for d in devices
+        if "" in _device_areas(d)]
     linked_entities = {e for e, owner in entity_device.items()
-                       if owner in device_ids}
+                       if owner in device_by_id}
     unassigned_states = [
         state_by_entity[e] for e in sorted(state_by_entity)
-        if e not in linked_entities]
+        if e not in linked_entities and e not in placed]
     return {"rooms": rooms,
             "unassigned_devices": unassigned_devices,
             "unassigned_states": unassigned_states}
@@ -905,8 +1130,7 @@ def home_list(client=None) -> str:
                     "hub host and token in Settings first."
                     % (reason or "no Home Assistant configured"))
     try:
-        areas = client.get_areas()
-        devices = client.get_devices()
+        registry = client.get_registry()
         states = client.get_states()
     except HomeAssistantError as err:
         return "I can't list your smart devices — %s." % (
@@ -914,7 +1138,9 @@ def home_list(client=None) -> str:
     except Exception as exc:  # noqa: BLE001 — hub failure: honest
         return ("I can't list your smart devices — I couldn't "
                 "reach the hub (%s)." % exc)
-    joined = join_snapshot(areas, devices, states)
+    joined = join_snapshot(registry.get("areas"),
+                           registry.get("devices"), states,
+                           registry.get("entities"))
     allowlist = dict(getattr(client.scope, "allowlist", {}) or {})
     allowed = sorted(allowlist)
     lines = []
@@ -928,8 +1154,21 @@ def home_list(client=None) -> str:
                         else "visible, not allowlisted")
                 members.append("%s (%s, %s)"
                                % (state["name"], state["state"], mark))
+        for state in room.get("states") or []:
+            total += 1
+            mark = ("can control" if state["entity_id"] in allowed
+                    else "visible, not allowlisted")
+            members.append("%s (%s, %s)"
+                           % (state["name"], state["state"], mark))
         if members:
             lines.append("%s: %s" % (room["name"], "; ".join(members)))
+    for device in joined["unassigned_devices"]:
+        for state in device["states"]:
+            total += 1
+            mark = ("can control" if state["entity_id"] in allowed
+                    else "visible, not allowlisted")
+            lines.append("No room: %s (%s, %s)"
+                         % (state["name"], state["state"], mark))
     for state in joined["unassigned_states"]:
         total += 1
         mark = ("can control" if state["entity_id"] in allowed

@@ -533,6 +533,13 @@ class BrainSessionCoreMixin:
             model_name = getattr(inner, "connected_model", None) or config.model_name
 
             def _gemini_summarise(prompt: str) -> str:
+                from ..cost_ledger import pool_call_gate
+                try:
+                    gate = pool_call_gate("session_summary")
+                except Exception:
+                    return ""
+                if not gate.get("allowed"):
+                    return ""
                 response = client.models.generate_content(
                     model=model_name, contents=prompt)
                 return getattr(response, "text", "") or ""
@@ -1239,6 +1246,9 @@ class BrainSessionCoreMixin:
                 # requested != effective with this flag, and the
                 # Settings brain-truth line names it.
                 self._frozen_override = True
+                self._fallback_reason = (
+                    "The cloud brain is frozen by your safety "
+                    "setting, so the on-device brain is serving.")
                 engine = Engine.LOCAL
         except Exception:  # noqa: BLE001 — fail closed, see above
             self._frozen_override = True
@@ -1262,7 +1272,20 @@ class BrainSessionCoreMixin:
             except Exception:  # noqa: BLE001 — pre-flight is advisory
                 _health = None
             if _health is not None and not _health["ok"]:
-                self._fallback_reason = _health["reason"]
+                if engine in TEXT_PROVIDERS:
+                    self._fallback_reason = (
+                        "No %s key is saved yet, so the on-device "
+                        "brain is serving. Save a key in Settings "
+                        "> Advanced > Your own model keys, or pick "
+                        "Gemini as the cloud service."
+                        % engine.value)
+                elif engine is Engine.GEMINI:
+                    self._fallback_reason = (
+                        "You are not signed in with Google yet, so "
+                        "the on-device brain is serving. Sign in "
+                        "in Settings to use the cloud brain.")
+                else:
+                    self._fallback_reason = _health["reason"]
                 engine = Engine.LOCAL
         # Commercial Phase 4: the cloud quota already ran out
         # today — do not attempt the cloud at all. The session
@@ -1320,7 +1343,7 @@ class BrainSessionCoreMixin:
         # unreadable ledger, so a broken ledger still cannot
         # spend. The counts come from _daily_cap_status, which
         # reads the ledger through the _cost_ledger_factory seam.
-        if engine is not Engine.LOCAL:
+        if engine is Engine.GEMINI:
             try:
                 _cap = self._daily_cap_status()
             except Exception:  # noqa: BLE001 — gate is advisory
@@ -1358,29 +1381,12 @@ class BrainSessionCoreMixin:
         # failure never breaks the primary start; the pair is simply
         # None and the second-opinion check stays OFF.
         self._start_companion()
-        if self._cap_hit_start:
-            # Brain track Phase 2 (2c): this start skipped the
-            # cloud because the per-user daily cap was hit —
-            # announce it the same way _quota_blocked_start does
-            # (FALLBACK status, before the local session starts,
-            # so the GUI posts the plain-words notice and the
-            # Settings truth line reads fallback-active), then run
-            # local. The reason is the shared cap-hit sentence
-            # (never the pool-empty sentence).
+        if (self._engine is Engine.LOCAL
+                and _resolution["provider"] is not Engine.LOCAL
+                and self._fallback_reason):
             if self.on_status_change is not None:
                 self.on_status_change(
-                    f"FALLBACK: {self._fallback_reason or cap_hit_message()}")
-            await inner.start(audio_manager)
-        elif self._quota_blocked_start:
-            # Commercial Phase 4: this start skipped the cloud
-            # because the quota ran out today — announce it the
-            # same way _maybe_fallback_to_local does (FALLBACK
-            # status, before the local session starts, so the
-            # GUI posts the plain-words notice and the Settings
-            # truth line reads fallback-active), then run local.
-            if self.on_status_change is not None:
-                self.on_status_change(
-                    f"FALLBACK: {quota_fallback_message(_resolution['provider'].value)}")
+                    f"FALLBACK: {self._fallback_reason}")
             await inner.start(audio_manager)
         elif self._engine in (Engine.GEMINI, *TEXT_PROVIDERS):
             # v5.44 (B2): the cloud start runs with the warm

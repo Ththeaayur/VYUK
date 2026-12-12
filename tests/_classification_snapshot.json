@@ -399,6 +399,11 @@
     "free": null,
     "read": true
   },
+  "check_update_download_progress": {
+    "confirm": false,
+    "free": null,
+    "read": true
+  },
   "check_url_blocked": {
     "confirm": false,
     "free": null,

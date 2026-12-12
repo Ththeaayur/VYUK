@@ -1003,7 +1003,7 @@ def _fail(reason: str, backend=None, **extra) -> dict:
     return out
 
 
-def _capture_block_reason(bbox=None) -> str | None:
+def _capture_block_reason(bbox=None, full_screen=False) -> str | None:
     """Tier 5 B-H01: the sensitive-window denylist + the PF-17
     user exclusion list, checked by the capture OWNER before any
     grab. Returns the honest refusal reason, else None.
@@ -1012,15 +1012,18 @@ def _capture_block_reason(bbox=None) -> str | None:
     foreground_capture_block) runs first; the user list
     (core/vision_exclusions.user_exclusion_block, process/title
     plus the capture region when `bbox` is given) extends it.
-    Never raises and never blocks on an unknown foreground or an
-    unreadable exclusion list — "unknown" is not "sensitive".
-    The guard runs for injected backends too: the backend seam
-    changes which engine serves the frame, never whether the
-    foreground may be captured."""
+    Never raises. A region capture never blocks on an unknown
+    foreground; a full_screen capture (the whole virtual
+    desktop, Batch 6 F-42) checks every visible window across
+    monitors and fails closed when neither the foreground nor
+    the window list can be read. The guard runs for injected
+    backends too: the backend seam changes which engine serves
+    the frame, never whether the foreground may be captured."""
     try:
         from ..capture_guard import foreground_capture_block
 
-        blocked = foreground_capture_block()
+        blocked = foreground_capture_block(
+            full_screen=full_screen)
     except Exception:  # noqa: BLE001 — a broken guard never blocks
         blocked = None
     if blocked is not None:
@@ -1255,7 +1258,8 @@ def grab_virtual(bbox=None, backend=None, clock=None) -> dict:
     # Tier 5 B-H01: denylist + user exclusions before any pixels
     # are grabbed (None bbox = the whole virtual desktop, so the
     # region check runs against the virtual bounds themselves).
-    blocked = _capture_block_reason(vbox)
+    blocked = _capture_block_reason(
+        vbox, full_screen=bbox is None)
     if blocked is not None:
         return _fail(blocked, backend=name)
     hit = [o for o in outputs

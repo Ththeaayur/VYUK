@@ -143,6 +143,8 @@ __all__ = [
     "record_live_usage",
     "record_local_usage",
     "reset_live_record_degraded",
+    "POOL_CALLERS",
+    "pool_call_gate",
 ]
 
 DEFAULT_DB_FILENAME = "cost_ledger.sqlite3"
@@ -175,9 +177,6 @@ CAP_FRACTION = 1.00
 # (ledger_settings table — see set_daily_cloud_request_budget):
 # changeable without a code change, refined later from the
 # measured pool + drain (Phase 0a/0b) by replacing the setting
-# only. Override with VYUK_DAILY_CLOUD_REQUEST_BUDGET (a
-# power-user escape hatch, not a setting the UI offers) — it
-# still wins over the persisted setting. The empirical
 # quota-attribution test (two real Google accounts, one
 # project) is still open — until it lands, this budget stays
 # a guess and says so wherever it is shown.
@@ -189,6 +188,10 @@ DEFAULT_DAILY_CLOUD_REQUESTS = 50
 # 0b drain -> formula, rounded down, never above 50) replaces
 # this row only, never code.
 LEDGER_SETTING_DAILY_CLOUD_REQUESTS = "daily_cloud_requests"
+
+POOL_CALLERS = ("live", "prompt_tune", "audio_localise",
+                "media_chat", "translations", "sip_transcription",
+                "vision", "session_summary", "cloud_text")
 
 # Brain track Phase 2 (2a): Google's free-tier day boundary.
 # The cap's day is the Pacific day (midnight Pacific), NOT the
@@ -466,6 +469,13 @@ CREATE TABLE IF NOT EXISTS ledger_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pool_calls (
+    day TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    caller TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (day, provider, caller)
+);
 """
 
 # Phase 18 §4a (D-CAP-5): the first-use warning's stated
@@ -587,8 +597,8 @@ def _env_request_budget() -> int | None:
     os.environ, not config_spec.explicit() — that helper
     raises KeyError for keys outside the config spec, and
     this advisory knob is deliberately not a config field
-    (it is a power-user escape hatch, never a persisted
-    setting the UI offers)."""
+    (it is a developer-only override, never a persisted
+    setting the UI offers, and a persisted setting wins)."""
     raw = (os.environ.get("VYUK_DAILY_CLOUD_REQUEST_BUDGET") or "").strip()
     if not raw:
         return None
@@ -626,10 +636,6 @@ class CostLedger:
         # (requests, not dollars — see the module-level note on
         # DEFAULT_DAILY_CLOUD_REQUESTS). Brain track Phase 2
         # (2a): the resolution order is explicit constructor
-        # argument, then the VYUK_DAILY_CLOUD_REQUEST_BUDGET env
-        # override (the power-user escape hatch), then the
-        # persisted ledger setting (set_daily_cloud_request_budget
-        # — changeable without a code change), then the default
         # of 50 (the provisional Phase 0 estimate). The persisted
         # read happens at the end of __init__ (below), once the
         # connection machinery exists — a fresh ledger that never
@@ -652,14 +658,9 @@ class CostLedger:
         self._active_conn: sqlite3.Connection | None = None
         self._schema_ready = False
         self._is_memory = str(self.db_path) == ":memory:"
-        # Brain track Phase 2 (2a): the persisted cap setting —
-        # only when neither an explicit argument nor the env
-        # override set the budget above (both win over the
-        # setting). The read is guarded inside
         # get_persisted_daily_cloud_requests: an unreadable
         # setting reads as unset and the default stands.
-        if (self._explicit_daily_cloud_request_budget is None
-                and _env_request_budget() is None):
+        if self._explicit_daily_cloud_request_budget is None:
             _persisted = self.get_persisted_daily_cloud_requests()
             if _persisted is not None:
                 self.daily_cloud_request_budget = _persisted
@@ -810,6 +811,8 @@ class CostLedger:
         except Exception:  # noqa: BLE001 — unreadable: not private
             private_mode_on = None
         if private_mode_on is not None and private_mode_on():
+            if brain == "live":
+                self._note_pool_call("live", "gemini")
             return 0
         stamp = time.time() if ts is None else float(ts)
         local = time.localtime(stamp)
@@ -1079,12 +1082,10 @@ class CostLedger:
         int) in the ledger DB and return the EFFECTIVE budget
         after the write. The refinement path (Phase 0a pool +
         0b drain) replaces this row only — zero code churn. An
-        explicit constructor argument or the
-        VYUK_DAILY_CLOUD_REQUEST_BUDGET env override still wins
-        over the persisted value for THIS instance (see __init__),
-        so the returned effective budget may stay above the
-        persisted one; a fresh ledger with neither set reads the
-        new value. Raises ValueError unless ``value`` is a
+        explicit constructor argument still wins over the
+        persisted value for THIS instance (see __init__); the
+        developer-only env override does not. A fresh ledger
+        reads the new value. Raises ValueError unless ``value`` is a
         positive int (a bool or a non-integral number is not a
         cap)."""
         if isinstance(value, bool):
@@ -1105,8 +1106,7 @@ class CostLedger:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (LEDGER_SETTING_DAILY_CLOUD_REQUESTS, str(budget)))
             conn.commit()
-        if (self._explicit_daily_cloud_request_budget is None
-                and _env_request_budget() is None):
+        if self._explicit_daily_cloud_request_budget is None:
             self.daily_cloud_request_budget = budget
         return int(self.daily_cloud_request_budget)
 
@@ -1114,8 +1114,9 @@ class CostLedger:
 
     def cloud_requests_day(self, day: str | None = None,
                            now: Any = None) -> int:
-        """Cloud turns recorded for one PACIFIC day, as a COUNT
-        of rows (live + cloud_text) — requests, not dollars.
+        """Shared-pool calls for one PACIFIC day: Live rows,
+        pool cloud-text rows, and the aggregate pool_calls
+        counter. BYOK cloud-text rows never count.
         The day is Google's free-tier day (America/Los_Angeles,
         midnight Pacific — Brain track Phase 2, D-BK-TZ), NOT the
         local day: rows are matched on their epoch timestamp
@@ -1127,8 +1128,10 @@ class CostLedger:
         injectable clock tests pin (a datetime, or epoch seconds
         — naive datetimes read as UTC). A turn counts only once
         its row lands: a Live turn counts at turn end, a
-        cloud-text turn when its call returns, and a private-mode
-        turn counts never (its row is suppressed, by design).
+        cloud-text turn when its call returns. A private-mode
+        Live turn writes no turn row, only the aggregate
+        pool_calls count, so private use still counts against
+        the shared pool without recording the turn.
         Local turns never count. Never raises on a missing table
         (0)."""
         try:
@@ -1141,12 +1144,21 @@ class CostLedger:
             try:
                 row = conn.execute(
                     "SELECT COUNT(*) FROM turns"
-                    " WHERE ts >= ? AND ts < ? AND brain IN ('live',"
-                    " 'cloud_text')",
+                    " WHERE ts >= ? AND ts < ? AND (brain = 'live'"
+                    " OR (brain = 'cloud_text'"
+                    " AND model LIKE 'gemini%'))",
                     (start, end)).fetchone()
+                total = int(row[0])
             except sqlite3.OperationalError:
-                return 0
-        return int(row[0])
+                total = 0
+            try:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(n), 0) FROM pool_calls"
+                    " WHERE day = ?", (day,)).fetchone()
+                total += int(row[0])
+            except sqlite3.OperationalError:
+                pass
+        return total
 
     def cloud_request_status(self, day: str | None = None,
                              now: Any = None,
@@ -1238,6 +1250,56 @@ class CostLedger:
         return {"requests_today": requests, "budget": budget,
                 "fraction": fraction, "action": action,
                 "warning": warning}
+
+    def _note_pool_call(self, caller: str, provider: str = "gemini",
+                        now: Any = None) -> None:
+        day = _pacific_today(now)
+        with self._session_conn() as conn:
+            conn.execute(
+                "INSERT INTO pool_calls (day, provider, caller, n)"
+                " VALUES (?, ?, ?, 1)"
+                " ON CONFLICT(day, provider, caller)"
+                " DO UPDATE SET n = n + 1",
+                (day, str(provider or "gemini").strip().lower(),
+                 str(caller or "unknown").strip().lower()))
+            conn.commit()
+
+    def pool_calls_day(self, day: str | None = None,
+                       now: Any = None) -> dict[str, int]:
+        if day is None:
+            day = _pacific_today(now)
+        try:
+            with self._session_conn() as conn:
+                rows = conn.execute(
+                    "SELECT provider, caller, n FROM pool_calls"
+                    " WHERE day = ?", (day,)).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {f"{provider}:{caller}": int(n)
+                for provider, caller, n in rows}
+
+    def pool_call_gate(self, caller: str,
+                       provider: str = "gemini",
+                       now: Any = None,
+                       count: bool = True) -> dict[str, Any]:
+        status = self.cloud_request_status(now=now)
+        if status.get("action") == "over":
+            from .brain.cloud_failure import cap_hit_message
+            return {"allowed": False, "caller": caller,
+                    "provider": provider,
+                    "requests_today": status.get("requests_today"),
+                    "budget": status.get("budget"),
+                    "warning": cap_hit_message(
+                        status.get("requests_today"),
+                        status.get("budget"))}
+        if count:
+            self._note_pool_call(caller, provider, now=now)
+        return {"allowed": True, "caller": caller,
+                "provider": provider,
+                "requests_today": int(
+                    status.get("requests_today") or 0)
+                + (1 if count else 0),
+                "budget": status.get("budget"), "warning": None}
 
     def recent_turns(self, limit=20) -> list[dict[str, Any]]:
         """The newest turns, newest-first, as plain dicts — the
@@ -1465,6 +1527,22 @@ def _hook_ledger(db_path: str | Path | None = None) -> CostLedger:
     if db_path is not None:
         return CostLedger(db_path=db_path)
     return CostLedger.from_env()
+
+
+def pool_call_gate(caller: str, provider: str = "gemini",
+                   ledger: Any = None,
+                   count: bool = True) -> dict[str, Any]:
+    own = ledger is None
+    led = ledger if ledger is not None else CostLedger.from_env()
+    try:
+        return led.pool_call_gate(caller, provider=provider,
+                                  count=count)
+    finally:
+        if own:
+            try:
+                led.close()
+            except Exception:
+                pass
 
 
 def record_cloud_text_usage(usage: Any, model: str,

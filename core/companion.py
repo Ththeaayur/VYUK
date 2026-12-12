@@ -39,9 +39,14 @@ laptop), fail-closed throughout:
   address refuses to start). Away-from-home access via Tailscale
   is OUT of scope for this batch (LAN only).
 - PIN-gated pairing: a fresh random 6-digit PIN per start, shown
-  only on the laptop (tool result + QR file); the PIN is never
-  stored in a file, never logged, and dies with the server. Five
-  wrong PINs from one address lock that address out for 60 s.
+  only in the pairing dialog on the laptop screen (state-bus
+  event to the main window, with the QR code). The PIN never
+  rides a tool result, so it never enters model context and is
+  never spoken; it is never stored in a file, never logged, and
+  dies with the server. With no window listening there is no
+  surface to show it on and the start result says so plainly
+  instead of leaking it. Five wrong PINs from one address lock
+  that address out for 60 s.
 - Session tokens: random 32-byte tokens, httpOnly cookies, at
   most 3 paired devices, 8-hour expiry, invalidated on stop.
 - The listener never starts without his explicit action: the
@@ -111,9 +116,10 @@ Honest limits of this batch (not hidden):
   is still owed.
 - Volume is an absolute slider (percent): the tree has no volume
   getter, so there is no honest up/down step.
-- No GUI pairing dialog in this batch: the QR PNG is written to
-  the data dir and its path rides the start result (open it to
-  show the code). A native dialog is owed.
+- The pairing dialog is minimal: URL, PIN and the QR image in
+  one window dialog, shown on start and again on
+  companion_pairing, closed on stop. It needs the VYUK window
+  running; headless there is no PIN surface by design.
 """
 
 from __future__ import annotations
@@ -373,6 +379,27 @@ refresh(); setInterval(()=>{if(paired)refresh();},2000);
 # ---------------------------------------------------------------------------
 # Session
 # ---------------------------------------------------------------------------
+def _show_pairing_on_laptop(url, pin, qr_path) -> bool:
+    """Ask the main window to show the pairing dialog (URL, PIN,
+    QR) on the laptop screen. Returns True when a window is
+    listening and the event was queued. The PIN travels only on
+    this in-process display event: never in a tool result, never
+    in model context, never spoken, never stored. An empty pin
+    closes the dialog. Never raises."""
+    try:
+        from . import state_bus as _bus
+
+        bus = _bus.get_state_bus()
+        if not bus.has_subscribers(_bus.CompanionPairingShown):
+            return False
+        bus.emit(_bus.CompanionPairingShown(
+            url=str(url or ""), pin=str(pin or ""),
+            qr_path=str(qr_path or "")))
+        return True
+    except Exception:
+        return False
+
+
 class _CompanionSession:
     """One companion server; a fresh PIN and fresh tokens per start."""
 
@@ -649,6 +676,12 @@ class _CompanionSession:
             self.frame_size = None
             self.screen_logged = False
             thread.start()
+            from . import record_family as _rf
+
+            _rf.record_egress_quiet(
+                "companion-phone", "companion-session",
+                purpose="so your phone can drive this PC "
+                        "on your home network")
             if screen_on:
                 try:
                     from . import capture_guard as _cg
@@ -656,9 +689,20 @@ class _CompanionSession:
                     _cg.note_capture_started("screenshot_save")
                 except Exception:  # noqa: BLE001 — indicator only
                     pass
+            shown = _show_pairing_on_laptop(
+                self.url, pin, qr_path)
             lines = [
                 f"Companion running at {self.url}",
-                f"PIN: {pin} — enter it on the phone (it changes every start; never share it).",
+                ("The pairing PIN and QR code are shown in the "
+                 "pairing dialog on this laptop screen - read the "
+                 "PIN there and enter it on the phone. The PIN "
+                 "changes every start and is never shown here."
+                 if shown else
+                 "The pairing PIN is only shown in the pairing "
+                 "dialog on this laptop screen, and no VYUK "
+                 "window is listening to show it - open the VYUK "
+                 "window, then ask for the pairing details again. "
+                 "The PIN is never shown here."),
             ]
             # Mac Phase 6 (Group C): the firewall prompt (L-M3).
             # The prompt appears when the server first listens —
@@ -670,11 +714,11 @@ class _CompanionSession:
             firewall_note = _mac_firewall_first_start_note()
             if firewall_note:
                 lines.append(firewall_note)
-            if qr_path:
+            if qr_path and not shown:
                 lines.append(f"QR code (open to show the phone): {qr_path}")
-            else:
+            elif not qr_path:
                 lines.append(
-                    "No QR image — open the URL above in the phone browser "
+                    "No QR image - open the URL above in the phone browser "
                     f"by hand{qr_note}.")
             lines.append(
                 "The phone can: see the screen, move/click the mouse, type, "
@@ -740,6 +784,7 @@ class _CompanionSession:
             if thread.is_alive():
                 lingering = (" The server thread is still stopping in the "
                              "background — the port is closed either way.")
+        _show_pairing_on_laptop("", "", "")
         return True, f"Companion stopped (was {url}).{lingering}{qr_note}"
 
     def status(self) -> dict:
@@ -773,16 +818,30 @@ class _CompanionSession:
             return info
 
     def pairing_info(self) -> tuple[bool, dict | str]:
+        """Pairing details for the tool result: URL and QR path
+        only. The PIN is shown again in the pairing dialog on
+        the laptop screen and is never part of this result, so
+        it cannot enter model context or be spoken."""
         with self._lock:
             if not self.is_running():
-                return False, "The companion is not running — start it first."
+                return False, "The companion is not running - start it first."
+            shown = _show_pairing_on_laptop(
+                self.url, self.pin, self.qr_path)
             return True, {
                 "url": self.url,
-                "pin": self.pin,
                 "qr_path": self.qr_path,
-                "note": ("Open the URL in the phone browser (or scan the QR "
-                         "on the laptop screen), then enter the PIN. The PIN "
-                         "changes every start — never share it."),
+                "pin_shown_on_laptop": shown,
+                "note": ("Open the URL in the phone browser (or scan "
+                         "the QR code in the pairing dialog on this "
+                         "laptop screen), then enter the PIN shown "
+                         "in that dialog. The PIN changes every "
+                         "start and is never shown here."
+                         if shown else
+                         "No VYUK window is listening to show the "
+                         "pairing dialog, so the PIN cannot be "
+                         "shown - open the VYUK window, then ask "
+                         "for the pairing details again. The PIN "
+                         "is never shown here."),
             }
 
     # -- screen -------------------------------------------------------
@@ -798,7 +857,7 @@ class _CompanionSession:
         try:
             from . import capture_guard as _cg
 
-            block = _cg.foreground_capture_block()
+            block = _cg.foreground_capture_block(full_screen=True)
         except Exception:  # noqa: BLE001 — a broken denylist check
             block = None  # fails open on the CHECK, never on the
             # capture itself: the frame below still has to succeed.
@@ -1546,9 +1605,8 @@ def _tool_companion_pairing() -> str:
     assert isinstance(info, dict)
     lines = [
         f"Pairing URL: {info['url']}",
-        f"PIN: {info['pin']} — enter it on the phone (it changes every start; never share it).",
     ]
-    if info.get("qr_path"):
+    if info.get("qr_path") and not info.get("pin_shown_on_laptop"):
         lines.append(f"QR code (open to show the phone): {info['qr_path']}")
     lines.append(str(info["note"]))
     return "\n".join(lines)
@@ -1575,7 +1633,7 @@ def register_all(registry) -> None:
     """Register the four companion tools (R7-5, kovrel pattern)."""
     registry.register(
         name="start_companion",
-        description="Start VYUK's phone companion: a small server on the local Wi-Fi only, so the phone browser becomes a remote for this laptop — live screen, touchpad, keyboard, media, clipboard, files and lock/sleep/shutdown. Pairing needs the 6-digit PIN shown here (it changes every start). The server never starts on its own and stops with stop_companion. Use when the user asks to control the laptop from their phone.",
+        description="Start VYUK's phone companion: a small server on the local Wi-Fi only, so the phone browser becomes a remote for this laptop - live screen, touchpad, keyboard, media, clipboard, files and lock/sleep/shutdown. Pairing needs the 6-digit PIN shown in the pairing dialog on the laptop screen (it changes every start; the PIN never appears in this tool result, so tell the user to read it on the laptop screen). The server never starts on its own and stops with stop_companion. Use when the user asks to control the laptop from their phone.",
         parameters={
             "type": "object",
             "properties": {
@@ -1608,7 +1666,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="companion_pairing",
-        description="Show the phone-pairing details again: the URL, the current 6-digit PIN and the QR code path. Use when the user asks how to connect their phone.",
+        description="Show the phone-pairing details again: the URL, and the pairing dialog with the current 6-digit PIN and QR code on the laptop screen. The PIN never appears in this tool result - tell the user to read it on the laptop screen. Use when the user asks how to connect their phone.",
         parameters={
             "type": "object",
             "properties": {},
