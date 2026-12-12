@@ -278,12 +278,13 @@ class SessionSuggestionsMixin:
         # fire the idle ceremony: no earcon, no system line, no
         # orb flip, no timer. The timeout already exempts live
         # sessions; the activation itself did not.
+        _worker_alive = False
         try:
             _worker = getattr(self, "worker", None)
-            if _worker is not None and _worker.is_alive():
-                return
+            _worker_alive = bool(
+                _worker is not None and _worker.is_alive())
         except Exception:  # noqa: BLE001 — the gate must never eat a wake
-            pass
+            _worker_alive = False
         # Voice-control batch (2026-11-16, W5): the
         # deliberate-mute check comes FIRST — the old code ran
         # the earcon + "listening" line + orb flip before asking
@@ -296,13 +297,33 @@ class SessionSuggestionsMixin:
                                 if _mute_btn is not None else False)
         except Exception:  # noqa: BLE001
             _muted_by_button = False
+        if _worker_alive:
+            if not _muted_by_button:
+                audio_manager.is_muted = False
+                self.btn_mic.setProperty("active", "true")
+                self.btn_mic.setStyle(self.btn_mic.style())
+                self._arm_wake_timeout()
+            return
         if _muted_by_button:
             self._add_system(
                 "Wake word heard, but the microphone is muted — "
                 "unmute to talk.")
             return
         self.earcons.wake()
-        self._add_system("Wake word heard — listening for your command.")
+        _started = False
+        try:
+            _connect = getattr(self, "_start_connection", None)
+            _started = bool(_connect()) if callable(_connect) else False
+        except Exception:
+            _started = False
+        if not _started:
+            self._add_system(
+                "Wake word heard, but I could not start a "
+                "connection. Press Connect, then try again.")
+            return
+        self._add_system(
+            "Wake word heard - connecting. Give me a moment, "
+            "then say your command.")
         self.visualizer.set_state("LISTENING")
         audio_manager.is_muted = False
         self.btn_mic.setProperty("active", "true")

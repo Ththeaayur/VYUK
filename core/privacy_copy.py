@@ -16,11 +16,13 @@ assertion):
   tokens, keys, receipts, the cost ledger. They live in VYUK's
   data folder and nowhere else.
 * A cloud turn sends your words to the cloud brain to be
-  understood, together with the facts it needs to answer
+  understood, together with memory facts: pinned and recent
+  facts in the session-start block
   (``core/voice/live_client_lifecycle.py`` ``_build_live_prompt``
-  appends ``memory_store.get_memory_context_prompt()``; the
-  cloud text turn re-reads it per turn in
-  ``core/voice/cloud_text_turn.py``), the continuity digest,
+  appends ``memory_store.get_memory_context_prompt()``), then
+  facts matching the turn's words in the cloud text refresh
+  (``core/voice/cloud_text_turn.py``, relevant_only), the
+  continuity digest,
   and anything you asked her to read in that turn (screen, file,
   mail, calendar, clipboard — tool results reach the brain as
   data). Your name travels the same way whenever she needs it
@@ -88,10 +90,11 @@ FEATURE_CARD_PRIVATE = (
 # in the default configuration but false in a real configured
 # state.
 PRIVACY_PROMISE = (
-    "Memory is stored on this device. In a cloud turn, the facts "
-    "she needs to answer go to the cloud brain with your words. "
-    "With wake-word listening off, the mic is off until you talk "
-    "to VYUK."
+    "Memory is stored on this device. In a cloud turn, memory "
+    "facts go to the cloud brain with your words: pinned and "
+    "recent facts when the session starts, then facts matching "
+    "what you said. With wake-word listening off, the mic is "
+    "off until you talk to VYUK."
 )
 
 # L-31 + L-32: the Settings "Your world" card. Calendar and
@@ -135,7 +138,7 @@ WORLD_CARD = (
 # sidebar card and the Settings privacy promise.
 MEMORY_PAGE_SUBTITLE = (
     "Facts VYUK remembers about you — stored on this device; "
-    "cloud turns send what she needs."
+    "cloud turns send some with your words."
 )
 
 # L-31: the wizard name page. The name is stored locally, but
@@ -144,8 +147,8 @@ MEMORY_PAGE_SUBTITLE = (
 NAME_PAGE_SUBTITLE = (
     "Your name is how she greets you on Home and in your morning "
     "briefing. It is stored on this device — in a cloud turn it "
-    "goes to the cloud brain with your words, like everything she "
-    "needs to answer."
+    "goes to the cloud brain with your words, with the other "
+    "pinned memory facts."
 )
 
 # L-32: the wizard Google-services page. "Only ever on your
@@ -209,7 +212,9 @@ EGRESS_DESTINATION_LABELS = {
 }
 EGRESS_WHAT_LABELS = {
     "words": "your words",
-    "words+memory-context": "your words + the facts needed to answer",
+    "words+memory-context": (
+        "your words + memory facts (pinned, recent, and "
+        "matching ones)"),
     "screenshot": "1 screenshot",
     "email": "an email",
     "calendar-event": "a calendar event",
@@ -529,7 +534,10 @@ PROVIDER_PRIVACY_COLUMNS = ("provider", "display", "what", "where",
 LOCAL_PRIVACY_ROW = {
     "provider": "local",
     "display": "On this PC (local brain)",
-    "what": "nothing — your voice and words stay on this PC",
+    "what": ("nothing to a cloud brain — your voice and words "
+             "stay on this PC; network tools you ask for (web "
+             "search, mail, downloads) still reach their "
+             "services"),
     "where": "on this PC",
     "cost": "nothing — on this PC",
     "stored": "on this device, in your data folder",
@@ -550,9 +558,9 @@ LOCAL_PRIVACY_ROW = {
 GEMINI_PRIVACY_ROW = {
     "provider": "gemini",
     "display": "Gemini (free, via VYUK's sign-in)",
-    "what": ("your voice, your words + the facts needed to "
-             "answer, and screenshots when you ask about the "
-             "screen"),
+    "what": ("your voice, your words + memory facts (pinned, "
+             "recent, and matching ones), and screenshots when "
+             "you ask about the screen"),
     "where": "Google's servers",
     "cost": ("free — Google's allowance, via VYUK's sign-in. "
              + FREE_CLOUD_NOT_GUARANTEED),

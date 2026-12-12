@@ -505,22 +505,18 @@ class LitePackCheckTests(unittest.TestCase):
     def test_lite_pack_floors_match_readiness_floors(self):
         from core.voice.local_assets_kokoro import (
             MIN_KOKORO_MODEL_BYTES, MIN_KOKORO_VOICES_BYTES)
-        from core.voice.local_assets_piperwake import (
-            MIN_PIPER_VOICE_BYTES, MIN_WAKE_MODEL_BYTES)
         from core.voice.local_assets_whisper import MIN_WHISPER_BYTES
         floors = dict((rel, floor) for rel, floor, _k in ip.LITE_PACK_FILES)
+        self.assertEqual(set(floors), {
+            "voices/kokoro/kokoro-v1.0.onnx",
+            "voices/kokoro/voices-v1.0.bin",
+            "whisper",
+        })
         self.assertEqual(
             floors["voices/kokoro/kokoro-v1.0.onnx"], MIN_KOKORO_MODEL_BYTES)
         self.assertEqual(
             floors["voices/kokoro/voices-v1.0.bin"], MIN_KOKORO_VOICES_BYTES)
-        self.assertEqual(
-            floors["voices/en_US-amy-medium.onnx"], MIN_PIPER_VOICE_BYTES)
-        self.assertEqual(
-            floors["voices/vosk/vosk-model-small-en-us-0.15"],
-            MIN_WAKE_MODEL_BYTES)
         self.assertEqual(floors["whisper"], MIN_WHISPER_BYTES)
-        self.assertEqual(floors["models/Qwen3-1.7B-Q4_K_M.gguf"],
-                         1_000_000_000)
 
 
 class ModelPathUpgradeTests(unittest.TestCase):

@@ -229,7 +229,12 @@ def effective_whisper_model() -> dict:
     Returns {"model", "tier" ("small" | "turbo" | "custom"),
     "source" ("your pick" | "auto"), "ram_gb" (float or None),
     "repo"}. Pure reads — safe to call from the doctor and tests.
-    Resolution rules are in the section header above."""
+    Resolution rules are in the section header above. The auto
+    tier only offers turbo when its snapshot is already on disk
+    (bundled or hub cache): the installer stages small only, so
+    auto on a fresh 16 GB+ install resolves to the bundled small
+    model and first-run ears work offline; turbo arrives by an
+    explicit pick, never as a first-run download."""
     ram_gb = total_ram_gb()
     picked = explicit_whisper_model()
     if picked:
@@ -248,7 +253,8 @@ def effective_whisper_model() -> dict:
         return {"model": WHISPER_SMALL_MODEL, "tier": "small",
                 "source": "your pick", "ram_gb": ram_gb,
                 "repo": whisper_repo_for(WHISPER_SMALL_MODEL)}
-    if ram_gb is not None and ram_gb >= WHISPER_TURBO_MIN_RAM_GB:
+    if (ram_gb is not None and ram_gb >= WHISPER_TURBO_MIN_RAM_GB
+            and whisper_snapshot_path(WHISPER_TURBO_MODEL) is not None):
         return {"model": WHISPER_TURBO_MODEL, "tier": "turbo",
                 "source": "auto", "ram_gb": ram_gb,
                 "repo": WHISPER_TURBO_REPO}
@@ -366,10 +372,11 @@ def _fetch_whisper_weights(emit: Callable[[str], None]) -> None:
     the pack continues downloading.
 
     v5.45 (A10): the model fetched is the EFFECTIVE one
-    (effective_whisper_model()) — on a >=16 GB machine this stage
-    provisions large-v3-turbo (a resumable hub download of its
-    snapshot, performed by faster-whisper/huggingface_hub itself,
-    exactly as the small snapshot always was); below that, small.
+    (effective_whisper_model()) - large-v3-turbo only when the
+    user explicitly picked it or its snapshot is already on
+    disk on a >=16 GB machine; a fresh install provisions the
+    bundled small model, so this stage never downloads turbo
+    on first run.
 
     v5.47 (programme item 17): the landed snapshot's model.bin is
     SHA-256-verified against WHISPER_MODEL_SHA256 — both when it

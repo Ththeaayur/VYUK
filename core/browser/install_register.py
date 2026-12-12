@@ -11,6 +11,13 @@ writes:
   each key's default value is the path of the host manifest JSON file,
   which names the launcher exe (``host_launcher.exe``), the extension
   id in ``allowed_origins`` and ``"type": "stdio"``.
+- ``HKCU\\Software\\Mozilla\\NativeMessagingHosts\\<name>`` — Firefox
+  reads the same shape of key, but its manifest carries
+  ``allowed_extensions`` (gecko ids), not ``allowed_origins``, so it
+  points at a second manifest file (``<name>.firefox.json``) beside
+  the Chrome/Edge one. A browser with no knowable id gets no key and
+  no manifest; registration succeeds when at least one browser is
+  registered, and re-running it rewrites the same keys and files.
 - ``HKCU\\Software\\VYUK\\BrowserHost`` value ``PythonPath`` — the
   interpreter path ONLY (the C stub reads it to spawn
   ``python.exe -m core.browser.bridge_host``); re-written on every
@@ -69,6 +76,7 @@ HOST_NAME = "com.vyuk.browser_host"
 _BROWSER_HOST_KEY = r"Software\VYUK\BrowserHost"
 _CHROME_KEY = rf"Software\Google\Chrome\NativeMessagingHosts\{HOST_NAME}"
 _EDGE_KEY = rf"Software\Microsoft\Edge\NativeMessagingHosts\{HOST_NAME}"
+_FIREFOX_KEY = rf"Software\Mozilla\NativeMessagingHosts\{HOST_NAME}"
 
 # macOS (Phase 5): NativeMessagingHosts dirs, relative to
 # ~/Library/Application Support. Chrome and Edge read only their
@@ -181,6 +189,15 @@ def _read_existing_extensions(manifest_path) -> list:
     return [str(e) for e in extensions if isinstance(e, str) and e.strip()]
 
 
+def _resolve_ids(extension_id=None, extension_ids=None):
+    from .extension_ids import resolve_extension_ids
+    if extension_ids is not None:
+        return resolve_extension_ids(explicit=extension_ids)
+    if extension_id is not None:
+        return resolve_extension_ids(explicit=extension_id)
+    return resolve_extension_ids()
+
+
 def resolve_host_manifest(host_name, launcher_path, extension_id=None,
                           extension_ids=None, manifest_path=None):
     """The manifest dict to write, without touching anything.
@@ -197,13 +214,8 @@ def resolve_host_manifest(host_name, launcher_path, extension_id=None,
     extension, so writing one is worse than writing nothing.
     This is pure (no winreg, no file writes) so it is testable
     on any platform."""
-    from .extension_ids import resolve_extension_ids
-    if extension_ids is not None:
-        ids = resolve_extension_ids(explicit=extension_ids)
-    elif extension_id is not None:
-        ids = resolve_extension_ids(explicit=extension_id)
-    else:
-        ids = resolve_extension_ids()
+    ids = _resolve_ids(extension_id=extension_id,
+                       extension_ids=extension_ids)
     from .extension_ids import allowed_origins_for
     origins = allowed_origins_for(ids)
     note = "resolved extension id(s)"
@@ -327,13 +339,8 @@ def _register_darwin(python_path, launcher_path, extension_id,
     gets no manifest. Nothing is written at all when NO browser
     has an origin — the same rule as Windows.
     """
-    from .extension_ids import resolve_extension_ids
-    if extension_ids is not None:
-        ids = resolve_extension_ids(explicit=extension_ids)
-    elif extension_id is not None:
-        ids = resolve_extension_ids(explicit=extension_id)
-    else:
-        ids = resolve_extension_ids()
+    ids = _resolve_ids(extension_id=extension_id,
+                       extension_ids=extension_ids)
     launcher = darwin_launcher_path(install_root, frozen=frozen,
                                     launcher_path=launcher_path)
     written = []
@@ -412,8 +419,12 @@ def register_browser_host(python_path=None, launcher_path=None,
     """Register the native host (install step + every VYUK start).
 
     Windows: writes the Chrome + Edge NativeMessagingHosts keys
-    (pointing at the manifest file), the manifest file itself,
-    and ``HKCU\\Software\\VYUK\\BrowserHost`` / ``PythonPath``.
+    (pointing at the ``allowed_origins`` manifest file), the
+    Mozilla NativeMessagingHosts key (pointing at the separate
+    ``allowed_extensions`` Firefox manifest file), both manifest
+    files, and ``HKCU\\Software\\VYUK\\BrowserHost`` /
+    ``PythonPath``. A browser with no knowable id is skipped;
+    at least one browser must register.
 
     macOS: writes one manifest per browser under
     ``~/Library/Application Support/`` (Chrome + Edge with
@@ -422,25 +433,15 @@ def register_browser_host(python_path=None, launcher_path=None,
     ``~/Library/Application Support/VYUK/``. No registry, no
     ``.exe``.
 
-    The manifest NEVER gets an empty ``allowed_origins`` (Tier 5
-    C-H6 — every runtime registration used to rewrite it with
-    ``[]``, so no extension could ever connect): ids resolve
-    explicit > shipped store config > dev manifest ``"key"``,
-    and when none resolves the origins already on disk are
-    preserved. When no origin is knowable anywhere, nothing is
-    written and ``(False, reason)`` is returned — a manifest
-    with no allowed origin accepts no extension, so writing one
-    is worse than writing nothing.
-
-    The manifest NEVER gets an empty ``allowed_origins`` (Tier 5
-    C-H6 — every runtime registration used to rewrite it with
-    ``[]``, so no extension could ever connect): ids resolve
-    explicit > shipped store config > dev manifest ``"key"``,
-    and when none resolves the origins already on disk are
-    preserved. When no origin is knowable anywhere, nothing is
-    written and ``(False, reason)`` is returned — a manifest
-    with no allowed origin accepts no extension, so writing one
-    is worse than writing nothing.
+    A manifest NEVER gets an empty allowlist (Tier 5 C-H6 —
+    every runtime registration used to rewrite it with ``[]``,
+    so no extension could ever connect): ids resolve explicit >
+    shipped store config > dev manifest ``"key"``, and when
+    none resolves for a browser the allowlist already on disk
+    for that browser is preserved. When no id is knowable for
+    any browser, nothing is written and ``(False, reason)`` is
+    returned — a manifest with no allowed extension accepts
+    nothing, so writing one is worse than writing nothing.
 
     Returns ``(True, message)`` on success, ``(False, reason)`` on
     failure — including on unsupported platforms, where nothing is
@@ -473,10 +474,35 @@ def register_browser_host(python_path=None, launcher_path=None,
     manifest_dir = Path(manifest_dir) if manifest_dir else (
         install_root / "browser_extension")
     manifest_path = manifest_dir / f"{host_name}.json"
-    manifest, origins, note = resolve_host_manifest(
-        host_name, launcher, extension_id=extension_id,
-        extension_ids=extension_ids, manifest_path=manifest_path)
+    firefox_manifest_path = manifest_dir / f"{host_name}.firefox.json"
+    ids = _resolve_ids(extension_id=extension_id,
+                       extension_ids=extension_ids)
+    from .extension_ids import is_valid_chrome_extension_id
+    origins = [f"chrome-extension://{ids[browser]}/"
+               for browser in ("chrome", "edge")
+               if is_valid_chrome_extension_id(ids.get(browser))]
+    note = "resolved extension id(s)"
+    existing_origins = _read_existing_origins(manifest_path)
     if not origins:
+        origins = [origin for origin in existing_origins
+                   if origin.startswith("chrome-extension://")]
+        if origins:
+            note = "preserved existing allowed_origins (no id resolvable)"
+    firefox_id = ids.get("firefox")
+    if isinstance(firefox_id, str) and firefox_id.strip():
+        extensions = [firefox_id.strip()]
+        firefox_note = "resolved extension id(s)"
+    else:
+        extensions = _read_existing_extensions(firefox_manifest_path)
+        if not extensions:
+            extensions = [
+                origin[len("moz-extension://"):].strip("/")
+                for origin in existing_origins
+                if origin.startswith("moz-extension://")
+                and origin[len("moz-extension://"):].strip("/")]
+        firefox_note = ("preserved existing allowed_extensions "
+                        "(no id resolvable)") if extensions else ""
+    if not origins and not extensions:
         return False, (
             "refusing to write the browser host manifest with no "
             "allowed origin — no extension id is known (no store "
@@ -484,19 +510,49 @@ def register_browser_host(python_path=None, launcher_path=None,
             "key in browser_extension/manifest.json, and no "
             "origins in the existing manifest); no extension could "
             "connect to such a manifest")
+    written = []
+    skipped = []
     try:
-        _write_manifest_file(manifest, manifest_path)
-        for key_path in (_CHROME_KEY, _EDGE_KEY):
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
-                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path))
+        if origins:
+            _write_manifest_file(
+                host_manifest(host_name, launcher,
+                              allowed_origins=origins),
+                manifest_path)
+            for key_path in (_CHROME_KEY, _EDGE_KEY):
+                with winreg.CreateKey(
+                        winreg.HKEY_CURRENT_USER, key_path) as key:
+                    winreg.SetValueEx(key, "", 0, winreg.REG_SZ,
+                                      str(manifest_path))
+            written.append(
+                f"chrome/edge manifest {manifest_path} ({note}: "
+                f"{', '.join(origins)})")
+        else:
+            skipped.append("chrome/edge")
+        if extensions:
+            _write_manifest_file(
+                firefox_host_manifest(
+                    host_name, launcher,
+                    allowed_extensions=extensions),
+                firefox_manifest_path)
+            with winreg.CreateKey(
+                    winreg.HKEY_CURRENT_USER, _FIREFOX_KEY) as key:
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ,
+                                  str(firefox_manifest_path))
+            written.append(
+                f"firefox manifest {firefox_manifest_path} "
+                f"({firefox_note}: {', '.join(extensions)})")
+        else:
+            skipped.append("firefox")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _BROWSER_HOST_KEY) as key:
             winreg.SetValueEx(key, "PythonPath", 0, winreg.REG_SZ, str(python_path))
     except OSError as exc:
         return False, f"browser host registration failed: {exc}"
+    detail = "; ".join(written)
+    if skipped:
+        detail += f"; skipped (no id): {', '.join(skipped)}"
     return True, (
-        f"browser host registered ({host_name}; manifest {manifest_path}; "
-        f"PythonPath {python_path}; origins via {note}: "
-        f"{', '.join(origins)})")
+        f"browser host registered ({host_name}; {detail}; "
+        f"PythonPath {python_path})")
 
 
 def read_python_path():

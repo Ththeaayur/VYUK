@@ -422,7 +422,7 @@ def _friendly_fallback(reason: str, provider: str | None = None) -> str:
         # Checked before the generic branches below: the
         # sentence must never be relabelled as a key, network,
         # or generic failure.
-        sentence = _first_sentence(reason)
+        sentence = str(reason or "").strip()
         if sentence:
             return (
                 f"{sentence} I've switched to the on-device brain so "

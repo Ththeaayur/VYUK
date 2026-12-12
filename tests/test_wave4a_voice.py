@@ -308,7 +308,9 @@ class _SocialBase(unittest.TestCase):
         self._orig_reader = ss.screen_reader
         self._orig_opener = ss.url_opener
         self._orig_presser = ss.key_presser
-        ss.screen_reader = lambda: self.screen
+        ss.screen_reader = lambda: (
+            {"text": self.screen, "header_text": self.screen,
+             "pane_text": self.screen} if self.screen else None)
         ss.url_opener = lambda url: self.opened.append(url) or True
         ss.key_presser = lambda: "Pressed hotkey: enter"
         self._contact_keys = []

@@ -287,8 +287,10 @@ class BrowserConnectWidget(QWidget):
                 channel = None
             if channel is not None and channel.server is not None:
                 self.path_label.setText(
-                    "VYUK is ready — add the VYUK add-on in your "
-                    "browser, then tap Check again.")
+                    "VYUK is ready - tap Connect my browser. "
+                    "The add-on is not in a browser store yet, "
+                    "so VYUK will walk you through adding the "
+                    "copy it ships.")
                 self.cost_label.setText("")
                 self.toggle_block.setVisible(False)
                 return
@@ -401,15 +403,55 @@ class BrowserConnectWidget(QWidget):
                     "message": "Attached to your browser. "
                                "The add-on is connected."}
         browser = _route.detect_browser() or "chrome"
-        url = _route.store_url(browser)
+        ready = False
         try:
-            QDesktopServices.openUrl(QUrl(url))
-        except Exception:  # noqa: BLE001 — a failed open is not fatal
-            pass
+            ready = bool(_route.store_listing_ready(browser))
+        except Exception:
+            ready = False
+        if ready:
+            url = _route.store_url(browser)
+            try:
+                if QDesktopServices.openUrl(QUrl(url)):
+                    from voice_assistant.core.gui_facade import (
+                        record_family as _rf)
+
+                    _rf.record_egress_quiet(
+                        "browser", "browser-request",
+                        purpose="to open the browser add-on "
+                                "store page")
+            except Exception:
+                pass
+            return {"state": "extension-awaiting",
+                    "message": (
+                        "VYUK is ready - add the VYUK add-on in "
+                        f"your {browser}, then tap Check again. "
+                        "The store page is open in your browser.")}
+        folder = ""
+        try:
+            folder = str(_route.bundled_extension_dir() or "")
+        except Exception:
+            folder = ""
+        pages = {"chrome": "chrome://extensions",
+                 "edge": "edge://extensions",
+                 "firefox": "about:addons"}
+        page = pages.get(browser, "chrome://extensions")
+        if browser == "firefox":
+            step = (
+                f"open {page}, choose Install Add-on From File, "
+                "and pick the add-on file VYUK ships")
+        else:
+            step = (
+                f"open {page}, turn on Developer mode, choose "
+                "Load unpacked, and pick this folder: "
+                + (folder or "the browser_extension folder "
+                             "inside VYUK"))
         return {"state": "extension-awaiting",
-                "message": ("VYUK is ready — add the VYUK add-on in "
-                            f"your {browser}, then tap Check again. "
-                            "The store page is open in your browser.")}
+                "message": (
+                    "VYUK is ready. The add-on is not in a "
+                    "browser store yet, so there is no store "
+                    "page to open. To add the copy VYUK ships, "
+                    + step + ". Then tap Check again. Or use "
+                    "Connect Chrome directly instead below.")}
 
     def _connect_flow(self) -> dict:
         """The three steps behind one tap. Returns the enable

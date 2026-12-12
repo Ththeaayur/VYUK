@@ -451,7 +451,9 @@ class SettingsAdvBrainMixin:
             "another AI provider and VYUK can think with it. You "
             "pay that provider directly; the free Gemini brain "
             "stays the default and nothing here is needed to use "
-            "VYUK.")
+            "VYUK. Your own key is not counted against the "
+            "shared free Gemini limit (50 cloud turns a day) - "
+            "your provider's own limits apply instead.")
         # The cloud-service picker, moved here from "How VYUK
         # thinks" — same attribute name, so _cloud_provider() and
         # _on_cloud_provider_changed() keep working unchanged.

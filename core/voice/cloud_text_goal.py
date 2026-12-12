@@ -16,6 +16,7 @@ from ..brain.context import note_session_turn
 from ..brain.turn_machine_state import gate_for
 from ..brain.picker_history import render_picker_history  # B18
 from ..memory.memory import memory_store  # Phase 3 V1b: moved to core/voice/
+from ..provider_identity import ledger_destination
 from ..funnel.tools_registry import tools  # Phase 3 V1b: moved to core/voice/; Phase 4 S1b INTENTIONAL: registry split to funnel
 
 # INTENTIONAL (B39 part 2 of 2): methods moved verbatim
@@ -464,7 +465,7 @@ class GroqSessionGoalMixin:
         # the request — one ledger entry beside the cost row. The
         # destination names the actual provider (groq-cloud by
         # default — the Phase 18 literal — or the BYOK provider).
-        _ledger_egress(f"{provider}-cloud", "screenshot",
+        _ledger_egress(ledger_destination(provider), "screenshot",
                        purpose="to read your screen",
                        n_chars=len(image_bytes))
         if status == 200:

@@ -279,10 +279,10 @@ class TestLedgerWarningsBillingSwap(unittest.TestCase):
         self.assertNotIn("free", status["warning"].lower())
         self.assertIn("You've used 10 of your 10 cloud turns",
                       status["warning"])
-        self.assertEqual(
-            cap_hit_message(10, 10),
-            "You've used 10 of your 10 cloud turns for today — "
-            "local brain until midnight Pacific.")
+        self.assertTrue(cap_hit_message(10, 10).startswith(
+            "You've used 10 of your 10 cloud turns for today - "
+            "local brain until midnight Pacific."))
+        self.assertIn("own provider key", cap_hit_message(10, 10))
 
     def test_over_warning_free_keeps_the_honest_limit_note(self):
         with mock.patch.dict(os.environ, _free_env()):

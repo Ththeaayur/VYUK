@@ -166,9 +166,9 @@ def mic_control(action: str = "status", level=None,
         return (f"Unknown microphone action: '{action}'. "
                 "Use one of: status, mute, unmute, toggle, set_level.")
     if act != "status" and not confirm:
-        return ("Changing the microphone needs confirm=true — "
-                "unmuting it (or changing its level) makes it live, "
-                "so ask again with confirmation.")
+        return ("Changing the microphone needs the user's OK in VYUK's window - "
+                "unmuting it (or changing its level) makes it live. "
+                "Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _mic_control_mac(act, level)
     if not _is_windows():
@@ -310,9 +310,9 @@ def set_process_priority(target: str, priority: str,
                 "(Realtime is deliberately not offered — it can "
                 "starve Windows itself and freeze the PC.)")
     if not confirm:
-        return ("Changing a process's priority needs confirm=true — "
-                "it changes how Windows schedules that process, so "
-                "ask again with confirmation.")
+        return ("Changing a process's priority needs the user's OK in VYUK's window - "
+                "it changes how Windows schedules that process. "
+                "Say yes to confirm it in VYUK's window.")
     # Merge: B-17's Linux refusal stands, but macOS is exempt — Phase 6
     # runs this tool over POSIX nice values via psutil on a Mac, and
     # _priority_value already falls back to _PRIORITY_POSIX there.

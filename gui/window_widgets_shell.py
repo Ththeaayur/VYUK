@@ -176,6 +176,7 @@ class BridgeSignals(QObject):
     # GUI thread the same way — the task + its preview ride
     # the signal, the slot shows the plan dialog.
     plan_approval_requested = Signal(object, object)
+    trunk_password_requested = Signal(str, str)
     # v5.48 (programme item 21): capture_guard's indicator listener
     # fires on the capturing thread; the pill itself lives here.
     capture_indicator_changed = Signal(str, bool)

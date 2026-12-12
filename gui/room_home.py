@@ -501,6 +501,20 @@ def update_line_for(offer, pending, whats_new=None, allowance=None):
                              f"needs VYUK {minimum} first — install "
                              "that one, then this one."),
                     "visible": True, "action": "settings_about"}
+        if offer.get("manual_install"):
+            message = str(offer.get("message") or "").strip()
+            text = f"VYUK {version} is available."
+            if message:
+                text += f" {message}"
+            else:
+                url = str(offer.get("download_url") or "").strip()
+                text += (
+                    " This installed copy cannot update itself "
+                    "in place. Download the new installer"
+                    + (f" from {url}" if url else "")
+                    + " and run it to update.")
+            return {"text": text, "visible": True,
+                    "action": "download_page"}
         return {"text": (f"VYUK {version} is ready — what's new, "
                          "download"),
                 "visible": True, "action": "settings_about"}

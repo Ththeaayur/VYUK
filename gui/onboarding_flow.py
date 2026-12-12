@@ -364,7 +364,25 @@ class FlowMixin:
         if self.brain_choice not in ("local", "both"):
             return
         if self._setup_page is None:
-            return  # pack complete — nothing to download
+            return
+        if getattr(self, "_download_deferred", False):
+            return
+        try:
+            from voice_assistant.core.gui_facade import power_policy
+
+            if power_policy.detect_metered() is True:
+                self._download_metered_deferred = True
+                _note = getattr(self, "_step_time", None)
+                if _note is not None:
+                    _note.setText(
+                        "Download waiting: this PC reports a "
+                        "metered connection, so the one-time "
+                        "download of " + self._pack_size_text()
+                        + " has not started. Start it any time "
+                        "from Settings, on the brain card.")
+                return
+        except Exception:
+            pass
         self._downloads_kicked = True
         # Session-design Fix C: choosing local/both in onboarding
         # IS the brain consent — record it before starting, so the
@@ -395,8 +413,10 @@ class FlowMixin:
         # launch (or re-downloads the local pack). Each write is
         # noted on failure (log line + feed marker), never swallowed.
         qsettings_set_noted("setup/brain_choice", choice)
-        qsettings_set_noted("setup/local_pack_wanted",
-                            choice in ("local", "both"))
+        qsettings_set_noted(
+            "setup/local_pack_wanted",
+            choice in ("local", "both")
+            and not getattr(self, "_download_deferred", False))
         engine = "local" if choice == "local" else "gemini"
         try:
             from voice_assistant.core.gui_facade import save_env_setting

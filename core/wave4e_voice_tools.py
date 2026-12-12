@@ -208,19 +208,31 @@ def what_can_i_say(about: str = "") -> str:
 
     signed_in = _coach_signed_in()
     about = (about or "").strip()
+    if "stop" in about.lower():
+        return _coach.LIVE_STOP_NOTE
+    foreground = ""
+    try:
+        from .capture_guard import foreground_info
+        proc, title = foreground_info()
+        foreground = " ".join(
+            part for part in (proc, title) if part)
+    except Exception:
+        foreground = ""
     if about:
         found = _coach.answer_how_do_i(about, signed_in=signed_in)
         if found is not None:
             return (f"To {found['task']}, say '{found['say']}'. "
                     f"{found['happens']}")
         suggestions = _coach.speak_suggestions(
-            _coach.suggest(signed_in=signed_in))
+            _coach.suggest(foreground=foreground,
+                           signed_in=signed_in))
         return (f"I don't have a set phrase for '{about}'. "
                 f"{suggestions}")
     count = len(_tools.get_declarations())
-    return (f"{_coach.speak_suggestions(_coach.suggest(signed_in=signed_in))} "
-            f"That's three starters — there are {count} things I can "
-            f"do in all. Ask 'what can I say about' something to get "
+    return (f"{_coach.speak_suggestions(_coach.suggest(foreground=foreground, signed_in=signed_in))} "
+            f"That's three starters. There are {count} tools in "
+            f"all, and some need sign-in, internet, or a paired "
+            f"phone. Ask 'what can I say about' something to get "
             f"the exact words for it.")
 
 
@@ -230,17 +242,21 @@ def what_can_i_say(about: str = "") -> str:
 
 def give_feedback(kind: str, text: str, category: str = "") -> str:
     """Report a problem or share an idea by voice: the report is
-    built and filed as pending — nothing is sent until you preview
-    and approve it in Settings → Feedback. Pass kind 'problem'
-    (e.g. 'report a problem — it opened the wrong file'), 'idea'
-    ('I have an idea — read my calendar aloud'), or 'wrong' ('that
-    was wrong'). The words are redacted first; a problem needs a
-    category ('wrong answer', 'did the wrong thing', 'did nothing',
-    'crashed', 'too slow')."""
+    built and filed as pending on this PC - nothing is sent. To
+    send it, the user opens Settings, Privacy and permissions, the
+    Feedback and crash reports card, previews the exact text,
+    approves it, and then opens an email draft to
+    vyuk.support@gmail.com or exports it to a file. Pass kind
+    'problem' (e.g. 'report a problem - it opened the wrong
+    file'), 'idea' ('I have an idea - read my calendar aloud'), or
+    'wrong' ('that was wrong'). The words are redacted first; a
+    problem needs a category ('wrong answer', 'did the wrong
+    thing', 'did nothing', 'crashed', 'too slow')."""
     from .feedback_report import (
-        build_bug_report, build_feature_request,
-        build_feedback_report, count_pending_reports,
-        pending_reports, record_pending_report)
+        FEEDBACK_CARD_LOCATION, SUPPORT_EMAIL, build_bug_report,
+        build_feature_request, build_feedback_report,
+        count_pending_reports, pending_reports,
+        record_pending_report)
 
     kind = (kind or "").strip().lower()
     text = (text or "").strip()
@@ -262,7 +278,7 @@ def give_feedback(kind: str, text: str, category: str = "") -> str:
             what = "wrong-answer report"
         else:
             return ("To report something, say 'problem', 'idea' or "
-                    "'wrong' — for example, 'report a problem' or "
+                    "'wrong' - for example, 'report a problem' or "
                     "'I have an idea'.")
     except RuntimeError as exc:
         # The opt-in is off: the builder's honest line already
@@ -271,7 +287,7 @@ def give_feedback(kind: str, text: str, category: str = "") -> str:
     except ValueError as exc:
         return str(exc)
     if not record_pending_report(report):
-        return ("I built the report but couldn't file it — "
+        return ("I built the report but could not file it - "
                 "nothing was recorded. Try again.")
     # A4-filestat: filed is claimed only when a re-read of the
     # pending file shows this report in it.
@@ -279,12 +295,15 @@ def give_feedback(kind: str, text: str, category: str = "") -> str:
               if r.get("generated_at") == report.get("generated_at")]
     total = count_pending_reports()
     if not stored:
-        return ("I tried to file the report but it isn't in the "
-                "pending file — nothing was recorded. Try again.")
+        return ("I tried to file the report but it is not in the "
+                "pending file - nothing was recorded. Try again.")
     return (f"Filed as {'an' if what == 'idea' else 'a'} {what} "
-            f"(pending — {total} waiting in all): "
-            f"'{preview}'. Approve it in Settings → Feedback to "
-            f"send it; until then nothing leaves this machine.")
+            f"(pending - {total} waiting in all): "
+            f"'{preview}'. Nothing has been sent and nothing leaves "
+            f"this machine. To send it, open {FEEDBACK_CARD_LOCATION}: "
+            f"preview the exact text there, approve it, then open "
+            f"an email draft to {SUPPORT_EMAIL} or export it to a "
+            f"file.")
 
 
 # ---------------------------------------------------------------------------
@@ -584,14 +603,17 @@ def register_all(registry) -> None:
         name="give_feedback",
         description=(
             "Report a problem or share an idea by voice: the report "
-            "is built and filed as pending — nothing is sent until "
-            "you preview and approve it in Settings → Feedback. Pass "
-            "kind 'problem' (e.g. 'report a problem — it opened the "
-            "wrong file'), 'idea' ('I have an idea — read my calendar "
-            "aloud'), or 'wrong' ('that was wrong'). The words are "
-            "redacted first; a problem needs a category ('wrong "
-            "answer', 'did the wrong thing', 'did nothing', 'crashed', "
-            "'too slow')."),
+            "is built and filed as pending on this PC - nothing is "
+            "sent. To send it, the user opens Settings, Privacy and "
+            "permissions, the Feedback and crash reports card, "
+            "previews the exact text, approves it, and then opens "
+            "an email draft to vyuk.support@gmail.com or exports it "
+            "to a file. Pass kind 'problem' (e.g. 'report a problem "
+            "- it opened the wrong file'), 'idea' ('I have an idea "
+            "- read my calendar aloud'), or 'wrong' ('that was "
+            "wrong'). The words are redacted first; a problem needs "
+            "a category ('wrong answer', 'did the wrong thing', "
+            "'did nothing', 'crashed', 'too slow')."),
         parameters={"type": "object", "properties": {
             "kind": {"type": "string",
                      "description": "What this is: 'problem', 'idea' "

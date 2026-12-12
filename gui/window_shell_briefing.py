@@ -68,6 +68,7 @@ _BRIEFING_NARROW_WIDTH = 420
 # The empty-schedule copy joins them from room_home.ROOM_COPY
 # (the single source for that line) at the point of use.
 _BRIEFING_NOT_CONNECTED = "Connect your calendar to see your day"
+_BRIEFING_DECLINED = "Calendar: off (your choice)"
 _BRIEFING_LOAD_FAILED = ("Today's calendar couldn't be loaded — press Play "
                         "briefing and ask her.")
 _BRIEFING_LOADING = "Checking today's calendar…"
@@ -258,6 +259,7 @@ class ShellBriefingMixin:
             from voice_assistant.gui.room_home import ROOM_COPY
             _state_lines = (
                 _BRIEFING_NOT_CONNECTED,
+                _BRIEFING_DECLINED,
                 _BRIEFING_LOAD_FAILED,
                 _BRIEFING_LOADING,
                 ROOM_COPY["empty_schedule"],
@@ -289,6 +291,7 @@ class ShellBriefingMixin:
             from voice_assistant.gui.room_home import ROOM_COPY
             _show_in_full = (
                 _BRIEFING_NOT_CONNECTED,
+                _BRIEFING_DECLINED,
                 _BRIEFING_LOAD_FAILED,
                 _BRIEFING_LOADING,
                 ROOM_COPY["empty_schedule"],
@@ -651,6 +654,22 @@ class ShellBriefingMixin:
             # "Calendar not…" on the collapsed card — a failure
             # line must show complete, so the copy names the
             # action instead.
+            declined = set()
+            try:
+                from voice_assistant.core.gui_facade import (
+                    setup_pieces as _sp)
+
+                declined = set(_sp.declined_pieces())
+            except Exception:
+                declined = set()
+            if "calendar" in declined or "google" in declined:
+                parts = [_BRIEFING_DECLINED]
+                if reminders:
+                    parts.append(
+                        f"Reminders: {_names([r.get('message', '') for r in reminders])}")
+                self._set_briefing_schedule_text(" · ".join(parts))
+                self._set_connect_calendar_visible(False)
+                return
             parts = [_BRIEFING_NOT_CONNECTED]
             if reminders:
                 parts.append(

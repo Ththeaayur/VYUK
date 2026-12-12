@@ -31,7 +31,7 @@ The profiles:
                registry entries through the Gemini-safe schema
                conversion ONLY (never the budget fitter's
                description caps): the whole set measures
-               ~41 KB, far inside the 240,000-byte Live budget,
+               ~209 KB, inside the 240,000-byte Live budget,
                so the fitter is a no-op on it by construction —
                profile_declarations runs the fit as the guard
                and it provably changes nothing.
@@ -169,12 +169,6 @@ def _declarations_without_gimmicks(
     preserved (v5.49, programme item 34)."""
     return [d for d in decls if d.get("name") not in GIMMICK_TOOLS]
 
-#: The desktop (computer-use) resident set, in offer order:
-#: keyboard/mouse input, UIA + window-control inspection and
-#: clicking, OCR/vision looks, window management, launch/run,
-#: files, browser control, clipboard — plus app_settings
-#: (v5.52, item 8) and play_music (v5.52, item 4). 98 tools;
-#: every name is a registered tool (the H13 suite pins both
 #: facts).
 DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
     # input
@@ -286,8 +280,6 @@ DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
     # crack: every CORE_TOOL_PRIORITY tool is resident on desktop
     # or in a domain router (regression test in
     # tests/test_tool_profile_crack.py pins the full invariant).
-    # Measured cost: +14 KB on the desktop payload (~195 KB
-    # total, still under the 240,000-byte Live budget).
     "adjust_volume", "battery_info", "create_plan",
     "date_calculator", "focus_session", "get_activity_log",
     "get_system_info", "keep_awake", "list_plans",
@@ -296,6 +288,9 @@ DESKTOP_TOOL_PRIORITY: tuple[str, ...] = (
     "public_ip", "recall_day", "remember_today",
     "set_brightness", "set_focus_assist", "set_volume_level",
     "speed_test", "unit_convert", "wifi_info",
+    "create_art", "compose_song", "create_shortcut",
+    "social_send", "send_email", "home_control",
+    "transcribe_audio",
 )
 
 #: Backwards-friendly alias (the set, not the ordering claim).
@@ -346,6 +341,32 @@ def resident_names_for_profile(profile: Any) -> tuple[str, ...] | None:
     return _resident_without_gimmicks(CORE_TOOL_PRIORITY)
 
 
+HEADROOM_ALARM_BYTES = 10_000
+
+
+def assert_budget_headroom(registry: Any, decls: list,
+                           label: str) -> int:
+    """Measure an offered set against the Live payload budget
+    and fail loudly when it is over budget or inside the
+    headroom alarm band. Every profile builder runs this, so
+    the ship gate (doctor check_tool_payload, which builds the
+    offered sets) fails on shrinking headroom instead of a
+    stdout print nobody reads, and a live connect degrades to
+    a smaller set through the fallback ladder instead of
+    offering a payload the API will kill. Returns the size."""
+    budget = int(getattr(registry, "_GEMINI_DECL_BUDGET", 240_000))
+    size = _payload_size(registry, decls)
+    if size > budget - HEADROOM_ALARM_BYTES:
+        raise ValueError(
+            f"{label} tool payload is {size} bytes, leaving "
+            f"{budget - size} bytes of headroom under the "
+            f"{budget}-byte Live API budget (alarm band "
+            f"{HEADROOM_ALARM_BYTES} bytes). Shrink the "
+            "resident set or the router descriptions before "
+            "shipping.")
+    return size
+
+
 def _payload_size(registry: Any, decls: list) -> int:
     size_of = getattr(registry, "gemini_payload_size", None)
     if callable(size_of):
@@ -364,12 +385,12 @@ def desktop_declarations(registry: Any,
     (toolbox.gemini_decl_for_names, cap None), which is the
     old per-tool build moved, not a second copy.
     The registry's budget fitter runs over the result as the
-    GUARD: at ~195 KB the set is under the 240,000-byte
+    GUARD: at ~209 KB the set is under the 240,000-byte
     budget, so the fit is a no-op and the output equals the
     untrimmed build exactly; if a future registry somehow
     pushed the set over budget, the fit (and only then)
     would trim, and a still-over list raises ValueError. (The
-    ~195 KB figure is measured on the run #35 set — 98 resident
+    ~209 KB figure is measured on the Batch 3 set - 108 resident
     + 11 routers + use_toolbox; re-measure if the resident set
     grows.)"""
     decls = gemini_decl_for_names(
@@ -378,17 +399,10 @@ def desktop_declarations(registry: Any,
     decls = decls + build_domain_routers(registry)
     if include_toolbox:
         decls = decls + gemini_decl_for_names(registry, ["use_toolbox"])
+    assert_budget_headroom(registry, decls, "Desktop")
     fit = getattr(registry, "_gemini_fit_budget", None)
     if callable(fit):
         fit(decls)
-    budget = int(getattr(registry, "_GEMINI_DECL_BUDGET", 240_000))
-    size = _payload_size(registry, decls)
-    if size > budget:
-        raise ValueError(
-            f"Desktop tool payload is {size} bytes, over the "
-            f"{budget}-byte Live API budget even after the "
-            "guard fit. Shrink DESKTOP_TOOL_PRIORITY before "
-            "shipping.")
     return decls
 
 
@@ -450,10 +464,11 @@ def profile_declarations(registry: Any, profile: Any = None,
     whatever the usage log says.
 
     Every result fits the registry's 240,000-byte budget:
-    the desktop builder measures against it at build time,
-    and the assistant and full sets — small by construction
-    (resident + routers, ~90 KB) — are measured by the ship
-    gate and the doctor check (INV-1 re-scope: the gate
+    every builder measures its set against the budget and
+    the headroom alarm band at build time
+    (assert_budget_headroom), so the ship gate and the
+    doctor check fail loudly on shrinking headroom
+    (INV-1 re-scope: the gate
     measures offered sets, not a fitted full list). No
     offered-set builder in this module ever built a fitted
     full list; offered sets are measured directly against
@@ -474,16 +489,22 @@ def profile_declarations(registry: Any, profile: Any = None,
         out = core + routers
         if include_toolbox:
             out = out + gemini_decl_for_names(registry, ["use_toolbox"])
-        return _declarations_without_gimmicks(out)
+        out = _declarations_without_gimmicks(out)
+        assert_budget_headroom(registry, out, "Full")
+        return out
     if name == "desktop":
         return desktop_declarations(registry,
                                     include_toolbox=include_toolbox)
     if usage_counts:
         from .toolbox import resident_declarations
 
-        return _declarations_without_gimmicks(
+        out = _declarations_without_gimmicks(
             _with_routers(resident_declarations(registry, usage_counts),
                           routers, include_toolbox=include_toolbox))
-    return _declarations_without_gimmicks(
+        assert_budget_headroom(registry, out, "Assistant")
+        return out
+    out = _declarations_without_gimmicks(
         _with_routers(router_declarations(registry),
                       routers, include_toolbox=include_toolbox))
+    assert_budget_headroom(registry, out, "Assistant")
+    return out

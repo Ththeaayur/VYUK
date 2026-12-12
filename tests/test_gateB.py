@@ -58,7 +58,7 @@ TEST_SEED = bytes(range(32))
 
 class GateBCase(unittest.TestCase):
     """Fake-root apply tests. The updater module's VERSION stays
-    the real tree's 6.3.0, so staged versions use 6.4.0."""
+    the real tree's 1.0.0, so staged versions use 1.1.0."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="gateb_")
@@ -85,13 +85,13 @@ class GateBCase(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def _write_live(self):
-        self._write("core/version.py", 'VERSION = "6.3.0"\n')
+        self._write("core/version.py", 'VERSION = "1.0.0"\n')
         self._write("core/other.py", "OLD-OTHER\n")
         self._write("core/stale.py", "STALE\n")
         # Prev manifest records the ORIGINAL modified.py hash;
         # the live file is then user-edited.
         self.prev_files = {
-            "core/version.py": _sha('VERSION = "6.3.0"\n'),
+            "core/version.py": _sha('VERSION = "1.0.0"\n'),
             "core/other.py": _sha("OLD-OTHER\n"),
             "core/stale.py": _sha("STALE\n"),
             "core/modified.py": _sha("MODIFIED-ORIGINAL\n"),
@@ -104,11 +104,11 @@ class GateBCase(unittest.TestCase):
         self._write(".env", "USER-SECRET=live\n")
 
     def _write_staged(self):
-        staged = self.root / "data" / "update_staging" / "6.4.0"
+        staged = self.root / "data" / "update_staging" / "1.1.0"
         staged.mkdir(parents=True, exist_ok=True)
         self.staged = staged
         staged_files = {
-            "core/version.py": 'VERSION = "6.4.0"\n',
+            "core/version.py": 'VERSION = "1.1.0"\n',
             "core/other.py": "NEW-OTHER\n",
             "core/new.py": "BRAND-NEW\n",
             "core/modified.py": "STAGED-MODIFIED\n",
@@ -133,7 +133,7 @@ class GateBCase(unittest.TestCase):
                 rel = path.relative_to(staged).as_posix()
                 inventory[rel] = hashlib.sha256(
                     path.read_bytes()).hexdigest()
-        marker = {"version": "6.4.0", "files": inventory,
+        marker = {"version": "1.1.0", "files": inventory,
                   "staged_at": "2026-10-30T00:00:00+00:00"}
         (self.root / "data" / "update_staging" / "staged.json").write_text(
             json.dumps(marker, indent=2), encoding="utf-8")
@@ -171,10 +171,10 @@ class GateBCase(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("pkg/core/a.py", "A\n")
             zf.writestr("pkg/.env", "STOLEN=1\n")
-        result = updater._extract_staged(zip_path, "6.4.0")
+        result = updater._extract_staged(zip_path, "1.1.0")
         self.assertIn("error", result)
         self.assertIn("protected", result["error"])
-        staged_env = self.root / "data" / "update_staging" / "6.4.0" / ".env"
+        staged_env = self.root / "data" / "update_staging" / "1.1.0" / ".env"
         self.assertFalse(staged_env.exists())
 
     def test_extraction_allows_env_example_template(self):
@@ -182,7 +182,7 @@ class GateBCase(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("pkg/core/a.py", "A\n")
             zf.writestr("pkg/.env.example", "TEMPLATE=1\n")
-        result = updater._extract_staged(zip_path, "6.4.0")
+        result = updater._extract_staged(zip_path, "1.1.0")
         self.assertNotIn("error", result)
         self.assertIn("core/a.py", result["files"])
         self.assertIn(".env.example", result["files"])
@@ -201,12 +201,12 @@ class GateBCase(unittest.TestCase):
         with mock.patch.object(shutil, "copy2", recording_copy2):
             result = updater.apply_staged()
         self.assertEqual(result["state"], "applied")
-        self.assertEqual(result["from"], "6.3.0")
-        self.assertEqual(result["to"], "6.4.0")
+        self.assertEqual(result["from"], "1.0.0")
+        self.assertEqual(result["to"], "1.1.0")
         self.assertEqual(self._read("core/other.py"), "NEW-OTHER\n")
         self.assertEqual(self._read("core/new.py"), "BRAND-NEW\n")
         self.assertEqual(self._read("core/version.py"),
-                         'VERSION = "6.4.0"\n')
+                         'VERSION = "1.1.0"\n')
         # User-modified + user-created files are preserved, reported.
         self.assertEqual(self._read("core/modified.py"),
                          "MODIFIED-BY-USER\n")
@@ -221,7 +221,7 @@ class GateBCase(unittest.TestCase):
         # Journal + staging cleaned up; backup kept as rollback target.
         self.assertFalse((self.root / "data" / "update_apply.json").exists())
         self.assertFalse((self.root / "data" / "update_staging").exists())
-        backup_other = self.root / "data" / "update_backup" / "6.3.0" \
+        backup_other = self.root / "data" / "update_backup" / "1.0.0" \
             / "core" / "other.py"
         self.assertEqual(backup_other.read_text(encoding="utf-8"),
                          "OLD-OTHER\n")
@@ -240,7 +240,7 @@ class GateBCase(unittest.TestCase):
             staged_env.read_bytes()).hexdigest()
         marker_path = self.root / "data" / "update_staging" / "staged.json"
         marker_path.write_text(json.dumps(
-            {"version": "6.4.0", "files": inventory}), encoding="utf-8")
+            {"version": "1.1.0", "files": inventory}), encoding="utf-8")
         result = updater.apply_staged()
         self.assertEqual(result["state"], "rolled_back")
         self.assertIn("protected", result["reason"])
@@ -258,7 +258,7 @@ class GateBCase(unittest.TestCase):
         self.assertIn("manifest", result["reason"])
         self.assertEqual(self._read("core/other.py"), "OLD-OTHER\n")
         self.assertEqual(self._read("core/version.py"),
-                         'VERSION = "6.3.0"\n')
+                         'VERSION = "1.0.0"\n')
         self.assertFalse((self.root / "data" / "update_staging").exists())
 
     def test_midswap_failure_rolls_back_and_preserves_env(self):
@@ -276,7 +276,7 @@ class GateBCase(unittest.TestCase):
         self.assertEqual(result["state"], "rolled_back")
         self.assertEqual(self._read("core/other.py"), "OLD-OTHER\n")
         self.assertEqual(self._read("core/version.py"),
-                         'VERSION = "6.3.0"\n')
+                         'VERSION = "1.0.0"\n')
         self.assertIsNone(self._read("core/new.py"))
         self.assertEqual(self._read(".env"), "USER-SECRET=live\n")
         self.assertFalse((self.root / "data" / "update_apply.json").exists())
@@ -287,7 +287,7 @@ class GateBCase(unittest.TestCase):
     def _write_journal_fixture(self, phase, live_files, backup_files):
         for rel, text in live_files.items():
             self._write(rel, text)
-        backup_dir = self.root / "data" / "update_backup" / "6.3.0"
+        backup_dir = self.root / "data" / "update_backup" / "1.0.0"
         for rel, text in backup_files.items():
             path = backup_dir / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,8 +297,8 @@ class GateBCase(unittest.TestCase):
         (backup_dir / "install_manifest.json").write_text(
             json.dumps({"format": 1, "files": self.prev_files}),
             encoding="utf-8")
-        journal = {"version": "6.4.0", "from_version": "6.3.0",
-                   "backup_dir": "update_backup/6.3.0",
+        journal = {"version": "1.1.0", "from_version": "1.0.0",
+                   "backup_dir": "update_backup/1.0.0",
                    "inventory": sorted(self.inventory), "phase": phase}
         (self.root / "data" / "update_apply.json").write_text(
             json.dumps(journal, indent=2), encoding="utf-8")
@@ -307,14 +307,14 @@ class GateBCase(unittest.TestCase):
         # Marker says new (version file already new) but the files
         # do NOT match the staged inventory: the brief's case.
         old_tree = {
-            "core/version.py": 'VERSION = "6.3.0"\n',
+            "core/version.py": 'VERSION = "1.0.0"\n',
             "core/other.py": "OLD-OTHER\n",
             "core/stale.py": "STALE\n",
             "core/modified.py": "MODIFIED-BY-USER\n",
             "core/userfile.py": "USER-CREATED\n",
         }
         mixed_tree = dict(old_tree)
-        mixed_tree["core/version.py"] = 'VERSION = "6.4.0"\n'
+        mixed_tree["core/version.py"] = 'VERSION = "1.1.0"\n'
         self._write_journal_fixture("swapping", mixed_tree, old_tree)
         result = updater.apply_staged()
         self.assertEqual(result["state"], "rolled_back")
@@ -330,14 +330,14 @@ class GateBCase(unittest.TestCase):
 
     def test_completed_update_is_not_rolled_back(self):
         new_tree = {
-            "core/version.py": 'VERSION = "6.4.0"\n',
+            "core/version.py": 'VERSION = "1.1.0"\n',
             "core/other.py": "NEW-OTHER\n",
             "core/new.py": "BRAND-NEW\n",
             "core/modified.py": "MODIFIED-BY-USER\n",
             "core/userfile.py": "USER-CREATED\n",
         }
         old_tree = {
-            "core/version.py": 'VERSION = "6.3.0"\n',
+            "core/version.py": 'VERSION = "1.0.0"\n',
             "core/other.py": "OLD-OTHER\n",
         }
         self._write_journal_fixture("done", new_tree, old_tree)
@@ -350,13 +350,13 @@ class GateBCase(unittest.TestCase):
 
     def test_missing_backup_is_error_and_touches_nothing(self):
         mixed_tree = {
-            "core/version.py": 'VERSION = "6.4.0"\n',
+            "core/version.py": 'VERSION = "1.1.0"\n',
             "core/other.py": "OLD-OTHER\n",
         }
         for rel, text in mixed_tree.items():
             self._write(rel, text)
-        journal = {"version": "6.4.0", "from_version": "6.3.0",
-                   "backup_dir": "update_backup/6.3.0",
+        journal = {"version": "1.1.0", "from_version": "1.0.0",
+                   "backup_dir": "update_backup/1.0.0",
                    "inventory": sorted(self.inventory),
                    "phase": "swapping"}
         (self.root / "data" / "update_apply.json").write_text(
@@ -364,7 +364,7 @@ class GateBCase(unittest.TestCase):
         result = updater.apply_staged()
         self.assertEqual(result["state"], "error")
         self.assertEqual(self._read("core/version.py"),
-                         'VERSION = "6.4.0"\n')
+                         'VERSION = "1.1.0"\n')
         self.assertEqual(self._read("core/other.py"), "OLD-OTHER\n")
         # Journal stays: the failure must keep reporting loudly.
         self.assertTrue((self.root / "data" / "update_apply.json").exists())
@@ -441,7 +441,7 @@ class InstallerDataCase(unittest.TestCase):
     def test_installer_copies_bundle_root_assets_beside_executable(self):
         spec = (self.tree / "installer" / "vyuk.spec").read_text(
             encoding="utf-8")
-        self.assertIn('(os.path.join(TREE_DIR, "assets"), "assets")', spec)
+        self.assertIn("_SLIM_ASSETS_DATAS = _slim_assets_datas()", spec)
         iss = (self.tree / "installer" / "vyuk.iss").read_text(
             encoding="utf-8")
         self.assertIn(

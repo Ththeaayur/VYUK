@@ -230,6 +230,15 @@ class GroqSessionLifecycleMixin:
                 prompt += f"\n\n{ROUTER_PROMPT}"
             except Exception:  # noqa: BLE001
                 pass
+        prompt += (
+            "\n\nA build is not a goal loop: when the user asks you "
+            "to make or build something, do it as a chain of tool "
+            "calls - create the file, then run it, then check the "
+            "result - and keep going until the job is done or a "
+            "tool refuses.")
+        prompt += (
+            "\n\nMulti-step goals: free-form goal loops and saved "
+            "plans both run on this text brain.")
         # Conversion Wave 8: context ledger + prompt-cache-first
         # assembly, enforced BEFORE the brain call (same seam as
         # live_client._build_live_prompt: stable-prefix SHA-256

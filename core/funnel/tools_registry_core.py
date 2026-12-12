@@ -566,36 +566,33 @@ class ToolRegistryCoreMixin:
         return len(_json.dumps(decls))
 
     _GEMINI_DECL_BUDGET = 240_000
-    _GEMINI_DESC_CAPS = (200, 150, 110, 80, 55)
+    _GEMINI_DESC_CAPS = (200, 150, 110)
 
     @classmethod
     def _gemini_fit_budget(cls, decls: list) -> None:
-        """Shrink description text in the Gemini declaration
-        copies until their JSON fits the byte budget. Mutates the
-        copies only — they are fresh dicts built by the profile
-        builders (core/funnel/toolbox.py gemini_decl_for_names); the
-        registry's own schemas are never touched. No-op when
-        already under budget."""
+        """Shrink non-router description text in the Gemini
+        declaration copies until their JSON fits the byte
+        budget. Mutates the copies only; the registry's own
+        schemas are never touched. No-op when already under
+        budget. Domain-router declarations (route_*) are
+        exempt from capping: a router description is the tool
+        name list the brain routes by, and capping it silently
+        amputated that list. Non-router descriptions are never
+        capped below 110 characters. A set that still does not
+        fit raises ValueError instead of printing and shipping
+        an over-budget payload."""
         import json as _json
         size = len(_json.dumps(decls))
         if size <= cls._GEMINI_DECL_BUDGET:
             return
-        # v5.88: play_music's routing clause ("never browser_control
-        # on YouTube/Spotify", chars 100-141 of the canonical
-        # description) was engineered to survive the 150 cap; the
-        # registry growth to 532 tools stepped the fitter from cap
-        # 150 to cap 110, which cut it mid-word ("never brow.").
-        # Restore this one description only when the restored total
-        # still fits the budget — if future growth pushes it over,
-        # the exemption drops automatically and the gate suites
-        # flag it again instead of silently shipping a garbled
-        # routing instruction to Live.
         _pm = next((d for d in decls if d.get("name") == "play_music"), None)
         _pm_saved = _pm["description"] if _pm is not None else None
         _last_cap = None
         for cap in cls._GEMINI_DESC_CAPS:
             _last_cap = cap
             for decl in decls:
+                if str(decl.get("name", "")).startswith("route_"):
+                    continue
                 cls._cap_descriptions(decl, cap)
             size = len(_json.dumps(decls))
             if size <= cls._GEMINI_DECL_BUDGET:
@@ -605,8 +602,18 @@ class ToolRegistryCoreMixin:
             if len(_json.dumps(decls)) > cls._GEMINI_DECL_BUDGET:
                 cls._cap_descriptions(_pm, _last_cap)
             size = len(_json.dumps(decls))
-        print(f"[Tools] Gemini declarations trimmed to {size} bytes "
-              f"(Live API budget {cls._GEMINI_DECL_BUDGET}).")
+        if size > cls._GEMINI_DECL_BUDGET:
+            _router_bytes = len(_json.dumps(
+                [d for d in decls
+                 if str(d.get("name", "")).startswith("route_")]))
+            raise ValueError(
+                f"Gemini tool payload is {size} bytes, over the "
+                f"{cls._GEMINI_DECL_BUDGET}-byte Live API budget "
+                f"after capping non-router descriptions at "
+                f"{_last_cap} characters (router declarations "
+                f"alone are {_router_bytes} bytes and are never "
+                "capped). Shrink the resident set or the router "
+                "descriptions before shipping.")
 
     @classmethod
     def _cap_descriptions(cls, node: Any, cap: int) -> None:

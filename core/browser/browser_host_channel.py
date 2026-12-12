@@ -66,6 +66,8 @@ _DEFAULT_PORT = 49152
 _PORT_SCAN_END = 49252
 _LONG_POLL_S = 30.0
 _PAUSED_ALARM_EXPIRY_S = 30 * 60  # R-7: paused > 30 min -> alarm cleared
+_RUNNING_IDLE_EXPIRY_S = 30 * 60
+_STOP_DRAIN_S = 0.5
 # Act-result entries older than this are evicted (Tier 5 C-L6):
 # twice the act timeout, so a late answer still finds its waiter
 # on a retry but never piles up unboundedly.
@@ -175,21 +177,35 @@ def alarm_clear_decision(goal_record):
     Returns ``"clear"`` or ``"keep"``:
 
     - no goal record -> ``"clear"`` (the goal ended);
-    - live running goal -> ``"keep"``;
+    - running goal with activity in the last 30 min -> ``"keep"``;
+    - running goal idle for over 30 min -> ``"clear"`` (the last
+      activity is ``last_activity_at``, else ``updated_at``, else
+      ``started_at``; the extension is only connected while a goal
+      is actually running, so an idle goal must not hold the wake
+      alarm, and the channel ends the record — see ``get_goal``);
     - paused goal paused <= 30 min -> ``"keep"`` (the goal may resume
       and re-gate; the alarm is its wake);
     - paused goal paused > 30 min -> ``"clear"`` (pause time is the
       record's ``updated_at`` — the pause write is the last upsert).
 
-    Expiry clears the ALARM, never the goal: the record stays paused,
-    and the resume path re-creates the alarm. A paused record with no
-    usable ``updated_at`` is kept — the expiry must be proven, never
+    Paused expiry clears the ALARM, never the goal: the record stays
+    paused, and the resume path re-creates the alarm. A record with
+    no usable timestamp is kept — the expiry must be proven, never
     guessed.
     """
     if goal_record is None:
         return "clear"
     state = (goal_record or {}).get("state")
     if state == "running":
+        last_activity = None
+        for field in ("last_activity_at", "updated_at", "started_at"):
+            last_activity = _parse_updated_at(goal_record.get(field))
+            if last_activity is not None:
+                break
+        if last_activity is None:
+            return "keep"
+        if time.time() - last_activity > _RUNNING_IDLE_EXPIRY_S:
+            return "clear"
         return "keep"
     if state == "paused":
         paused_at = _parse_updated_at(goal_record.get("updated_at"))
@@ -310,17 +326,41 @@ class BrowserHostChannel:
         """Stop serving. The rendezvous file is left in place — a
         restart rewrites it with a fresh token; a stale file is what
         the host's rotation path re-reads. Stopping ends any live
-        goal (Tier 5 C-H9): the goal record is cleared so a later
-        start never inherits a stale goal, and the handshake is
-        cleared so the probe reports the route dead at once."""
-        with self._lock:
+        goal (Tier 5 C-H9): a goal-end command is queued first and
+        given a brief drain window so a host holding the /events
+        long-poll can forward it to the extension (which clears
+        its wake alarm and disconnects) before the server closes,
+        the goal record is cleared so a later start never inherits
+        a stale goal, and the handshake is cleared so the probe
+        reports the route dead at once."""
+        with self._cond:
             server, thread = self.server, self.thread
+            goal_was_live = self._goal is not None
+            if goal_was_live:
+                self._commands = [{"v": 1, "kind": "goal-end"}]
+                self._cond.notify_all()
+            drain_goal_end = any(
+                isinstance(cmd, dict) and cmd.get("kind") == "goal-end"
+                for cmd in self._commands)
             self.server = None
             self.thread = None
             self.port = None
             self._goal = None
             self.last_handshake_at = None
-            self._commands = []
+            if not drain_goal_end:
+                self._commands = []
+        if drain_goal_end and server is not None:
+            deadline = time.monotonic() + _STOP_DRAIN_S
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if not self._commands:
+                        break
+                time.sleep(0.01)
+            with self._lock:
+                drained = not self._commands
+                self._commands = []
+            if drained:
+                time.sleep(0.05)
         if server is not None:
             try:
                 server.shutdown()
@@ -374,6 +414,7 @@ class BrowserHostChannel:
         twice the act timeout — a result arriving AFTER its
         waiter timed out used to linger in _results forever
         (one entry per late result, unbounded)."""
+        self.touch_goal()
         with self._results_cond:
             self._results[str(command_id)] = (time.monotonic(), result)
             cutoff = time.monotonic() - 2 * _ACT_RESULT_TTL_S
@@ -400,6 +441,7 @@ class BrowserHostChannel:
     def store_observation(self, observation):
         """Store the latest observation body (Tier 5 C-H8 consumer).
         ``observation`` is the POST /observation body dict."""
+        self.touch_goal()
         with self._observation_cond:
             self._latest_observation = dict(observation or {})
             self._observation_cond.notify_all()
@@ -456,9 +498,29 @@ class BrowserHostChannel:
                 self._commands = []
             self._state_version += 1
 
-    def get_goal(self):
-        """A copy of the live goal record, or None when no goal is running."""
+    def touch_goal(self):
+        """Record activity on the live running goal, so the idle
+        expiry in :func:`alarm_clear_decision` only ends a goal
+        nothing has used for over 30 minutes."""
         with self._lock:
+            if self._goal is not None and (
+                    self._goal.get("state") == "running"):
+                self._goal["last_activity_at"] = time.time()
+
+    def get_goal(self):
+        """A copy of the live goal record, or None when no goal is
+        running. A running goal idle for over 30 minutes is ended
+        here (record cleared, queued commands drained) so every
+        reader — the alarm clearer, the handshake, the next
+        begin — sees the same truth: no goal is running."""
+        with self._lock:
+            if self._goal is not None and (
+                    alarm_clear_decision(self._goal) == "clear"
+                    and self._goal.get("state") == "running"):
+                self._goal = None
+                self._latest_pass_id = None
+                self._commands = []
+                self._state_version += 1
             return dict(self._goal) if self._goal is not None else None
 
     @property

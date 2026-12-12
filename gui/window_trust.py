@@ -41,16 +41,16 @@ PF-10 — bundle + preview + consent-gated LOCAL export:
   export, so "the bundle contains only what was previewed"
   holds by construction, and the consent checkbox applies to
   the frozen bundle: rebuilding the bundle resets consent.
-  SEND SHAPE (honest — no support backend exists): there is
+  SEND SHAPE (honest - no support backend exists): there is
   no endpoint and no upload. The flow offers (a) a local file
   export the user can attach to an email, and (b) a mailto
-  draft whose body says to attach that file (the bundle
-  itself is never stuffed into a mailto URL — it would be
-  truncated and would leak diagnostics into a URL). Wave 10
-  must decide: a support inbox address (to prefill the mailto
-  recipient) and/or a real endpoint (to replace the export).
-  Until then the recipient is empty and the export is the
-  send.
+  draft addressed to the support inbox
+  (core/feedback_report.SUPPORT_EMAIL) whose body summarises
+  the report and says to attach that file (the bundle itself
+  is never stuffed into a mailto URL - it would be truncated
+  and would leak diagnostics into a URL). Opening the draft
+  sends nothing; the user still presses send in their mail
+  app.
 """
 
 import copy
@@ -294,14 +294,13 @@ def export_frozen_report(prepared, path):
         return {"error": str(exc)}
 
 
-def mailto_draft(prepared, recipient=""):
-    """The mailto handoff for a frozen bundle: subject +
-    short body (degradation headline + power line + 'attach
-    the exported file'). The bundle itself is NEVER in the
-    URL. `recipient` is empty until Wave 10 names a support
-    inbox — an empty recipient is an honest draft, not a
-    send to nowhere (the user fills it in). Returns {"mailto",
-    "subject", "body"}. Never raises."""
+def mailto_draft(prepared, recipient=None):
+    """The mailto handoff for a frozen bundle: addressed to the
+    support inbox (core/feedback_report.SUPPORT_EMAIL) unless a
+    recipient is given, with a subject and a short body
+    (degradation headline + power line + 'attach the exported
+    file'). The bundle itself is NEVER in the URL. Returns
+    {"mailto", "subject", "body", "recipient"}. Never raises."""
     try:
         from urllib.parse import quote
 
@@ -333,12 +332,23 @@ def mailto_draft(prepared, recipient=""):
             "previewed bundle is included.")
         body = "\n".join(body_lines)
         to = str(recipient or "").strip()
+        if not to:
+            try:
+                from voice_assistant.core.gui_facade import (
+                    feedback_report as _fr)
+
+                to = str(_fr.SUPPORT_EMAIL)
+            except Exception:
+                to = "vyuk.support@gmail.com"
         mailto = (f"mailto:{to}?subject={quote(subject)}"
                   f"&body={quote(body)}")
-        return {"mailto": mailto, "subject": subject, "body": body}
+        return {"mailto": mailto, "subject": subject, "body": body,
+                "recipient": to}
     except Exception:  # noqa: BLE001
-        return {"mailto": "mailto:", "subject": "VYUK problem report",
-                "body": "Problem report from VYUK."}
+        return {"mailto": "mailto:vyuk.support@gmail.com",
+                "subject": "VYUK problem report",
+                "body": "Problem report from VYUK.",
+                "recipient": "vyuk.support@gmail.com"}
 
 
 # ---------------------------------------------------------------------------
@@ -468,8 +478,10 @@ def build_report_problem_dialog(parent=None, *, turn_text=None):
     lay.setContentsMargins(20, 20, 20, 16)
     lay.setSpacing(10)
     hint = QLabel(
-        "This is exactly what will be exported — nothing more. "
-        "Nothing sends until you tick consent and press Export.")
+        "This is exactly what will be exported - nothing more. "
+        "Nothing sends until you tick consent and press Export, "
+        "or open the email draft addressed to "
+        "vyuk.support@gmail.com and send it yourself.")
     hint.setObjectName("muted")
     hint.setWordWrap(True)
     lay.addWidget(hint)
@@ -490,7 +502,7 @@ def build_report_problem_dialog(parent=None, *, turn_text=None):
         feedback_group = QGroupBox("Feedback on the last answer")
         fb_layout = QVBoxLayout(feedback_group)
         fb_note = QLabel(
-            "Sends only the label and a hash of the turn — "
+            "Includes only the label and a hash of the turn - "
             "never the words. Off unless you pick a label.")
         fb_note.setObjectName("muted")
         fb_note.setWordWrap(True)
@@ -582,7 +594,17 @@ def build_report_problem_dialog(parent=None, *, turn_text=None):
         if prepared is None:
             return
         draft = mailto_draft(prepared)
-        QDesktopServices.openUrl(QUrl(draft["mailto"]))
+        if QDesktopServices.openUrl(QUrl(draft["mailto"])):
+            try:
+                from voice_assistant.core.gui_facade import (
+                    record_family as _rf)
+
+                _rf.record_egress_quiet(
+                    "diagnostics", "diagnostics",
+                    purpose="you approved it; it sends when "
+                            "you press send in your mail app")
+            except Exception:
+                pass
 
     consent.toggled.connect(_sync_buttons)
     btn_refresh.clicked.connect(_rebuild)

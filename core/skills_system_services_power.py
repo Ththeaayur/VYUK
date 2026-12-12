@@ -241,7 +241,7 @@ def service_control(name: str, action: str, confirm: bool = False) -> str:
     if not confirm:
         gerund = {"start": "Starting", "stop": "Stopping", "restart": "Restarting"}[act]
         return (f"{gerund} the service '{name}' changes how Windows "
-                "runs and needs confirm=true. Ask again with confirmation.")
+                "runs and needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _service_control_mac(name, act)
     if not _is_windows():
@@ -356,8 +356,9 @@ def power_plans(action: str = "list", plan: str = "", confirm: bool = False) -> 
     if act not in ("list", "set"):
         return f"Unknown power plan action: '{action}'. Use one of: list, set."
     if act == "set" and not confirm:
-        return ("Switching the power plan changes how this PC balances speed and "
-                "battery, and needs confirm=true. Ask again with confirmation.")
+        return ("Switching the power plan changes how this PC balances "
+                "speed and battery, and needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _mac_refusal(
             "Named power plans",

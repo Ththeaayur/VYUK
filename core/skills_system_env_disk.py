@@ -74,8 +74,8 @@ def env_var(action: str = "list", name: str = "", value: str = "",
     if act not in ("list", "get", "set"):
         return f"Unknown environment action: '{action}'. Use one of: list, get, set."
     if act == "set" and not confirm:
-        return ("Setting an environment variable changes what new programs see "
-                "and needs confirm=true. Ask again with confirmation.")
+        return ("Setting an environment variable changes what new programs "
+                "see and needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
     if _is_macos():
         return _env_var_mac(act, name, value, confirm)
     if not _is_windows():
@@ -119,8 +119,9 @@ def env_var(action: str = "list", name: str = "", value: str = "",
                 if shown != str(data) and not confirm:
                     return (f"{var} = {shown}. The full value is "
                             "masked because the name suggests a "
-                            "secret; ask again with confirm=true to "
-                            "reveal it.")
+                            "secret; revealing it needs the user's OK in "
+                            "VYUK's window. Say yes to confirm it in "
+                            "VYUK's window to reveal it.")
                 return f"{var} = {data}"
             except OSError:
                 return f"The user environment variable '{var}' is not set."
@@ -268,8 +269,9 @@ def _env_var_mac(action: str, name: str, value: str, confirm: bool) -> str:
         shown = _env_value_shown(var, data)
         if shown != data and not confirm:
             return (f"{var} = {shown}. The full value is masked because "
-                    "the name suggests a secret; ask again with "
-                    "confirm=true to reveal it.")
+                    "the name suggests a secret; revealing it needs "
+                    "the user's OK in VYUK's window. Say yes to "
+                    "confirm it in VYUK's window to reveal it.")
         return f"{var} = {data}"
     # set — session-only, verified by reading back.
     new_value = str(value or "")
@@ -495,7 +497,8 @@ def clean_temp_files(confirm: bool = False, days: int = 7) -> str:
                 f"{stats['files']} file(s). Of that, {_human_size(stats['old_bytes'])} in "
                 f"{stats['old_files']} file(s) is older than {days} "
                 f"day{'s' if days != 1 else ''} and safe to clear. "
-                "Nothing was deleted — ask again with confirm=true to clear the old files.")
+                "Nothing was deleted - clearing them needs the user's OK in "
+                "VYUK's window. Say yes to confirm it in VYUK's window.")
     freed = 0
     removed = 0
     skipped = 0

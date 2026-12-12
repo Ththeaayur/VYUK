@@ -80,6 +80,25 @@ _NAV_PRIMARY_FOR_PAGE = {
 
 class ShellSidebarMixin:
 
+    def _build_page_safely(self, name, builder):
+        """Build one stack page; a builder failure degrades to a
+        plain placeholder page in the same stack slot instead
+        of taking the whole window down at boot."""
+        try:
+            page = builder()
+        except Exception as exc:
+            print(f"[Shell] {name} page failed to build: {exc!r}")
+            page = None
+        if page is None:
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            label = QLabel(
+                f"The {name} page could not load. "
+                "The rest of VYUK still works.")
+            label.setWordWrap(True)
+            layout.addWidget(label)
+            layout.addStretch()
+        return page
 
     def _build_ui(self):
         self.shell = AppShell()
@@ -105,27 +124,27 @@ class ShellSidebarMixin:
         page_col.setSpacing(0)
         page_col.addWidget(self._build_setup_banner())
         self.pages = QStackedWidget()
-        self.pages.addWidget(self._build_assistant_page())
-        self.pages.addWidget(self._build_activity_page())
-        self.pages.addWidget(self._build_memory_page())
-        self.pages.addWidget(self._build_skills_page())
-        self.pages.addWidget(self._build_settings_page())
-        self.pages.addWidget(self._build_pulse_page())
-        self.pages.addWidget(self._build_senses_page())
-        self.pages.addWidget(self._build_doctor_page())
+        self.pages.addWidget(self._build_page_safely("Home", self._build_assistant_page))
+        self.pages.addWidget(self._build_page_safely("Activity", self._build_activity_page))
+        self.pages.addWidget(self._build_page_safely("Memory", self._build_memory_page))
+        self.pages.addWidget(self._build_page_safely("Skills", self._build_skills_page))
+        self.pages.addWidget(self._build_page_safely("Settings", self._build_settings_page))
+        self.pages.addWidget(self._build_page_safely("Pulse", self._build_pulse_page))
+        self.pages.addWidget(self._build_page_safely("Senses", self._build_senses_page))
+        self.pages.addWidget(self._build_page_safely("Doctor", self._build_doctor_page))
         # Stage 0 features batch 1 (Group D): the views — Calendar,
         # Inbox, Contacts, Calls. Stack indices 0–7 are FROZEN;
         # these take 8–11, in that order.
         # UI Phase 5 (2026-11-27): Notes / Finance / Devices take
         # stack 12–14, in that order (stack 4 is Settings, built
         # above at index 4).
-        self.pages.addWidget(self._build_calendar_page())
-        self.pages.addWidget(self._build_inbox_page())
-        self.pages.addWidget(self._build_contacts_page())
-        self.pages.addWidget(self._build_calls_page())
-        self.pages.addWidget(self._build_notes_page())
-        self.pages.addWidget(self._build_finance_page())
-        self.pages.addWidget(self._build_devices_page())
+        self.pages.addWidget(self._build_page_safely("Calendar", self._build_calendar_page))
+        self.pages.addWidget(self._build_page_safely("Inbox", self._build_inbox_page))
+        self.pages.addWidget(self._build_page_safely("Contacts", self._build_contacts_page))
+        self.pages.addWidget(self._build_page_safely("Calls", self._build_calls_page))
+        self.pages.addWidget(self._build_page_safely("Notes", self._build_notes_page))
+        self.pages.addWidget(self._build_page_safely("Finance", self._build_finance_page))
+        self.pages.addWidget(self._build_page_safely("Devices", self._build_devices_page))
         # v5.57 (redo): the home voice chip can read the Settings
         # combos now that every page is built.
         try:

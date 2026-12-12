@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from ..version import VERSION, parse_version, version_newer
 from .updater_manifest import _read_manifest_map, _verify_staged_manifest  # INTENTIONAL: shared helpers
-from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _JOURNAL_NAME, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _VERSION_REL, _data_dir, _log, _now_iso, _package_root, _read_version_file, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
+from .updater_paths import _APPLIED_NAME, _BACKUP_DIRNAME, _JOURNAL_NAME, _MANIFEST_NAME, _MANIFEST_SIG_NAME, _VERSION_REL, _data_dir, _frozen_windows, _log, _manual_install_result, _now_iso, _package_root, _read_version_file, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
 from .updater_pending import _read_marker  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel, _protected_in_inventory  # INTENTIONAL: shared helpers
 from .updater_records import (is_version_bad, record_rollback,
@@ -351,6 +351,24 @@ def _backup_ignore(dirpath, names, root=None):
 
 
 def _apply_staged() -> dict:
+    if _frozen_windows():
+        journal = _read_journal() if _journal_path().is_file() else None
+        marker = _read_marker()
+        if journal is None and marker is None and \
+                not _journal_path().is_file():
+            return {"state": "none"}
+        version = None
+        for record in (marker, journal):
+            if isinstance(record, dict) and record.get("version"):
+                version = str(record["version"])
+                break
+        result = _manual_install_result(version)
+        _clear_staging()
+        _remove_journal()
+        _log("staged update cannot apply on frozen Windows; "
+             "staging and journal discarded: " + result["message"])
+        write_startup_notice(result["message"])
+        return result
     # 0) Recovery FIRST. A leftover journal means a previous apply
     # started swapping and never finished cleanly. This check runs
     # BEFORE the stale-staging check below — that check is exactly

@@ -362,11 +362,14 @@ def _cap_hit_reason(requests: int | None,
     when the snapshot carried it, and the reset — never a
     bare "capped"."""
     if requests is not None and budget is not None:
-        return (f"daily cloud cap hit — {requests} of {budget} "
-                "cloud turns used today; local brain until "
-                "midnight Pacific")
-    return ("daily cloud cap hit — local brain until midnight "
-            "Pacific")
+        return (f"daily shared cloud cap hit - {requests} of "
+                f"{budget} cloud turns used today; local brain "
+                "until midnight Pacific, or use your own provider "
+                "key in Settings > Advanced, which this limit "
+                "does not count")
+    return ("daily shared cloud cap hit - local brain until "
+            "midnight Pacific, or use your own provider key in "
+            "Settings > Advanced, which this limit does not count")
 
 
 def _loop_adjustment(desired: str, ledger: dict | None) -> tuple[str, dict | None]:

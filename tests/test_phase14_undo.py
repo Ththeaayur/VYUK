@@ -200,9 +200,12 @@ class TestWhatsAppVerifyRecordsNonUndoable(_Base):
         # The thread read-back must show the APPROVED (disclosed)
         # text — verify checks the thread contains it.
         _self = self
-        _ss.screen_reader = lambda: (
-            "Mum " + getattr(_self, "_approved_text",
-                             "hello Mum, test"))
+        _ss.screen_reader = lambda: {
+            "text": "Mum " + getattr(_self, "_approved_text",
+                                     "hello Mum, test"),
+            "header_text": "Mum",
+            "pane_text": "Mum " + getattr(
+                _self, "_approved_text", "hello Mum, test")}
         self.addCleanup(self._restore_ss)
 
     def _restore_ss(self):
@@ -224,7 +227,9 @@ class TestWhatsAppVerifyRecordsNonUndoable(_Base):
         draft = out["draft_id"]
         approved = out["text"]
         self._approved_text = approved
-        screen = "Mum +91 98765 43210 " + approved
+        screen = {"text": "Mum +91 98765 43210 " + approved,
+                  "header_text": "Mum +91 98765 43210",
+                  "pane_text": "Mum " + approved}
         opened = ss.social_send(
             "open", text=approved, draft_id=draft,
             _reader=lambda: screen,
@@ -261,7 +266,9 @@ class TestWhatsAppVerifyRecordsNonUndoable(_Base):
     def test_verify_unverified_records_nothing(self):
         self._approve()
         draft = self._drive_to_sent()
-        self._ss.screen_reader = lambda: "Mum something else"
+        self._ss.screen_reader = lambda: {
+            "text": "Mum something else", "header_text": "Mum",
+            "pane_text": "Mum something else"}
         payload = tools.execute("social_send", {
             "action": "verify",
             "recipient": "Mum",

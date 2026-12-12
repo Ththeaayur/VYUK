@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from ..resilience.resilience_power import preflight_free_space
 from ..version import VERSION, parse_version, version_newer
-from .updater_paths import _DOWNLOAD_TIMEOUT_S, _MARKER_NAME, _log, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
+from .updater_paths import _DOWNLOAD_TIMEOUT_S, _MARKER_NAME, _frozen_windows, _log, _manual_install_result, _now_iso, _package_root, _sha256_of, _staging_dir  # INTENTIONAL: shared helpers/constants
 from .updater_policy import _policy_refusal, metered_state  # INTENTIONAL: shared helper
 from .updater_protect import _is_protected_rel  # INTENTIONAL: shared helper
 from .updater_transport import _opener_for, _transport_error  # INTENTIONAL: shared helpers
@@ -368,6 +368,12 @@ def _download_resumable(url: str, dest: Path, on_progress=None,
                     f"bytes) — the partial file is kept and the "
                     f"next attempt resumes")
         os.replace(part, dest)
+        from .. import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "update-feed", "download-request",
+            purpose="to download the update",
+            bytes_band=">100KB")
         _set_progress(state="done", downloaded=got, total=expected)
         _emit("done", force=True)
         return None
@@ -477,6 +483,13 @@ def _download_and_stage(info: dict, extract=None,
     data/update_staging/. An extractor returns {"files": ...}
     or {"error": ...}; it may also carry "bundle" / "kind",
     which are copied into the marker."""
+    if extract is None and _frozen_windows():
+        version = info.get("version") if isinstance(info, dict) else None
+        result = _manual_install_result(
+            str(version) if version else None)
+        _log("update download refused on frozen Windows: "
+             + result["message"])
+        return result
     if not isinstance(info, dict):
         return {"state": "error", "message": "no update info to stage"}
     # Gate C (P2-2): the policy gate sits BEFORE any download

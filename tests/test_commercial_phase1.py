@@ -271,7 +271,7 @@ class PkceFlowTests(unittest.TestCase):
         orig = _flow_mod.InstalledAppFlow
         _flow_mod.InstalledAppFlow = _FakeFlow
         try:
-            creds = _gst._run_flow({"installed": {}}, ["scope-a"])
+            creds = _gst._run_flow({"installed": {}}, ["openid"])
         finally:
             _flow_mod.InstalledAppFlow = orig
         self.assertIsInstance(creds, _FakeCreds)
@@ -279,7 +279,7 @@ class PkceFlowTests(unittest.TestCase):
         self.assertEqual(seen.get("port"), 0)
         self.assertEqual(seen.get("prompt"), "consent")
         self.assertEqual(seen.get("include_granted_scopes"), "true")
-        self.assertEqual(seen.get("scopes"), ["scope-a"])
+        self.assertEqual(seen.get("scopes"), ["openid"])
         # 10b #10: offline access (a refresh token) and the
         # 5-minute consent timeout are part of the flow contract.
         self.assertEqual(seen.get("access_type"), "offline")

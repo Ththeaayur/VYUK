@@ -170,7 +170,7 @@ class FirstRunCutTests(unittest.TestCase):
         self.assertIn("Step 1 of 3", dlg._step_label.text())
         self.assertIn("Say hello", dlg._step_label.text())
         self.assertEqual(dlg._step_bar.value(), 1)
-        self.assertIn("About 3 minutes", dlg._step_time.text())
+        self.assertIn("few minutes", dlg._step_time.text())
         dlg.btn_next.click()
         self.assertIn("Step 2 of 3", dlg._step_label.text())
         self.assertIn("Sign in", dlg._step_label.text())

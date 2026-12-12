@@ -429,7 +429,15 @@ def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
     integrity = _integrity_error(result)
     if integrity is not None:
         return integrity
-    if result is None or result == "CANCELLED":
+    if result is None:
+        from .. import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "model-host", "download-request",
+            purpose="to download a local model or voice pack",
+            bytes_band=">100KB")
+        return result
+    if result == "CANCELLED":
         return result
     mirror = _mirror_variant(url)
     if mirror is None:
@@ -443,7 +451,15 @@ def download_file(url: str, dest: Path, progress_cb: Callable[[str], None],
     integrity = _integrity_error(retry)
     if integrity is not None:
         return integrity
-    if retry is None or retry == "CANCELLED":
+    if retry is None:
+        from .. import record_family as _rf
+
+        _rf.record_egress_quiet(
+            "model-host", "download-request",
+            purpose="to download a local model or voice pack",
+            bytes_band=">100KB")
+        return retry
+    if retry == "CANCELLED":
         return retry
     if progress_asset:
         # Both hosts failed: the error this function surfaces is the

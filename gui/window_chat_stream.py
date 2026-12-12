@@ -305,6 +305,16 @@ class ChatStreamMixin:
         except Exception:  # noqa: BLE001 — the button never breaks chat
             pass
 
+    def _stop_active_session_turn(self) -> None:
+        try:
+            live_session.stop_reply()
+        except Exception:
+            pass
+        try:
+            live_session.interrupt_in_flight()
+        except Exception:
+            pass
+
     def _stop_live_reply(self) -> bool:
         """Stop the reply in flight. A streaming reply: cut the
         audio through the P2 hard cut, flag the session so no
@@ -327,10 +337,7 @@ class ChatStreamMixin:
                     audio_manager.interrupt_playback()
                 except Exception:  # noqa: BLE001
                     pass
-                try:
-                    live_session.stop_reply()
-                except Exception:  # noqa: BLE001
-                    pass
+                self._stop_active_session_turn()
                 live["stopped"] = True
                 self._finalize_live_reply(
                     live["reveal"].full, status="stopped")
@@ -354,15 +361,26 @@ class ChatStreamMixin:
                     self, "_chat_send_generation", 0)
                 self._chat_stopped_text = getattr(
                     self, "_chat_send_text", None)
-                try:
-                    live_session.stop_reply()
-                except Exception:  # noqa: BLE001
-                    pass
+                self._stop_active_session_turn()
                 self._hide_thinking_bubble()
                 # The turn may still complete server-side; a late
                 # answer is dropped by the generation marker
                 # above, not landed. One quiet word records that
                 # the stop registered.
+                self._add_system("Stopped.")
+                self._sync_send_button()
+                return True
+            if getattr(self, "_thinking_row", None) is not None:
+                try:
+                    audio_manager.interrupt_playback()
+                except Exception:
+                    pass
+                self._stop_active_session_turn()
+                self._chat_stopped_generation = getattr(
+                    self, "_chat_send_generation", 0)
+                self._chat_stopped_text = getattr(
+                    self, "_chat_send_text", None)
+                self._hide_thinking_bubble()
                 self._add_system("Stopped.")
                 self._sync_send_button()
                 return True

@@ -98,6 +98,19 @@ FIND_SCHEMA_MIN_RATIO = 1.5
 
 
 
+def _hub_configured() -> bool:
+    """True when a Home Assistant hub host and a readable token
+    are stored. No network call. Any probe failure reads as not
+    configured, so the setup wording is shown instead of a
+    ranked list that would fail at call time."""
+    try:
+        from ..home_assistant_config import load_ha_config
+
+        return bool(load_ha_config().get("configured"))
+    except Exception:
+        return False
+
+
 def _unsupported_task_message(query: str) -> str | None:
     """The abstention message when this query asks for a task
     no catalogue tool does, or None when it does not. Only
@@ -120,6 +133,9 @@ def _unsupported_task_message(query: str) -> str | None:
             for group in groups)
         phrase_hit = any(p in raw for p in entry.get("phrases", ()))
         if groups_hit or phrase_hit:
+            if entry.get("id") == "lights-actuation-vs-pc-power" \
+                    and _hub_configured():
+                continue
             return message
     return None
 

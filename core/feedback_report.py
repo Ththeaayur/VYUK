@@ -22,8 +22,11 @@ The send shape is the PF-10 frozen bundle (gui/window_trust.py):
 build_report_bundle() takes a validated feedback/crash report and
 merges it under "feedback"/"crash" after report_carries_no_content;
 the dialog previews exactly what ships and exports only with
-consent. There is no endpoint and no upload — the export is a file
-the user can attach, same as the problem bundle.
+consent. There is no endpoint and no upload. A pending report is
+sent only from the Settings feedback card, after the user previews
+the exact text, approves it, and then either opens an email draft
+addressed to SUPPORT_EMAIL with that text as the body or exports
+that same text to a file. Filing a report never sends it.
 """
 
 from __future__ import annotations
@@ -39,6 +42,14 @@ from typing import Any
 #: The labels an answer-feedback report may carry. Small on
 #: purpose: a label is a vote, not a transcript.
 FEEDBACK_LABELS = ("helpful", "not_helpful", "wrong")
+
+SUPPORT_EMAIL = "vyuk.support@gmail.com"
+
+FEEDBACK_TOGGLE_LABEL = "Record feedback and crash reports on this PC"
+
+FEEDBACK_CARD_LOCATION = (
+    "Settings, Privacy and permissions, the Feedback and crash "
+    "reports card")
 
 #: The ONLY keys a feedback/crash report may carry. No "content",
 #: no "transcript", no "answer", no "history", no "memory" — a
@@ -318,9 +329,10 @@ def build_bug_report(category: str, words: str, *,
     after the user has seen the redacted preview."""
     if not feedback_enabled():
         raise RuntimeError(
-            "feedback reporting is off — turn on 'Send feedback & "
-            "crash reports' in Settings to report a problem, or say "
-            "so and I'll offer to turn it on")
+            "feedback reporting is off - turn on '" +
+            FEEDBACK_TOGGLE_LABEL + "' in " +
+            FEEDBACK_CARD_LOCATION + " to report a problem. "
+            "Nothing was recorded.")
     if category not in BUG_REPORT_CATEGORIES:
         raise ValueError(f"unknown bug category: {category!r}")
     if not (words or "").strip():
@@ -346,8 +358,10 @@ def build_feature_request(category: str, words: str, *,
     first. Same opt-in and approval rules as a bug report."""
     if not feedback_enabled():
         raise RuntimeError(
-            "feedback reporting is off — turn on 'Send feedback & "
-            "crash reports' in Settings to share an idea")
+            "feedback reporting is off - turn on '" +
+            FEEDBACK_TOGGLE_LABEL + "' in " +
+            FEEDBACK_CARD_LOCATION + " to share an idea. "
+            "Nothing was recorded.")
     if category not in FEATURE_REQUEST_CATEGORIES:
         raise ValueError(f"unknown feature category: {category!r}")
     if not (words or "").strip():
@@ -564,6 +578,200 @@ def count_pending_reports(*, path: str | Path | None = None) -> int:
         return len(pending_reports(path=path))
     except Exception:  # noqa: BLE001 — an unreadable store is empty
         return 0
+
+
+_REPORT_TITLES = {
+    "bug_report": "VYUK problem report",
+    "feature_request": "VYUK feature request",
+    "feedback": "VYUK answer feedback",
+    "crash": "VYUK crash report",
+}
+
+
+def report_is_approved(report: Any) -> bool:
+    """True only for a bug/feature report the user has approved.
+    Answer-feedback and crash reports carry no approval field by
+    design (REPORT_KEYS is closed), so their approval is the
+    explicit send action in the Settings card, never a stored
+    flag. Never raises."""
+    try:
+        return bool(isinstance(report, dict)
+                    and report.get("kind") in (
+                        "bug_report", "feature_request")
+                    and report.get("approved") is True)
+    except Exception:
+        return False
+
+
+def report_preview_text(report: dict) -> str:
+    """The exact text that would be sent for one report: the body
+    of the support email draft and the bytes of the exported file
+    are this string, nothing added and nothing held back. The
+    approval metadata is not part of it, so the preview before
+    approving is byte-identical to what ships after. Raises
+    ValueError on a report that fails its validator."""
+    if not (bug_report_is_safe(report)
+            or report_carries_no_content(report)):
+        raise ValueError("the report is not safe to preview or send")
+    kind = report.get("kind")
+    lines = [_REPORT_TITLES[kind]]
+    if kind in ("bug_report", "feature_request"):
+        lines.append(f"Category: {report.get('category')}")
+    if kind == "feedback":
+        lines.append(f"Label: {report.get('label')}")
+    if kind == "crash":
+        lines.append(f"Signature: {report.get('signature')}")
+    lines.append(f"App version: {report.get('version')}")
+    lines.append(f"Filed: {report.get('generated_at')}")
+    if kind in ("bug_report", "feature_request"):
+        redactions = report.get("redactions") or []
+        if redactions:
+            summary = ", ".join(
+                f"{item.get('type')} x{item.get('count')}"
+                for item in redactions if isinstance(item, dict))
+            if summary:
+                lines.append(
+                    "Redactions applied before filing: " + summary)
+        heading = ("What happened (redacted):"
+                   if kind == "bug_report"
+                   else "The idea (redacted):")
+        lines.append(heading)
+        lines.append(str(report.get("words_redacted") or ""))
+    if kind == "feedback":
+        lines.append(
+            "Turn hash (SHA-256; the words themselves are not "
+            f"included): {report.get('turn_hash')}")
+    return "\n".join(lines)
+
+
+def pending_report_title(report: dict) -> str:
+    """One list row for the Settings feedback card: what it is,
+    its category or label, when it was filed, and whether it is
+    still waiting for approval or ready to send. Never raises."""
+    try:
+        kind = report.get("kind")
+        name = {
+            "bug_report": "Problem report",
+            "feature_request": "Feature request",
+            "feedback": "Answer feedback",
+            "crash": "Crash report",
+        }.get(kind, "Report")
+        detail = report.get("category") or report.get("label") or ""
+        filed = str(report.get("generated_at") or "").replace("T", " ")
+        state = ("approved, ready to send"
+                 if report_is_approved(report) else "waiting")
+        parts = [name]
+        if detail:
+            parts.append(str(detail))
+        if filed:
+            parts.append(filed)
+        parts.append(state)
+        return " - ".join(parts)
+    except Exception:
+        return "Report - waiting"
+
+
+def _write_pending_reports(reports: list[dict],
+                           path: str | Path | None) -> bool:
+    try:
+        target = Path(path) if path is not None \
+            else _pending_reports_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps(report, sort_keys=True)
+                 for report in reports]
+        target.write_text(
+            ("\n".join(lines) + "\n") if lines else "",
+            encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def approve_pending_report(index: int, *,
+                           path: str | Path | None = None) -> dict | None:
+    """Approve the pending report at `index` (the pending_reports
+    order the Settings card lists) after the user has previewed
+    report_preview_text. A bug/feature report is rewritten in
+    place with approved=True; an answer-feedback report has no
+    approval field to store, so it is returned unchanged and the
+    card holds the approval for the session. Approving sends
+    nothing. Returns the approved report, or None on any failure.
+    Never raises."""
+    try:
+        reports = pending_reports(path=path)
+        if not isinstance(index, int) or not 0 <= index < len(reports):
+            return None
+        report = reports[index]
+        if report.get("kind") in ("bug_report", "feature_request"):
+            approved = approve_report(report)
+            reports[index] = approved
+            if not _write_pending_reports(reports, path):
+                return None
+            return approved
+        return report
+    except Exception:
+        return None
+
+
+def delete_pending_report(index: int, *,
+                          path: str | Path | None = None) -> bool:
+    """Remove the pending report at `index` from the local file,
+    for example after the user has sent it or decided not to.
+    Returns True only when the file was rewritten without it.
+    Never raises."""
+    try:
+        reports = pending_reports(path=path)
+        if not isinstance(index, int) or not 0 <= index < len(reports):
+            return False
+        del reports[index]
+        return _write_pending_reports(reports, path)
+    except Exception:
+        return False
+
+
+def export_report(report: dict, path: str | Path) -> Path | None:
+    """Write one approved report to `path` as exactly its preview
+    text, for the user to attach or keep. An unapproved
+    bug/feature report is refused: approval comes first, export
+    second. Returns the path written, or None on refusal or
+    failure. Never raises."""
+    try:
+        if report.get("kind") in ("bug_report", "feature_request") \
+                and not report_is_approved(report):
+            return None
+        text = report_preview_text(report)
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+    except Exception:
+        return None
+
+
+def feedback_mailto(report: dict,
+                    recipient: str | None = None) -> dict | None:
+    """The support email draft for one approved report:
+    {"mailto", "subject", "body"} with the preview text as the
+    body and SUPPORT_EMAIL as the recipient unless one is given.
+    Building the draft sends nothing; the user still presses send
+    in their mail app. An unapproved bug/feature report returns
+    None. Never raises."""
+    try:
+        if report.get("kind") in ("bug_report", "feature_request") \
+                and not report_is_approved(report):
+            return None
+        from urllib.parse import quote
+
+        body = report_preview_text(report)
+        title = _REPORT_TITLES[report.get("kind")]
+        subject = f"{title} (v{report.get('version')})"
+        to = str(recipient or SUPPORT_EMAIL).strip()
+        mailto = (f"mailto:{to}?subject={quote(subject)}"
+                  f"&body={quote(body)}")
+        return {"mailto": mailto, "subject": subject, "body": body,
+                "recipient": to}
+    except Exception:
+        return None
 
 
 def _app_frame_location(tb: Any) -> str:

@@ -540,12 +540,6 @@ from .local_assets_ensure import (
 #      over the brain tiers in effective_model().
 #   2. An explicit tier pick (config.whisper_tier = "small" /
 #      "turbo", env WHISPER_TIER) wins next.
-#   3. Auto: a machine with >=16 GB RAM is offered the turbo
-#      tier (large-v3-turbo — near-large accuracy at a fraction
-#      of large-v3's cost, the accent-ceiling cure); below that
-#      the "small" default stands — the 8 GB standard machine
-#      is unchanged. An unreadable RAM total also stays small:
-#      the bigger model is an offer, never a gamble.
 # RAM is read through total_ram_gb() — the same psutil seam the
 # brain tiers use, and the seam tests stub.
 # The CT2 turbo snapshot faster-whisper itself resolves for

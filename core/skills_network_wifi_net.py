@@ -139,8 +139,8 @@ def restart_wifi_adapter(confirm: bool = False) -> str:
     """
     if not confirm:
         return ("Restarting the Wi-Fi adapter drops the connection for a "
-                "few seconds and needs confirm=true. Ask again with "
-                "confirmation.")
+                "few seconds and needs the user's OK in VYUK's window. "
+                "Say yes to confirm it in VYUK's window.")
     if not _is_windows():
         return (f"Restarting the Wi-Fi adapter uses netsh — {_NOT_WINDOWS}")
     name = _wifi_adapter_name()
@@ -248,8 +248,8 @@ def _verify_wifi_connection(name: str, attempts: int = 4,
 def connect_wifi(ssid: str, password: str = "", confirm: bool = False) -> str:
     """Join a Wi-Fi network, creating a profile from the password if given."""
     if not confirm:
-        return (f"Connecting to '{ssid}' changes this PC's network and needs "
-                "confirm=true. Ask again with confirmation.")
+        return (f"Connecting to '{ssid}' changes this PC's network and "
+                "needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
     name = (ssid or "").strip()
     if not name:
         return "Connecting needs the network name (ssid)."
@@ -321,8 +321,8 @@ def connect_wifi(ssid: str, password: str = "", confirm: bool = False) -> str:
 def forget_wifi(ssid: str, confirm: bool = False) -> str:
     """Delete a saved Wi-Fi profile so the PC stops auto-joining it."""
     if not confirm:
-        return (f"Forgetting '{ssid}' removes its saved profile from this PC and "
-                "needs confirm=true. Ask again with confirmation.")
+        return (f"Forgetting '{ssid}' removes its saved profile from this PC "
+                "and needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
     name = (ssid or "").strip()
     if not name:
         return "Forgetting needs the network name (ssid)."
@@ -629,8 +629,8 @@ def dns_flush() -> str:
 def ip_renew(confirm: bool = False) -> str:
     """Release and renew this PC's IP address (connection drops briefly)."""
     if not confirm:
-        return ("Renewing the IP address drops the connection for a few seconds "
-                "and needs confirm=true. Ask again with confirmation.")
+        return ("Renewing the IP address drops the connection for a few "
+                "seconds and needs the user's OK in VYUK's window. Say yes to confirm it in VYUK's window.")
     if not _is_windows():
         return f"Releasing/renewing an IP this way uses ipconfig — {_NOT_WINDOWS}"
     released = False

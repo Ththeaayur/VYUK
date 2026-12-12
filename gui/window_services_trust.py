@@ -115,6 +115,9 @@ class ServicesTrustMixin:
             from voice_assistant.core.gui_facade import state_bus as _bus_mod
             _bus_mod.get_state_bus().subscribe(
                 _bus_mod.SettingsChanged, self._on_settings_changed)
+            _bus_mod.get_state_bus().subscribe(
+                _bus_mod.CompanionPairingShown,
+                self._on_companion_pairing_shown)
         except Exception as exc:  # noqa: BLE001 — appearance never breaks boot
             print(f"[BackgroundServices] state-bus subscribe skipped: {exc}")
         # Callbacks first: every handler points at this window
@@ -169,6 +172,15 @@ class ServicesTrustMixin:
         self.signals.plan_approval_requested.connect(
             self._on_plan_approval_requested)
         plan_approval.register_plan_handler(self._plan_approval_handler)
+        try:
+            self.signals.trunk_password_requested.connect(
+                self._on_trunk_password_requested)
+            from voice_assistant.core.gui_facade import voice_agent
+            voice_agent.register_trunk_password_prompt(
+                self._trunk_password_handler)
+        except Exception as exc:
+            print(f"[BackgroundServices] trunk password prompt "
+                  f"skipped: {exc}")
         self.signals.failsafe_tripped.connect(self._on_failsafe_tripped)
         failsafe.set_trip_callback(
             lambda reason: self.signals.failsafe_tripped.emit(str(reason)))
@@ -199,6 +211,69 @@ class ServicesTrustMixin:
         self._failsafe_timer.start(2000)
 
         self._reload_plugins()
+
+    def _on_companion_pairing_shown(self, event):
+        """State-bus CompanionPairingShown -> the pairing dialog
+        on this laptop screen: URL, PIN and QR code. This dialog
+        is the only surface the PIN is shown on; it never rides a
+        tool result. An empty PIN (companion stopped) closes it.
+        Never raises."""
+        try:
+            dialog = getattr(self, "_companion_pairing_dialog", None)
+            if dialog is not None:
+                dialog.close()
+                self._companion_pairing_dialog = None
+            if not str(getattr(event, "pin", "") or ""):
+                return
+            from PySide6.QtCore import Qt
+            from PySide6.QtGui import QPixmap
+            from PySide6.QtWidgets import (
+                QDialog, QLabel, QPushButton, QVBoxLayout)
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Phone companion pairing")
+            layout = QVBoxLayout(dialog)
+            intro = QLabel(
+                "Open this address in your phone browser, or scan "
+                "the QR code, then enter the PIN on the phone:")
+            intro.setWordWrap(True)
+            layout.addWidget(intro)
+            url_label = QLabel(str(getattr(event, "url", "") or ""))
+            url_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(url_label)
+            qr_path = str(getattr(event, "qr_path", "") or "")
+            if qr_path:
+                pixmap = QPixmap(qr_path)
+                if not pixmap.isNull():
+                    qr_label = QLabel()
+                    qr_label.setPixmap(pixmap.scaled(
+                        220, 220,
+                        Qt.AspectRatioMode.KeepAspectRatio))
+                    qr_label.setAlignment(
+                        Qt.AlignmentFlag.AlignCenter)
+                    layout.addWidget(qr_label)
+            pin_label = QLabel(
+                "PIN: %s" % str(getattr(event, "pin", "") or ""))
+            pin_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            pin_font = pin_label.font()
+            pin_font.setPointSize(28)
+            pin_font.setBold(True)
+            pin_label.setFont(pin_font)
+            layout.addWidget(pin_label)
+            note = QLabel(
+                "The PIN changes every start. It is shown only "
+                "here, on this laptop.")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            close_button = QPushButton("Close")
+            close_button.clicked.connect(dialog.close)
+            layout.addWidget(close_button)
+            self._companion_pairing_dialog = dialog
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+        except Exception:
+            pass
 
     def _on_settings_changed(self, event):
         """State-bus SettingsChanged -> re-apply the appearance

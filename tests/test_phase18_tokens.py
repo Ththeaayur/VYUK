@@ -320,6 +320,14 @@ class KeyringMigrationTests(unittest.TestCase):
                 _gst._read_token_text("google_token.json"), text)
 
     def test_keyring_token_loads_credentials(self):
+        import importlib.util
+
+        try:
+            _spec = importlib.util.find_spec("google.oauth2")
+        except ModuleNotFoundError:
+            _spec = None
+        if _spec is None:
+            self.skipTest("google auth libraries not installed")
         import core.google_services_token as _gst
 
         with _TempDataDir():
@@ -725,6 +733,7 @@ class TokenUseSiteTests(unittest.TestCase):
             "core/google_services_gmail.py",
             "core/google_services_services.py",
             "core/google_services_token.py",
+            "core/youtube_upload.py",
             "gui/window_pages_views.py",
         })
 
@@ -738,6 +747,7 @@ class TokenUseSiteTests(unittest.TestCase):
             "oauth2.googleapis.com",
             "openidconnect.googleapis.com",
             "www.googleapis.com",
+            "gmail.googleapis.com",
         }
         host_re = re.compile(r"https://([A-Za-z0-9.-]+)")
         all_hosts = set()

@@ -27,6 +27,7 @@ on, the channel failing to bind reports and moves on, and the
 route simply stays unavailable until its host lands.
 """
 
+import atexit
 import os
 import secrets
 import shutil
@@ -48,6 +49,7 @@ _CHANNEL_LOCK = threading.Lock()
 # falls back to the active tab, exactly as before.
 _PINNED_TAB_ID = None
 _PINNED_TAB_LOCK = threading.Lock()
+_SESSION_END_REGISTERED = False
 
 
 def _pid_alive(pid) -> bool:
@@ -191,6 +193,7 @@ def ensure_channel():
         ok, message = channel.start()
         if ok:
             _CHANNEL = channel
+            _register_session_end()
         return channel, ok, message
 
 
@@ -290,10 +293,12 @@ def begin_browser_goal(goal=None):
     if not ok:
         return None
     if channel.get_goal() is not None:
+        channel.touch_goal()
         return channel.get_goal()
     record = dict(goal or {})
     record.setdefault("state", "running")
     record.setdefault("started_at", time.time())
+    record.setdefault("last_activity_at", record["started_at"])
     channel.set_goal(record)
     # The extension's goal-start (background.js) creates the
     # wake alarm and opens the native port; the host forwards
@@ -307,7 +312,10 @@ def end_browser_goal():
     """End the browser goal (Tier 5 C-H9): tell the extension
     via a goal-end command (it clears its wake alarm and
     disconnects) and clear the channel goal — which also drains
-    any commands the ended goal queued (C-L7)."""
+    any commands the ended goal queued (C-L7). Called on
+    session end by :func:`end_browser_session`, which is
+    registered with ``atexit`` when the channel first starts,
+    so a goal never outlives the app session that began it."""
     channel = _CHANNEL
     if channel is None or channel.server is None:
         return False
@@ -318,6 +326,22 @@ def end_browser_goal():
     channel.queue_command({"v": 1, "kind": "goal-end"})
     set_pinned_tab_id(None)
     return True
+
+
+def end_browser_session():
+    ended = end_browser_goal()
+    channel = _CHANNEL
+    if channel is not None:
+        channel.stop()
+    return ended
+
+
+def _register_session_end():
+    global _SESSION_END_REGISTERED
+    if _SESSION_END_REGISTERED:
+        return
+    _SESSION_END_REGISTERED = True
+    atexit.register(end_browser_session)
 
 
 def request_observation(timeout=_OBSERVE_TIMEOUT_S):
@@ -457,6 +481,35 @@ def detect_browser():
             if Path(path).exists():
                 return name
     return None
+
+
+def store_listing_ready(browser="chrome"):
+    """True only when a store listing for ``browser`` is known
+    to exist: a store-assigned id is configured for Chrome or
+    Edge. The Firefox gecko id is known before submission, so
+    it never proves an AMO listing exists. Never raises."""
+    browser = str(browser or "chrome").lower()
+    if browser not in ("chrome", "edge"):
+        return False
+    try:
+        from .extension_ids import load_store_ids
+
+        return bool(load_store_ids().get(browser))
+    except Exception:
+        return False
+
+
+def bundled_extension_dir():
+    """The shipped browser_extension folder as a string, for
+    the load-unpacked path while no store listing exists.
+    Empty string when it cannot be found. Never raises."""
+    try:
+        from .extension_ids import _manifest_path
+
+        folder = _manifest_path().parent
+        return str(folder) if folder.is_dir() else ""
+    except Exception:
+        return ""
 
 
 def store_url(browser="chrome"):

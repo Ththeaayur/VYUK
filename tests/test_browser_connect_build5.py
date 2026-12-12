@@ -430,18 +430,22 @@ class ExtensionFlowTests(_StoreMixin):
 
     def test_extension_flow_awaiting_opens_store(self):
         import gui.browser_connect_widget as _widget_mod
-        self._patch_route(channel_started=True, probe=False)
+        route = self._patch_route(channel_started=True, probe=False)
         opened = []
         with mock.patch.object(
+                route, "store_listing_ready", return_value=False), \
+                mock.patch.object(
                 _widget_mod.QDesktopServices, "openUrl",
                 side_effect=lambda url: opened.append(url.toString())):
             widget = self._widget()
             result = widget.run_connect_extension_for_tests()
         self.assertEqual(result["state"], "extension-awaiting")
-        self.assertIn("add the VYUK add-on", result["message"])
+        self.assertIn("not in a browser store yet",
+                      result["message"])
+        self.assertIn("Load unpacked", result["message"])
         self.assertEqual(
             permission_grants.get_state("browser"), "granted")
-        self.assertEqual(opened, ["https://example.test/store/vyuk"])
+        self.assertEqual(opened, [])
 
     def test_extension_flow_attached_when_addon_live(self):
         import gui.browser_connect_widget as _widget_mod

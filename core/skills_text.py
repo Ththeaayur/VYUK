@@ -599,7 +599,7 @@ def register_all(registry) -> None:
     )
     registry.register(
         name="replace_in_file",
-        description="Find and replace a literal string inside a file, editing it in place. Case-sensitive, plain text only — NOT a regular expression, deliberately: what you type is exactly what gets matched. Occurrences are counted first and the result reports how many of how many were replaced; max_replacements 0 (default) means all. The file must be valid UTF-8 — binary or undecodable files are refused untouched rather than risk corrupting them. The write is atomic (temp file + rename) and preserves the file's newline style (CRLF/LF) exactly.",
+        description="Find and replace a literal string inside a file, editing it in place - this is how you fix a bug or change a program: read_file first, replace the wrong text, then run_command to run the program or its tests and check the fix. Case-sensitive, plain text only — NOT a regular expression, deliberately: what you type is exactly what gets matched. Occurrences are counted first and the result reports how many of how many were replaced; max_replacements 0 (default) means all. The file must be valid UTF-8 — binary or undecodable files are refused untouched rather than risk corrupting them. The write is atomic (temp file + rename) and preserves the file's newline style (CRLF/LF) exactly.",
         parameters={
             "type": "object",
             "properties": {

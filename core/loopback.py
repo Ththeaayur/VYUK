@@ -167,6 +167,16 @@ _WORKER_FIRST_LINE_TIMEOUT_S = 10.0
 # suite that feeds canned NDJSON without pyaudiowpatch.
 _WORKER_COMMAND_OVERRIDE: list[str] | None = None
 
+_RUNG_REFUSAL_MARKERS = (
+    "pyaudiowpatch is not available",
+    "no WASAPI loopback device",
+    "sounddevice is not available",
+    "no loopback device enumerated",
+    "could not spawn the loopback worker",
+    "the loopback worker did not answer",
+    "could not start PyAudio",
+)
+
 
 def set_worker_command(cmd: list[str] | None) -> None:
     """Override the capture-worker command (tests only); None restores."""
@@ -609,12 +619,8 @@ class LoopbackCapture:
             rung_reasons.append(f"{name}: {last_reason}")
             if backend is not None:
                 return False, last_reason
-            # Fall back only when the refusal is about the rung,
-            # never when it is about the device.
-            if ("pyaudiowpatch is not available" in last_reason
-                    or "no WASAPI loopback device" in last_reason
-                    or "sounddevice is not available" in last_reason
-                    or "no loopback device enumerated" in last_reason):
+            if any(marker in last_reason
+                   for marker in _RUNG_REFUSAL_MARKERS):
                 continue
             return False, last_reason
         return False, ("; ".join(rung_reasons)
