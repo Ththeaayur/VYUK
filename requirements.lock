@@ -54,11 +54,14 @@
 #   httplib2    (direct dependency, absent from the captured pins)
 #   tzdata      (win32-only direct dependency, absent from the
 #               captured pins)
+#   pypdf       (direct dependency since the pre-machine sweep;
+#               absent from the captured pins — pin from the
+#               Windows build machine)
 # The platform-specific entries are repeated in the commented lines
 # at the bottom; httplib2 and tzdata are recorded here only.
 #
-# Optional/commented declarations in requirements.txt (pypdf,
-# piper-tts) are NOT direct dependencies and are not pinned here.
+# Optional/commented declarations in requirements.txt (piper-tts)
+# are NOT direct dependencies and are not pinned here.
 
 google-genai==2.32.0            # .venv-gx3, .venv-build
 sounddevice==0.5.6              # .venv-qt, .venv-build

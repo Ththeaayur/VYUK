@@ -208,6 +208,35 @@ class CaptureDenylistTests(unittest.TestCase):
             self.guard.foreground_capture_block(full_screen=True))
 
 
+    def test_denylisted_window_on_captured_monitor_blocks(self):
+        self.guard.set_probe(lambda: ("notepad.exe", "notes"))
+        self.guard.set_windows_probe(lambda: [
+            ("notepad.exe", "notes", (0, 0, 800, 600)),
+            ("1password.exe", "1Password", (100, 100, 900, 700)),
+        ])
+        blocked = self.guard.foreground_capture_block(
+            bbox=(0, 0, 1920, 1080))
+        self.assertIsNotNone(blocked)
+        self.assertIn("this capture would include it", blocked)
+
+    def test_denylisted_window_off_captured_monitor_passes(self):
+        self.guard.set_probe(lambda: ("notepad.exe", "notes"))
+        self.guard.set_windows_probe(lambda: [
+            ("notepad.exe", "notes", (0, 0, 800, 600)),
+            ("1password.exe", "1Password", (2000, 0, 2800, 700)),
+        ])
+        self.assertIsNone(self.guard.foreground_capture_block(
+            bbox=(0, 0, 1920, 1080)))
+
+    def test_unknown_windows_bbox_capture_fails_closed(self):
+        self.guard.set_probe(lambda: (None, None))
+        self.guard.set_windows_probe(lambda: None)
+        blocked = self.guard.foreground_capture_block(
+            bbox=(0, 0, 1920, 1080))
+        self.assertIsNotNone(blocked)
+        self.assertIn("could not tell which windows", blocked)
+
+
 class PermissionsSurfacingTests(unittest.TestCase):
     def test_defaults_summary_names_both_postures(self):
         from gui.pf_permissions import defaults_summary

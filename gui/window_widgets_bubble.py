@@ -84,9 +84,9 @@ _DIMMED_OPACITY = 0.6
 # carries no avatar — its accent tint is the identity.
 _AVATAR_SIZE = 32
 _AVATAR_GAP = 8
-# P3: bubble cap 720px (was 560); the transcript's viewport cap in
+# P3: bubble cap 820px (was 720); the transcript's viewport cap in
 # the bubbles mixin still applies on top.
-_BUBBLE_MAX_W = 720
+_BUBBLE_MAX_W = 820
 
 
 def _split_segments_full(text: str):
@@ -336,7 +336,7 @@ class ChatBubble(QFrame):
     Speaker: user = accent-tint fill, no avatar; assistant = L1
     fill with a 32px orb mark on the group head. Sender label only
     on the first message of a run. Body 15px Sora at 150% leading.
-    Max width 720px. Grouping: 4px gap inside a run, 16px on a
+    Max width 820px. Grouping: 4px gap inside a run, 16px on a
     speaker change (the transcript sets the gaps; this file keeps
     the widths consistent with the avatar). Old messages are NEVER
     dimmed — see set_dimmed()."""
@@ -558,7 +558,7 @@ class ChatBubble(QFrame):
     def _refit_width(self, measure_text=None):
         """Width for the widest body segment (plain text), the
         sender label, the image, or the timestamp row — whichever
-        is widest — clamped to 720px. Assistant group heads add
+        is widest — clamped to 820px. Assistant group heads add
         the avatar's 40px (32px mark + 8px gap) so the text area
         stays the same width as a user bubble with the same text.
         The sender/timestamp/avatar widths are computed from the

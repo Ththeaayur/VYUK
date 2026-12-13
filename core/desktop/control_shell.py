@@ -516,6 +516,34 @@ def _spawn_shell(command: str, cwd: str | None = None,
     return proc
 
 
+_PYTHON_LEAD_RE = re.compile(
+    r"^(\s*)(python3?|py)(\.exe)?(?=\s|$)", re.IGNORECASE)
+_PY_SELECTOR_RE = re.compile(
+    r"^\s+-\d+(?:\.\d+)?(?:-64|-32)?(?=\s|$)")
+
+
+def _rewrite_bundled_python(command: str) -> str:
+    match = _PYTHON_LEAD_RE.match(command)
+    if not match:
+        return command
+    if not (getattr(sys, "frozen", False)
+            or hasattr(sys, "_MEIPASS")):
+        return command
+    try:
+        from ..brain.proof_chains import bundled_python_path
+        bundled = bundled_python_path()
+    except Exception:  # noqa: BLE001
+        return command
+    if bundled is None:
+        return command
+    rest = command[match.end():]
+    if match.group(2).lower() == "py":
+        selector = _PY_SELECTOR_RE.match(rest)
+        if selector:
+            rest = rest[selector.end():]
+    return f'{match.group(1)}"{bundled}"{rest}'
+
+
 def run_command(command: str, confirm: bool = False,
                 tail: bool = False, max_lines: int = 0,
                 cwd: str | None = None, timeout: float = 30,
@@ -547,7 +575,8 @@ def run_command(command: str, confirm: bool = False,
     if verdict != "run":
         return str(message)
     try:
-        proc = _spawn_shell(command, cwd=cwd)
+        proc = _spawn_shell(
+            _rewrite_bundled_python(command), cwd=cwd)
     except Exception as e:  # noqa: BLE001
         return f"Could not run command: {e}"
     # Tier 5 L15: an explicit timeout=None used to mean "deadline
@@ -725,7 +754,9 @@ def start_background_command(command: str, confirm: bool = False,
             del _jobs[oldest]
             _jobs_order.remove(oldest)
     try:
-        proc = _spawn_shell(command, cwd=cwd, merge_stderr=True)
+        proc = _spawn_shell(
+            _rewrite_bundled_python(command), cwd=cwd,
+            merge_stderr=True)
     except Exception as e:  # noqa: BLE001
         return f"Could not run command: {e}"
     job = _CommandJob(job_id, command, proc)

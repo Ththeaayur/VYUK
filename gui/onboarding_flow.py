@@ -18,14 +18,7 @@ class FlowMixin:
     """Stage/nav/persist flow for OnboardingDialog (GUI split #13)."""
 
     def _cloud_auth_ready(self) -> bool:
-        """True when the cloud brain has an auth method: a stored
-        Google sign-in (the round-3 OAuth build's primary path)
-        or a legacy Gemini key (kept working — the Settings key
-        field and the Connect dialog still save one). The sign-in
-        page's advance gate reads this."""
-        if gemini_oauth.is_signed_in():
-            return True
-        return bool(str(getattr(config, "api_key", "") or "").strip())
+        return bool(gemini_oauth.is_signed_in())
 
     def _record_google_decline(self):
         """Going on without signing in is an explicit decline of
@@ -563,6 +556,8 @@ class FlowMixin:
             self._feature_timer.stop()
     def _next(self):
         current = self.pages.currentWidget()
+        if current is self._signin_page and not self._advance_from_signin_page():
+            return
         # Phase 4: there is no Done page any more — Finish is the
         # last applicable page in each mode (the mic page in
         # first-run; the last of choice/sign-in/setup in
@@ -629,8 +624,6 @@ class FlowMixin:
         if (current is self._choice_page
                 and self.brain_choice is None):
             return  # the gate (the button is disabled too — belt and braces)
-        if current is self._signin_page and not self._advance_from_signin_page():
-            return  # warned — stay on the sign-in page
         idx = self._page_order.index(current)
         for nxt in self._page_order[idx + 1:]:
             if self._page_applies(nxt):

@@ -603,17 +603,22 @@ class ToolRegistryCoreMixin:
                 cls._cap_descriptions(_pm, _last_cap)
             size = len(_json.dumps(decls))
         if size > cls._GEMINI_DECL_BUDGET:
-            _router_bytes = len(_json.dumps(
-                [d for d in decls
-                 if str(d.get("name", "")).startswith("route_")]))
+            _routers = [d for d in decls
+                        if str(d.get("name", ""))
+                        .startswith("route_")]
+            _router_note = ""
+            if _routers:
+                _router_bytes = len(_json.dumps(_routers))
+                _router_note = (
+                    f" (router declarations alone are "
+                    f"{_router_bytes} bytes and are never capped)")
             raise ValueError(
                 f"Gemini tool payload is {size} bytes, over the "
                 f"{cls._GEMINI_DECL_BUDGET}-byte Live API budget "
                 f"after capping non-router descriptions at "
-                f"{_last_cap} characters (router declarations "
-                f"alone are {_router_bytes} bytes and are never "
-                "capped). Shrink the resident set or the router "
-                "descriptions before shipping.")
+                f"{_last_cap} characters{_router_note}. Shrink "
+                "the resident set or the router descriptions "
+                "before shipping.")
 
     @classmethod
     def _cap_descriptions(cls, node: Any, cap: int) -> None:

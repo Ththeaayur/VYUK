@@ -22,8 +22,8 @@ local vision backend (Qwen3-VL + Granite-Docling) reads IMAGES
 (screenshots/scans via OCR), not course PDFs — a different job.
 
 EXTRACTOR DECISION — reuse the tree's existing pypdf path; NO new
-dependency. pypdf is already the tree's optional PDF dependency
-(``requirements.txt:62-63``, commented ``pypdf>=4.0``;
+dependency. pypdf is the tree's declared PDF dependency
+(``requirements.txt``, ``pypdf>=4.0``;
 ``THIRD_PARTY_LICENSES.md:29``, BSD-3-Clause, commercial use
 permitted; ``core/skills_media_convert.py:81`` lazy loader with
 honest degradation). pypdf 6.21.1 is installed in the Qt venv and

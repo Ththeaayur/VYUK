@@ -100,10 +100,10 @@ class TestP01ApprovalReplay(_A1Base):
             calls.append(name)
             return True
 
-        args = {"note": "hello", "count": 3}
-        reordered = {"count": 3, "note": "hello"}
-        self.assertTrue(self._ask("test_note_tool", args, handler))
-        self.assertTrue(self._ask("test_note_tool", reordered, handler))
+        args = {"text": "hello", "count": 3}
+        reordered = {"count": 3, "text": "hello"}
+        self.assertTrue(self._ask("type_text", args, handler))
+        self.assertTrue(self._ask("type_text", reordered, handler))
         self.assertEqual(len(calls), 1)
         self.assertEqual(confirm_gate.last_batch_count(), 2)
 
@@ -133,8 +133,10 @@ class TestP01ApprovalReplay(_A1Base):
             "run_command", {"command": "ls"}))
         self.assertTrue(confirm_gate._is_batch_exempt_tool(
             "pay", {"amount": 5}))
-        self.assertFalse(confirm_gate._is_batch_exempt_tool(
+        self.assertTrue(confirm_gate._is_batch_exempt_tool(
             "test_note_tool", {"note": "hi"}))
+        self.assertFalse(confirm_gate._is_batch_exempt_tool(
+            "type_text", {"text": "hi"}))
 
 
 class TestP16StrictBoolean(_A1Base):

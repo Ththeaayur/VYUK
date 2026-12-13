@@ -199,8 +199,8 @@ def dispatch_allowed(failsafe_tripped: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 try:
-    from PySide6.QtCore import QSize, QShortcut, Qt, Signal
-    from PySide6.QtGui import QColor, QKeySequence
+    from PySide6.QtCore import QSize, Qt, Signal
+    from PySide6.QtGui import QColor, QKeySequence, QShortcut
     from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit,
                                    QListWidget, QListWidgetItem,
                                    QVBoxLayout, QWidget)

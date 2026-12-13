@@ -290,12 +290,16 @@ def is_lan_target(host: str) -> Outcome:
             if not candidates:
                 return refuse("Home Assistant hostname resolved to no address; refusing", target=host)
     for ip in candidates:
-        # Strict LAN check (see _LAN_NETWORKS): a non-LAN address
-        # anywhere in the resolution refuses the whole target.
         if not _is_lan_address(ip):
             return refuse("non-LAN Home Assistant target refused; LAN-only",
                           target=host, address=str(ip))
-    return Outcome(True, "ok", "LAN target", {"target": host})
+    addresses = []
+    for ip in candidates:
+        text = str(ip)
+        if text not in addresses:
+            addresses.append(text)
+    return Outcome(True, "ok", "LAN target",
+                   {"target": host, "addresses": addresses})
 
 
 def oauth_pkce_shape() -> dict:

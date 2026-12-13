@@ -63,7 +63,8 @@ class ServiceHost:
 
     def __init__(self, scheduler=None, engine=None, hotkey=None,
                  clipboard=None, failsafe=None, wake=None,
-                 audio_manager=None, job_scheduler=None):
+                 audio_manager=None, job_scheduler=None,
+                 update_quiet_check=None):
         """Each argument is a service object, or None to resolve
         the real singleton lazily on first use. ``engine`` is the
         scheduled-agents module (``ensure_engine_running``);
@@ -82,6 +83,7 @@ class ServiceHost:
         self._wake = wake
         self._audio_manager = audio_manager
         self._job_scheduler = job_scheduler
+        self._update_quiet_check = update_quiet_check
         self._started = set()
 
     # ------------------------------------------------------------ resolve
@@ -142,9 +144,11 @@ class ServiceHost:
         return self._job_scheduler
 
     def _real_update_quiet_check(self):
-        from .health import updater_quiet_check
+        if self._update_quiet_check is None:
+            from .health import updater_quiet_check
 
-        return updater_quiet_check
+            self._update_quiet_check = updater_quiet_check
+        return self._update_quiet_check
 
     def _start_update_quiet_check(self):
         """Schedule the daily quiet update check and run one

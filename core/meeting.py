@@ -1567,19 +1567,6 @@ class MeetingSession:
             f"{file_text}\n",
             encoding="utf-8",
         )
-        # Build Phase 4: reconcile the live store with the
-        # authoritative full transcript, then build the notes
-        # from that same text with the same extractor — so the
-        # live action items shown during the meeting and the
-        # final notes agree exactly. The live segment count is
-        # taken BEFORE the reconcile (segments that actually
-        # arrived live); the live action items AFTER it (so
-        # they are the final notes' items, by construction).
-        live_segments_during = self._live.segment_count
-        self._live.set_final_transcript(combined)
-        result["live_segment_count"] = live_segments_during
-        result["live_action_items"] = self._live.live_action_items()
-        result["live_engine_error"] = self._live_engine_error
         # The gate is honest: opt_in because the user explicitly
         # started this meeting, indicator_on because the recording
         # indicator is still live at this point (it ends below).

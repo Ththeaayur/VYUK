@@ -43,7 +43,7 @@ class WhatsAppHeaderGeometryTests(unittest.TestCase):
     def test_chat_list_name_does_not_prove_open_conversation(self):
         words = _screen_words("Alice")
         header = ss.extract_header_text(words, RECT)
-        self.assertEqual(header, "Alice online")
+        self.assertEqual(header, "Alice\nonline")
         probe = {"text": " ".join(w["text"] for w in words),
                  "header_text": header,
                  "pane_text": ss.extract_pane_text(words, RECT)}
@@ -55,7 +55,7 @@ class WhatsAppHeaderGeometryTests(unittest.TestCase):
     def test_open_header_name_passes(self):
         words = _screen_words("Mum")
         header = ss.extract_header_text(words, RECT)
-        self.assertEqual(header, "Mum online")
+        self.assertEqual(header, "Mum\nonline")
         probe = {"text": " ".join(w["text"] for w in words),
                  "header_text": header,
                  "pane_text": ss.extract_pane_text(words, RECT)}
@@ -81,7 +81,21 @@ class WhatsAppHeaderGeometryTests(unittest.TestCase):
                  _word("online", 700, 158),
                  _word("Mum", 700, 420)]
         header = ss.extract_header_text(words, RECT)
-        self.assertEqual(header, "Alice online")
+        self.assertEqual(header, "Alice\nonline")
+
+
+    def test_name_on_second_header_line_does_not_pass(self):
+        words = [_word("Alice", 700, 130),
+                 _word("Mum", 700, 158),
+                 _word("hello", 700, 900)]
+        header = ss.extract_header_text(words, RECT)
+        probe = {"text": "Alice Mum hello",
+                 "header_text": header,
+                 "pane_text": "Alice Mum hello"}
+        ok, reason = ss.guard_check(
+            probe, "Mum", "919876543210", "hello")
+        self.assertFalse(ok)
+        self.assertEqual(reason, "header_mismatch")
 
 
 class WhatsAppSendRefusalTests(unittest.TestCase):

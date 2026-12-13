@@ -416,7 +416,8 @@ def _default_windows_probe():
             hwnd, title = item
         except (TypeError, ValueError):
             continue
-        out.append((_window_process_name(hwnd), title))
+        out.append((_window_process_name(hwnd), title,
+                    _window_rect(hwnd)))
     return out
 
 
@@ -442,6 +443,23 @@ def _window_process_name(hwnd):
         return None
 
 
+def _window_rect(hwnd):
+    try:
+        import ctypes
+        import sys
+
+        if sys.platform != "win32" or not isinstance(hwnd, int):
+            return None
+        rect = ctypes.wintypes.RECT()
+        if not ctypes.windll.user32.GetWindowRect(
+                hwnd, ctypes.byref(rect)):
+            return None
+        return (int(rect.left), int(rect.top),
+                int(rect.right), int(rect.bottom))
+    except Exception:
+        return None
+
+
 def visible_windows_info():
     """[(process_name | None, title | None)] across all
     monitors via the active probe, or None when enumeration is
@@ -462,14 +480,40 @@ def visible_windows_info():
                         item.get("title")))
             continue
         try:
-            proc, title = item
+            proc, title = item[:2]
         except (TypeError, ValueError):
             continue
         out.append((proc, title))
     return out
 
 
-def foreground_capture_block(full_screen: bool = False) -> str | None:
+def visible_windows_rects_info():
+    probe = _windows_probe
+    try:
+        result = probe() if probe is not None \
+            else _default_windows_probe()
+    except Exception:
+        return None
+    if result is None:
+        return None
+    out = []
+    for item in result:
+        if isinstance(item, dict):
+            out.append((item.get("process")
+                        or item.get("process_name"),
+                        item.get("title"), item.get("rect")))
+            continue
+        try:
+            proc, title = item[:2]
+            rect = item[2] if len(item) > 2 else None
+        except (TypeError, ValueError):
+            continue
+        out.append((proc, title, rect))
+    return out
+
+
+def foreground_capture_block(full_screen: bool = False,
+                             bbox=None) -> str | None:
     """The denylist gate every capture path calls FIRST: an
     honest reason string when the foreground window is a
     sensitive window, else None (proceed). Never raises; an
@@ -492,24 +536,36 @@ def foreground_capture_block(full_screen: bool = False) -> str | None:
     blocked = window_capture_block(proc_raw, title_raw)
     if blocked is not None:
         return blocked + " Bring a different window to the front and try again."
-    if not full_screen:
+    if not full_screen and bbox is None:
         return None
-    windows = visible_windows_info()
+    windows = visible_windows_rects_info()
     if windows is None:
         if proc_raw is None and title_raw is None:
             return (
                 "capture refused — VYUK could not tell which "
                 "windows are open, so it cannot check the "
-                "sensitive-window denylist before a full-screen "
+                "sensitive-window denylist before this "
                 "capture. Bring the window you want captured to "
                 "the front and try again.")
         return None
-    for proc, title in windows:
+    for proc, title, rect in windows:
+        if not full_screen and bbox is not None \
+                and rect is not None:
+            try:
+                overlaps = not (
+                    rect[2] <= bbox[0] or rect[0] >= bbox[2]
+                    or rect[3] <= bbox[1] or rect[1] >= bbox[3])
+            except Exception:
+                overlaps = True
+            if not overlaps:
+                continue
         blocked = window_capture_block(proc, title)
         if blocked is not None:
+            scope = ("a full-screen capture" if full_screen
+                     else "this capture")
             return (
                 blocked + " It is open on one of your screens, "
-                "and a full-screen capture would include it. "
+                f"and {scope} would include it. "
                 "Close or minimise it and try again.")
     return None
 

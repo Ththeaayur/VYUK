@@ -50,6 +50,9 @@ class TestRanking(unittest.TestCase):
             "make a game": "write_file",
             "make a small and simple game and play it in front "
             "of me": "write_file",
+            "translate this text to hindi": "translations",
+            "translate hello to spanish": "translations",
+            "translation of this sentence": "translations",
         }
         for query, expected in cases.items():
             with self.subTest(query=query):
@@ -175,6 +178,16 @@ class TestBudgetFitter(unittest.TestCase):
         decls = [{"name": "route_huge", "description": "x" * 300_000}]
         with self.assertRaises(ValueError):
             ToolRegistry._gemini_fit_budget(decls)
+
+    def test_no_routers_wording_is_honest(self):
+        decls = [{"name": "big%d" % i, "description": "x" * 300_000}
+                 for i in range(3000)]
+        with self.assertRaises(ValueError) as caught:
+            ToolRegistry._gemini_fit_budget(decls)
+        self.assertNotIn("router declarations alone are 2 bytes",
+                         str(caught.exception))
+        self.assertNotIn("router declarations alone",
+                         str(caught.exception))
 
     def test_headroom_alarm_raises_inside_band(self):
         decls = [{"name": "big", "description": "x" * 235_000}]

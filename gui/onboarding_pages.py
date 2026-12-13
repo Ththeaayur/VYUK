@@ -1074,10 +1074,13 @@ class PagesMixin:
                 permission_grants.has_session_grant("microphone"))
         except Exception:  # noqa: BLE001 — no session grant
             session = False
-        usable = stored == "granted" or session
-        if stored == "granted":
+        walk = getattr(self, "_walk_grants", {}).get(
+            "microphone")
+        usable = (stored == "granted" or session
+                  or walk in ("session", "durable"))
+        if stored == "granted" or walk == "durable":
             self.mic_state = "granted"
-        elif session:
+        elif session or walk == "session":
             self.mic_state = "session"
         else:
             self.mic_state = stored

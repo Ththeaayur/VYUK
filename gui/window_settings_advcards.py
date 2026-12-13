@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QAbstractScrollArea,
     QAbstractSpinBox,
-    QCheckBox,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -893,7 +892,8 @@ class SettingsAdvCardsMixin:
         # Settings is already open shows on the next card
         # refresh (Phase 3: _refresh_early_updates_checkbox
         # re-reads the file after every check/stage completes).
-        self.chk_early_updates = QCheckBox("Join early updates")
+        self.chk_early_updates = HudSwitch(
+            text="Join early updates")
         self.chk_early_updates.setToolTip(
             "Get new VYUK versions before the general rollout. "
             "Turn it off any time to go back to the general "
@@ -907,7 +907,7 @@ class SettingsAdvCardsMixin:
             self.chk_early_updates.setChecked(False)
         self.chk_early_updates.toggled.connect(
             self._on_early_updates_toggled)
-        about.addWidget(self.chk_early_updates)
+        about.addWidget(toggle_row(self.chk_early_updates))
         # S12 (S1+S2): reach the files behind the app — her
         # data folder, and what she has been doing lately.
         about_row = QHBoxLayout()
@@ -941,7 +941,11 @@ class SettingsAdvCardsMixin:
             _pending = _updater.pending_update()
         except Exception:  # noqa: BLE001 — the About card must build
             _pending = None
-        if _pending:
+        if _pending and _pending.get("manual_install"):
+            self.update_label.setText(
+                str(_pending.get("message") or
+                    "Download the new installer to update."))
+        elif _pending:
             self.update_label.setText(
                 f"VYUK {_pending.get('version', '')} is downloaded — "
                 "restart VYUK to install it.")

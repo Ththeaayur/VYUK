@@ -24,6 +24,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 
 from core.desktop import document_convert as dc
 
@@ -339,7 +340,25 @@ class TestConvert(_EngineGate):
         # produce a table with more cells than the header.
         # (ragged.xlsx: header ["a", "b"], then ["1".."4"] —
         # committed fixture, built with openpyxl like sample.xlsx.)
-        path = _fixture("ragged.xlsx")
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        path = os.path.join(tmpdir, "ragged.xlsx")
+        sheet = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/'
+            'spreadsheetml/2006/main"><sheetData>'
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>b</t></is></c></row>'
+            '<row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c>'
+            '<c r="C2"><v>3</v></c><c r="D2"><v>4</v></c></row>'
+            '</sheetData></worksheet>')
+        with zipfile.ZipFile(_fixture("sample.xlsx")) as src, \
+                zipfile.ZipFile(path, "w") as dst:
+            for item in src.infolist():
+                data = src.read(item.filename)
+                if item.filename == "xl/worksheets/sheet1.xml":
+                    data = sheet.encode("utf-8")
+                dst.writestr(item, data)
         if not self._format_or_unavailable(path):
             return
         result = dc.convert(path)

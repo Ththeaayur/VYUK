@@ -172,6 +172,21 @@ class FunnelSeamTests(LedgerCase):
         self.assertEqual(len(rows), 1)
         self.assertNotIn("vyuk", repr(rows))
 
+    def test_funnel_error_records_attempt_with_outcome(self):
+        from core.funnel.tools_registry import tools
+
+        def boom(query="", **kw):
+            raise RuntimeError("sent then errored")
+
+        with mock.patch.dict(
+                tools._tools["web_search"], {"handler": boom}):
+            result = tools.execute("web_search", {"query": "vyuk"})
+        self.assertNotEqual(result["status"], "success")
+        rows = [r for r in self.entries()
+                if r["destination"] == "web-search"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("attempt did not succeed", rows[0]["purpose"])
+
 
 NETWORK_SUBSTRINGS = (
     "urlopen", "webbrowser.open", "QDesktopServices.openUrl",

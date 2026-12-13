@@ -118,6 +118,28 @@ def _assert_token_transport_allowed(config) -> None:
         "or https://")
 
 
+def _pinned_lan_socket(config, timeout):
+    outcome = reach.is_lan_target(config.host)
+    if not outcome.ok:
+        raise HomeAssistantError(
+            "config",
+            "plain HTTP is refused outside your home "
+            "network: the hub token would travel "
+            "unencrypted, so HTTPS is required there.")
+    addresses = outcome.detail.get("addresses") or []
+    last_error = None
+    for address in addresses:
+        try:
+            return socket.create_connection(
+                (address, config.effective_port), timeout=timeout)
+        except OSError as exc:
+            last_error = exc
+    if last_error is not None:
+        raise last_error
+    raise HomeAssistantError(
+        "config", "Home Assistant hostname resolved to no address")
+
+
 class HomeAssistantError(Exception):
     """A Home Assistant client failure. ``kind`` names the class:
 
@@ -284,8 +306,10 @@ class HomeAssistantClient:
             ctx = ssl.create_default_context()
             return http.client.HTTPSConnection(cfg.host, cfg.effective_port,
                                                timeout=cfg.timeout, context=ctx)
-        return http.client.HTTPConnection(cfg.host, cfg.effective_port,
-                                          timeout=cfg.timeout)
+        conn = http.client.HTTPConnection(
+            cfg.host, cfg.effective_port, timeout=cfg.timeout)
+        conn.sock = _pinned_lan_socket(cfg, cfg.timeout)
+        return conn
 
     def _request(self, method: str, path: str, data: object = None) -> object:
         cfg = self._config
@@ -528,7 +552,13 @@ class HomeAssistantWebSocket:
         _assert_token_transport_allowed(cfg)
         deadline = timeout if timeout is not None else cfg.timeout
         try:
-            raw = socket.create_connection((cfg.host, cfg.effective_port), timeout=deadline)
+            if cfg.scheme == "http":
+                raw = _pinned_lan_socket(cfg, deadline)
+            else:
+                raw = socket.create_connection(
+                    (cfg.host, cfg.effective_port), timeout=deadline)
+        except HomeAssistantError:
+            raise
         except socket.timeout as exc:
             raise HomeAssistantError("timeout", f"WebSocket connect timed out ({exc})") from exc
         except OSError as exc:
@@ -1139,11 +1169,16 @@ def home_list(client=None) -> str:
     allowed = sorted(allowlist)
     lines = []
     total = 0
+    rooms_with_members = 0
+    counted_devices = set()
     for room in joined["rooms"]:
         members = []
         for device in room["devices"]:
-            for state in device["states"]:
+            device_key = str(device.get("id") or id(device))
+            if device_key not in counted_devices:
+                counted_devices.add(device_key)
                 total += 1
+            for state in device["states"]:
                 mark = ("can control" if state["entity_id"] in allowed
                         else "visible, not allowlisted")
                 members.append("%s (%s, %s)"
@@ -1155,10 +1190,14 @@ def home_list(client=None) -> str:
             members.append("%s (%s, %s)"
                            % (state["name"], state["state"], mark))
         if members:
+            rooms_with_members += 1
             lines.append("%s: %s" % (room["name"], "; ".join(members)))
     for device in joined["unassigned_devices"]:
-        for state in device["states"]:
+        device_key = str(device.get("id") or id(device))
+        if device_key not in counted_devices:
+            counted_devices.add(device_key)
             total += 1
+        for state in device["states"]:
             mark = ("can control" if state["entity_id"] in allowed
                     else "visible, not allowlisted")
             lines.append("No room: %s (%s, %s)"
@@ -1174,8 +1213,8 @@ def home_list(client=None) -> str:
                 "any devices in it yet.")
     return ("I can see %d device%s in %d room%s. %s"
             % (total, "" if total == 1 else "s",
-               len(joined["rooms"]),
-               "" if len(joined["rooms"]) == 1 else "s",
+               rooms_with_members,
+               "" if rooms_with_members == 1 else "s",
                " ".join(lines)))
 
 

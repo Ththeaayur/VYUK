@@ -71,6 +71,7 @@ def _windows_emulation():
 
 class _Batch0Base(unittest.TestCase):
     def setUp(self):
+        _gate.set_session_provenance("user")
         self._tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self._tmp.name)
         self._mixin = _Mixin()
@@ -79,6 +80,7 @@ class _Batch0Base(unittest.TestCase):
         _prod.ensure_producers_registered()
 
     def tearDown(self):
+        _gate.set_session_provenance("unknown")
         try:
             _inj.clear_taint()
         except Exception:
@@ -1990,7 +1992,11 @@ def _contact_form_dom():
 
 
 class _B1Base(unittest.TestCase):
+    def setUp(self):
+        _gate.set_session_provenance("user")
+
     def tearDown(self):
+        _gate.set_session_provenance("unknown")
         try:
             _inj.clear_taint()
         except Exception:

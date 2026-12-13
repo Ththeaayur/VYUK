@@ -100,6 +100,7 @@ from .style import (
     SURFACE_2,
     SURFACE_L2,
     TEXT,
+    TEXT_MUTED,
     TYPE_BODY,
 )
 
@@ -229,30 +230,15 @@ class _StripPopover(QWidget):
                 f" font-family: {MONO_FONT_STACK}; background: transparent;"
             )
             self._line_labels.append(label)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(2)
         for label in self._line_labels:
             layout.addWidget(label)
         self.apply_theme()
 
     def apply_theme(self, resolved: dict | None = None) -> None:
-        """Recolour the popover from a resolved theme (or the
-        house tokens when none is given). The background is
-        SURFACE_2 with TEXT labels — the previous TEXT background
-        with TEXT_MUTED labels read at ~1.8:1 contrast."""
-        resolved = resolved or {}
-        background = resolved.get("surface_2", SURFACE_2)
-        text = resolved.get("text", TEXT)
-        self.setStyleSheet(
-            f"QWidget#statusStripPopover {{ background: {background};"
-            f" border: 1px solid {LINE_SUBTLE}; border-radius: 8px; }}"
-        )
-        for label in self._line_labels:
-            label.setStyleSheet(
-                f"color: {text}; font-size: {TYPE_BODY}px;"
-                f" font-family: {MONO_FONT_STACK}; background: transparent;"
-            )
+        resolved = dict(resolved or {})
+        if "surface_l2" not in resolved and "surface_2" in resolved:
+            resolved["surface_l2"] = resolved["surface_2"]
+        self._apply_popover_theme(resolved)
 
     def _apply_popover_theme(self, resolved: dict) -> None:
         """Paint the popover from a resolved theme (or house tokens)."""

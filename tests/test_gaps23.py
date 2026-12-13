@@ -58,26 +58,26 @@ EXECUTE_STAGES = ("_exec_setup", "_exec_receipt", "_exec_mark_cb",
                   "_exec_undo_hook")
 
 PACKS_EXPECTED = (
-    'extended', 'control', 'mind', 'episode', 'complete', 'cursor',
-    'uia', 'browser', 'world', 'skills', 'mega', 'meeting', 'summary',
-    'browser_cdp_inspect', 'browser_history', 'browser_adblock',
-    'article_extract', 'ollama_models', 'event_planning',
-    'event_ticketing', 'technical_analysis', 'time_tracking',
-    'eye_rest', 'wormhole', 'status_strip', 'basic_pitch',
-    'discord_presence', 'rustic_backup', 'companion', 'wake_training',
-    'dagflow', 'proactivity', 'hands2', 'hands3', 'hands4', 'hands5',
-    'play', 'create2', 'nose', 'hands6', 's4', 'wave2', 'wave3',
-    'toolbox', 'wave6', 'conv_w45', 'study_t1', 'triage2',
-    'audio_localise', 'optimise', 'erp', 'media_chat', 'invoice',
-    'translations', 'filament', 'deals', 'vehicle_routes',
-    'social_send', 'click_anywhere', 'scheduled_agents', 'triage3',
-    'triage4', 'wave6_integration', 'sandbox_w7', 'undo_w7', 'sim_w7',
-    'proposals_w7', 'multiverse_w7', 'antic_w8', 'release_w8',
-    'phase5_w8', 'feel_w8', 'learnlast_w8', 'firstopen_w9', 'well_w9',
-    'comms_w9', 'iotl_w9', 'hardware_w9', 'access_w9', 'net_w9',
-    'gaming_w9', 'pilot_w9', 'travel_w9', 'grad_w9', 'release_w10',
-    'trust_w10', 'firstrun_w10', 'accessconf_w10', 'libwire',
-    's7consumers', 's7consumers2', 's7consumers3')
+    'extended', 'control', 'mind', 'episode', 'complete',
+    'cursor', 'uia', 'browser', 'world', 'skills',
+    'mega', 'meeting', 'summary', 'youtube_captions', 'pc_fixer',
+    'browser_cdp_inspect', 'browser_history', 'browser_adblock', 'article_extract', 'ollama_models',
+    'event_planning', 'event_ticketing', 'technical_analysis', 'time_tracking', 'eye_rest',
+    'wormhole', 'status_strip', 'basic_pitch', 'discord_presence', 'rustic_backup',
+    'my_data', 'homeassistant', 'timeline', 'phone_link', 'companion',
+    'wake_training', 'dagflow', 'proactivity', 'hands2', 'hands3',
+    'hands4', 'hands5', 'play', 'create2', 'nose',
+    'hands6', 's4', 'wave2', 'wave3', 'toolbox',
+    'wave6', 'conv_w45', 'study_t1', 'triage2', 'audio_localise',
+    'optimise', 'erp', 'media_chat', 'invoice', 'translations',
+    'filament', 'deals', 'vehicle_routes', 'social_send', 'click_anywhere',
+    'scheduled_agents', 'triage3', 'triage4', 'wave6_integration', 'sandbox_w7',
+    'undo_w7', 'sim_w7', 'proposals_w7', 'multiverse_w7', 'antic_w8',
+    'release_w8', 'phase5_w8', 'feel_w8', 'learnlast_w8', 'firstopen_w9',
+    'well_w9', 'comms_w9', 'iotl_w9', 'hardware_w9', 'access_w9',
+    'net_w9', 'gaming_w9', 'pilot_w9', 'travel_w9', 'grad_w9',
+    'release_w10', 'trust_w10', 'firstrun_w10', 'accessconf_w10', 'libwire',
+    's7consumers', 's7consumers2', 's7consumers3',)
 
 
 def _last_authority():
@@ -259,11 +259,19 @@ class Fv6AuthorityTests(unittest.TestCase):
         import core.confirm_gate_allowlist as allow_mod
         self._allow_mod = allow_mod
         self._old_file = allow_mod._ALLOWLIST_FILE
+        self._old_paused_file = allow_mod._PAUSED_FILE
         allow_mod._ALLOWLIST_FILE = self._allow_tmp.name
+        allow_mod._PAUSED_FILE = self._allow_tmp.name + ".paused"
+        from core.funnel import tools_gate
+        self._tools_gate = tools_gate
+        self._old_provenance = tools_gate.session_provenance()
+        tools_gate.set_session_provenance("user")
 
     def tearDown(self):
         confirm_gate.clear_handler()
         self._allow_mod._ALLOWLIST_FILE = self._old_file
+        self._allow_mod._PAUSED_FILE = self._old_paused_file
+        self._tools_gate.set_session_provenance(self._old_provenance)
         try:
             os.unlink(self._allow_tmp.name)
         except OSError:
@@ -273,7 +281,7 @@ class Fv6AuthorityTests(unittest.TestCase):
         self.assertTrue(self._allow_mod.allow_kind("mouse_control"))
         confirm_gate.clear_handler()
         self.assertTrue(confirm_gate.request_confirmation(
-            "mouse_control", {}))
+            "mouse_control", {"action": "move", "x": 10, "y": 10}))
         self.assertEqual(_last_authority(), "allowlist")
 
     def test_popup_approve_and_decline_record_popup(self):
@@ -416,7 +424,8 @@ class Fv7BoundaryTests(unittest.TestCase):
 
 class Fv7CatalogueTests(unittest.TestCase):
     def test_single_source_group_counts(self):
-        from core.catalogue_groups_data import GROUP_MEMBERS, GROUP_ORDER
+        from voice_assistant.core.catalogue_groups_data import (
+            GROUP_MEMBERS, GROUP_ORDER)
         self.assertEqual(len(GROUP_ORDER), 11)
         self.assertEqual(sum(len(v) for v in GROUP_MEMBERS.values()), TOOL_COUNT)  # INTENTIONAL — Wave 4f merge (2026-12-06): 909 -> 930 — 21 new tools (run_day, daily_nudge, photo captions/search, forget_photos, autostart, folder watch, forget_fact, on_this_day, review, people graph, bookmark, grant, update download/rollback, doctor, private mode, mic calibration, itinerary, relational read); Wave 4e merge (2026-12-06): 896 -> 909 — 13 new tools (study/teach/hands-free/coach/feedback/early-updates/handed-files/missed-approvals/crash-report); Wave 4a+4b+4c merge (2026-12-06): 895 -> 896 — 4b's update_calendar_event (T3, 7 props) + attendees param on create_calendar_event; Wave 4a+4c merge (2026-12-06): 890 -> 895 — 4c's google_connection_status + check_for_updates (2 reads) + 4a's list_contacts + phone_link_status (2 reads) + connect_google (T2, 0 props); Wave 4c wiring fix (2026-12-06): 890 -> 892 — google_connection_status + check_for_updates (T0 reads, 0 props each); Wave 3d wiring fix (2026-12-06): 881 -> 890 — forget_preference (T2, 1 prop) + transcribe_video (T0, 1 prop) + enable_youtube_upload (T2, 0 props) + enable_youtube_studio (T2, 0 props) + edit_youtube_video (T2, 4 props) + list_youtube_uploads (T0, 1 prop) + delete_youtube_video (T3, 1 prop) + describe_remote_screen (T0, 1 prop) + mastery_round (T2, 3 props); Wave 3c wiring fix (2026-12-06): 876 -> 881 — get_spend_meter + test_provider_key + compare_providers (T0 reads) + delete_api_key + disconnect_google (T3); Wave 3a wiring fix (2026-12-06): grouped 863 -> 868 — research_writeup + write_spreadsheet + fix_failing_test + run_proof_chain join Intelligence, booking_trail joins Your world; Wave 2 wiring fix (2026-12-06): grouped 862 -> 863 — stop_goal joins the Intelligence group (mind pack); field-check fix #32 (2026-11-18): 752 -> 753 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 753 -> 754 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 754 -> 755 — one new tool get_morning_briefing; Stage 0 features batch 2 (Group E, 2026-11-22): 755 -> 759 — find_free_slots, snooze_email, cancel_calendar_event, reschedule_calendar_event added; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171; Phase 10d (2026-12-04): census 775/2134/388/387/171 -> 779/2159/388/391/171; Phase 14 (14a, 2026-12-05): census 779/2162/388/391/172 -> 781/2168/389/392/173 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Phase 15 fix-up (2026-12-05): census 785/2175/391/394/175/219 -> 786/2177/391/395/175/220 — index_photos (effectful free-by-design, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props); Pin sweep (2026-12-06): 930 -> 933, 2461 -> 2466, 929 -> 932, 261 -> 262, 437 -> 439, 493 -> 494, 889 -> 892 — NG-1 + NG-3
         # Import-time invariant: no tool in two groups.
@@ -427,7 +436,8 @@ class Fv7CatalogueTests(unittest.TestCase):
                 seen[name] = group
 
     def test_gui_shim_reexports_same_objects(self):
-        from core.catalogue_groups_data import GROUP_MEMBERS
+        from voice_assistant.core.catalogue_groups_data import (
+            GROUP_MEMBERS)
         try:
             import gui.skills_catalog_data as shim
         except ImportError:
@@ -498,7 +508,7 @@ class Fv7CatalogueTests(unittest.TestCase):
 class Fv8DeclarativeTests(unittest.TestCase):
     def test_packs_table_exact_order(self):
         self.assertEqual(tuple(n for n, _ in PACKS), PACKS_EXPECTED)
-        self.assertEqual(len(PACKS), 92)
+        self.assertEqual(len(PACKS), 98)
         for _, registrar in PACKS:
             self.assertTrue(hasattr(tools, registrar), registrar)
 
@@ -545,7 +555,8 @@ class CensusTests(unittest.TestCase):
                      if d["parameters"].get("additionalProperties")
                      is False)
         self.assertEqual(closed, CLOSED_SCHEMA_COUNT)    # INTENTIONAL — Wave 4a+4c merge (2026-12-06): 890 -> 895 — 4c's google_connection_status + check_for_updates (2 reads) + 4a's list_contacts + phone_link_status (2 reads) + connect_google (T2, 0 props); Wave 4c wiring fix (2026-12-06): 889 -> 891 — 2 new tools, all closed schemas; Wave 3d wiring fix (2026-12-06): 880 -> 889 — 9 new tools, all closed schemas; Wave 3c wiring fix (2026-12-06): 875 -> 880 — get_spend_meter + test_provider_key + compare_providers + delete_api_key + disconnect_google (all closed schemas); Wave 3a wiring fix (2026-12-06): 862 -> 867 — research_writeup + write_spreadsheet + fix_failing_test + booking_trail + run_proof_chain (all closed schemas); Wave 2 wiring fix (2026-12-06): 861 -> 862 — stop_goal; Pin sweep (2026-12-06): 929 -> 932 — all three new tools have closed schemas
-        from core.catalogue_groups_data import GROUP_MEMBERS
+        from voice_assistant.core.catalogue_groups_data import (
+            GROUP_MEMBERS)
         self.assertEqual(
             sum(len(v) for v in GROUP_MEMBERS.values()), TOOL_COUNT)  # INTENTIONAL — Wave 4c wiring fix (2026-12-06): 890 -> 892 — google_connection_status + check_for_updates (T0 reads, 0 props each); Wave 3d wiring fix (2026-12-06): 881 -> 890 — forget_preference (T2, 1 prop) + transcribe_video (T0, 1 prop) + enable_youtube_upload (T2, 0 props) + enable_youtube_studio (T2, 0 props) + edit_youtube_video (T2, 4 props) + list_youtube_uploads (T0, 1 prop) + delete_youtube_video (T3, 1 prop) + describe_remote_screen (T0, 1 prop) + mastery_round (T2, 3 props); Wave 3c wiring fix (2026-12-06): 876 -> 881 — get_spend_meter + test_provider_key + compare_providers + delete_api_key + disconnect_google join diagnostics_dev; Wave 3a wiring fix (2026-12-06): grouped 863 -> 868 — research_writeup + write_spreadsheet + fix_failing_test + run_proof_chain join Intelligence, booking_trail joins Your world; Wave 2 wiring fix (2026-12-06): grouped 862 -> 863 — stop_goal joins the Intelligence group (mind pack); field-check fix #32 (2026-11-18): 752 -> 753 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 753 -> 754 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 754 -> 755 — one new tool get_morning_briefing; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; UI Phase 2 (2026-11-25): grouped 769 -> 772 — click_anywhere + 2 plugin tools join the catalogue; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171; Phase 10d (2026-12-04): census 775/2134/388/387/171 -> 779/2159/388/391/171; Phase 14 (14a, 2026-12-05): census 779/2162/388/391/172 -> 781/2168/389/392/173 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219 — summarise_meeting_recording (read, 1 property) + summarise_youtube_video (read, 1 property) + fix_pc (effectful confirm-gated, 2 properties); Phase 15 fix-up (2026-12-05): census 785/2175/391/394/175/219 -> 786/2177/391/395/175/220 — index_photos (effectful free-by-design, 2 properties); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props); Pin sweep (2026-12-06): 930 -> 933, 2461 -> 2466, 929 -> 932, 261 -> 262, 437 -> 439, 493 -> 494, 889 -> 892, 808 -> 933 — NG-1 + NG-3
         from core.funnel.tools_gate_confirm import _CONFIRM_GATE_TOOLS

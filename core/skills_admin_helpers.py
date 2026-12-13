@@ -1,5 +1,6 @@
 import datetime
 import json
+import re
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +114,44 @@ def _facts(category: str) -> list:
             if f.get("category") == category]
 
 
+def _record_identifier(field, value) -> bool:
+    if not isinstance(value, str):
+        return False
+    tokens = [token for token in re.split(
+        r"[^a-z0-9]+", str(field or "").lower()) if token]
+    if not tokens or any(token in {
+            "password", "passwd", "passphrase", "token", "secret",
+            "credential", "credentials", "pin", "apikey"}
+            for token in tokens):
+        return False
+    if "api" in tokens and "key" in tokens:
+        return False
+    text = value.strip()
+    if tokens[-1] in {"hash", "checksum", "digest", "fingerprint"}:
+        return re.fullmatch(
+            r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{56}|"
+            r"[0-9a-fA-F]{64}|[0-9a-fA-F]{96}|[0-9a-fA-F]{128})",
+            text) is not None
+    if tokens[-1] in {"id", "identifier", "uuid", "guid"}:
+        return re.fullmatch(
+            r"(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+            r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}|"
+            r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|"
+            r"urn:isbn:[0-9Xx-]{10,17})", text) is not None
+    return False
+
+
+def _payload_leaves(field, value):
+    if isinstance(value, dict):
+        for nested_field, nested_value in value.items():
+            yield from _payload_leaves(nested_field, nested_value)
+    elif isinstance(value, (list, tuple)):
+        for nested_value in value:
+            yield from _payload_leaves(field, nested_value)
+    else:
+        yield field, value
+
+
 def _save(category: str, key: str, payload: dict) -> bool:
     """Store one payload; True when a fact already lived under
     that key (an update), False for a new record.
@@ -141,7 +180,8 @@ def _save(category: str, key: str, payload: dict) -> bool:
     from .memory.memory import looks_like_credential
     if looks_like_credential(key, "") or any(
             looks_like_credential(field, str(value))
-            for field, value in payload.items()):
+            and not _record_identifier(field, value)
+            for field, value in _payload_leaves("", payload)):
         raise ValueError(
             "I can't store that — it looks like a password, "
             "token or other secret, and secrets are never "

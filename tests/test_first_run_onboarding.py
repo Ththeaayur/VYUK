@@ -304,8 +304,32 @@ class _StoreMixin(unittest.TestCase):
             from core import permission_grants as _flat_pg
             pg = _flat_pg
         self._pg = pg
-        pg.set_path_override(self._store)
-        pg.clear_session_grants()
+        self._pg_mods = [pg]
+        for _name in ("core.permission_grants",
+                      "voice_assistant.core.permission_grants",
+                      "voice_assistant.core.gui_facade",
+                      "core.gui_facade"):
+            _mod = sys.modules.get(_name)
+            if _mod is None:
+                continue
+            if _name.endswith("permission_grants"):
+                _cand = _mod
+            else:
+                _cand = getattr(_mod, "permission_grants", None)
+            if _cand is not None and all(
+                    _cand is not m for m in self._pg_mods):
+                self._pg_mods.append(_cand)
+        for _loaded in list(sys.modules.values()):
+            _cand = getattr(_loaded, "__dict__", {}).get(
+                "permission_grants")
+            if (_cand is not None
+                    and hasattr(_cand, "set_path_override")
+                    and all(_cand is not m
+                            for m in self._pg_mods)):
+                self._pg_mods.append(_cand)
+        for _mod in self._pg_mods:
+            _mod.set_path_override(self._store)
+            _mod.clear_session_grants()
         self._guard = _DataGuard()
         self._guard.__enter__()
         if settings_voice is not None:
@@ -313,8 +337,9 @@ class _StoreMixin(unittest.TestCase):
 
     def tearDown(self):
         self._guard.__exit__()
-        self._pg.clear_path_override()
-        self._pg.clear_session_grants()
+        for _mod in self._pg_mods:
+            _mod.clear_path_override()
+            _mod.clear_session_grants()
         self._tmp.cleanup()
         super().tearDown()
 
@@ -1165,9 +1190,9 @@ class SessionGrantTests(_StoreMixin):
 # ------------------------------------------------------------------ strip
 @unittest.skipUnless(_QT, "Qt unavailable")
 class StripTests(_StoreMixin):
-    """The strip shows "Connect my browser" after a no-session
-    refusal — built on a namespace, no MainWindow (mirrors
-    test_settings_redesign.StripTests)."""
+    """Browser connect left the strip (Batch 7): a no-session
+    refusal shows no strip mode — built on a namespace, no
+    MainWindow (mirrors test_settings_redesign.StripTests)."""
 
     @classmethod
     def setUpClass(cls):
@@ -1212,40 +1237,29 @@ class StripTests(_StoreMixin):
                 ("yes", "no", "undo", "keep", "off", "fix", "browser")
                 if getattr(ns, f"btn_settings_voice_{name}").isVisible()}
 
-    def test_browser_no_session_shows_connect(self):
+    def test_browser_no_session_shows_no_strip(self):
         ns = self._window()
         settings_voice.note_browser_no_session()
         self._refresh(ns)
-        self.assertTrue(ns.settings_voice_strip.isVisible())
-        self.assertEqual(self._visible_buttons(ns), {"browser"})
-        self.assertIn("Connect my browser",
-                      ns.settings_voice_strip_label.text())
+        self.assertFalse(ns.settings_voice_strip.isVisible())
+        self.assertEqual(self._visible_buttons(ns), set())
 
-    def test_clearing_the_flag_hides_the_strip(self):
-        # Build 5 (§9.1): the first-launch browser offer is now the
-        # lowest-priority strip mode — after the refusal clears, the
-        # offer shows if it has never been shown. Suppress it here
-        # (offer already shown) so this test isolates the refusal
-        # clearing; the offer-after-clear case is pinned by the
-        # companion test below.
+    def test_clearing_the_flag_keeps_strip_hidden(self):
         ns = self._window()
         settings_voice.note_browser_no_session()
         self._refresh(ns)
-        self.assertTrue(ns.settings_voice_strip.isVisible())
+        self.assertFalse(ns.settings_voice_strip.isVisible())
         settings_voice.clear_browser_no_session()
         with mock.patch.object(settings_voice, "browser_offer_shown",
                                return_value=True):
             self._refresh(ns)
         self.assertFalse(ns.settings_voice_strip.isVisible())
 
-    def test_clearing_the_flag_shows_the_offer_when_never_shown(self):
-        # Build 5 (§9.1): clearing the refusal with the offer never
-        # shown shows the one-time offer instead of hiding the strip.
-        # The durable write is mocked so the test stays hermetic.
+    def test_no_offer_on_strip_when_never_shown(self):
         ns = self._window()
         settings_voice.note_browser_no_session()
         self._refresh(ns)
-        self.assertTrue(ns.settings_voice_strip.isVisible())
+        self.assertFalse(ns.settings_voice_strip.isVisible())
         settings_voice.clear_browser_no_session()
         with mock.patch.object(settings_voice, "browser_offer_shown",
                                return_value=False), \
@@ -1254,10 +1268,8 @@ class StripTests(_StoreMixin):
              mock.patch.object(browser_enable, "_is_connected",
                                return_value=False):
             self._refresh(ns)
-        self.assertTrue(ns.settings_voice_strip.isVisible())
-        self.assertEqual(self._visible_buttons(ns), {"browser"})
-        self.assertIn("one tap, about a minute",
-                      ns.settings_voice_strip_label.text())
+        self.assertFalse(ns.settings_voice_strip.isVisible())
+        self.assertEqual(self._visible_buttons(ns), set())
 
     def test_fallback_outranks_browser(self):
         ns = self._window()

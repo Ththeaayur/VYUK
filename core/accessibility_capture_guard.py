@@ -103,6 +103,8 @@ ALLOWED_PURPOSES = frozenset([
     "head_tracking",
     "eye_tracking",
     "pointer_control",
+    "gesture_watch",
+    "gesture_control",
 ])
 
 TELEMETRY_DENIED_FIELDS = frozenset([

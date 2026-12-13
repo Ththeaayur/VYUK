@@ -321,6 +321,10 @@ class UnifiedActivityTests(unittest.TestCase):
                                    RuntimeError("store down"))
         cost_mod.note_live_record_failure(RuntimeError("ledger down"))
         with tempfile.TemporaryDirectory() as tmp:
+            chain_mod.configure(data_dir=Path(tmp))
+            rf_mod.configure(data_dir=Path(tmp))
+            self.addCleanup(chain_mod.reset_configuration)
+            self.addCleanup(rf_mod.reset_configuration)
             entries = read_unified(limit=50, data_dir=Path(tmp))
             markers = [e for e in entries
                        if e.get("source") == "observability"]
@@ -345,6 +349,10 @@ class UnifiedActivityTests(unittest.TestCase):
         self.addCleanup(receipts_mod.reset_receipt_degraded)
         self.addCleanup(cost_mod.reset_live_record_degraded)
         with tempfile.TemporaryDirectory() as tmp:
+            chain_mod.configure(data_dir=Path(tmp))
+            rf_mod.configure(data_dir=Path(tmp))
+            self.addCleanup(chain_mod.reset_configuration)
+            self.addCleanup(rf_mod.reset_configuration)
             entries = read_unified(limit=50, data_dir=Path(tmp))
             self.assertEqual(
                 [e for e in entries
@@ -510,8 +518,8 @@ class MemoryReadTests(unittest.TestCase):
             # lands in the store. The read path must still hide a
             # legacy credential row (written before the guard, or
             # by another path), so one is inserted directly.
-            with self.assertRaises(ValueError):
-                store.save_fact("general", "wifi_password", "hunter2")
+            self.assertFalse(
+                store.save_fact("general", "wifi_password", "hunter2"))
             conn = sqlite3.connect(str(db))
             conn.execute(
                 "INSERT INTO facts (category, key, value, source) "
@@ -664,7 +672,7 @@ class TelemetryOptInTests(unittest.TestCase):
         # (quiet/calendar_quiet_enabled — calendar-aware quiet).
         # UI Phase 1 (2026-11-23): +3 (home/city, appearance/
         # hud_profile, learning/reviewed_ids).
-        self.assertEqual(len(cs.QSETTINGS_FIELDS), 110)  # Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; UI Phase 2 (2026-11-25): 103 -> 105 (skills/pinned, palette/recent); UI Phase 3 (2026-11-25): 105 -> 106 (calendar/view); UI Phase 4 (2026-11-26): 106 -> 108 (pulse/refresh_ms, doctor/run_selection); Phase 18 §6a (2026-12-05): 108 -> 109 (first_run_guided_task_done — the guided first task on Home); UI P9 (2026-12-06): 109 -> 110 (boot/show_boot — the boot overlay's "Don't show again" choice)
+        self.assertEqual(len(cs.QSETTINGS_FIELDS), 114)  # Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; UI Phase 2 (2026-11-25): 103 -> 105 (skills/pinned, palette/recent); UI Phase 3 (2026-11-25): 105 -> 106 (calendar/view); UI Phase 4 (2026-11-26): 106 -> 108 (pulse/refresh_ms, doctor/run_selection); Phase 18 §6a (2026-12-05): 108 -> 109 (first_run_guided_task_done — the guided first task on Home); UI P9 (2026-12-06): 109 -> 110 (boot/show_boot — the boot overlay's "Don't show again" choice)
 
     def test_apply_settings_off_on_and_no_args(self):
         class _Stub:

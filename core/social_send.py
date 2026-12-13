@@ -334,7 +334,10 @@ def _header_matches(header_text, recipient_name, number_digits,
     """
     if header_text is None or not str(header_text).strip():
         return False
-    corpus = _norm(header_text)
+    first_line = next(
+        (line for line in str(header_text).splitlines()
+         if line.strip()), "")
+    corpus = _norm(first_line)
     header_corpus = (corpus.replace(_norm(exclude_text), "")
                      if str(exclude_text or "").strip() else corpus)
     name_ok = False
@@ -451,7 +454,7 @@ def extract_header_text(words, rect):
     limit = first["top"] + max(36.0, 2.4 * first["height"])
     header_lines = [line["text"] for line in lines
                     if line["top"] <= limit]
-    joined = " ".join(header_lines).strip()
+    joined = "\n".join(header_lines).strip()
     return joined or None
 
 

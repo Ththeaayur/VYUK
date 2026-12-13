@@ -732,49 +732,33 @@ class VisionGesturesSession:
         if not allowed:
             raise VisionGesturesUnavailable(f"Camera refused: {why}")
         try:
-            from .. import senses_log
-            senses_log.append_event(
-                "vision_gesture_session", "gesture watch started")
-        except Exception:  # noqa: BLE001 — logging never blocks vision
-            pass
-        try:
-            from .. import capture_guard as _cg
-            _cg.note_capture_started("camera")
-        except Exception:  # noqa: BLE001 — the indicator is best-effort
-            pass
-        # Tier 5 B-M09: wire the S-6 accessibility capture guard
-        # (core/accessibility_capture_guard.py) ALONGSIDE the
-        # capture_guard checks above, which still govern (durable
-        # denial, denylist, policy ask, indicator bracket). The
-        # S-6 grant is per-session: ensure_capture_allowed's success
-        # above IS the per-session opt-in; the indicator-on
-        # requirement is satisfied by the note_capture_started
-        # engagement of the product's capture indicator just above;
-        # frames are never retained (S-6 default: no retention, and
-        # this session keeps no retention records). A failure here
-        # unwinds the indicator bracket and refuses — fail-closed,
-        # never a session without a grant.
-        try:
             import uuid as _uuid
 
             from .. import accessibility_capture_guard as _s6
 
-            _grant = _s6.grant_session(
-                "gesture-%s" % _uuid.uuid4().hex, "camera_gesture")
-            _grant.opt_in()
-            _grant.set_indicator(True)
+            _session_id = "gesture-%s" % _uuid.uuid4().hex
+            _grant = _s6.grant_session(_session_id, "camera_gesture")
+            _token = _s6.issue_opt_in_token(
+                _session_id, "gesture_watch")
+            _grant.opt_in(_token)
+            _grant.set_indicator(True, _token)
             _s6.start_capture(_grant, "gesture_watch")
             self._s6_grant = _grant
-        except Exception as e:  # noqa: BLE001 — fail closed
-            try:
-                from .. import capture_guard as _cg
-
-                _cg.note_capture_ended("camera")
-            except Exception:  # noqa: BLE001 — unwind is best-effort
-                pass
+        except Exception as e:
             raise VisionGesturesUnavailable(
                 "Camera refused: the S-6 capture guard could not "
                 f"start the session ({e}).")
+        try:
+            from .. import senses_log
+            senses_log.append_event(
+                "vision_gesture_session", "gesture watch started")
+        except Exception:
+            pass
+        try:
+            from .. import capture_guard as _cg
+            _cg.note_capture_started("camera")
+        except Exception:
+            pass
         self._frames = (self._frame_source
                         if self._frame_source is not None
                         else default_frame_source())

@@ -155,7 +155,7 @@ Mac deviations (D-MAC-2: universal2 — one download, both chips):
 
 5. info_plist: bundle_identifier "com.vyuk" (matches the
    launchd label core/presence.py already uses),
-   CFBundleShortVersionString/CFBundleVersion "6.3.0" —
+   CFBundleShortVersionString/CFBundleVersion "1.0.0" —
    tracks core/version.py VERSION (same rule as vyuk.iss
    AppVersion; the Phase 7 spec test asserts equality),
    LSMinimumSystemVersion "15.0" (D-MAC-1: macOS 15 Sequoia
@@ -532,10 +532,10 @@ app = BUNDLE(
     name="VYUK.app",
     icon=os.path.join(TREE_DIR, "installer", "vyuk-mac.icns"),
     bundle_identifier="com.vyuk",
-    version="6.3.0",
+    version="1.0.0",
     info_plist={
-        "CFBundleShortVersionString": "6.3.0",
-        "CFBundleVersion": "6.3.0",
+        "CFBundleShortVersionString": "1.0.0",
+        "CFBundleVersion": "1.0.0",
         # D-MAC-1: macOS 15 Sequoia and up. Tracks core/version.py
         # VERSION (same rule as vyuk.iss AppVersion); the Phase 7
         # spec test asserts equality, so bump both together.

@@ -103,14 +103,47 @@ def _migrate_legacy_state(legacy: Path, target: Path) -> list[str]:
         source = legacy / name
         dest = target / name
         try:
-            if dest.exists() or not source.is_file():
+            if dest.exists():
+                continue
+            if not source.is_file():
                 continue
             target.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)
             copied.append(name)
+            try:
+                source.unlink()
+            except OSError:
+                pass
+        except OSError:
+            continue
+    for name in (_STAGING_DIRNAME, _BACKUP_DIRNAME):
+        source = legacy / name
+        dest = target / name
+        try:
+            if dest.exists() or not source.is_dir():
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, dest)
+            copied.append(name)
+            shutil.rmtree(source, ignore_errors=True)
         except OSError:
             continue
     return copied
+
+
+def _legacy_migration_complete(legacy: Path, target: Path) -> bool:
+    try:
+        if not legacy.is_dir() or legacy.resolve() == target.resolve():
+            return True
+    except OSError:
+        return False
+    for name in _LEGACY_STATE_NAMES:
+        if (legacy / name).is_file() and not (target / name).exists():
+            return False
+    for name in (_STAGING_DIRNAME, _BACKUP_DIRNAME):
+        if (legacy / name).is_dir() and not (target / name).exists():
+            return False
+    return True
 
 
 def _data_dir() -> Path:
@@ -123,8 +156,9 @@ def _data_dir() -> Path:
         legacy = _package_root() / "data"
         key = (str(legacy), str(target))
         if key not in _migrated_legacy_state:
-            _migrated_legacy_state.add(key)
             _migrate_legacy_state(legacy, target)
+            if _legacy_migration_complete(legacy, target):
+                _migrated_legacy_state.add(key)
     return target
 
 

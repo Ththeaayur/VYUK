@@ -545,6 +545,11 @@ class MemoryPresenceMixin:
             print(f"[Presence] mini orb unavailable: {detail}")
             self._mini_orb_error = str(detail)
         try:
+            qsettings_set("presence/mini_orb", False,
+                          settings=self.settings)
+        except Exception:
+            pass
+        try:
             action = getattr(self, "tray_mini_action", None)
             if action is not None:
                 action.setChecked(False)

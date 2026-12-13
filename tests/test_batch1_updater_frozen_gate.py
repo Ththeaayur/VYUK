@@ -128,7 +128,12 @@ class FrozenGateCase(unittest.TestCase):
         (backup / "core" / "version.py").write_text(
             'VERSION = "0.0.1"\n', encoding="utf-8")
         with self._frozen_windows():
-            self.assertIsNone(updater.pending_update())
+            pending = updater.pending_update()
+            self.assertEqual(pending["state"], "needs_manual")
+            self.assertTrue(pending["manual_install"])
+            self.assertEqual(pending["version"], "9.9.9")
+            self.assertIn("Download the new installer",
+                          pending["message"])
             available = updater.rollback_available()
             result = updater.rollback_to_previous()
         self.assertFalse(available["available"])
@@ -248,7 +253,7 @@ class DataDirCase(unittest.TestCase):
         self.assertEqual(updater_paths._data_dir(),
                          fake.resolve() / "data")
 
-    def test_legacy_state_migration_copies_small_files_only(self):
+    def test_legacy_state_migration_copies_files_and_dirs(self):
         legacy = Path(self.tmp) / "legacy"
         target = Path(self.tmp) / "target"
         (legacy / "update_staging").mkdir(parents=True)
@@ -262,14 +267,20 @@ class DataDirCase(unittest.TestCase):
         (target / "update_cohorts.json").write_text(
             '{"cohorts": []}', encoding="utf-8")
         copied = updater_paths._migrate_legacy_state(legacy, target)
-        self.assertEqual(copied, ["update_install_id"])
+        self.assertEqual(copied, ["update_install_id",
+                                  "update_staging"])
         self.assertEqual(
             (target / "update_install_id").read_text(
                 encoding="utf-8"), "abc123\n")
         self.assertEqual(
             (target / "update_cohorts.json").read_text(
                 encoding="utf-8"), '{"cohorts": []}')
-        self.assertFalse((target / "update_staging").exists())
+        self.assertTrue(
+            (target / "update_staging" / "staged.json").exists())
+        self.assertFalse((legacy / "update_install_id").exists())
+        self.assertFalse((legacy / "update_staging").exists())
+        self.assertTrue(updater_paths._legacy_migration_complete(
+            legacy, target))
 
 
 if __name__ == "__main__":

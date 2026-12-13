@@ -488,6 +488,14 @@ def update_line_for(offer, pending, whats_new=None, allowance=None):
     """
     if isinstance(pending, dict) and pending.get("version"):
         version = str(pending.get("version") or "").strip()
+        if pending.get("manual_install"):
+            message = str(pending.get("message") or "").strip()
+            text = message or (
+                f"VYUK {version} is available. This installed "
+                "copy cannot update itself in place. Download "
+                "the new installer and run it to update.")
+            return {"text": text, "visible": True,
+                    "action": "download_page"}
         return {"text": (f"VYUK {version} is downloaded — restart "
                          "VYUK to install it."),
                 "visible": True, "action": "settings_about"}

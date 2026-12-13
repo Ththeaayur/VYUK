@@ -708,22 +708,22 @@ class LocalLiveSessionLifecycleMixin:
             self._close_kokoro_child()
         except Exception:  # noqa: BLE001 — teardown must not raise
             pass
-        if self._setup_cancel is not None:
+        if getattr(self, "_setup_cancel", None) is not None:
             # Pause any in-flight first-run downloads; their partial
             # .part files are resume state and stay on disk.
             self._setup_cancel.set()
         # v5.32: wake the worker loop to deliver these cancels
         # (core/taskwake.py) — bare cancel() from the GUI thread
         # can sit undelivered in a parked loop.
-        for task in self._session_tasks:
+        for task in getattr(self, "_session_tasks", []):
             cancel_waking(task)
-        if self._brain_load_task is not None:
+        if getattr(self, "_brain_load_task", None) is not None:
             # Fix A: a brain still loading when the user
             # disconnects stops loading — never a load running
             # against a dead session.
             cancel_waking(self._brain_load_task)
             self._brain_load_task = None
-        for task in list(self._turn_tasks):
+        for task in list(getattr(self, "_turn_tasks", set())):
             cancel_waking(task)
 
     # ------------------------------------------------------------------ #

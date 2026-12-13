@@ -512,14 +512,15 @@ def tool_egress_pair(name, args=None):
     return None
 
 
-def record_tool_egress(name, args=None):
+def record_tool_egress(name, args=None, outcome=None):
     try:
         pair = tool_egress_pair(name, args)
         if pair is None:
             return ""
-        return record_egress(
-            pair[0], pair[1],
-            purpose="via the %s tool" % str(name).strip())
+        purpose = "via the %s tool" % str(name).strip()
+        if outcome == "error":
+            purpose += "; the attempt did not succeed"
+        return record_egress(pair[0], pair[1], purpose=purpose)
     except Exception:
         return ""
 

@@ -625,6 +625,11 @@ class WindowBase(unittest.TestCase):
     def _install_shim(self):
         import importlib
         tree = str(ROOT)
+        for _key in [k for k in sys.modules
+                     if k.startswith("voice_assistant.")
+                     and getattr(sys.modules[k], "__file__",
+                                 None) is None]:
+            del sys.modules[_key]
         pkg = types.ModuleType("voice_assistant")
         pkg.__path__ = [tree]
         sys.modules["voice_assistant"] = pkg

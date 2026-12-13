@@ -271,6 +271,10 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "set_reminder": ("remind me", "set an alarm for"),
     "read_clipboard": ("what did i copy", "clipboard contents"),
     "write_clipboard": ("copy this text", "put this on the clipboard"),
+    "translations": ("translate this text", "translate to hindi",
+                     "translate into", "translation of this",
+                     "translate this sentence", "translate hello",
+                     "translate the text", "translate it to"),
     "window_control": ("move the window", "move this window",
                        "move window", "maximize", "minimize"),
     "get_active_window": ("what app is open", "current window"),
@@ -364,6 +368,8 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "speak_text": ("say this aloud", "read this out"),
     "create_plan": ("make a plan", "plan my day", "steps to"),
     "run_routine": ("run my routine", "do the routine"),
+    "list_routines": ("list my routines", "show my routines",
+                      "what routines do i have"),
     # Round-3 fix #4 (T12): the plan runner — named distinctly
     # from run_routine so a plain "run my routine" still routes
     # to the planner's tool, and from create_plan so "make a
@@ -579,7 +585,8 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
     {
         "id": "translate-vs-type",
         "groups": (("translat",),),
-        "forbidden": ("type_text", "uia_type_text", "browser_type"),
+        "forbidden": ("type_text", "uia_type_text", "browser_type",
+                      "write_clipboard"),
         "reason": "typing text is not translating it",
         "unsupported": None,
         "exclude_phrases": ("morse",),

@@ -3,7 +3,13 @@ from __future__ import annotations
 
 import json
 from ..version import VERSION, parse_version
-from .updater_paths import _frozen_windows, _marker_path, _staging_dir  # INTENTIONAL: shared helpers
+from .updater_paths import (  # INTENTIONAL: shared helpers
+    _DOWNLOAD_PAGE_URL,
+    _frozen_windows,
+    _manual_install_message,
+    _marker_path,
+    _staging_dir,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -24,15 +30,28 @@ def _read_marker() -> dict | None:
 
 
 def pending_update() -> dict | None:
-    """The staged update awaiting the next restart, or None."""
-    if _frozen_windows():
-        return None
+    """The staged update awaiting the next restart, or None.
+
+    A carried-over staged tree on frozen Windows cannot apply
+    in place, so it reports needs_manual with the installer
+    wording instead of hiding until startup discards it."""
     marker = _read_marker()
     if marker is None:
         return None
     tree = _staging_dir() / marker["version"]
     if not tree.is_dir():
         return None
+    if _frozen_windows():
+        return {
+            "state": "needs_manual",
+            "manual_install": True,
+            "version": marker["version"],
+            "notes": marker.get("notes", ""),
+            "staged_at": marker.get("staged_at"),
+            "current_version": VERSION,
+            "download_url": _DOWNLOAD_PAGE_URL,
+            "message": _manual_install_message(marker["version"]),
+        }
     return {
         "state": "staged",
         "version": marker["version"],

@@ -336,9 +336,9 @@ class ChatBubblesMixin:
         except Exception:  # noqa: BLE001
             pass
     def _chat_width_cap(self) -> int:
-        """Bubbles and cards may use at most ~78% of the chat
-        viewport (Phase 2, chatbox #4) — never a fixed 560 px
-        regardless of the window."""
+        """Chat-mode bubbles and cards may use at most 86% of
+        the chat viewport, capped at 820 px; other modes use
+        78%, capped at 560 px."""
         try:
             vw = self.chat_scroll.viewport().width()
         except Exception:  # noqa: BLE001

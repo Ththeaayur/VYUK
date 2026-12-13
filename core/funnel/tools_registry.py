@@ -213,12 +213,16 @@ class ToolRegistry(ToolHandlersMixin, ToolRegistryCoreMixin, ToolRegistryHelpers
         for stage in EXECUTE_STAGES:
             result = getattr(self, stage)(ctx)
             if result is not None:
-                if isinstance(result, dict) \
-                        and result.get("status") == "success":
+                if stage == "_exec_undo_hook" \
+                        and isinstance(result, dict):
                     try:
                         from .. import record_family as _rf
 
-                        _rf.record_tool_egress(ctx.name, ctx.args)
+                        _rf.record_tool_egress(
+                            ctx.name, ctx.args,
+                            outcome=("success"
+                                     if result.get("status")
+                                     == "success" else "error"))
                     except Exception:
                         pass
                 return result

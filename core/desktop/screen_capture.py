@@ -1023,7 +1023,7 @@ def _capture_block_reason(bbox=None, full_screen=False) -> str | None:
         from ..capture_guard import foreground_capture_block
 
         blocked = foreground_capture_block(
-            full_screen=full_screen)
+            full_screen=full_screen, bbox=bbox)
     except Exception:  # noqa: BLE001 — a broken guard never blocks
         blocked = None
     if blocked is not None:

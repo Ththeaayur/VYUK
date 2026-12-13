@@ -238,7 +238,7 @@ class TestEchoGuardFailClosed(_Base):
             restore()
         self.assertFalse(ran)
         self.assertEqual(result.get("kind"), "refused")
-        self.assertIn("could not be consulted",
+        self.assertIn("broke while checking that text",
                       result.get("message", ""))
 
     def test_benign_payload_proceeds(self):

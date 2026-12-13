@@ -363,6 +363,7 @@ class AudioStreamsPlaybackMixin:
         self.playback_paused = bool(paused)
         if self.playback_paused:
             self.speaker_level = 0.0
+            self.expire_aec_reference()
 
     def skip_current_sentence(self) -> bool:
         """Drops the rest of the sentence currently playing (v5.17).
@@ -381,6 +382,7 @@ class AudioStreamsPlaybackMixin:
             except queue.Empty:
                 break
         self._sentence_fifo.popleft()
+        self.expire_aec_reference()
         return True
 
     def interrupt_playback(self):

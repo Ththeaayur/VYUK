@@ -164,6 +164,22 @@ class TestAecReferenceAgeing(unittest.TestCase):
         chunk = _pcm16(np.full(1024, 0.2, dtype=np.float32))
         self.assertEqual(manager.clean_mic_chunk(chunk), chunk)
 
+    def test_pause_and_skip_expire_reference(self):
+        manager = AudioManager()
+        t = np.arange(24000) / 24000.0
+        render = (0.4 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+        manager.tap_render_reference(_pcm16(render))
+        self.assertTrue(manager._aec.has_reference())
+        manager.set_playback_paused(True)
+        self.assertFalse(manager._aec.has_reference())
+        manager.set_playback_paused(False)
+        manager.tap_render_reference(_pcm16(render))
+        self.assertTrue(manager._aec.has_reference())
+        manager.enqueue_playback(_pcm16(render))
+        manager.begin_sentence(1, 0, 1, "hello")
+        self.assertTrue(manager.skip_current_sentence())
+        self.assertFalse(manager._aec.has_reference())
+
 
 class _FakeManager:
     def __init__(self):

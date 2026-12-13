@@ -171,8 +171,10 @@ playwright>=1.64.0
 # app is answerable later. Lazy (subprocess only); degrades
 # honestly to engine_unavailable when winget.exe is missing.
 pytesseract>=0.3.10
-# Optional: pypdf (read_pdf_text in core/skills_plus.py — without it the tool returns an install hint)
-#   pypdf>=4.0
+# pypdf (read_pdf_text + course grounding + Factur-X — declared
+# direct dependency so the frozen build carries PDF reading;
+# lazy-imported, absence still degrades honestly)
+pypdf>=4.0
 
 # Optional: pyfive (GOES lightning pins in core/goes_caller.py — Wiring item 4, v6.0.0 post-ship;
 #   without it the GOES layer reports not-connected and no pins are drawn; BSD-3-Clause, wheel read 2026-11-01)
@@ -693,7 +695,6 @@ keyring>=25,<26
 #   pydirectinput — core/desktop/uia_send.py, direct-input key sending; absence refuses the send path honestly.
 #   pygments — core/chat_render.py, code highlighting; absence renders plain text.
 #   pyloudnorm — core/voice/mouth_prosody_render.py, loudness normalisation; absence leaves levels unnormalised.
-#   pypdf — core/brain/course_grounding.py et al., PDF reading; absence returns an install hint (see the commented optional line above).
 #   pyqtgraph — gui/overview_panel.py:31, optional chart widget; omission documented as policy there; absence falls back to the plain widget.
 #   pyvda — core/desktop/desktop_pilots.py, virtual-desktop helpers; absence refuses the pilots honestly.
 #   Quartz (dist pyobjc) — core/platform/_macos_native.py, CGWindowListCreateImage / CGPreflightScreenCaptureAccess / CGDisplayBounds; darwin-only, lazy via importlib; absence refuses capture honestly.

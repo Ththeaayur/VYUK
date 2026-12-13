@@ -46,8 +46,8 @@ def _tainted():
     return True, ("file", ["file"])
 
 
-_TOOL = "test_note_tool"
-_ARGS = {"note": "hello", "count": 3}
+_TOOL = "type_text"
+_ARGS = {"text": "hello"}
 
 
 class _BatchKeyBase(unittest.TestCase):
