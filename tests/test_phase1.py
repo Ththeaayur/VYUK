@@ -181,7 +181,7 @@ class TestProviderStatus(unittest.TestCase):
     def test_matching_request_and_effective(self):
         proxy = BrainSession()
         proxy._requested_provider = "gemini"
-        proxy._engine = "gemini"
+        proxy._engine = Engine.GEMINI
         status = proxy.provider_status()
         self.assertFalse(status["differs"])
         self.assertFalse(status["fallback_active"])
@@ -203,7 +203,7 @@ class TestFallbackFaultInjection(unittest.TestCase):
     def _proxy_with_cloud_failure(self, last_status):
         proxy = BrainSession()
         proxy._requested_provider = "gemini"
-        proxy._engine = "gemini"
+        proxy._engine = Engine.GEMINI
         proxy._inner = _FakeInner(connected=False)
         proxy._last_status = last_status
         proxy._saw_connected = False
@@ -222,7 +222,7 @@ class TestFallbackFaultInjection(unittest.TestCase):
         self.assertEqual(status["requested"], "gemini")
         self.assertEqual(status["effective"], "local")
         self.assertTrue(status["fallback_active"])
-        self.assertIn("401", status["fallback_reason"])
+        self.assertIn("Google sign-in isn't available", status["fallback_reason"])
         self.assertTrue(any(s.startswith("FALLBACK:") for s in emitted))
 
     def test_missing_api_key_reason_preserved_verbatim(self):
@@ -281,7 +281,7 @@ class TestReadiness(unittest.TestCase):
 
     def test_gemini_live_all_layers_up(self):
         proxy = BrainSession()
-        proxy._engine = "gemini"
+        proxy._engine = Engine.GEMINI
         proxy._inner = _FakeInner(connected=True)
         ready = proxy.readiness()
         for layer in ("connection", "model", "voice"):

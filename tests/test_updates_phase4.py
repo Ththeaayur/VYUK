@@ -71,17 +71,17 @@ _APP = None
 _VA_SNAPSHOT = {}
 BrainServicesMixin = None
 
-NEW_VERSION = "6.4.0"
-NEW_VERSION_TEXT = 'VERSION = "6.4.0"\n'
-OLD_VERSION_TEXT = 'VERSION = "6.2.0"\n'
+NEW_VERSION = "1.1.0"
+NEW_VERSION_TEXT = 'VERSION = "1.1.0"\n'
+OLD_VERSION_TEXT = 'VERSION = "0.9.0"\n'
 # A syntax error that still carries the version string: the
-# version file regex reads 6.4.0, the manifest hash matches the
+# version file regex reads 1.1.0, the manifest hash matches the
 # broken bytes, so SHA-256 and the staged-manifest check both
 # pass — only the boot gate can catch it.
-BROKEN_VERSION_TEXT = 'VERSION = "6.4.0"\nthis is not python\n'
+BROKEN_VERSION_TEXT = 'VERSION = "1.1.0"\nthis is not python\n'
 # A fixed rebuild under the same version number: different bytes,
 # different zip sha256, same version.
-FIXED_VERSION_TEXT = 'VERSION = "6.4.0"\n# fixed build\n'
+FIXED_VERSION_TEXT = 'VERSION = "1.1.0"\n# fixed build\n'
 
 
 def setUpModule():
@@ -215,9 +215,9 @@ class _FeedServer:
 
 class _FakeRootBase(unittest.TestCase):
     """A fake app root behind NOVA_APP_ROOT + a signed loopback
-    feed. The fake root pretends to be an older install (6.2.0)
-    than the running tree (6.3.0), the Phase 18 shape, so a
-    backup whose version file reads 6.2.0 is a rollback target."""
+    feed. The fake root pretends to be an older install (0.9.0)
+    than the running tree (1.0.0), the Phase 18 shape, so a
+    backup whose version file reads 0.9.0 is a rollback target."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="updates_phase4_")
@@ -440,8 +440,8 @@ class BrokenUpdateGateTests(_FakeRootBase):
         self.assertEqual(result.get("state"), "available", result)
         # And a newer version is offered normally too.
         newer_zip = _build_zip(seed=self.seed,
-                               version_text='VERSION = "6.5.0"\n')
-        newer_manifest = {"version": "6.5.0",
+                               version_text='VERSION = "1.2.0"\n')
+        newer_manifest = {"version": "1.2.0",
                           "url": f"{self.base_url}/vyuk-update.zip",
                           "sha256": _sha_bytes(newer_zip),
                           "notes": "newer"}
@@ -488,7 +488,7 @@ class BrokenUpdateGateTests(_FakeRootBase):
 
 class ReinstallRuleTests(_FakeRootBase):
     def test_non_newer_staged_marker_discarded_at_apply(self):
-        self._hand_stage("6.1.0", 'VERSION = "6.1.0"\n')
+        self._hand_stage("0.8.0", 'VERSION = "0.8.0"\n')
         result = updater_apply.apply_staged()
         self.assertEqual(result.get("state"), "none", result)
         self.assertEqual(result.get("detail"), "stale staging discarded")
@@ -497,7 +497,7 @@ class ReinstallRuleTests(_FakeRootBase):
         self.assertEqual(self._live_version_text(), OLD_VERSION_TEXT)
         log = (self._data() / "activity.log").read_text(
             encoding="utf-8")
-        self.assertIn("discarded stale staging for 6.1.0", log)
+        self.assertIn("discarded stale staging for 0.8.0", log)
 
     def test_same_version_staged_marker_discarded_at_apply(self):
         # A keep-data reinstall of the RUNNING build over its own
@@ -516,7 +516,7 @@ class ReinstallRuleTests(_FakeRootBase):
                          NEW_VERSION_TEXT)
 
     def test_stage_refuses_non_newer_before_downloading(self):
-        info = {"version": "6.1.0",
+        info = {"version": "0.8.0",
                 "url": f"{self.base_url}/vyuk-update.zip",
                 "sha256": _sha_bytes(self.zip_bytes), "notes": ""}
         result = updater_stage.download_and_stage(info)
@@ -548,7 +548,7 @@ class RollbackReasonTests(_FakeRootBase):
         self.assertIsNotNone(record)
         self.assertEqual(record.get("reason_code"), "user_requested")
         self.assertEqual(record.get("from_version"), NEW_VERSION)
-        self.assertEqual(record.get("to_version"), "6.2.0")
+        self.assertEqual(record.get("to_version"), "0.9.0")
         self.assertIn("You asked", record.get("sentence", ""))
         # The notice is staged once, for main.py to show.
         notice = records.read_and_clear_startup_notice()
@@ -579,25 +579,25 @@ class RollbackReasonTests(_FakeRootBase):
     def test_reason_sentences_cover_all_codes(self):
         for code in records.ROLLBACK_REASONS:
             line = records.rollback_reason_sentence(
-                code, from_version="6.4.0", to_version="6.3.0")
-            self.assertIn("6.4.0", line, code)
-            self.assertIn("6.3.0", line, code)
+                code, from_version="1.1.0", to_version="1.0.0")
+            self.assertIn("1.1.0", line, code)
+            self.assertIn("1.0.0", line, code)
         self.assertIn("pulled back",
                       records.rollback_reason_sentence(
-                          "revoked", from_version="6.4.0",
-                          to_version="6.3.0"))
+                          "revoked", from_version="1.1.0",
+                          to_version="1.0.0"))
         self.assertIn("wouldn't start",
                       records.rollback_reason_sentence(
-                          "would_not_start", from_version="6.4.0",
-                          to_version="6.3.0"))
+                          "would_not_start", from_version="1.1.0",
+                          to_version="1.0.0"))
         self.assertIn("interrupted",
                       records.rollback_reason_sentence(
-                          "interrupted", from_version="6.4.0",
-                          to_version="6.3.0"))
+                          "interrupted", from_version="1.1.0",
+                          to_version="1.0.0"))
         self.assertIn("couldn't be installed",
                       records.rollback_reason_sentence(
-                          "apply_failed", from_version="6.4.0",
-                          to_version="6.3.0"))
+                          "apply_failed", from_version="1.1.0",
+                          to_version="1.0.0"))
 
     def test_interrupted_apply_records_interrupted_reason(self):
         # A leftover "swapping" journal = the previous apply
@@ -605,7 +605,7 @@ class RollbackReasonTests(_FakeRootBase):
         # "interrupted".
         self._stage_and_apply()
         journal = {"phase": "swapping", "version": NEW_VERSION,
-                   "from_version": "6.2.0",
+                   "from_version": "0.9.0",
                    "backup_dir": f"update_backup/{VERSION}",
                    "inventory": ["core/version.py"]}
         (self._data() / "update_apply.json").write_text(
@@ -639,7 +639,7 @@ class RollbackReasonTests(_FakeRootBase):
                 f"wave4f voice tools unavailable: {exc}")
         self._stage_and_apply()
         line = rollback_update()
-        self.assertIn("Rolling back to version 6.2.0", line, line)
+        self.assertIn("Rolling back to version 0.9.0", line, line)
         self.assertIn("You asked", line, line)
 
 
@@ -664,14 +664,14 @@ class GuiReasonLabelTests(_FakeRootBase):
     @unittest.skipUnless(_QT, "Qt unavailable")
     def test_reason_label_shows_after_recorded_rollback(self):
         records.record_rollback(
-            "would_not_start", from_version="6.4.0",
+            "would_not_start", from_version="1.1.0",
             to_version=VERSION)
         mixin = self._mixin()
         BrainServicesMixin._refresh_update_buttons(mixin)
         label = mixin.update_rollback_reason_label
         self.assertTrue(label.isVisible())
         self.assertIn("wouldn't start", label.text())
-        self.assertIn("6.4.0", label.text())
+        self.assertIn("1.1.0", label.text())
 
     @unittest.skipUnless(_QT, "Qt unavailable")
     def test_reason_label_hidden_without_a_record(self):
@@ -682,11 +682,11 @@ class GuiReasonLabelTests(_FakeRootBase):
 
     @unittest.skipUnless(_QT, "Qt unavailable")
     def test_reason_label_hidden_when_it_is_stale(self):
-        # A rollback that landed on 6.2.0 must not show on a
-        # card running 6.3.0 — a later update supersedes it.
+        # A rollback that landed on 0.9.0 must not show on a
+        # card running 1.0.0 — a later update supersedes it.
         records.record_rollback(
-            "would_not_start", from_version="6.4.0",
-            to_version="6.2.0")
+            "would_not_start", from_version="1.1.0",
+            to_version="0.9.0")
         mixin = self._mixin()
         BrainServicesMixin._refresh_update_buttons(mixin)
         self.assertFalse(

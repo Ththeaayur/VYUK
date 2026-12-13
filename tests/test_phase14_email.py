@@ -127,6 +127,7 @@ class _Creds:
 class _GmailBase(unittest.TestCase):
     def setUp(self):
         self._orig_service = gmail._service_or_failure
+        self._orig_mail_service = gmail._mail_read_service_or_failure
         self._orig_write = gmail._write_service_or_failure
         self._orig_path = gmail._snooze_path
         self._orig_load_creds = gmail._load_credentials
@@ -140,6 +141,7 @@ class _GmailBase(unittest.TestCase):
 
     def tearDown(self):
         gmail._service_or_failure = self._orig_service
+        gmail._mail_read_service_or_failure = self._orig_mail_service
         gmail._write_service_or_failure = self._orig_write
         gmail._snooze_path = self._orig_path
         gmail._load_credentials = self._orig_load_creds
@@ -147,6 +149,7 @@ class _GmailBase(unittest.TestCase):
     def _serve_gmail(self, messages, list_error=None):
         svc = _FakeGmailService(messages, list_error)
         gmail._service_or_failure = lambda *a: (svc, None)
+        gmail._mail_read_service_or_failure = lambda *a, **k: (svc, None)
         # Writes (drafts) go through the write-service seam,
         # not the read seam — serve them from the same fake.
         gmail._write_service_or_failure = lambda *a: (svc, "")

@@ -46,6 +46,8 @@ from core.memory.memory import MemoryStore  # noqa: E402
 import core.funnel.tools_handlers_command_url as _cmdurl  # noqa: E402
 from core.funnel.tools_handlers_command_url import (  # noqa: E402
     ToolHandlersCommandUrlMixin)
+from core.funnel.tools_registry_core import (  # noqa: E402
+    _funnel_dispatch_scope)
 
 
 def _words(n=120):
@@ -80,9 +82,10 @@ class MemcapBypassTests(unittest.TestCase):
     # -- helpers ------------------------------------------------------
     def _remember(self, key, value, category=None):
         h = ToolHandlersCommandUrlMixin.__new__(ToolHandlersCommandUrlMixin)
-        if category is None:
-            return h._tool_remember_fact(key, value)
-        return h._tool_remember_fact(key, value, category)
+        with _funnel_dispatch_scope():
+            if category is None:
+                return h._tool_remember_fact(key, value)
+            return h._tool_remember_fact(key, value, category)
 
     def _fill_learned(self, n):
         stored = 0

@@ -113,7 +113,7 @@ class QSettingsTableTests(unittest.TestCase):
         # doctor/run_selection).
         # Phase 18 §6a (2026-12-05): +1 (first_run/guided_task_done).
         # UI P9 (2026-12-06): +1 (boot/show_boot).
-        self.assertEqual(len(cs.QSETTINGS_FIELDS), 110)
+        self.assertEqual(len(cs.QSETTINGS_FIELDS), 114)
 
     def test_names_and_keys_unique(self):
         names = [n for n, _k, _t, _d in cs.QSETTINGS_FIELDS]

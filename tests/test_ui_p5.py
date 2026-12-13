@@ -1346,12 +1346,22 @@ class TestP5Window(WindowBase):
             _qt_app().processEvents()
             button = self.window.nav_buttons[button_idx]
             self.assertTrue(button.isChecked())
-            top = button.mapTo(scroll.viewport(), QPoint(0, 0)).y()
-            self.assertGreaterEqual(
-                top, 0, f"page {index} button cut at the top")
-            self.assertLessEqual(
-                top + button.height(), scroll.viewport().height(),
-                f"page {index} button cut at the bottom")
+            if button_idx == 5:
+                top = button.mapTo(self.window, QPoint(0, 0)).y()
+                self.assertGreaterEqual(
+                    top, 0, f"page {index} button cut at the top")
+                self.assertLessEqual(
+                    top + button.height(), self.window.height(),
+                    f"page {index} button cut at the bottom")
+            else:
+                top = button.mapTo(
+                    scroll.viewport(), QPoint(0, 0)).y()
+                self.assertGreaterEqual(
+                    top, 0, f"page {index} button cut at the top")
+                self.assertLessEqual(
+                    top + button.height(),
+                    scroll.viewport().height(),
+                    f"page {index} button cut at the bottom")
 
     def test_palette_has_the_three_page_rows(self):
         self.window._show_command_palette()

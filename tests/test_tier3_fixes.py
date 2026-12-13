@@ -168,7 +168,7 @@ class DisconnectTests(unittest.TestCase):
                 "google_token.json")
             with mock.patch("urllib.request.urlopen",
                            side_effect=lambda *a, **k: calls.append(a)):
-                message = _gst.disconnect("gemini_token.json", "signed out")
+                message = _gst.disconnect("gemini_token.json")
             self.assertEqual(calls, [])  # no revoke call at all
             self.assertFalse(
                 _gst._token_path("gemini_token.json").exists())
@@ -196,10 +196,9 @@ class DisconnectTests(unittest.TestCase):
             with mock.patch("urllib.request.urlopen",
                            side_effect=lambda *a, **k: (
                                calls.append(a), _Resp())[1]):
-                message = _gst.disconnect("gemini_token.json",
-                                          "signed out")
+                message = _gst.disconnect("gemini_token.json")
             self.assertEqual(len(calls), 1)  # revoke attempted
-            self.assertEqual(message, "signed out")
+            self.assertIn("Disconnected", message)
             self.assertFalse(
                 _gst._token_path("gemini_token.json").exists())
             self.assertTrue(
@@ -538,7 +537,7 @@ class ConfigEnvTests(unittest.TestCase):
         self.assertIn("RUSTIC_PASSWORD", _ce.SECRET_ENV_KEYS)
         self.assertIn("GEMINI_OAUTH_CLIENT_SECRET",
                       _ce.SECRET_ENV_KEYS)
-        self.assertEqual(len(_ce.SECRET_ENV_KEYS), 5)
+        self.assertEqual(len(_ce.SECRET_ENV_KEYS), 10)
         # An identifier is not a secret.
         self.assertNotIn("GOOGLE_CLIENT_ID", _ce.SECRET_ENV_KEYS)
 

@@ -180,6 +180,31 @@ class TestHomeList(unittest.TestCase):
         self.assertIn("Kitchen main light (on, visible, not "
                       "allowlisted)", speech)
 
+    def test_list_counts_devices_and_occupied_rooms_only(self):
+        class _Stub:
+            scope = type("S", (), {"allowlist": {}})()
+
+            def get_registry(self):
+                return {
+                    "areas": [{"area_id": "bed", "name": "Bedroom"},
+                              {"area_id": "empty", "name": "Empty"}],
+                    "devices": [{"id": "d1", "name": "Hub",
+                                 "area_id": "bed"}],
+                    "entities": [
+                        {"entity_id": "light.a", "device_id": "d1"},
+                        {"entity_id": "switch.b", "device_id": "d1"}],
+                }
+
+            def get_states(self):
+                return [
+                    {"entity_id": "light.a", "state": "on",
+                     "attributes": {"friendly_name": "Light A"}},
+                    {"entity_id": "switch.b", "state": "off",
+                     "attributes": {"friendly_name": "Switch B"}}]
+
+        speech = ha.home_list(_Stub())
+        self.assertIn("I can see 1 device in 1 room.", speech)
+
     def test_list_without_a_hub_is_the_setup_line(self):
         with mock.patch.object(ha, "_get_ha_client",
                                return_value=(None, "no Home "

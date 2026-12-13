@@ -238,7 +238,7 @@ class SecondPassTests(_TaintBase):
 
     def test_screen_error_soft_taints(self):
         with mock.patch.object(
-                _taint, "looks_like_injection",
+                _taint, "match_injection",
                 side_effect=RuntimeError("boom")), mock.patch.object(
                 _taint, "_classifier_escalates", return_value=0):
             kind, sources = self._probe("clipboard", "some text")

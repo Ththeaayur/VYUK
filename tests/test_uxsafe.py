@@ -304,7 +304,7 @@ class TestScopePins(unittest.TestCase):
             encoding="utf-8")
         # INTENTIONAL gate repin (v6.3.0 gate): the gate bump itself moves
         # VERSION 6.2.0 -> 6.3.0; the pin follows the bump, nothing else.
-        self.assertIn('VERSION = "6.3.0"', version_src)
+        self.assertIn('VERSION = "1.0.0"', version_src)
 
     def test_no_stale_count_in_edited_gui_files(self):
         # GUI split #8 INTENTIONAL: window_pages.py split verbatim into activity +

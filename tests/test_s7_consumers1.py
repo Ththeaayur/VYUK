@@ -212,7 +212,8 @@ class FakeDialogBackend:
         return {"kind": self.kind, "title": "Open",
                 "current_folder": self.current_folder,
                 "items": list(self.items),
-                "filename_field": True, "exposed": self.exposed,
+                "filename_field": True, "filename_value": self.filename_set,
+                "exposed": self.exposed,
                 "has_password_field": self.password,
                 "file_type_filter": self.filter_set, "note": ""}
 
@@ -268,7 +269,7 @@ class FakeSurfaceBackend:
         self.expansions = {
             "m2": ([_snode("m4", "General"),
                     _snode("m5", "Advanced", enabled=False)],
-                   "stamp-m2"),
+                   "stamp-t1"),
         }
         self.taskbar = [
             {"button_id": "b1", "app": "Browser", "title": "Browser",

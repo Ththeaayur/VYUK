@@ -67,6 +67,17 @@ def _ts(d, hour=12):
 
 class _Ret3Case(unittest.TestCase):
     def setUp(self):
+        global today, act_va, kc_va, rf_va
+        import importlib as _il
+        for _name, _attr in (
+                ("gui.window_today", "today"),
+                ("voice_assistant.gui.window_activity", "act_va"),
+                ("voice_assistant.core.funnel.kill_chain", "kc_va"),
+                ("voice_assistant.core.record_family", "rf_va")):
+            try:
+                globals()[_attr] = _il.import_module(_name)
+            except Exception:
+                pass
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.today = datetime.datetime.now(KOL).date()
@@ -118,29 +129,43 @@ class _Ret3Case(unittest.TestCase):
              "when": _ts(self.yesterday) + "Z", "undoable": False,
              "reversible": None},
         ]
-        self._orig_feed = act_va.activity_feed
-        self._orig_pending = act_va.pending_undo_ids
-        self._orig_unified = act_va.unified_feed
-        act_va.activity_feed = (
-            lambda limit=50: {"available": True,
-                              "entries": list(self.feed),
-                              "error": None})
-        act_va.pending_undo_ids = lambda: ["undo:alpha", "undo:beta"]
-        act_va.unified_feed = (
-            lambda limit=50, include=None: {
-                "available": True,
-                "entries": list(self.feed) + [
-                    {"action_id": "u1",
-                     "title": "Per-tool ledger action",
-                     "when": _ts(self.today) + "Z",
-                     "undoable": False, "reversible": None,
-                     "source": "ledger", "store": "tool_x"}],
-                "error": None})
+        self._act_mods = []
+        _seen = set()
+        for _name in ("voice_assistant.gui.window_activity",
+                      "gui.window_activity"):
+            _mod = sys.modules.get(_name)
+            if _mod is not None and id(_mod) not in _seen:
+                _seen.add(id(_mod))
+                self._act_mods.append(_mod)
+        if id(act_va) not in _seen:
+            self._act_mods.append(act_va)
+        self._orig_act = [
+            (_mod, _mod.activity_feed, _mod.pending_undo_ids,
+             _mod.unified_feed) for _mod in self._act_mods]
+        for _mod in self._act_mods:
+            _mod.activity_feed = (
+                lambda limit=50: {"available": True,
+                                  "entries": list(self.feed),
+                                  "error": None})
+            _mod.pending_undo_ids = (
+                lambda: ["undo:alpha", "undo:beta"])
+            _mod.unified_feed = (
+                lambda limit=50, include=None: {
+                    "available": True,
+                    "entries": list(self.feed) + [
+                        {"action_id": "u1",
+                         "title": "Per-tool ledger action",
+                         "when": _ts(self.today) + "Z",
+                         "undoable": False, "reversible": None,
+                         "source": "ledger", "store": "tool_x"}],
+                    "error": None})
 
     def tearDown(self):
-        act_va.activity_feed = self._orig_feed
-        act_va.pending_undo_ids = self._orig_pending
-        act_va.unified_feed = self._orig_unified
+        for _mod, _feed, _pending, _unified in getattr(
+                self, "_orig_act", []):
+            _mod.activity_feed = _feed
+            _mod.pending_undo_ids = _pending
+            _mod.unified_feed = _unified
         kc_va.reset_configuration()
         self.tmp.cleanup()
 
@@ -301,7 +326,8 @@ class _Ret3Case(unittest.TestCase):
     def test_spent_undo_not_offered(self):
         # The real pending_undo_ids path (no monkeypatch): an id
         # is offered while pending and gone once spent.
-        act_va.pending_undo_ids = self._orig_pending
+        for _mod, _feed, _pending, _unified in self._orig_act:
+            _mod.pending_undo_ids = _pending
         rf_va.register_undo("scratch:keep", lambda: {"ok": True})
         rf_va.register_undo("scratch:spent", lambda: {"ok": True})
         offer_before = today.undo_offer(self._view())

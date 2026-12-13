@@ -77,9 +77,34 @@ class PlanAnnounceGuardTests(unittest.TestCase):
         self._tmp = Path(tempfile.mkdtemp(prefix="planannounce_"))
         self._orig_plans = planner._PLANS_PATH
         self._plans_path = self._tmp / "plans.json"
-        planner._PLANS_PATH = self._plans_path
-        planner_plans._PLANS_PATH = self._plans_path
-        planner_checkpoint._PLANS_PATH = self._plans_path
+        self._patched_plans = []
+        _seen = set()
+        for _name in ("core.brain.planner",
+                      "core.brain.planner_plans",
+                      "core.brain.planner_checkpoint",
+                      "core.brain.planner_storage",
+                      "voice_assistant.core.brain.planner",
+                      "voice_assistant.core.brain.planner_plans",
+                      "voice_assistant.core.brain.planner_checkpoint",
+                      "voice_assistant.core.brain.planner_storage"):
+            try:
+                import importlib as _il
+                _mod = _il.import_module(_name)
+            except Exception:
+                _mod = sys.modules.get(_name)
+            if _mod is None or id(_mod) in _seen:
+                continue
+            _seen.add(id(_mod))
+            if hasattr(_mod, "_PLANS_PATH"):
+                self._patched_plans.append(
+                    (_mod, _mod._PLANS_PATH))
+                _mod._PLANS_PATH = self._plans_path
+        for _mod in (planner, planner_plans, planner_checkpoint):
+            if id(_mod) not in _seen:
+                _seen.add(id(_mod))
+                self._patched_plans.append(
+                    (_mod, _mod._PLANS_PATH))
+                _mod._PLANS_PATH = self._plans_path
         self.session = live_client.GeminiLiveSession()
         self.transcripts: list[tuple[str, str]] = []
         self.session.on_transcript = lambda role, text: (
@@ -104,9 +129,9 @@ class PlanAnnounceGuardTests(unittest.TestCase):
             FunctionResponse=lambda **kw: SimpleNamespace(**kw))
 
     def tearDown(self) -> None:
-        planner._PLANS_PATH = self._orig_plans
-        planner_plans._PLANS_PATH = self._orig_plans
-        planner_checkpoint._PLANS_PATH = self._orig_plans
+        for _mod, _orig in getattr(
+                self, "_patched_plans", []):
+            _mod._PLANS_PATH = _orig
         recv_mod._log_line = self._real_log_line
         recv_mod.types = self._real_types
 

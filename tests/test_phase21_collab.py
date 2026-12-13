@@ -175,10 +175,20 @@ class TestMeetingQuestion(unittest.TestCase):
             p21._PHASE21_INJECT.pop("ask_live", None)
 
     def test_live_qa_without_meeting_is_honest(self):
-        # The real session, no meeting running: the library's own
-        # honest line, not a crash.
-        out = p21.meeting_question_handler(
-            question="what did they decide?")
+        from core.meeting import get_session
+        from core.meeting_live import LiveTranscript
+
+        session = get_session()
+        saved_live = session._live
+        saved_error = session._live_engine_error
+        session._live = LiveTranscript()
+        session._live_engine_error = None
+        try:
+            out = p21.meeting_question_handler(
+                question="what did they decide?")
+        finally:
+            session._live = saved_live
+            session._live_engine_error = saved_error
         self.assertIn("No meeting in progress", out)
 
 

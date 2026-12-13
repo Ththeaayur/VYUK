@@ -332,9 +332,10 @@ class TestFire(_BriefingCase):
         self.assertEqual(self._fire()["outcome"], "already_heard")
 
     def test_spam_ceiling_refuses_second_briefing(self):
-        mb._record_briefing_activity(
-            "morning_briefing", "spoken", "trigger 07:30, claim 2026-12-05",
-            activity_path=self.activity_path)
+        self.activity_path.write_text(
+            "2026-12-05T07:30:00 | morning_briefing | spoken"
+            " — trigger 07:30, claim 2026-12-05\n",
+            encoding="utf-8")
         allowed, reason = mb.proactive_speak_allowed(
             "briefing", now=_NOW, activity_path=self.activity_path)
         self.assertFalse(allowed)

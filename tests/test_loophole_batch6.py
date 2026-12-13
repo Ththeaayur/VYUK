@@ -235,7 +235,7 @@ class _Base(unittest.TestCase):
         os.environ["VYUK_MEMORIES_DIR"] = str(
             pathlib.Path(base) / "memories")
 
-    def _fake_root(self, version="6.3.0"):
+    def _fake_root(self, version="1.0.0"):
         """A minimal app root (version file + data dir) for the
         updater legs — the updater resolves its package root
         from NOVA_APP_ROOT, so no tree copy is needed."""
@@ -247,7 +247,7 @@ class _Base(unittest.TestCase):
         self._set_app_root(root)
         return root
 
-    def _fake_backup(self, root, version="6.2.0"):
+    def _fake_backup(self, root, version="0.9.0"):
         backup = root / "data" / "update_backup" / version
         (backup / "core").mkdir(parents=True, exist_ok=True)
         (backup / "core" / "version.py").write_text(
@@ -319,10 +319,10 @@ class UpdaterTests(_Base):
 
     def test_rollback_available_reports_the_backup(self):
         root = self._fake_root()
-        self._fake_backup(root, "6.2.0")
+        self._fake_backup(root, "0.9.0")
         res = updater.rollback_available()
         self.assertTrue(res.get("available"))
-        self.assertEqual(res.get("version"), "6.2.0")
+        self.assertEqual(res.get("version"), "0.9.0")
 
     def test_rollback_not_available_without_a_backup(self):
         self._fake_root()
@@ -332,22 +332,22 @@ class UpdaterTests(_Base):
 
     def test_rollback_skips_a_backup_with_no_version_file(self):
         root = self._fake_root()
-        backup = root / "data" / "update_backup" / "6.2.0"
+        backup = root / "data" / "update_backup" / "0.9.0"
         backup.mkdir(parents=True, exist_ok=True)
         res = updater.rollback_available()
         self.assertFalse(res.get("available"))
 
     def test_rollback_skips_a_backup_newer_than_running(self):
-        root = self._fake_root(version="6.3.0")
-        self._fake_backup(root, "6.4.0")
+        root = self._fake_root(version="1.0.0")
+        self._fake_backup(root, "1.1.0")
         res = updater.rollback_available()
         self.assertFalse(res.get("available"))
 
     def test_rollback_request_then_apply_restores_previous(self):
-        root = self._fake_root(version="6.3.0")
-        self._fake_backup(root, "6.2.0")
+        root = self._fake_root(version="1.0.0")
+        self._fake_backup(root, "0.9.0")
         (root / "data" / "update_applied.json").write_text(
-            json.dumps({"from": "6.2.0", "to": "6.3.0"}),
+            json.dumps({"from": "0.9.0", "to": "1.0.0"}),
             encoding="utf-8")
         req = updater.rollback_to_previous()
         self.assertEqual(req.get("state"), "rollback_pending")
@@ -355,26 +355,26 @@ class UpdaterTests(_Base):
         self.assertEqual(res.get("state"), "rolled_back")
         live = (root / "core" / "version.py").read_text(
             encoding="utf-8")
-        self.assertIn('"6.2.0"', live)
+        self.assertIn('"0.9.0"', live)
 
     def test_rollback_refused_when_an_update_is_staged(self):
-        root = self._fake_root(version="6.3.0")
-        self._fake_backup(root, "6.2.0")
-        staging = root / "data" / "update_staging" / "6.4.0"
+        root = self._fake_root(version="1.0.0")
+        self._fake_backup(root, "0.9.0")
+        staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "6.4.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {}}),
             encoding="utf-8")
         res = updater.rollback_to_previous()
         self.assertEqual(res.get("state"), "error")
 
     def test_rollback_refused_when_a_journal_is_pending(self):
-        root = self._fake_root(version="6.3.0")
-        self._fake_backup(root, "6.2.0")
+        root = self._fake_root(version="1.0.0")
+        self._fake_backup(root, "0.9.0")
         (root / "data" / "update_apply.json").write_text(
-            json.dumps({"phase": "swapping", "version": "6.4.0",
-                        "from_version": "6.3.0",
-                        "backup_dir": "update_backup/6.3.0",
+            json.dumps({"phase": "swapping", "version": "1.1.0",
+                        "from_version": "1.0.0",
+                        "backup_dir": "update_backup/1.0.0",
                         "inventory": []}),
             encoding="utf-8")
         res = updater.rollback_to_previous()
@@ -382,10 +382,10 @@ class UpdaterTests(_Base):
 
     def test_discard_staged_update_clears_staging(self):
         root = self._fake_root()
-        staging = root / "data" / "update_staging" / "6.4.0"
+        staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "6.4.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {}}),
             encoding="utf-8")
         res = updater.discard_staged_update()
         self.assertEqual(res.get("state"), "discarded")
@@ -786,36 +786,36 @@ class AboutCardTests(_Base):
         return self.harness
 
     def test_rollback_button_visible_when_a_backup_exists(self):
-        root = self._fake_root(version="6.3.0")
-        self._fake_backup(root, "6.2.0")
+        root = self._fake_root(version="1.0.0")
+        self._fake_backup(root, "0.9.0")
         h = self._build_about(root)
         self.assertFalse(h.btn_rollback.isHidden())
-        self.assertIn("6.2.0", h.btn_rollback.text())
+        self.assertIn("0.9.0", h.btn_rollback.text())
         self.assertTrue(h.btn_discard_update.isHidden())
 
     def test_rollback_button_hidden_without_a_backup(self):
-        root = self._fake_root(version="6.3.0")
+        root = self._fake_root(version="1.0.0")
         h = self._build_about(root)
         self.assertTrue(h.btn_rollback.isHidden())
         self.assertTrue(h.btn_discard_update.isHidden())
 
     def test_discard_button_visible_when_an_update_is_staged(self):
-        root = self._fake_root(version="6.3.0")
-        staging = root / "data" / "update_staging" / "6.4.0"
+        root = self._fake_root(version="1.0.0")
+        staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "6.4.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {}}),
             encoding="utf-8")
         h = self._build_about(root)
         self.assertFalse(h.btn_discard_update.isHidden())
         self.assertIn("downloaded", h.update_label.text())
 
     def test_discard_click_clears_staging_and_relabels(self):
-        root = self._fake_root(version="6.3.0")
-        staging = root / "data" / "update_staging" / "6.4.0"
+        root = self._fake_root(version="1.0.0")
+        staging = root / "data" / "update_staging" / "1.1.0"
         staging.mkdir(parents=True, exist_ok=True)
         (root / "data" / "update_staging" / "staged.json").write_text(
-            json.dumps({"version": "6.4.0", "files": {}}),
+            json.dumps({"version": "1.1.0", "files": {}}),
             encoding="utf-8")
         h = self._build_about(root)
         h.btn_discard_update.click()
@@ -825,10 +825,10 @@ class AboutCardTests(_Base):
         self.assertTrue(h.btn_discard_update.isHidden())
 
     def test_rollback_click_requests_and_relabels(self):
-        root = self._fake_root(version="6.3.0")
-        self._fake_backup(root, "6.2.0")
+        root = self._fake_root(version="1.0.0")
+        self._fake_backup(root, "0.9.0")
         (root / "data" / "update_applied.json").write_text(
-            json.dumps({"from": "6.2.0", "to": "6.3.0"}),
+            json.dumps({"from": "0.9.0", "to": "1.0.0"}),
             encoding="utf-8")
         h = self._build_about(root)
         h.btn_rollback.click()

@@ -30,7 +30,7 @@ import unittest
 from unittest import mock
 
 try:
-    from core import confirm_gate, injection
+    from core import confirm_gate, injection, tool_receipts
     from core.desktop import browser_cdp as browser_cdp_mod
     from core.desktop import browser_enable as browser_enable_mod
     from core.funnel import tools_gate as tools_mod
@@ -62,6 +62,7 @@ class _Base(unittest.TestCase):
 
     def setUp(self):
         self._tmp = pathlib.Path(tempfile.mkdtemp(prefix="b2_open_url_"))
+        tool_receipts.install_store(self._tmp / "tool_receipts.jsonl")
         self._saved = {}
         for path in sorted(_DATA_DIR.rglob("*")):
             if path.is_file():
@@ -119,6 +120,7 @@ class _Base(unittest.TestCase):
                     path.write_bytes(data)
             except OSError:
                 pass
+        tool_receipts.reset_default()
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def call(self, name, args):

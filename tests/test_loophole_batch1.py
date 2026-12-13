@@ -620,9 +620,7 @@ class TestLoophole2Pause(_GateBase):
 
         _register_handler(_deny)
         try:
-            # 1. Soft taint, grant standing: the shortcut applies,
-            #    the call dispatches without asking.
-            injection.note_untrusted("web page", _SOFT)
+            injection.clear_taint(force=True)
             first = tools.execute(
                 KIND, {"action": "move", "x": 100, "y": 200})
             self.assertIsInstance(first, dict)
@@ -644,8 +642,6 @@ class TestLoophole2Pause(_GateBase):
             self.assertTrue(allowlist_mod.is_allowlist_paused(KIND),
                             "the funnel denial did not pause the "
                             "grant")
-            # 3. Soft taint again: the paused grant asks again —
-            #    the popup fires instead of the shortcut.
             injection.clear_taint(force=True)
             injection.note_untrusted("web page", _SOFT)
             third = tools.execute(

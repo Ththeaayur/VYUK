@@ -81,13 +81,26 @@ def _parse(path):
 class GuiBoundaryTests(unittest.TestCase):
     def test_00_facade_import_pulls_no_gui(self):
         """Importing the facade must not load any gui module."""
-        import core.gui_facade  # noqa: F401  (the import IS the test)
-        loaded = [m for m in sys.modules
-                  if m == "gui" or m.startswith("gui.")
-                  or m == "voice_assistant.gui"
-                  or m.startswith("voice_assistant.gui.")]
-        self.assertEqual(loaded, [],
-                         f"facade import pulled GUI in: {loaded}")
+        import os
+        import subprocess
+        code = (
+            "import sys\n"
+            "import core.gui_facade\n"
+            "loaded = [m for m in sys.modules\n"
+            "          if m == 'gui' or m.startswith('gui.')\n"
+            "          or m == 'voice_assistant.gui'\n"
+            "          or m.startswith('voice_assistant.gui.')]\n"
+            "print(repr(loaded))\n"
+            "sys.exit(1 if loaded else 0)\n")
+        env = dict(os.environ, PYTHONPATH=str(ROOT),
+                   PYTHONDONTWRITEBYTECODE="1")
+        proc = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(ROOT), env=env,
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(
+            proc.returncode, 0,
+            f"facade import pulled GUI in: {proc.stdout.strip()} "
+            f"{proc.stderr.strip()[-400:]}")
 
     def test_01_no_gui_imports_core_directly(self):
         """Every gui/*.py file reaches core only via the facade."""

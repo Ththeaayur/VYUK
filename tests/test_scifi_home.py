@@ -76,7 +76,8 @@ from gui.style_tokens import (  # noqa: E402
     TYPE_TITLE,
 )
 
-RENDER_DIR = ROOT.parents[2] / "scifi_home_renders"
+RENDER_DIR = (ROOT.parents[2] if len(ROOT.parents) > 2
+              else ROOT.parent) / "scifi_home_renders"
 
 
 # ------------------------------------------------------------------

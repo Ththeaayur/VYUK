@@ -64,9 +64,9 @@ _APP = None
 _VA_SNAPSHOT = {}
 BrainServicesMixin = None
 
-NEW_VERSION = "6.4.0"
-NEW_VERSION_TEXT = 'VERSION = "6.4.0"\n'
-OLD_VERSION_TEXT = 'VERSION = "6.2.0"\n'
+NEW_VERSION = "1.1.0"
+NEW_VERSION_TEXT = 'VERSION = "1.1.0"\n'
+OLD_VERSION_TEXT = 'VERSION = "0.9.0"\n'
 
 
 def setUpModule():
@@ -305,11 +305,11 @@ class UpdateGuiHandlerTests(unittest.TestCase):
 
     @unittest.skipUnless(_QT, "Qt unavailable")
     def test_available_applies_false_is_stepping_stone(self):
-        result = self._check(self._manifest(min_version="6.3.5"))
+        result = self._check(self._manifest(min_version="1.0.5"))
         self.assertEqual(result.get("state"), "available", result)
         self.assertIs(result.get("applies"), False)
         mixin = self._drive(result)
-        self.assertIn("needs VYUK 6.3.5 first",
+        self.assertIn("needs VYUK 1.0.5 first",
                       mixin.update_label.text())
         self.assertIn("install that one, then this one",
                       mixin.update_label.text())
@@ -372,7 +372,7 @@ class UpdateGuiHandlerTests(unittest.TestCase):
 
     @unittest.skipUnless(_QT, "Qt unavailable")
     def test_revoked_with_staged_discards_and_offers_rollback(self):
-        # Stage 6.4.0 first, and fabricate a 6.2.0 backup so a
+        # Stage 1.1.0 first, and fabricate a 0.9.0 backup so a
         # rollback applies.
         self.feed.serve_manifest(
             self._manifest(), seed=self.seed,
@@ -383,7 +383,7 @@ class UpdateGuiHandlerTests(unittest.TestCase):
             "sha256": _sha_bytes(self.zip_bytes),
             "notes": "test"})
         self.assertEqual(staged.get("state"), "staged", staged)
-        backup = (self.root / "data" / "update_backup" / "6.2.0"
+        backup = (self.root / "data" / "update_backup" / "0.9.0"
                   / "core")
         backup.mkdir(parents=True)
         (backup / "version.py").write_text(
@@ -408,7 +408,7 @@ class UpdateGuiHandlerTests(unittest.TestCase):
         # (nothing is staged any more).
         self.assertFalse(mixin.btn_rollback.isHidden())
         self.assertEqual(mixin.btn_rollback.text(),
-                         "Roll back to VYUK 6.2.0")
+                         "Roll back to VYUK 0.9.0")
         self.assertTrue(mixin.btn_discard_update.isHidden())
 
     @unittest.skipUnless(_QT, "Qt unavailable")

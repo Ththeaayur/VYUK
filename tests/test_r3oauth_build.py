@@ -530,6 +530,7 @@ class OAuthTokenStoreTests(_TokenMixin):
         self._write_token(json.dumps(data))
         self.assertFalse(_flat_oauth().is_signed_in())
 
+    @unittest.skipUnless(_GOOGLE_AUTH, "google-auth unavailable")
     def test_expired_token_refresh_has_bounded_timeout(self):
         import google.auth.transport.requests
         import google.oauth2.credentials
@@ -606,7 +607,8 @@ class OAuthTokenStoreTests(_TokenMixin):
             urllib.request.urlopen = real
         self.assertFalse(self._token_path.exists())
         self.assertFalse(_flat_oauth().is_signed_in())
-        self.assertIn("Signed out", message)
+        self.assertTrue(message.startswith("Disconnected"))
+        self.assertIn("no trace of the Gemini sign-in", message)
         self.assertEqual(posted["url"],
                          "https://oauth2.googleapis.com/revoke")
         self.assertIn("fake-refresh-token", posted["body"])
@@ -940,14 +942,14 @@ class _StoreMixin(unittest.TestCase):
         # P5: unsigned, the skip button is the way on from the
         # sign-in page; signed in, Continue advances at once.
         for _ in range(max_clicks):
-            if self._cur(dlg) is dlg._done_page:
+            if dlg.result() == 1:
                 return True
             if self._cur(dlg) is dlg._signin_page:
                 dlg.ob_btn_signin_skip.click()
                 self._pump()
                 continue
             self._go_next(dlg)
-        return self._cur(dlg) is dlg._done_page
+        return dlg.result() == 1
 
     def _write_token(self, text):
         gst._save_token_text(text, gemini_oauth.GEMINI_TOKEN_FILENAME)
@@ -989,7 +991,8 @@ class OAuthWizardTests(_StoreMixin):
         self._stay(dlg)
         dlg.ob_btn_signin_skip.click()
         self._pump()
-        self.assertIs(self._cur(dlg), dlg._done_page)
+        self.assertEqual(dlg.result(), 1)
+        self.assertIs(self._cur(dlg), dlg._signin_page)
 
     def test_back_and_forth_stays_again(self):
         dlg = self._dialog()
@@ -1013,10 +1016,10 @@ class OAuthWizardTests(_StoreMixin):
         # click lands on Done.
         for _ in range(4):
             self.assertIsNot(self._cur(dlg), dlg._signin_page)
-            if self._cur(dlg) is dlg._done_page:
+            if dlg.result() == 1:
                 break
             self._go_next(dlg)
-        self.assertIs(self._cur(dlg), dlg._done_page)
+        self.assertEqual(dlg.result(), 1)
         self.assertEqual(dlg.btn_next.text(), "Finish")
 
     def test_signin_page_no_signin_honest(self):
@@ -1047,8 +1050,8 @@ class OAuthWizardTests(_StoreMixin):
         self._walk_to_signin(dlg, "cloud")
         self.assertTrue(dlg.ob_signin_status.text().startswith(
             "Signed in"))
-        self._go_next(dlg)  # signed in: advances at once
-        self.assertIs(self._cur(dlg), dlg._done_page)
+        self._go_next(dlg)
+        self.assertEqual(dlg.result(), 1)
         self.assertEqual(dlg.btn_next.text(), "Finish")
 
     def test_legacy_key_advances_to_done(self):
@@ -1056,8 +1059,10 @@ class OAuthWizardTests(_StoreMixin):
         os.environ["GEMINI_API_KEY"] = "AIzaSyFAKEKEY"
         dlg = self._dialog()
         self._walk_to_signin(dlg, "cloud")
-        self._go_next(dlg)  # legacy key: advances at once
-        self.assertIs(self._cur(dlg), dlg._done_page)
+        self._stay(dlg)
+        dlg.ob_btn_signin_skip.click()
+        self._pump()
+        self.assertEqual(dlg.result(), 1)
 
     def test_choice_page_names_signin_not_key(self):
         # P5: the choice-only dialog opens on the choice page.
@@ -1106,7 +1111,7 @@ class OAuthWizardTests(_StoreMixin):
         self.assertTrue(dlg.ob_btn_signout.isVisible())
         self.assertTrue(dlg.ob_btn_test_signin.isVisible())
         self._go_next(dlg)
-        self.assertIs(self._cur(dlg), dlg._done_page)
+        self.assertEqual(dlg.result(), 1)
 
     def test_signout_clears_token(self):
         self._write_token(_fake_token_json())
@@ -1242,7 +1247,7 @@ class OAuthSettingsRowTests(unittest.TestCase):
         self.assertIsNotNone(signout)
         self.assertEqual(btn.text(), "Continue with Google")
         self.assertEqual(status.text(), "Not signed in yet.")
-        self.assertFalse(signout.isVisible())
+        self.assertTrue(signout.isHidden())
 
     def test_signin_row_reflects_stored_signin(self):
         from voice_assistant.core import gemini_oauth as _oauth
@@ -1256,7 +1261,7 @@ class OAuthSettingsRowTests(unittest.TestCase):
                          "Signed in with Google.")
         self.assertEqual(self.window.btn_gemini_signin.text(),
                          "Test sign-in")
-        self.assertTrue(self.window.btn_gemini_signout.isVisible())
+        self.assertFalse(self.window.btn_gemini_signout.isHidden())
 
 
 def _pump_app(app, seconds=0.1):

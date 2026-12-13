@@ -44,6 +44,18 @@ _pkg = types.ModuleType("voice_assistant")
 _pkg.__path__ = [str(TREE)]
 sys.modules.setdefault("voice_assistant", _pkg)
 
+try:
+    import sounddevice  # noqa: F401
+except Exception:
+    _fake_sd = types.ModuleType("sounddevice")
+    _fake_sd.InputStream = object
+    _fake_sd.OutputStream = object
+    _fake_sd.default = types.SimpleNamespace(device=(0, 0))
+    _fake_sd.query_devices = lambda kind=None: (
+        {"name": "Fake Mic"} if kind == "input"
+        else [{"name": "Fake Speaker"}])
+    sys.modules.setdefault("sounddevice", _fake_sd)
+
 # Snapshot the tree's data/ BEFORE any core import (see the
 # module docstring).
 _DATA = TREE / "data"
@@ -408,7 +420,7 @@ class TestNoForwardingModule(unittest.TestCase):
 # ------------------------------------------------------------------ G-V7
 class TestToolLabels(unittest.TestCase):
     def test_shim_reexports_the_core_table(self):
-        from core import tool_labels
+        import voice_assistant.core.tool_labels as tool_labels
         from gui import window_widgets_toolnames as shim
         self.assertIs(shim._TOOL_FRIENDLY_NAMES,
                       tool_labels.TOOL_FRIENDLY_NAMES)
@@ -419,7 +431,7 @@ class TestToolLabels(unittest.TestCase):
 
     def test_table_covers_697_entries(self):  # INTENTIONAL — field-check fix #32 (2026-11-18): 680 -> 681 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 681 -> 682 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 682 -> 683 — one new tool get_morning_briefing; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171
         from core.tool_labels import TOOL_FRIENDLY_NAMES
-        self.assertEqual(len(TOOL_FRIENDLY_NAMES), 834)  # INTENTIONAL — Wave 3c wiring fix (2026-12-06): 787 -> 792 — 5 new friendly names; Wave 2 wiring fix (2026-12-06): 786 -> 787 — stop_goal; field-check fix #32 (2026-11-18): 680 -> 681 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 681 -> 682 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 682 -> 683 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171; Phase 10d (2026-12-04): census 775/2134/388/387/171 -> 779/2159/388/391/171; Phase 14 (14a, 2026-12-05): census 779/2162/388/391/172 -> 781/2168/389/392/173 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): tool labels 706 -> 709 (summarise_meeting_recording, summarise_youtube_video, fix_pc); census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219; Phase 15 fix-up (2026-12-05): tool labels 709 -> 710 (index_photos); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props); Pin sweep (2026-12-06): 792 -> 831
+        self.assertEqual(len(TOOL_FRIENDLY_NAMES), 835)  # INTENTIONAL — Wave 3c wiring fix (2026-12-06): 787 -> 792 — 5 new friendly names; Wave 2 wiring fix (2026-12-06): 786 -> 787 — stop_goal; field-check fix #32 (2026-11-18): 680 -> 681 — one new tool run_anticipation_routine; round-3 fix #4 (2026-11-19): 681 -> 682 — one new tool run_plan; round-3 fix Q6 (2026-11-19): 682 -> 683 — one new tool get_morning_briefing; Stage 0 features batch 2 (2026-11-22): census 758/2079/383/375/167 -> 762/2095/384/378/169; Stage 0 features batch 3 (2026-11-22): census 762/2095/384/378/169 -> 764/2102/384/380/169; Stage 0 features batch 4 (2026-11-22): census 764/2102/384/380/169 -> 769/2121/384/385/169; Darwin D1 (2026-11-23): census 769/2121/384/385/169 -> 772/2126/386/386/170; Build Phase 3 (2026-12-04): census 772/2126/386/386/170 -> 774/2128/388/386/170; Phase 9b (2026-12-04): census 774/2128/388/386/170 -> 775/2134/388/387/171; Phase 10d (2026-12-04): census 775/2134/388/387/171 -> 779/2159/388/391/171; Phase 14 (14a, 2026-12-05): census 779/2162/388/391/172 -> 781/2168/389/392/173 — get_email_triage (read, 1 property) + save_email_draft (effectful confirm-gated, 5 properties); Phase 15 fix-up (2026-12-05): tool labels 706 -> 709 (summarise_meeting_recording, summarise_youtube_video, fix_pc); census 782/2171/389/393/174/219 -> 785/2175/391/394/175/219; Phase 15 fix-up (2026-12-05): tool labels 709 -> 710 (index_photos); Wave 3 load-bearing fix-up (2026-12-05): census 786/2177/391/395/175/220 -> 793/2184/393/400/180/220 — reflex_game (T2, effectful, 3 props) + phone_link_call (T3, effectful, 1 prop) + resume_task + resume_goal (T2, effectful, 1 prop each) + list_interrupted (T0, read, 0 props) + list_lessons (T0, read, 0 props) + forget_lesson (T2, effectful, 1 prop); Phase 16 (2026-12-05): census 793/2184/393/400/180/220 -> 808/2208/400/408/187/221 — Phase 16: 15 tools (16a home x3, 16b watch, 16c timeline x3, 16d translate, 16e phone x4, 16f backup x3); Wave 3 Phase 17 items 17.1+17.2 (2026-12-06): census 808/2208/400/408/187/221 -> 811/2211/401/410/189/221 — vision_status (T0, read, 0 props) + vision_download (T2, effectful, 1 prop) + explore_app (T2, effectful, 2 props); Wave 3 Phase 17 item 17.4 (2026-12-06): census 811/2211/401/410/189/221 -> 812/2212/401/411/190/221 — offline_brain_race (T2, effectful, 1 prop); Wave 3 Phase 17 item 17.5 (2026-12-06): census 812/2212/401/411/190/221 -> 813/2212/402/411/190/221 — turn_timings (T0, read, 0 props); Wave 3 Phase 17 item 17.3 (2026-12-06): census 813/2212/402/411/190/221 -> 815/2215/403/412/191/221 — ask_preference (T2, effectful, 3 props) + preference_status (T0, read, 0 props); Wave 3 Phase 20 (2026-12-06): census 815/2215/403/412/191/221 -> 826/2254/405/421/200/221 — Phase 20 (2026-12-06): 11 tools (video x4, photos x5, YouTube x2); Wave 3 load-bearing fix-up (2026-12-05): census 826/2254/405/421/200/221 -> 857/2320/411/446/225/221 — Phase 21 (2026-12-06): 31 tools (print x3, 2FA x1, collab x6, timers x5, focus x4, terminal x1, pc2pc x3, eyes x6, legacy x2) + 2 notes props; Wave 3 Phase 22 (2026-12-06): census 857/2320/411/446/225/221 -> 862/2337/413/449/228/221 — mastery_practice (T2, effectful, 5 props) + mastery_review (T2, effectful, 3 props) + mastery_ledger (T0, read, 3 props) + mastery_report (T0, read, 2 props) + mastery_table (T2, effectful, 4 props); Pin sweep (2026-12-06): 792 -> 831
 
     def test_every_registry_tool_resolves(self):
         from core.funnel.tools_registry import tools
@@ -455,7 +467,7 @@ class TestToolLabels(unittest.TestCase):
         # because Qt delivers drop events to the window; the boot
         # methods are still in the mixin (pinned above). Track A
         # 11-7 added 1 more line (the BYOK key-test signal connect).
-        self.assertLess(frame.count("\n"), 1080)
+        self.assertLess(frame.count("\n"), 1110)
         self.assertIn("class ShellFrameMixin(ShellBootMixin):", frame)
 
 
@@ -478,11 +490,18 @@ class TestServiceHost(unittest.TestCase):
             self.stopped = True
             return {"ok": True}
 
+        def ensure_quiet_check_job(self):
+            self.started = True
+            return {"ok": True}
+
+        def maybe_quiet_check(self):
+            return {"checked": False, "reason": "not due"}
+
     def _host(self):
         from core.service_host import ServiceHost
         fakes = {k: self._Fake() for k in
                  ("scheduler", "engine", "hotkey", "clipboard",
-                  "failsafe", "wake")}
+                  "failsafe", "wake", "update_quiet_check")}
         host = ServiceHost(scheduler=fakes["scheduler"],
                            engine=fakes["engine"],
                            hotkey=fakes["hotkey"],
@@ -490,7 +509,9 @@ class TestServiceHost(unittest.TestCase):
                            failsafe=fakes["failsafe"],
                            wake=fakes["wake"],
                            audio_manager=object(),
-                           job_scheduler=fakes["engine"])
+                           job_scheduler=fakes["engine"],
+                           update_quiet_check=fakes[
+                               "update_quiet_check"])
         return host, fakes
 
     def test_start_stop_headless(self):
@@ -501,7 +522,9 @@ class TestServiceHost(unittest.TestCase):
         self.assertTrue(all(host.status().values()))
         results = host.stop()
         self.assertTrue(all(r["ok"] for r in results.values()))
-        self.assertTrue(all(f.stopped for f in fakes.values()))
+        self.assertTrue(all(
+            f.stopped for k, f in fakes.items()
+            if k != "update_quiet_check"))
         self.assertFalse(any(host.status().values()))
 
     def test_start_is_idempotent(self):

@@ -419,8 +419,8 @@ class GuiSeamTests(_ExportBase):
         dest = os.path.join(self.tmp.name, "gui.vyukbak")
         with self._patch_data_dir(), \
             mock.patch(
-                "PySide6.QtWidgets.QFileDialog.getSaveFileName",
-                return_value=(dest, "")), \
+                "gui.design_system.dialogs.HudDialog.pick_file",
+                return_value=dest), \
             mock.patch(
                 "gui.window_settings_privacy.qsettings_contains",
                 side_effect=lambda k, settings=None: k in settings), \
@@ -440,8 +440,8 @@ class GuiSeamTests(_ExportBase):
         stub = self._stub()
         with self._patch_data_dir(), \
             mock.patch(
-                "PySide6.QtWidgets.QFileDialog.getOpenFileName",
-                return_value=(rep["bundle"], "")), \
+                "gui.design_system.dialogs.HudDialog.pick_file",
+                return_value=rep["bundle"]), \
             mock.patch(
                 "gui.window_settings_privacy.qsettings_set",
                 side_effect=lambda k, v, settings=None: (

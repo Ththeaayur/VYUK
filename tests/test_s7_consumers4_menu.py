@@ -102,11 +102,14 @@ def _fake_executor(handler):
 
 
 def _snapshots(*snaps):
-    """Snapshot callable yielding the given snapshots in order."""
+    """Snapshot callable yielding the given snapshots in order,
+    then repeating the last desktop state."""
     queue = list(snaps)
 
     def take():
-        return queue.pop(0) if queue else None
+        if len(queue) > 1:
+            return queue.pop(0)
+        return queue[0] if queue else None
     return take
 
 

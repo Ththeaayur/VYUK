@@ -827,6 +827,35 @@ class TestPlainHttpHub(unittest.TestCase):
         self.assertEqual(posts, [])
 
 
+class TestPinnedLanSocket(unittest.TestCase):
+    def test_connects_to_the_validated_address_only(self):
+        resolutions = [
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+              ("192.168.1.50", 8123))],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+              ("192.168.1.50", 8123))],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+              ("8.8.8.8", 8123))],
+        ]
+        connected = []
+        fake_sock = object()
+
+        def fake_connect(address, timeout=None):
+            connected.append(address)
+            return fake_sock
+
+        with patch.object(reach.socket, "getaddrinfo",
+                          side_effect=resolutions) as resolve, \
+                patch.object(ha.socket, "create_connection",
+                             side_effect=fake_connect):
+            cfg = ha.HomeAssistantConfig(
+                host="http://hub.local:8123", token="t")
+            sock = ha._pinned_lan_socket(cfg, 1.0)
+        self.assertIs(sock, fake_sock)
+        self.assertEqual(connected, [("192.168.1.50", 8123)])
+        self.assertEqual(resolve.call_count, 2)
+
+
 class TestHttpsRegistryAndCertificate(unittest.TestCase):
     def setUp(self):
         self._tls_tmp = tempfile.TemporaryDirectory()

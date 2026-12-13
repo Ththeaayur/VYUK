@@ -52,7 +52,8 @@ from gui import room_activity as ra  # noqa: E402
 from gui.room_home import contrast_ratio, luminance  # noqa: E402
 from gui import style_tokens as tokens  # noqa: E402
 
-RENDER_DIR = ROOT.parents[2] / "scifi_activity_renders"
+RENDER_DIR = (ROOT.parents[2] if len(ROOT.parents) > 2
+              else ROOT.parent) / "scifi_activity_renders"
 
 PENDING = {
     "step_index": 0,
@@ -688,7 +689,7 @@ class ActivityWindowTests(WindowBase):
         for stored in real._reminders:
             if stored.label == "r4":
                 stored.fired = True
-        # Routines through the real planner.
+        facade.save_routine_records([])
         result = facade.planner.save_routine(
             "Morning briefing run",
             actions=[{"tool": "set_reminder",

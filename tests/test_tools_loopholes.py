@@ -45,6 +45,7 @@ import tempfile
 import threading
 import types
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -199,11 +200,12 @@ class TestDispatchOutcome(unittest.TestCase):
 
     def test_unverified_outcome_carries_false_key(self):
         reg = _fresh_registry()
-        reg.register("f7_probe_unverified", "probe",
+        name = "f7_probe_unverified_" + uuid.uuid4().hex
+        reg.register(name, "probe",
                      {"type": "object", "properties": {}},
                      lambda **kw: outcome_mod.unverified(
                          "tried, unconfirmed", "no read-back"))
-        result = reg.execute("f7_probe_unverified", {})
+        result = reg.execute(name, {})
         self.assertEqual(result.get("status"), "success")
         self.assertEqual(result.get("result"), "tried, unconfirmed")
         self.assertFalse(result.get("outcome_verified"))
@@ -2279,7 +2281,7 @@ class TestFileWritersR1b(unittest.TestCase):
                 return _Users()
 
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(gmail, "_service_or_failure",
+            with mock.patch.object(gmail, "_mail_read_service_or_failure",
                                    return_value=(_Svc(), None)):
                 out = gmail.download_attachment(message_id="m1",
                                                 save_dir=tmp)
@@ -2321,7 +2323,7 @@ class TestFileWritersR1b(unittest.TestCase):
                 return _Users()
 
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(gmail, "_service_or_failure",
+            with mock.patch.object(gmail, "_mail_read_service_or_failure",
                                    return_value=(_Svc(), None)):
                 with mock.patch.object(outcome_mod, "file_written",
                                        return_value=(False, "re-read failed")):
@@ -2391,7 +2393,7 @@ class TestAlreadyVerifiedPinsR1b(unittest.TestCase):
         for p in patches:
             p.start()
         self.addCleanup(lambda: [pp.stop() for pp in reversed(patches)])
-        out = mod.safe_eject_all()
+        out = mod.safe_eject_all(confirm=True)
         self.assertIn("ejected safely", out)
 
     def test_save_snippet_store_failure_is_honest(self):

@@ -6,7 +6,7 @@ test_chat_ui WindowBase harness (singletons stubbed, the GUI's
 memory_store pointed at a temp store).
 
 What is pinned here:
-- the bubble is 720px max, with a 32px orb avatar on assistant
+- the bubble is 820px max, with a 32px orb avatar on assistant
   group heads and no dimming of old messages, ever;
 - real markdown (headings with real sizes, tables, blockquotes,
   task lists, strikethrough, HR, links) with injection escaped;
@@ -69,9 +69,9 @@ class P3BubbleTests(unittest.TestCase):
         self.addCleanup(parent.deleteLater)
         return bubble
 
-    def test_bubble_max_width_720(self):
+    def test_bubble_max_width_820(self):
         bubble = self._bubble("VYUK", "word " * 200, False)
-        self.assertEqual(bubble.width(), 720)
+        self.assertEqual(bubble.width(), 820)
         short = self._bubble("You", "short", True)
         self.assertEqual(short.width(), 150)
 

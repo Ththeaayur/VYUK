@@ -113,7 +113,7 @@ class _ResumeHarness(unittest.TestCase):
                 lambda _n=name, **kw: self._effect(_n))
         self._registry.register(
             "send_email", "probe gated tool",
-            {"type": "object", "properties": {}},
+            {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}},
             lambda **kw: self._send_email())
         self._registry.register(
             "system_surface_action", "probe §7 surface tool",
@@ -211,7 +211,7 @@ class ResumeThreeKillsTests(_ResumeHarness):
     _STEPS = [
         {"tool": "probe_read", "args": {}},
         {"tool": "write_file_A", "args": {}},
-        {"tool": "send_email", "args": {},
+        {"tool": "send_email", "args": {"to": "a@example.com", "subject": "hi", "body": "hello"},
          "expect": "text 'sent marker' present"},
         {"tool": "write_file_B", "args": {}},
         {"tool": "read_file", "args": {},
@@ -350,7 +350,7 @@ class ResumeThreeKillsTests(_ResumeHarness):
         # is still ahead of this task.
         steps = [
             {"tool": "probe_read", "args": {}},
-            {"tool": "send_email", "args": {}},
+            {"tool": "send_email", "args": {"to": "a@example.com", "subject": "hi", "body": "hello"}},
             {"tool": "write_file_C", "args": {}},
         ]
         confirm_gate.register_handler(lambda *a, **k: True)

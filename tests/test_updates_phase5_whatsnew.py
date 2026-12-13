@@ -234,7 +234,7 @@ class HomeHudWhatsNewTests(unittest.TestCase):
         with get_p, set_p:
             HomeHudMixin._refresh_home_update_line(mixin)
         self.assertTrue(mixin.home_update_line.isVisible())
-        self.assertIn("New in VYUK 6.3.0:",
+        self.assertIn("New in VYUK 1.0.0:",
                       mixin.home_update_line.text())
         self.assertIn('href="whatsnew"',
                       mixin.home_update_line.text())
@@ -245,7 +245,7 @@ class HomeHudWhatsNewTests(unittest.TestCase):
         mixin = self._mixin()
         mixin.home_update_line.setVisible(True)
         store = {"onboarded": True,
-                 "changelog/last_seen_version": "6.3.0"}
+                 "changelog/last_seen_version": "1.0.0"}
         get_p, set_p = self._patch_qsettings(store)
         with get_p, set_p:
             HomeHudMixin._refresh_home_update_line(mixin)
@@ -273,7 +273,7 @@ class HomeHudWhatsNewTests(unittest.TestCase):
             HomeHudMixin._on_home_update_line_activated(mixin,
                                                         "dismiss")
         self.assertEqual(store["changelog/last_seen_version"],
-                         "6.3.0")
+                         "1.0.0")
         self.assertFalse(mixin.home_update_line.isVisible())
 
     def test_tapping_whats_new_opens_card_and_marks_seen(self):
@@ -288,7 +288,7 @@ class HomeHudWhatsNewTests(unittest.TestCase):
                 mixin, "whatsnew")
         self.assertEqual(opened, ["What's new"])
         self.assertEqual(store["changelog/last_seen_version"],
-                         "6.3.0")
+                         "1.0.0")
 
 
 if __name__ == "__main__":

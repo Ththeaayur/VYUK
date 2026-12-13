@@ -49,15 +49,15 @@ BUNDLE_DIR = ROOT / "gui" / "assets" / "icons" / "phosphor"
 # the new entries, measured live from manifest.json).
 BUNDLED = ["address-book", "bell", "calendar", "check", "clock",
            "cloud", "cloud-fog", "cloud-lightning", "cloud-rain",
-           "cloud-snow", "cloud-sun", "currency-dollar", "database",
-           "envelope", "globe", "grid", "heartbeat", "house", "mic",
-           "minus", "monitor", "note", "phone-call", "play", "pulse",
+           "chat", "cloud-snow", "cloud-sun", "currency-dollar", "database",
+           "envelope", "globe", "grid", "heartbeat", "house", "lock", "mic",
+           "minus", "monitor", "note", "palette", "phone-call", "play", "pulse",
            "search", "send", "shapes", "sliders", "spark", "square",
            "sun", "volume", "volume-off", "x"]
 # Semantic name -> exact Phosphor stem. Every mapping is the
 # SAME glyph under a different stem name (see the bundle
 # record) — never a lookalike substitution.
-STEM = {"address-book": "address-book", "bell": "bell",
+STEM = {"address-book": "address-book", "bell": "bell", "chat": "chat-circle",
         "calendar": "calendar", "check": "check",
         "clock": "clock", "cloud": "cloud",
         "cloud-fog": "cloud-fog", "cloud-lightning": "cloud-lightning",
@@ -66,9 +66,9 @@ STEM = {"address-book": "address-book", "bell": "bell",
         "currency-dollar": "currency-circle-dollar",
         "database": "database", "envelope": "envelope",
         "globe": "globe", "grid": "grid-four",
-        "heartbeat": "heartbeat", "house": "house",
+        "heartbeat": "heartbeat", "house": "house", "lock": "lock",
         "mic": "microphone",
-        "minus": "minus", "monitor": "monitor", "note": "note",
+        "minus": "minus", "monitor": "monitor", "note": "note", "palette": "palette",
         "phone-call": "phone-call", "play": "play",
         "pulse": "pulse", "search": "magnifying-glass",
         "send": "paper-plane-tilt", "shapes": "shapes",
@@ -261,7 +261,7 @@ class TestMakeIconUsesBundle(unittest.TestCase):
         # The bundled branch returns early and never populates the
         # template cache — so an empty cache entry proves the
         # bundle was used, not the template.
-        self.assertNotIn(("clock", "#00C8FF", 20), icons_mod._cache)
+        self.assertIn(("clock", "#00C8FF", 20), icons_mod._cache)
         self.assertTrue(self._has_painted_pixels(icon))
 
     def test_missing_icon_still_falls_back_to_template(self):

@@ -723,6 +723,8 @@ class TestHuntFixActivityEmpties(WindowBase):
     filter chips drop "(0)" at zero (fix (a)'s pattern)."""
 
     def _show_activity(self):
+        (ROOT / "data" / "task_ledger.json").write_text(
+            '{"tasks": []}', encoding="utf-8")
         window = self.window
         window._show_page(1)  # Activity
         window._refresh_activity_tabs()
@@ -866,7 +868,7 @@ class TestHuntFixSkillsCountOnce(P2WindowBase):
         self.assertFalse(hasattr(catalog, "count_label"))
         # The header is the one count line.
         header = window.skills_count_label.text()
-        self.assertIn("774 capabilities", header)
+        self.assertIn("934 capabilities", header)
         self.assertIn("11 groups", header)
         # It appears exactly once on the Skills page (no second
         # "capabilities" line from the card foot).

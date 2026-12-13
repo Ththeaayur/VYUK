@@ -294,12 +294,10 @@ class _StoreMixin(unittest.TestCase):
         """(orb, title, body, viewport) on the welcome page."""
         page = dlg._welcome_page
         if dlg.pages.currentWidget() is not page:
-            # Round-3 wizard expansion: the dialog opens on the
-            # language page now, so walk one step to welcome.
-            dlg._next()
+            dlg.pages.setCurrentWidget(page)
             self._pump()
         self.assertIs(dlg.pages.currentWidget(), page,
-                      "the walk must land on the welcome page")
+                      "the welcome page must be shown")
         vp = dlg._pages_scroll.viewport()
         orb = None
         title = None

@@ -38,6 +38,7 @@ from core.funnel.tools_registry import tools  # GAPS-23 (F-V7): meeting tests ru
 from core.daily_meeting import MeetingGate, produce_meeting_notes
 from core.funnel.tools_gate import (
     _CONFIRM_GATE_TOOLS,
+    set_session_provenance,
     _FREE_BY_DESIGN,
     _READ_ONLY_TOOLS,
 )
@@ -179,6 +180,7 @@ class TestMeetilyRegistration(unittest.TestCase):
 
 class TestMeetilySession(unittest.TestCase):
     def setUp(self):
+        set_session_provenance("user")
         self._tmp = tempfile.TemporaryDirectory()
         self._tmp_path = Path(self._tmp.name)
         # All meeting files go to the tmp dir, never the real data/.
@@ -219,6 +221,7 @@ class TestMeetilySession(unittest.TestCase):
         self._transcribe_patch.start()
 
     def tearDown(self):
+        set_session_provenance("unknown")
         # Never leak a recording into the next test: stop the
         # singleton first, while the fakes are still patched.
         if self._session.state == "recording":

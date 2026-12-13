@@ -36,7 +36,9 @@ import unittest
 import unittest.mock as mock
 import urllib.parse
 
+from core import confirm_gate, tool_receipts
 from core import wormhole as wh
+from core.funnel import tools_gate
 from core.funnel.tools_gate import _FREE_BY_DESIGN, _READ_ONLY_TOOLS
 from core.funnel.tools_registry import tools as _registry
 
@@ -417,6 +419,12 @@ class EndToEndTests(WormholeTestBase):
 
 class FunnelTests(WormholeTestBase):
     def test_offer_receive_status_through_funnel(self):
+        tool_receipts.install_store(self.tmpdir / "receipts.jsonl")
+        self.addCleanup(tool_receipts.reset_default)
+        tools_gate.set_session_provenance("user")
+        self.addCleanup(tools_gate.set_session_provenance, "unknown")
+        confirm_gate.register_handler(lambda *a, **k: True)
+        self.addCleanup(confirm_gate.clear_handler)
         src = self.tmpdir / "via-funnel.txt"
         src.write_bytes(b"through the funnel")
         start = _registry.execute("wormhole_offer",

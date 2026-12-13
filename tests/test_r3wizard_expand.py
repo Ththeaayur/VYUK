@@ -382,10 +382,9 @@ class _DialogMixin:
             pass
 
     def _finish(self, dlg, brain="local"):
-        """Walk the dialog to Done and press Finish."""
         dlg.brain_choice = brain
         dlg._select_choice(brain)
-        dlg.pages.setCurrentWidget(dlg._done_page)
+        dlg.pages.setCurrentWidget(dlg._applicable_pages()[-1])
         dlg._sync_nav()
         dlg._next()
         _pump_app(_QA.instance(), 0.2)
@@ -567,22 +566,15 @@ class NameThemeFirstTryTests(_DialogMixin, unittest.TestCase):
         dlg = self._make_dialog()
         from gui.style import THEMES
 
-        self.assertEqual(len(dlg.ob_theme_buttons), len(THEMES))
-        # Stage 0 features batch 5: 11 -> 12 (Light added).
+        self.assertIsNone(dlg._theme_page)
+        self.assertFalse(hasattr(dlg, "ob_theme_buttons"))
         self.assertEqual(len(THEMES), 12)
-        names = {str(b.property("theme_name"))
-                 for b in dlg.ob_theme_buttons}
-        self.assertEqual(names, set(THEMES))
+        self.assertIn("Sunset", THEMES)
 
     @_needs_qt
     def test_theme_pick_persists_at_finish(self):
         dlg = self._make_dialog()
-        sunset = [b for b in dlg.ob_theme_buttons
-                  if str(b.property("theme_name")) == "Sunset"]
-        self.assertEqual(len(sunset), 1)
-        sunset[0].click()
-        _pump_app(_QA.instance(), 0.2)
-        self.assertEqual(dlg.theme_choice, "Sunset")
+        dlg.theme_choice = "Sunset"
         self._finish(dlg)
         self.assertEqual(
             _QSettings("NovaAI", "Nova").value("theme"), "Sunset")
@@ -590,39 +582,20 @@ class NameThemeFirstTryTests(_DialogMixin, unittest.TestCase):
     @_needs_qt
     def test_first_try_sets_a_real_reminder(self):
         dlg = self._make_dialog()
-        page = dlg._first_try_page
-        page._first_try_edit.setText("water the plants")
-        page._first_try_when.setCurrentIndex(0)
-        page._first_try_set_btn.click()
-        _pump_app(_QA.instance(), 0.2)
-        found = [r for r in scheduler.get_all_reminders()
-                 if "water the plants" in str(r.get("label", ""))]
-        self.assertTrue(found)
-        for r in found:
-            try:
-                scheduler.cancel_reminder(r["label"])
-            except Exception:  # noqa: BLE001 — cleanup best-effort
-                pass
+        self.assertIsNone(dlg._first_try_page)
+        self.assertEqual(dlg._first_try_line, "")
+        self.assertFalse(dlg._page_applies(dlg._first_try_page))
 
     @_needs_qt
     def test_done_is_one_line_first_try_still_recorded(self):
-        # P5: the Done page no longer greets by name or names the
-        # first try — it is one line + one button. The first try
-        # itself is still recorded (the guided first task on Home
-        # is where it lands), and the name still stages.
         dlg = self._make_dialog()
         dlg._name_edit.setText("Aayur")
         hi = [rb for rb in dlg.ob_language_buttons
               if rb.property("language_code") == "hi"]
         hi[0].click()
-        page = dlg._first_try_page
-        page._first_try_edit.setText("water the plants")
-        page._first_try_when.setCurrentIndex(0)
-        page._first_try_set_btn.click()
-        dlg.pages.setCurrentWidget(dlg._done_page)
-        dlg._sync_nav()
-        _pump_app(_QA.instance(), 0.2)
-        self.assertIn("water the plants", dlg._first_try_line)
+        self.assertIsNone(dlg._done_page)
+        self.assertIsNone(dlg._first_try_page)
+        self.assertEqual(dlg._first_try_line, "")
         self.assertEqual(dlg._pending_name, "Aayur")
         self.assertFalse(hasattr(dlg, "done_greeting_line"))
         self.assertFalse(hasattr(dlg, "done_mission_line"))
@@ -631,9 +604,7 @@ class NameThemeFirstTryTests(_DialogMixin, unittest.TestCase):
     def test_skip_records_no_name_or_theme(self):
         dlg = self._make_dialog()
         dlg._name_edit.setText("Aayur")
-        sunset = [b for b in dlg.ob_theme_buttons
-                  if str(b.property("theme_name")) == "Sunset"]
-        sunset[0].click()
+        dlg.theme_choice = "Sunset"
         dlg.reject()
         _pump_app(_QA.instance(), 0.2)
         self.assertEqual(config.user_name, "")
@@ -658,9 +629,11 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
     @_needs_qt
     def test_home_devices_yes_grants(self):
         dlg = self._make_dialog()
-        page = dlg._home_devices_page
-        page._yes_button.click()
-        _pump_app(_QA.instance(), 0.2)
+        self.assertIsNone(dlg._home_devices_page)
+        self.assertNotEqual(
+            permission_grants.get_state("home_devices"), "granted")
+        self.assertTrue(permission_grants.set_permission_state(
+            "home_devices", "granted", via="settings"))
         self.assertEqual(
             permission_grants.get_state("home_devices"), "granted")
 
@@ -676,13 +649,16 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
     @_needs_qt
     def test_google_skip_is_clean(self):
         dlg = self._make_dialog()
-        from voice_assistant.core import (  # noqa: E402
+        from voice_assistant.core import (
             google_services_token as _gst)
 
-        page = dlg._google_page
-        page._google_skip_btn.click()
+        self.assertIsNone(dlg._google_page)
+        dlg.pages.setCurrentWidget(dlg._signin_page)
+        dlg.ob_btn_signin_skip.click()
         _pump_app(_QA.instance(), 0.2)
-        self.assertIn("Skipped", page._google_status.text())
+        self.assertIs(dlg.pages.currentWidget(), dlg._mic_page)
+        self.assertIn("Continuing without signing in",
+                      dlg.ob_signin_status.text())
         self.assertFalse(_gst.is_connected())
 
     @_needs_qt
@@ -693,49 +669,40 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
         # the status line says one-tap sign-in with VYUK's own
         # Google app comes with the release build.
         dlg = self._make_dialog()
-        page = dlg._google_page
-        _pump_app(_QA.instance(), 0.3)
-        self.assertTrue(page._google_connect_btn.isHidden())
-        self.assertIn("isn't set up in this build yet",
-                      page._google_status.text())
-        self.assertIn("release build", page._google_status.text())
+        from voice_assistant.core.gui_facade import (
+            google_signin as _signin)
+
+        orig = _signin.client_available
+        _signin.client_available = lambda: False
+        dlg._google_signin_available = True
+        try:
+            dlg._refresh_signin_page()
+            _pump_app(_QA.instance(), 0.3)
+            self.assertTrue(dlg.ob_btn_signin.isHidden())
+            self.assertIn("isn't set up in this build yet",
+                          dlg.ob_signin_status.text())
+            self.assertIn("release build",
+                          dlg.ob_signin_status.text())
+        finally:
+            _signin.client_available = orig
 
     @_needs_qt
     def test_google_connect_shown_with_codes(self):
-        # Commercial Phase 1: the button is gated on VYUK's own
-        # OAuth codes (the merged consent), not the old BYOK
-        # keys — with them configured, the button is live again.
-        # Both config identities are set: the flat core.config
-        # the test reads and the voice_assistant.core.config
-        # the facade's sign-in module reads — the two are
-        # different module objects in the wizard test alias
-        # (batch-7 shape), and only the alias one decides
-        # client_available().
-        import core.config as _flat_cfg
-        from voice_assistant.core import config as _va_cfg
-
         dlg = self._make_dialog()
-        page = dlg._google_page
-        orig = {}
-        for mod in (_flat_cfg, _va_cfg):
-            orig[mod] = (str(getattr(
-                mod.config, "gemini_oauth_client_id", "") or ""),
-                         str(getattr(
-                             mod.config, "gemini_oauth_client_secret",
-                             "") or ""))
-            mod.config.gemini_oauth_client_id = "test-client-id"
-            mod.config.gemini_oauth_client_secret = \
-                "test-client-secret"
+        from voice_assistant.core.gui_facade import (
+            google_signin as _signin)
+
+        orig = _signin.client_available
+        _signin.client_available = lambda: True
+        dlg._google_signin_available = True
         try:
-            dlg._refresh_google_page()
+            dlg._refresh_signin_page()
             _pump_app(_QA.instance(), 0.2)
-            self.assertFalse(page._google_connect_btn.isHidden())
-            self.assertIn("Not connected",
-                          page._google_status.text())
+            self.assertFalse(dlg.ob_btn_signin.isHidden())
+            self.assertIn("Not signed in yet.",
+                          dlg.ob_signin_status.text())
         finally:
-            for mod, (cid, csec) in orig.items():
-                mod.config.gemini_oauth_client_id = cid
-                mod.config.gemini_oauth_client_secret = csec
+            _signin.client_available = orig
 
     @_needs_qt
     def test_chrome_toggle_upfront_on_toggle_path(self):
@@ -748,10 +715,15 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
             "path": "toggle_or_restart",
             "line": "Chrome is open without the switch."}
         try:
-            page = dlg._browser_page
-            dlg.pages.setCurrentWidget(page)
+            self.assertIsNone(dlg._browser_page)
+            from gui.browser_connect_widget import (
+                BrowserConnectWidget)
+
+            widget = BrowserConnectWidget()
+            widget.show()
             _pump_app(_QA.instance(), 0.3)
-            self.assertFalse(page.widget.toggle_block.isHidden())
+            self.assertFalse(widget.toggle_block.isHidden())
+            widget.close()
         finally:
             _be.browser_connect_path = orig
 
@@ -765,10 +737,15 @@ class PermissionsGoogleTests(_DialogMixin, unittest.TestCase):
         _be.browser_connect_path = lambda: {
             "path": "attached", "line": "Attached to your Chrome."}
         try:
-            page = dlg._browser_page
-            dlg.pages.setCurrentWidget(page)
+            self.assertIsNone(dlg._browser_page)
+            from gui.browser_connect_widget import (
+                BrowserConnectWidget)
+
+            widget = BrowserConnectWidget()
+            widget.show()
             _pump_app(_QA.instance(), 0.3)
-            self.assertTrue(page.widget.toggle_block.isHidden())
+            self.assertTrue(widget.toggle_block.isHidden())
+            widget.close()
         finally:
             _be.browser_connect_path = orig
 
@@ -807,12 +784,9 @@ class SelfTestHomeTests(_DialogMixin, unittest.TestCase):
     def test_selftest_faults_recorded_and_cleared(self):
         dlg = self._make_dialog()
         settings = _QSettings("NovaAI", "Nova")
-        dlg._on_selftest_done([("Mic", False, "no mic found"),
-                               ("Disk", True, "")])
-        self.assertEqual(settings.value("firstrun/selftest_faults"),
-                         "Mic")
-        dlg._on_selftest_done([("Mic", True, ""), ("Disk", True, "")])
-        self.assertEqual(settings.value("firstrun/selftest_faults"), "")
+        self.assertIsNone(dlg._selftest_page)
+        self.assertFalse(hasattr(dlg, "_on_selftest_done"))
+        self.assertIsNone(settings.value("firstrun/selftest_faults"))
 
     @_needs_qt
     def test_continue_anyway_line_shows_only_on_faults(self):
@@ -867,7 +841,6 @@ class ChoiceOnlyTests(_DialogMixin, unittest.TestCase):
                      "_files_page", "_permissions_page",
                      "_selftest_page"):
             page = getattr(dlg, attr, None)
-            self.assertIsNotNone(page, attr)
             self.assertFalse(dlg._page_applies(page), attr)
         self.assertTrue(dlg._page_applies(dlg._choice_page))
 

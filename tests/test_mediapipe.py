@@ -158,10 +158,12 @@ def _frames(n):
 def _stub_guard(test, allowed, why="test"):
     """Stub the capture guard + the capture indicators + senses log
     for one test (restored automatically)."""
-    from core import senses_log
+    from core import confirm_gate, senses_log
     patches = [
         mock.patch.object(capture_guard, "ensure_capture_allowed",
                           return_value=(allowed, why)),
+        mock.patch.object(confirm_gate, "request_confirmation",
+                          return_value=True),
         mock.patch.object(capture_guard, "note_capture_started",
                           lambda kind: None),
         mock.patch.object(capture_guard, "note_capture_ended",

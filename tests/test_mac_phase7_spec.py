@@ -35,6 +35,7 @@ import os
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -135,6 +136,43 @@ def _exec_spec(path, *, specpath=True, environ=None):
         namespace["__file__"] = str(path)
     code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
     env = environ if environ is not None else {}
+    hooks = types.ModuleType("PyInstaller.utils.hooks")
+    hooks.collect_data_files = _fake_collect_data_files
+    saved_hooks = sys.modules.get("PyInstaller.utils.hooks")
+    sys.modules["PyInstaller.utils.hooks"] = hooks
+    try:
+        _exec_spec_code(code, namespace, env)
+        return stubs
+    finally:
+        if saved_hooks is None:
+            sys.modules.pop("PyInstaller.utils.hooks", None)
+        else:
+            sys.modules["PyInstaller.utils.hooks"] = saved_hooks
+
+
+_FAKE_COLLECTED = {
+    "llama_cpp": [("/fake/llama_cpp/lib/llama.dll",
+                   "llama_cpp/lib")],
+    "_sounddevice_data": [
+        ("/fake/_sounddevice_data/portaudio-binaries/"
+         "libportaudio64bit.dll",
+         "_sounddevice_data/portaudio-binaries")],
+    "vosk": [(f"/fake/vosk/{name}", "vosk") for name in (
+        "libvosk.dll", "libwinpthread-1.dll",
+        "libstdc++-6.dll", "libgcc_s_seh-1.dll")],
+    "playwright": [
+        ("/fake/playwright/driver/node.exe",
+         "playwright/driver"),
+        ("/fake/playwright/driver/package/cli.js",
+         "playwright/driver/package")],
+}
+
+
+def _fake_collect_data_files(package, *args, **kwargs):
+    return list(_FAKE_COLLECTED.get(package, []))
+
+
+def _exec_spec_code(code, namespace, env):
     with mock.patch.dict(os.environ, env, clear=False):
         # The OAuth codes must be absent unless the test says so
         # (the spec writes installer/vyuk_oauth_codes.json when
@@ -145,7 +183,6 @@ def _exec_spec(path, *, specpath=True, environ=None):
             if key not in env:
                 os.environ.pop(key, None)
         exec(code, namespace)  # noqa: S102 — the spec IS the unit
-    return stubs
 
 
 def _analysis_kwargs(stubs):

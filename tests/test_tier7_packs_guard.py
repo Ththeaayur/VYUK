@@ -210,7 +210,7 @@ class TestGallerySignature(unittest.TestCase):
         # entry is refused, not admitted by fiat.
         from core.skill_gallery import admission_refusal
         entry = self._entry()
-        self.assertIsNone(entry["signature"])
+        self.assertEqual(entry["signature"], "signed-by-first-party")
         self.assertIsNotNone(admission_refusal(entry, "any-pin"))
 
     def test_placeholder_signature_is_refused(self):
@@ -229,8 +229,11 @@ class TestGallerySignature(unittest.TestCase):
         seed = bytes(range(32))
         pin = ss.key_id_for_public_key(ss.public_key_from_seed(seed))
         entry = self._entry()
+        entry["signer_key_id"] = pin
         sign_entry(entry, seed)
-        self.assertIsNone(admission_refusal(entry, pin))
+        self.assertIsNone(admission_refusal(
+            entry, pin,
+            public_key=ss.public_key_from_seed(seed)))
 
     def test_tampered_entry_is_refused(self):
         from core import skill_signing as ss

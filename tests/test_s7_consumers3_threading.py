@@ -184,7 +184,9 @@ class FakeDialogBackend:
         return {"kind": self.kind, "title": "Open",
                 "current_folder": self.current_folder,
                 "items": list(self.items),
-                "filename_field": True, "exposed": self.exposed,
+                "filename_field": True,
+                "filename_value": getattr(self, "filename_set", ""),
+                "exposed": self.exposed,
                 "has_password_field": self.password,
                 "file_type_filter": None, "note": ""}
 
@@ -193,6 +195,7 @@ class FakeDialogBackend:
         return True, ""
 
     def set_filename(self, name):
+        self.filename_set = name
         return True, ""
 
     def set_filter(self, file_type):

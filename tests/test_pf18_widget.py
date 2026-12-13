@@ -75,6 +75,56 @@ class _DataGuard:
         return False
 
 
+def _pg_copies():
+    mods = [pg]
+    for _name in ("voice_assistant.core.permission_grants",
+                  "voice_assistant.core.gui_facade",
+                  "core.gui_facade"):
+        _mod = sys.modules.get(_name)
+        if _mod is None:
+            continue
+        if _name.endswith("permission_grants"):
+            _cand = _mod
+        else:
+            _cand = getattr(_mod, "permission_grants", None)
+        if _cand is not None and all(_cand is not m for m in mods):
+            mods.append(_cand)
+    for _loaded in list(sys.modules.values()):
+        _cand = getattr(_loaded, "__dict__", {}).get(
+            "permission_grants")
+        if (_cand is not None
+                and hasattr(_cand, "set_path_override")
+                and all(_cand is not m for m in mods)):
+            mods.append(_cand)
+    return mods
+
+
+def _rf_copies():
+    from core import record_family as _flat_rf
+    mods = [_flat_rf]
+    for _name in ("voice_assistant.core.record_family",
+                  "voice_assistant.core.gui_facade",
+                  "core.gui_facade"):
+        _mod = sys.modules.get(_name)
+        if _mod is None:
+            continue
+        if _name.endswith("record_family"):
+            _cand = _mod
+        else:
+            _cand = getattr(_mod, "record_family", None)
+        if _cand is not None and all(_cand is not m for m in mods):
+            mods.append(_cand)
+    for _loaded in list(sys.modules.values()):
+        _cand = getattr(_loaded, "__dict__", {}).get(
+            "record_family")
+        if (_cand is not None
+                and hasattr(_cand, "configure")
+                and hasattr(_cand, "read_activity")
+                and all(_cand is not m for m in mods)):
+            mods.append(_cand)
+    return mods
+
+
 def _activity_lines():
     from core import record_family as rf
     try:
@@ -101,16 +151,30 @@ class WidgetApplyTests(unittest.TestCase):
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        pg.set_path_override(
-            pathlib.Path(self._tmp.name) / "permission_grants.json")
+        self._pg_mods = _pg_copies()
+        for _mod in self._pg_mods:
+            _mod.set_path_override(
+                pathlib.Path(self._tmp.name)
+                / "permission_grants.json")
+            _mod.clear_session_grants()
         self._guard = _DataGuard()
         self._guard.__enter__()
-        self._saved_hooks = list(pg._mic_teardown_hooks)
+        self._rf_mods = _rf_copies()
+        for _mod in self._rf_mods:
+            _mod.configure(data_dir=self._tmp.name)
+        self._saved_hooks = {
+            id(_mod): list(_mod._mic_teardown_hooks)
+            for _mod in self._pg_mods}
 
     def tearDown(self):
+        for _mod in self._rf_mods:
+            _mod.reset_configuration()
         self._guard.__exit__()
-        pg.clear_path_override()
-        pg._mic_teardown_hooks[:] = self._saved_hooks
+        for _mod in self._pg_mods:
+            _mod.clear_path_override()
+            _mod.clear_session_grants()
+            _mod._mic_teardown_hooks[:] = self._saved_hooks[
+                id(_mod)]
         self._tmp.cleanup()
 
     def test_apply_writes_grants(self):
@@ -129,8 +193,12 @@ class WidgetApplyTests(unittest.TestCase):
         # INTENTIONAL (PF-18 widget batch): a failed write is
         # reported as failed, never as a silent success.
         entries = permissions_model()
-        with mock.patch.object(
-                pg, "set_permission_state", return_value=False):
+        import contextlib
+        with contextlib.ExitStack() as _stack:
+            for _mod in self._pg_mods:
+                _stack.enter_context(mock.patch.object(
+                    _mod, "set_permission_state",
+                    return_value=False))
             record = apply_permission_changes(
                 entries, {"browser": "denied"})
         self.assertEqual(record["changed"], [])
@@ -163,16 +231,21 @@ class WidgetApplyTests(unittest.TestCase):
         fake_manager = mock.Mock()
         calls = []
         fake_manager.stop = lambda: calls.append("stop")
-        with mock.patch.object(
-                pg, "register_mic_teardown",
-                wraps=pg.register_mic_teardown) as reg:
+        import contextlib
+        with contextlib.ExitStack() as _stack:
+            _regs = [_stack.enter_context(mock.patch.object(
+                _mod, "register_mic_teardown",
+                wraps=_mod.register_mic_teardown))
+                for _mod in self._pg_mods]
             with mock.patch.object(
                     pf_mod, "_load_audio_manager",
                     return_value=fake_manager):
                 apply_permission_changes(
                     permissions_model(), {"browser": "denied"})
-        self.assertTrue(reg.called)
-        self.assertEqual(reg.call_args[0][0], fake_manager.stop)
+        _called = [r for r in _regs if r.called]
+        self.assertTrue(_called)
+        self.assertEqual(_called[0].call_args[0][0],
+                         fake_manager.stop)
 
     def test_widget_apply_end_to_end(self):
         # INTENTIONAL (PF-18 widget batch): the widget's

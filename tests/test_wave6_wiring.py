@@ -500,6 +500,7 @@ class TestMissionToolsWired(_Wave6Base):
              "approved_by": "Aayur",
              "timestamp": "2026-10-26T12:00:00Z"}))
         self.assertEqual(entry["approved_by"], "Aayur")
+        self._approve()
         appended = _result(tools.execute(
             "mission_journal_append",
             {"entry_json": json.dumps(entry)}))

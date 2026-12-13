@@ -397,7 +397,7 @@ class TestAdjudications(unittest.TestCase):
 
     @unittest.skipUnless(_QT_AVAILABLE, "Qt only: PySide6 unavailable")
     def test_ev3_shim_is_the_identical_object(self):
-        import core.catalogue_groups_data as data
+        import voice_assistant.core.catalogue_groups_data as data
         import gui.skills_catalog_data as shim
         self.assertIs(shim.GROUP_MEMBERS, data.GROUP_MEMBERS)
         self.assertIs(shim.GROUP_ORDER, data.GROUP_ORDER)

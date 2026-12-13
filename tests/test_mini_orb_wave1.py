@@ -66,7 +66,9 @@ def setUpModule():
 
 def tearDownModule():
     for key in _ADDED_VA_MODULES:
-        sys.modules.pop(key, None)
+        if not any(name.startswith(key + ".")
+                   for name in sys.modules):
+            sys.modules.pop(key, None)
     _ADDED_VA_MODULES.clear()
 
 

@@ -52,6 +52,7 @@ from core.desktop.screen_watch import (
     watch_enabled,
 )  # Phase 3 D3 INTENTIONAL: screen_watch moved to core/desktop/
 from core.brain.task_ledger import TaskLedger  # Phase 3 B1a-2 INTENTIONAL: moved to core/brain/
+from core.funnel import tools_gate
 from core.funnel.tools_registry import ToolRegistry  # Phase 3 F3 INTENTIONAL: moved to core/funnel/
 from core.brain.voice_goal import cancel_voice_goal  # Phase 3 B1b INTENTIONAL: voice_goal moved to core/brain/
 
@@ -190,6 +191,7 @@ class S2OfflineDraftTests(unittest.TestCase):
 # ------------------------------------------------------------ S3: approval (REAL gate)
 class S3ApprovalTests(unittest.TestCase):
     def setUp(self):
+        tools_gate.set_session_provenance("user")
         confirm_gate.clear_handler()
         with tools_handlers_mod._budget_lock:
             self._saved_budget = list(tools_handlers_mod._budget_timestamps)
@@ -198,10 +200,11 @@ class S3ApprovalTests(unittest.TestCase):
         self._ran = []
         self._registry.register(
             "send_email", "probe gated tool",
-            {"type": "object", "properties": {}},
+            {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}},
             lambda **kw: self._ran.append("send_email") or {"ok": True})
 
     def tearDown(self):
+        tools_gate.set_session_provenance("unknown")
         confirm_gate.clear_handler()
         with tools_handlers_mod._budget_lock:
             tools_handlers_mod._budget_timestamps[:] = self._saved_budget
@@ -210,7 +213,7 @@ class S3ApprovalTests(unittest.TestCase):
         coord = tc.TurnCoordinator(executor=self._registry.execute)
         task = coord.new_task("send it", "saved_plan",
                               [tc.StepDef.from_mapping(
-                                  {"tool": "send_email", "args": {}})])
+                                  {"tool": "send_email", "args": {"to": "a@example.com", "subject": "hi", "body": "hello"}})])
         return coord.run_task(task)
 
     def test_gated_step_refused_without_approval(self):

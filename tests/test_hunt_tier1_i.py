@@ -25,6 +25,9 @@ except ImportError:
 pytestmark = pytest.mark.skipif(not _QT, reason="PySide6 required")
 
 
+_STUB_MODULES = {}
+
+
 def _install_facade_stub():
     if "voice_assistant.core.gui_facade" in sys.modules:
         return
@@ -40,12 +43,22 @@ def _install_facade_stub():
     facade.qsettings_set = lambda *args, **kwargs: None
     facade.qsettings_set_noted = lambda *args, **kwargs: None
     facade.live_session = SimpleNamespace(is_connected=False)
-    sys.modules["voice_assistant"] = pkg
-    sys.modules["voice_assistant.core"] = core_pkg
-    sys.modules["voice_assistant.core.gui_facade"] = facade
+    for _name, _mod in (("voice_assistant", pkg),
+                        ("voice_assistant.core", core_pkg),
+                        ("voice_assistant.core.gui_facade", facade)):
+        sys.modules[_name] = _mod
+        _STUB_MODULES[_name] = _mod
 
 
 _install_facade_stub()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _remove_facade_stub():
+    yield
+    for _name, _mod in _STUB_MODULES.items():
+        if sys.modules.get(_name) is _mod:
+            del sys.modules[_name]
 
 from core.chat_thread import ChatThread
 from gui.window_chat_history import ChatHistoryMixin

@@ -604,14 +604,15 @@ class TestVSCodeDeleteFile(unittest.TestCase):
         self.assertIn("action:delete file", record["confirm_actions"])
         fg = {"proc": "Code.exe", "title": "file.txt - VS Code",
               "hwnd": 5, "pid": 9}
-        stopped = aa.resolve("delete file", foreground=fg,
-                             confirmed=False)
-        self.assertFalse(stopped["ok"])
-        self.assertTrue(stopped["needs_confirmation"])
-        resolved = aa.resolve("delete file", foreground=fg,
-                              confirmed=True)
-        self.assertTrue(resolved["ok"])
-        self.assertEqual(resolved["target"]["name"], "delete file")
+        for confirmed in (False, True):
+            refused = aa.resolve("delete file", foreground=fg,
+                                 confirmed=confirmed)
+            self.assertFalse(refused["ok"])
+            self.assertFalse(refused["needs_confirmation"])
+            self.assertEqual(refused["refusal"]["code"],
+                             "quirk-failed")
+            self.assertIn("right-click the file",
+                          refused["refusal"]["reason"])
 
     def test_context_engine_drives_delete_path(self):
         # The adapter names the job; the context engine drives
@@ -778,9 +779,9 @@ class FunnelTests(unittest.TestCase):
                   "title": "file.txt - VS Code", "hwnd": 5, "pid": 9}
             resolution = aa.resolve("delete file", foreground=fg,
                                     confirmed=True)
-            self.assertTrue(resolution["ok"])
-            self.assertEqual(resolution["target"]["name"],
-                             "delete file")
+            self.assertFalse(resolution["ok"])
+            self.assertEqual(resolution["refusal"]["code"],
+                             "quirk-failed")
             snap = self._snap_arg()
             out = self.call("context_menu_action",
                             {"action": "invoke", "target": "report.txt",

@@ -225,9 +225,14 @@ class TestP2MoreMenuWindow(_P2WindowBase):
             return w is not None and not w.isVisible()
 
         captured = []
-        with mock.patch.object(
-                QMenu, "exec",
-                lambda _self, *a: captured.append(_self)):
+
+        class _CapturingMenu(QMenu):
+            def exec(self, *args):
+                captured.append(self)
+                return None
+
+        with mock.patch("voice_assistant.gui.window_home_hud.QMenu",
+                        _CapturingMenu):
             self.window._show_home_more_menu()
         self.assertEqual(len(captured), 1)
         texts = [a.text() for a in captured[0].actions()]
@@ -273,7 +278,7 @@ class TestP2BrandWindow(_P2WindowBase):
 
     def test_orb_marks_replace_typed_v(self):
         from PySide6.QtWidgets import QWidget
-        from gui.orb_mark import OrbMark
+        from voice_assistant.gui.orb_mark import OrbMark
         self._resize_show(1280, 800)
         marks = self.window.findChildren(QWidget, "brandMark")
         self.assertEqual(len(marks), 2,

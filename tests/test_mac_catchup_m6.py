@@ -281,13 +281,13 @@ def test_mac_rollback_reason_roundtrip(tmp_path):
     install_dir = tmp_path / "Applications"
     install_dir.mkdir()
     # The installed bundle deliberately reports 6.4.0 while the
-    # process VERSION is 6.3.0: that disagreement is the point —
+    # process VERSION is 1.0.0: that disagreement is the point —
     # the rollback must report the build it actually left (read
     # off the moved-aside bundle's Info.plist), not the
-    # journal's from_version claim (VERSION, 6.3.0).
+    # journal's from_version claim (VERSION, 1.0.0).
     current = _write_bundle(install_dir / "VYUK.app", "6.4.0")
-    backup_root = tmp_path / "update_backup" / "6.2.0"
-    _write_bundle(backup_root / "VYUK.app", "6.2.0")
+    backup_root = tmp_path / "update_backup" / "0.9.0"
+    _write_bundle(backup_root / "VYUK.app", "0.9.0")
     req = updater_mac.rollback_to_previous_mac(
         bundle=current, data_dir=tmp_path, reason="revoked")
     assert req["state"] == "rollback_pending"
@@ -299,12 +299,12 @@ def test_mac_rollback_reason_roundtrip(tmp_path):
     done = updater_mac.apply_staged_mac(bundle=current, data_dir=tmp_path)
     assert done["state"] == "rolled_back"
     assert done["reason_code"] == "revoked"
-    assert done["version"] == "6.2.0"
+    assert done["version"] == "0.9.0"
     # The build left is read off the moved-aside bundle's
     # Info.plist, not the journal's from_version claim.
     assert done["from"] == "6.4.0"
     with open(current / "Contents" / "Info.plist", "rb") as fh:
-        assert plistlib.load(fh)["CFBundleShortVersionString"] == "6.2.0"
+        assert plistlib.load(fh)["CFBundleShortVersionString"] == "0.9.0"
 
 
 def test_mac_rollback_unknown_reason_reads_as_user_requested(tmp_path):
@@ -313,8 +313,8 @@ def test_mac_rollback_unknown_reason_reads_as_user_requested(tmp_path):
     install_dir = tmp_path / "Applications"
     install_dir.mkdir()
     current = _write_bundle(install_dir / "VYUK.app", "6.4.0")
-    backup_root = tmp_path / "update_backup" / "6.2.0"
-    _write_bundle(backup_root / "VYUK.app", "6.2.0")
+    backup_root = tmp_path / "update_backup" / "0.9.0"
+    _write_bundle(backup_root / "VYUK.app", "0.9.0")
     req = updater_mac.rollback_to_previous_mac(
         bundle=current, data_dir=tmp_path, reason="bogus-code")
     assert req["state"] == "rollback_pending"

@@ -151,6 +151,11 @@ def setUpModule():
     _VA_SNAPSHOT = {k: v for k, v in sys.modules.items()
                     if k == "voice_assistant"
                     or k.startswith("voice_assistant.")}
+    for _key in [k for k in sys.modules
+                 if k.startswith("voice_assistant.")
+                 and getattr(sys.modules[k], "__file__",
+                             None) is None]:
+        del sys.modules[_key]
     tree = str(ROOT)
     pkg = _types_mod.ModuleType("voice_assistant")
     pkg.__path__ = [tree]

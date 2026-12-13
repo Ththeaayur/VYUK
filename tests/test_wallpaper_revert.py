@@ -724,7 +724,7 @@ class TestSetFailureDicts(FunnelBase):
                         self.assertEqual(result["kind"],
                                          "wallpaper_not_set", result)
                         self.assertIn(
-                            "Wallpaper not set: %s." % reason,
+                            "Wallpaper not set: %s" % reason,
                             result["message"], result)
 
     def test_funnel_wraps_both_paths_as_failure(self):
@@ -757,7 +757,7 @@ class TestSetFailureDicts(FunnelBase):
                 self.assertEqual(result["status"], "failure", result)
                 self.assertEqual(result["kind"], "wallpaper_not_set",
                                  result)
-                self.assertIn("Wallpaper not set: art-missing.",
+                self.assertIn("Wallpaper not set: art-missing",
                               result["message"], result)
 
     def test_legacy_shapes_are_failure_dicts_on_both_paths(self):
