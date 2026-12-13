@@ -112,6 +112,26 @@ jobs:
           & "assets\ocr\tesseract.exe" --version
           if ($LASTEXITCODE -ne 0) { Write-Error "assets\ocr\tesseract.exe --version failed (exit $LASTEXITCODE)"; exit 1 }
 
+      - name: Stage bundled Python (W-11)
+        shell: powershell
+        run: |
+          $pythonUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
+          $pythonZip = "python-3.12.10-embed-amd64.zip"
+          Write-Host "Downloading $pythonUrl -> $pythonZip"
+          curl.exe --retry 3 --retry-all-errors --retry-delay 10 -C - --fail -L -o $pythonZip $pythonUrl
+          if ($LASTEXITCODE -ne 0) { Write-Error "Download failed: $pythonUrl (curl exit $LASTEXITCODE)"; exit 1}
+          if (-not (Test-Path $pythonZip)) { Write-Error "Download produced no file: $pythonZip"; exit 1}
+          if (Test-Path "assets\python") { Remove-Item -Recurse -Force "assets\python"}
+          Expand-Archive -Path $pythonZip -DestinationPath "assets\python" -Force
+          if (-not (Test-Path "assets\python\python.exe")) { Write-Error "python.exe not found in the extracted embeddable Python"; exit 1}
+          if (-not (Test-Path "assets\python\python312.dll")) { Write-Error "python312.dll not found in the extracted embeddable Python"; exit 1}
+          if (-not (Test-Path "assets\python\python312.zip")) { Write-Error "python312.zip not found in the extracted embeddable Python"; exit 1}
+          Get-ChildItem "assets\python" -Filter "*._pth" -File | ForEach-Object { Remove-Item -Force $_.FullName}
+          Remove-Item -Force $pythonZip
+          Get-ChildItem assets\python -File | ForEach-Object { Write-Host ("Staged: {0} {1:N0} bytes" -f $_.Name, $_.Length)}
+          & "assets\python\python.exe" -c "import sys, unittest; print(sys.version)"
+          if ($LASTEXITCODE -ne 0) { Write-Error "assets\python\python.exe cannot import unittest (exit $LASTEXITCODE)"; exit 1}
+
       - name: Freeze with PyInstaller
         env:
           GEMINI_OAUTH_CLIENT_ID: ${{ secrets.GEMINI_OAUTH_CLIENT_ID }}
@@ -119,6 +139,7 @@ jobs:
           VYUK_REQUIRE_OAUTH_CODES: "1"
           VYUK_REQUIRE_WHISPER: "1"
           VYUK_REQUIRE_KOKORO: "1"
+          VYUK_REQUIRE_BUNDLED_PYTHON: "1"
         run: pyinstaller --noconfirm --clean installer\vyuk.spec
 
       - name: Relayout frozen bundle (PyInstaller 6 puts datas under _internal)
