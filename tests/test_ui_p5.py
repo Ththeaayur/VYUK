@@ -486,8 +486,11 @@ class TestHaConfig(unittest.TestCase):
     def test_build_client_for_refuses_before_any_network(self):
         hac = self._hac
         client, _reason = hac.build_ha_client_for(
-            "8.8.8.8", "tok")
+            "http://8.8.8.8:8123", "tok")
         self.assertIsNone(client)
+        client, _reason = hac.build_ha_client_for(
+            "https://8.8.8.8:8123", "tok")
+        self.assertIsNotNone(client)
         client, reason = hac.build_ha_client_for("", "tok")
         self.assertIsNone(client)
         self.assertIn("no Home Assistant instance", reason)

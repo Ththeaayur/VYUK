@@ -54,12 +54,25 @@ class _Base(unittest.TestCase):
             pass
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        self._orig_prov = tools_gate.session_provenance()
+        tools_gate.set_session_provenance("user")
+        try:
+            from voice_assistant.core.funnel import (
+                tools_gate as _va_gate)
+            self._va_gate = _va_gate
+            self._orig_prov_va = _va_gate.session_provenance()
+            _va_gate.set_session_provenance("user")
+        except Exception:  # noqa: BLE001
+            self._va_gate = None
         gate.configure_undo(os.path.join(self._tmp.name, "undo.json"))
         undo7.ensure_undo_completion_registered()
         confirm_gate.register_handler(None)
         self._confirm_gate = confirm_gate
 
     def tearDown(self):
+        tools_gate.set_session_provenance(self._orig_prov)
+        if getattr(self, "_va_gate", None) is not None:
+            self._va_gate.set_session_provenance(self._orig_prov_va)
         self._confirm_gate.register_handler(None)
         gate.reset_for_tests()
         prod.reset_producers_for_tests()

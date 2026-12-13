@@ -391,6 +391,7 @@ def _evidence_present(spec: str) -> bool:
 #: part F §A5 (test rig, spec record, pilot lane, dead-by-design,
 #: breadth slice, guard library, subprocess entry, shim, moved).
 INTERNAL_ONLY = {
+    "gui.selftest_page": "onboarding self-test page never instantiated; _selftest_page stays None in gui/onboarding.py — wiring or removal owed (round 2D census)",
     "core.accessibility_dignity_bar": "guard library — dignity bar never consulted; not a voice surface (audit 4 part F §A5)",
     "core.audio_breadth": "Wave 4 breadth slice, stdlib-only by design (audit 4 part F §A5)",
     "core.brain.check_working": "tutor-programme lab leg only (U10); no production caller",
@@ -414,7 +415,6 @@ INTERNAL_ONLY = {
     "core.grounding": "Wave 4 breadth slice, stdlib-only by design (audit 4 part F §A5)",
     "core.headline_acceptance": "Wave 1/2 measurement rig, test-exercised (audit 4 part F §A5)",
     "core.k1_measurement_rig": "Wave 1/2 measurement rig, test-exercised (audit 4 part F §A5)",
-    "core.loopback_worker": "subprocess worker — run as python -m core.loopback_worker from core/loopback.py (audit 4 part F §A5)",
     "core.misrouting": "Wave 1/2 measurement rig, test-exercised (audit 4 part F §A5)",
     "core.mission_contracts": "Wave 4 breadth slice, stdlib-only by design (audit 4 part F §A5)",
     "core.nongraph_memory": "Wave 4 breadth slice, stdlib-only by design (audit 4 part F §A5)",
@@ -3439,7 +3439,8 @@ CAPABILITIES = [
            "tests/test_wave4b_voice.py."),
     _e("w55-updater-voice", "audit3", "Update check / download / "
        "rollback by voice", "WIRED",
-       tools=["check_for_updates", "download_update", "rollback_update"],
+       tools=["check_for_updates", "download_update", "rollback_update",
+              "check_update_download_progress"],
        evidence=["core/health/updater_check.py:check",
                  "core/health/updater.py:download_and_stage",
                  "core/health/updater.py:rollback_to_previous",

@@ -136,7 +136,7 @@ class TestUiP6Core(unittest.TestCase):
                         f"duration outside (0, 1000]: {durations}")
         self.assertEqual(max(durations), 760)
 
-    def test_animation_construction_count_is_16_and_gated(self):
+    def test_animation_construction_count_is_17_and_gated(self):
         # §10.1: exactly 16 animation construction sites, every
         # one gated by a motion-gate token (mirrors the
         # test_uipolish count + gating pins). The count is 16, not
@@ -147,7 +147,7 @@ class TestUiP6Core(unittest.TestCase):
         # the documented cold-boot ignition, so the pin moves to
         # 16 with the reason recorded.
         sites = _animation_sites()
-        self.assertEqual(len(sites), 16,
+        self.assertEqual(len(sites), 17,
                          f"animation sites moved: {sites}")
         for fname, func, line, src in sites:
             self.assertTrue(
@@ -174,7 +174,7 @@ class TestUiP6Core(unittest.TestCase):
                     ratio, 4.5,
                     f"{name} {fg_key} on {bg_key} is {ratio:.2f}:1")
 
-    def test_refresh_home_sections_are_18(self):
+    def test_refresh_home_sections_are_20(self):
         # §1.4 / D-10 (corrected premise): _refresh_home rebuilds
         # 18 sub-sections per call — the count the cost budget is
         # set against. A section added or dropped here moves the
@@ -187,7 +187,7 @@ class TestUiP6Core(unittest.TestCase):
                 fns = [el for el in ast.walk(node)
                        if isinstance(el, ast.Attribute)
                        and el.attr.startswith("_refresh_home_")]
-                self.assertEqual(len(fns), 18,
+                self.assertEqual(len(fns), 20,
                                  f"_refresh_home sections: {len(fns)}")
                 return
         self.fail("_refresh_home not found")

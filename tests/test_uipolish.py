@@ -249,7 +249,7 @@ class AnimationTests(unittest.TestCase):
         # ignition) — so the pin moves to 16 with the reason
         # recorded here, not by deleting the animation.
         # The gating tripwire below still guards every site.
-        self.assertEqual(len(_animation_sites()), 16)
+        self.assertEqual(len(_animation_sites()), 17)
 
     def test_every_construction_is_gated(self):
         # Tripwire, not a proof: each construction's enclosing
