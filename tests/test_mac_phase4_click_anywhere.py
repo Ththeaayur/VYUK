@@ -285,7 +285,9 @@ def test_platform_outputs_fallback_to_virtual_bounds():
     ]
 
 
-def test_platform_grab_virtual_single_monitor():
+def test_platform_grab_virtual_single_monitor(monkeypatch):
+    monkeypatch.setattr("core.capture_guard._windows_probe",
+                        lambda: [])
     stub = _StubDarwinBackend(
         image=_two_display_image(), displays=_two_displays(),
         bounds=(0, 0, 5759, 1799))
@@ -314,6 +316,8 @@ def test_platform_grab_virtual_multi_monitor_uses_platform(
     """A bbox spanning both displays goes through the platform
     backend, not ImageGrab — ImageGrab cannot tell a denied
     grab from a real one."""
+    monkeypatch.setattr("core.capture_guard._windows_probe",
+                        lambda: [])
     stub = _StubDarwinBackend(
         image=_two_display_image(), displays=_two_displays(),
         bounds=(0, 0, 5759, 1799))
@@ -326,6 +330,8 @@ def test_platform_grab_virtual_multi_monitor_uses_platform(
 
 
 def test_platform_grab_denied_refuses_with_reason(monkeypatch):
+    monkeypatch.setattr("core.capture_guard._windows_probe",
+                        lambda: [])
     stub = _StubDarwinBackend(
         fail="Screen Recording is off for VYUK — grant it in "
              "System Settings → Privacy & Security → Screen Recording",

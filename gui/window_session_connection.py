@@ -116,6 +116,7 @@ class SessionConnectionMixin:
             # SPEAKER-LOCK (v5.45): session over — provenance resets
             # to unknown (fail-closed) until the next start marks it.
             self._mark_session_provenance("unknown")
+            self._end_browser_goal()
         elif self._connection_in_flight():
             # Brain audit round 2, defect 1: a press while a start
             # is in flight CANCELS the attempt — it never starts a
@@ -140,10 +141,25 @@ class SessionConnectionMixin:
             # SPEAKER-LOCK (v5.45): cancelled start — no session,
             # provenance back to unknown (fail-closed).
             self._mark_session_provenance("unknown")
+            self._end_browser_goal()
         else:
             # SPEAKER-LOCK (v5.45): this branch is a human pressing
             # Connect — the one user-started session origin.
             self._start_connection(user_started=True)
+
+    @staticmethod
+    def _end_browser_goal():
+        """Session end ends the browser goal too: the extension
+        clears its wake alarm and disconnects instead of the goal
+        outliving the session until app exit (atexit stays as the
+        backstop). Guarded: a goal failure must never break
+        disconnecting."""
+        try:
+            from voice_assistant.core.gui_facade import extension_route
+
+            extension_route.end_browser_goal()
+        except Exception:
+            pass
 
     @staticmethod
     def _mark_session_provenance(provenance: str):

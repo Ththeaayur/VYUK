@@ -451,9 +451,11 @@ class SettingsAdvBrainMixin:
             "another AI provider and VYUK can think with it. You "
             "pay that provider directly; the free Gemini brain "
             "stays the default and nothing here is needed to use "
-            "VYUK. Your own key is not counted against the "
-            "shared free Gemini limit (50 cloud turns a day) - "
-            "your provider's own limits apply instead.")
+            "VYUK. A key for another provider below is not "
+            "counted against the shared free Gemini limit "
+            "(50 cloud turns a day) - that provider's own limits "
+            "apply instead. Gemini itself runs on your Google "
+            "sign-in, and its turns do count.")
         # The cloud-service picker, moved here from "How VYUK
         # thinks" — same attribute name, so _cloud_provider() and
         # _on_cloud_provider_changed() keep working unchanged.
@@ -523,9 +525,11 @@ class SettingsAdvBrainMixin:
                           + str(row["data_note"]))
         else:
             cost = QLabel(
-                "The legacy key — only needed if you don't sign in "
-                "with Google above. Free from Google AI Studio. "
-                "Prompt text + tool calls go to Google's servers.")
+                "Gemini thinks through your Google sign-in, not "
+                "this key. Saving a key here does not connect "
+                "Gemini and does not lift the shared free limit "
+                "(50 cloud turns a day); the field stays for the "
+                "key test below.")
         cost.setObjectName("cardHint")
         cost.setWordWrap(True)
         layout.addWidget(cost)

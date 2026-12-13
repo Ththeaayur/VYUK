@@ -345,6 +345,8 @@ def digest_authorization(username, password, method, uri, challenge,
 
 _TRUNK_PASSWORD_PROMPT = None
 
+_TRUNK_SECRET_KEYS = frozenset({"pass", "password", "passwd", "secret"})
+
 
 def register_trunk_password_prompt(prompt):
     """Register the GUI password-dialog handler for trunk
@@ -364,12 +366,13 @@ def register_trunk_password_prompt(prompt):
 
 def parse_trunk(trunk_json, _prompt=None):
     """Parse the operator-supplied trunk JSON {host, port, user}
-    and collect the password from the operator dialog. A pass
-    field in the JSON is refused outright: tool arguments
-    transit the cloud model, so the password must not ride one.
-    The password is held in memory only, for this call or
-    listener, and is never stored or echoed. Refuses URL
-    credentials and a host with a scheme."""
+    and collect the password from the operator dialog. A password
+    field in the JSON (pass, password, passwd or secret, any
+    casing) is refused outright: tool arguments transit the cloud
+    model, so the password must not ride one. The password is
+    held in memory only, for this call or listener, and is never
+    stored or echoed. Refuses URL credentials and a host with a
+    scheme."""
     try:
         trunk = json.loads(trunk_json)
     except Exception:
@@ -379,11 +382,13 @@ def parse_trunk(trunk_json, _prompt=None):
                       "computer")
     if not isinstance(trunk, dict):
         return None, "trunk must be a JSON object"
-    if str(trunk.get("pass") or ""):
+    if any(str(key).strip().lower() in _TRUNK_SECRET_KEYS
+           and str(value or "")
+           for key, value in trunk.items()):
         return None, ("do not put the trunk password in the tool "
                       "call - it would transit the cloud model. "
-                      "Leave pass out; the operator types the "
-                      "password into a dialog on this computer")
+                      "Leave the password out; the operator types "
+                      "it into a dialog on this computer")
     host = str(trunk.get("host", "")).strip()
     user = str(trunk.get("user", "")).strip()
     port = trunk.get("port", _SIP_PORT)

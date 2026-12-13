@@ -1301,14 +1301,16 @@ class TestP5Window(WindowBase):
     def test_nav_buttons_show_stack_12_13_14(self):
         # INTENTIONAL UPDATE (UI P6, 2026-12-06): Notes / Finance
         # / Devices have no sidebar button anymore — they are
-        # one Ctrl+K row away, and the Activity primary highlights
-        # while one of them shows (they are grouped under it).
+        # one Ctrl+K row away, and each page's owning primary
+        # highlights while it shows (Notes under Memory, Finance
+        # under Activity, Devices under Settings).
         from gui.window_widgets_palette import CommandPalette
         palette = CommandPalette(self.window)
         try:
             commands = palette._build_commands()
-            for name, index in (("Notes", 12), ("Finance", 13),
-                                ("Devices", 14)):
+            for name, index, primary in (("Notes", 12, 3),
+                                         ("Finance", 13, 2),
+                                         ("Devices", 14, 5)):
                 rows = [c for c in commands
                         if c["label"].startswith(f"Go to {name}")]
                 self.assertEqual(len(rows), 1,
@@ -1317,8 +1319,9 @@ class TestP5Window(WindowBase):
                 _qt_app().processEvents()
                 self.assertEqual(self.window.pages.currentIndex(), index)
                 self.assertTrue(
-                    self.window.nav_buttons[2].isChecked(),
-                    f"Activity does not highlight on the {name} page")
+                    self.window.nav_buttons[primary].isChecked(),
+                    f"owning primary does not highlight on the "
+                    f"{name} page")
         finally:
             palette.close()
 
@@ -1330,15 +1333,15 @@ class TestP5Window(WindowBase):
         # Devices off the fold entirely).
         # INTENTIONAL UPDATE (UI P6, 2026-12-06): six primaries
         # never overflow — the checked button is the owning
-        # primary (Activity for the grouped pages 12/13/14,
-        # Settings for page 4).
+        # primary (Memory for Notes, Activity for Finance,
+        # Settings for Devices and page 4).
         from PySide6.QtCore import QPoint
         self.window.resize(1280, 800)
         _qt_app().processEvents()
         self.window._fix_chat_width()
         _qt_app().processEvents()
         scroll = self.window._sidebar_scroll
-        for index, button_idx in ((12, 2), (13, 2), (14, 2), (4, 5)):
+        for index, button_idx in ((12, 3), (13, 2), (14, 5), (4, 5)):
             self.window._show_page(index)
             _qt_app().processEvents()
             button = self.window.nav_buttons[button_idx]

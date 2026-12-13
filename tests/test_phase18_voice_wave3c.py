@@ -597,8 +597,8 @@ class TestCompareProvidersByVoice(unittest.TestCase):
         self.assertFalse(_needs_confirmation("compare_providers", {}))
         speech = _result(_call("compare_providers", {}))
         self.assertIn("On this PC (local brain)", speech)
-        self.assertIn("nothing — your voice and words stay on "
-                      "this PC", speech)
+        self.assertIn("nothing to a cloud brain — your voice "
+                      "and words stay on this PC", speech)
         self.assertIn("Gemini (free, via VYUK's sign-in)", speech)
         self.assertIn("55 days for abuse monitoring", speech)
         self.assertIn("OpenAI", speech)

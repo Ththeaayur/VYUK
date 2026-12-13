@@ -106,7 +106,7 @@ class TestPhase5Page(unittest.TestCase):
             "download",
             "questions",
             "contact",
-            "version 6.3.0",
+            "version 1.0.0",
             "windows 10/11",
             "macos 15",
             "more info",

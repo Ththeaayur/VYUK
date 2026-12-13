@@ -159,16 +159,17 @@ class TestRuntimeManifestCoverage(unittest.TestCase):
         forbidden = {e["path"] for e in manifest["forbidden"]}
         self.assertIn("assets/models/Qwen3-1.7B-Q4_K_M.gguf", forbidden)
 
-    def test_pending_staging_entries_are_flagged_not_hidden(self):
+    def test_no_pending_staging_entries_remain(self):
         manifest = _load_manifest()
         pending = [e["path"] for e in manifest["entries"]
                    if e["status"] == "pending-staging"]
-        self.assertEqual(sorted(pending), [
-            "_internal/python/LICENSE.txt",
-            "_internal/python/python.exe",
-            "_internal/python/python312.dll",
-            "_internal/python/python312.zip",
-        ])
+        self.assertEqual(pending, [])
+        by_path = {e["path"]: e["status"] for e in manifest["entries"]}
+        for path in ("_internal/python/LICENSE.txt",
+                     "_internal/python/python.exe",
+                     "_internal/python/python312.dll",
+                     "_internal/python/python312.zip"):
+            self.assertEqual(by_path[path], "verified")
 
 
 if __name__ == "__main__":

@@ -416,7 +416,8 @@ class FlowMixin:
         qsettings_set_noted(
             "setup/local_pack_wanted",
             choice in ("local", "both")
-            and not getattr(self, "_download_deferred", False))
+            and not getattr(self, "_download_deferred", False)
+            and not getattr(self, "_download_metered_deferred", False))
         engine = "local" if choice == "local" else "gemini"
         try:
             from voice_assistant.core.gui_facade import save_env_setting

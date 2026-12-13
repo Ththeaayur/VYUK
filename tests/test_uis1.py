@@ -245,12 +245,19 @@ class TestStackUnchanged(unittest.TestCase):
         builders = []
         for call in _calls(func):
             if isinstance(call.func, ast.Attribute) \
-                    and call.func.attr == "addWidget" \
-                    and call.args \
-                    and isinstance(call.args[0], ast.Call) \
-                    and isinstance(call.args[0].func, ast.Attribute) \
-                    and call.args[0].func.attr.endswith("_page"):
-                builders.append(call.args[0].func.attr)
+                    and call.func.attr == "addWidget" and call.args:
+                inner = call.args[0]
+                if isinstance(inner, ast.Call) \
+                        and isinstance(inner.func, ast.Attribute) \
+                        and inner.func.attr == "_build_page_safely" \
+                        and len(inner.args) > 1 \
+                        and isinstance(inner.args[1], ast.Attribute) \
+                        and inner.args[1].attr.endswith("_page"):
+                    builders.append(inner.args[1].attr)
+                elif isinstance(inner, ast.Call) \
+                        and isinstance(inner.func, ast.Attribute) \
+                        and inner.func.attr.endswith("_page"):
+                    builders.append(inner.func.attr)
         self.assertEqual(builders,
                          ["_build_assistant_page",
                           "_build_activity_page",

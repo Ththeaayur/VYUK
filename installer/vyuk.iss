@@ -69,9 +69,10 @@ begin
     'Your privacy, in one paragraph',
     'Read this before the licence - it is the plain-language version of what VYUK does with your data.',
     'The licence that follows is the legal text; this paragraph is what a normal person reads.',
-    'Your memory stays on your device: settings, memories, notes ' +
-    'and history live in VYUK''s data folder on this PC and nowhere ' +
-    'else. By default, what leaves your PC for a cloud feature ' +
+    'Memory is stored on this device: settings, memories, notes ' +
+    'and history live in VYUK''s data folder on this PC. In a cloud ' +
+    'turn, memory facts go to the cloud brain with your words. By ' +
+    'default, what leaves your PC for a cloud feature ' +
     'goes to Google: the Gemini cloud brain, Gmail, or Google ' +
     'Calendar. If you add your own provider key, use research, ' +
     'or send a message such as WhatsApp, that request goes to ' +

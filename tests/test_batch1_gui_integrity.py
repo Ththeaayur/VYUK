@@ -124,6 +124,15 @@ class GuiLatentBreakSourceTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("def _build_page_safely", sidebar)
         self.assertEqual(sidebar.count("_build_page_safely("), 16)
+        self.assertIn("def _build_chrome_safely", sidebar)
+        self.assertEqual(sidebar.count("_build_chrome_safely("), 5)
+        body = _method_source(GUI / "window_shell_sidebar.py",
+                              "ShellSidebarMixin", "_build_ui")
+        for builder in ("_build_titlebar", "_build_sidebar",
+                        "_build_setup_banner",
+                        "_build_docked_status_strip"):
+            self.assertIn(builder, body)
+            self.assertNotIn(f"addWidget(self.{builder}())", body)
         settings = (GUI / "window_settings.py").read_text(
             encoding="utf-8")
         self.assertIn("def _build_cards_safely", settings)

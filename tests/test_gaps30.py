@@ -225,7 +225,8 @@ class Gaps30Tests(unittest.TestCase):
         self.assertNotIn(
             "timeout.connect(self._sync_audio_telemetry)", trust)
         self.assertIn("def _on_audio_timer(self):", speech)
-        self.assertIn("self.audio_timer.start(25)", speech)
+        self.assertIn("self.audio_timer.start("
+                      "self._telemetry_interval_ms())", speech)
 
     # -- GAPS-30 backup fix: is_due / schedule_tick with the
     #    scheduler's naive now (datetime.now(), no tz) ------------

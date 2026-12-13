@@ -257,7 +257,9 @@ class TestFunnelTripNoBrowser(_RotTwomutBase):
         self._register(approve=True)
         args = {"action": "text"}
         out = tools.execute("browser_read", args)
-        self.assertEqual(out.get("status"), "success", out)
+        self.assertEqual(out.get("status"), "failure", out)
+        self.assertIn("No controllable browser session",
+                      out.get("message", ""))
         self.assertNotIn("undeclared", out.get("message", ""))
         self.assertEqual(args, {"action": "text"})
         self.assertEqual(len(self.asked), 1)
@@ -277,7 +279,9 @@ class TestFunnelTripNoBrowser(_RotTwomutBase):
         # A plain read with no taint and no recall: no ask, runs.
         self._register(approve=True)
         out = tools.execute("browser_read", {"action": "text"})
-        self.assertEqual(out.get("status"), "success", out)
+        self.assertEqual(out.get("status"), "failure", out)
+        self.assertIn("No controllable browser session",
+                      out.get("message", ""))
         self.assertEqual(self.asked, [])
 
     def test_genuinely_undeclared_still_refused(self):

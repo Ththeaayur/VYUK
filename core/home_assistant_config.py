@@ -6,9 +6,10 @@ through here. Nothing else in the tree stores HA configuration.
 
 Where each piece lives (the split the brief pins):
 - Host: config (.env `HOME_ASSISTANT_HOST`, via save_env_setting) —
-  a LAN endpoint (http:// or https://), not a secret. Plain HTTP
+  an endpoint (http:// or https://), not a secret. Plain HTTP
   is allowed only on the home network, with the plain warning
-  from core/homeassistant.py shown at setup.
+  from core/homeassistant.py shown at setup; HTTPS is allowed
+  outside it.
 - Token: the secrets store, never config, never plaintext, never
   in .env, never in data/. The token envelope (whole-file
   protect_text, the google_services_token precedent) lives beside
@@ -22,8 +23,8 @@ Where each piece lives (the split the brief pins):
   entity ids and room names, not secrets. Managed on the same card,
   saved by the same Test & save.
 
-No network call is ever made here: validation is the LAN gate +
-token presence (HomeAssistantConfig.__post_init__), and the live
+No network call is ever made here: validation is the transport
+gate + token presence (HomeAssistantConfig.__post_init__), and the live
 health() check is the Settings card's job, not this module's.
 
 Test seam: the .env write goes through this module's
@@ -53,9 +54,9 @@ _TOKEN_FILENAME = ".vyuk_home_assistant_token"
 # kind to the plain-words line the Devices page shows, each naming
 # what to do next. Never a raw traceback.
 _ERROR_LINES = {
-    "config": "Check the address and token in Settings — the hub "
-              "must be on your home network, using plain HTTP "
-              "there or HTTPS with a trusted certificate.",
+    "config": "Check the address and token in Settings — plain "
+              "HTTP works only on your home network; outside it, "
+              "use HTTPS with a trusted certificate.",
     "refused": "Not allowed for this device — it isn't on the "
                "allowlist in Settings, or isn't exposed to Assist.",
     "auth": "The hub rejected the token — check it in Settings.",

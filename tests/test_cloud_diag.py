@@ -169,7 +169,8 @@ class DiagnoseFailureTests(unittest.TestCase):
         self.assertEqual(report["live"]["status"], "fail")
         self.assertEqual(report["live"]["kind"], "quota")
         self.assertEqual(report["tier"], "unknown")
-        self.assertIn("billing", report["tier_note"])
+        self.assertIn("usage limit for now", report["tier_note"])
+        self.assertNotIn("billing", report["tier_note"])
 
     def test_network_failure_leaves_live_unknown_not_failed(self):
         exc = ConnectionError("getaddrinfo failed")

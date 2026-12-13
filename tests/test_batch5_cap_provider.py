@@ -78,11 +78,18 @@ class CapGateTests(unittest.TestCase):
             row = ledger.record_turn("live", "gemini-3.8-live", 10, 5)
             byok_row = ledger.record_turn(
                 "cloud_text", "gpt-6-luna", 10, 5)
+            pool_row = ledger.record_turn(
+                "cloud_text", "gemini-3.5-flash-lite", 10, 5)
+            local_row = ledger.record_turn(
+                "local", "gemma-4-e4b", 10, 5)
         self.assertEqual(row, 0)
         self.assertEqual(byok_row, 0)
+        self.assertEqual(pool_row, 0)
+        self.assertEqual(local_row, 0)
         self.assertEqual(ledger.recent_turns(), [])
-        self.assertEqual(ledger.cloud_requests_day(), 1)
-        self.assertEqual(ledger.pool_calls_day(), {"gemini:live": 1})
+        self.assertEqual(ledger.cloud_requests_day(), 2)
+        self.assertEqual(ledger.pool_calls_day(),
+                         {"gemini:live": 1, "gemini:cloud_text": 1})
 
     def test_env_is_developer_only_and_persisted_setting_wins(self):
         with mock.patch.dict(
@@ -122,9 +129,12 @@ class CapGateTests(unittest.TestCase):
 
     def test_byok_card_discloses_exemption(self):
         text = (ROOT / "gui/window_settings_advbrain.py").read_text()
-        self.assertIn("not counted against the", text)
+        self.assertIn("another provider below is not", text)
+        self.assertIn("counted against the shared free Gemini", text)
         self.assertIn("50 cloud turns a day", text)
-        self.assertIn("your provider's own limits apply", text)
+        self.assertIn("own limits", text)
+        self.assertIn("Gemini itself runs on your Google", text)
+        self.assertIn("its turns do count", text)
 
 
 class _FakeInner:

@@ -16,17 +16,10 @@ facts knowable before any session exists:
   reachability is NOT probed here — a probe is a connect of
   its own, and this check must never connect; the answer says
   so plainly (``checked`` names what was actually verified).
-- gemini: the provider's own key is present OR the user is
-  signed in with Google (OAuth). A sign-in is a credential
-  exactly like a key: either one serves. (Installer Phase 3
-  decision, with evidence: the installer plan's §4 claimed
-  this check looked at a legacy API key only and understated
-  the signed-in cloud path. That was already fixed — Wave 2
-  Track A, Phase 11, A-03 — and ``can_serve`` + the
-  ``can_serve_configured`` wiring below both accept the OAuth
-  sign-in; the docstring here was the stale part, so it is
-  corrected, not the code. Pinned by
-  tests/test_install_phase3_degradation.py.)
+- gemini: the user is signed in with Google (OAuth). The
+  legacy API key does not serve: resolve_auth is OAuth-only
+  (A11 removed the key fallback), so a saved key alone reads
+  unservable with the reason named, never a doomed connect.
 - groq / other text providers: the provider's own key is
   present (BYOK keys, resolved by the single resolver).
 
@@ -102,26 +95,23 @@ def can_serve(engine, *, local_backend: str | None = None,
                 "engine": engine, "serves": "lite",
                 "checked": ["brain model present"]}
     if engine is Engine.GEMINI:
-        # Wave 2 Track A (Phase 11, A-03): the GEMINI branch used to
-        # check ONLY config.api_key and never the OAuth sign-in — an
-        # OAuth-only sign-in failed pre-flight and the session fell
-        # back to local even though Gemini could serve. A sign-in is
-        # a credential exactly like a key: either one serves.
-        if gemini_key_present or gemini_oauth_signed_in:
-            how = ("API key is present" if gemini_key_present
-                   else "signed in with Google")
+        if gemini_oauth_signed_in:
             return {"ok": True,
-                    "reason": f"gemini engine: {how}",
+                    "reason": "gemini engine: signed in with Google",
                     "engine": engine, "serves": "model",
-                    "checked": ["gemini key present"
-                                if gemini_key_present
-                                else "gemini OAuth sign-in"]}
+                    "checked": ["gemini OAuth sign-in"]}
+        if gemini_key_present:
+            return {"ok": False,
+                    "reason": ("gemini engine: an API key is saved, "
+                               "but Gemini runs on the Google "
+                               "sign-in, which is not done"),
+                    "engine": engine, "serves": None,
+                    "checked": ["gemini OAuth sign-in",
+                                "gemini key present"]}
         return {"ok": False,
-                "reason": ("gemini engine: no API key is configured "
-                           "and not signed in with Google"),
+                "reason": "gemini engine: not signed in with Google",
                 "engine": engine, "serves": None,
-                "checked": ["gemini key present",
-                            "gemini OAuth sign-in"]}
+                "checked": ["gemini OAuth sign-in"]}
     if engine in TEXT_PROVIDERS:
         # Wave 2 Track A (Phase 11): one branch for every text
         # provider — the old fallthrough checked every unknown

@@ -279,9 +279,10 @@ class ChatStreamMixin:
     def _chat_send_mode(self) -> str:
         """What the send button does right now: "stop" while a
         turn is in flight — a reply streaming, a typed send
-        still going, or the thinking bubble up — "send"
-        otherwise. One button, one place, always visible. The
-        mode is derived from live state on every sync, so a
+        still going, the thinking bubble up, or the voice still
+        speaking a block reply whose text already landed —
+        "send" otherwise. One button, one place, always visible.
+        The mode is derived from live state on every sync, so a
         completed send or a landed reply flips it back without
         any thread hopping from the worker callback."""
         live = getattr(self, "_live_reply", None)
@@ -291,6 +292,8 @@ class ChatStreamMixin:
         if fut is not None and not fut.done():
             return "stop"
         if getattr(self, "_thinking_row", None) is not None:
+            return "stop"
+        if getattr(self, "_chat_voice_state", "") == "Speaking":
             return "stop"
         return "send"
 
@@ -382,6 +385,15 @@ class ChatStreamMixin:
                     self, "_chat_send_text", None)
                 self._hide_thinking_bubble()
                 self._add_system("Stopped.")
+                self._sync_send_button()
+                return True
+            if getattr(self, "_chat_voice_state", "") == "Speaking":
+                try:
+                    audio_manager.interrupt_playback()
+                except Exception:
+                    pass
+                self._stop_active_session_turn()
+                self._chat_voice_state = ""
                 self._sync_send_button()
                 return True
             return False
@@ -639,9 +651,6 @@ class ChatStreamMixin:
         the live draft of what was heard; this line is the
         state, not a second preview."""
         try:
-            lbl = getattr(self, "_voice_state_lbl", None)
-            if lbl is None:
-                return
             if getattr(self, "_dictation_mode", False):
                 text = "Dictating"
             elif "THINKING" in (status_upper or ""):
@@ -652,6 +661,12 @@ class ChatStreamMixin:
                 text = "Listening"
             else:
                 text = ""
+            if getattr(self, "_chat_voice_state", None) != text:
+                self._chat_voice_state = text
+                self._sync_send_button()
+            lbl = getattr(self, "_voice_state_lbl", None)
+            if lbl is None:
+                return
             if lbl.text() != text:
                 lbl.setText(text)
             lbl.setVisible(bool(text))

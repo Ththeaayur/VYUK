@@ -137,7 +137,7 @@ class BrowserConnectTests(unittest.TestCase):
         self._pg.clear_session_grants()
         self._tmp.cleanup()
 
-    def _run_flow(self, ready):
+    def _run_flow(self, ready, browser="chrome"):
         import gui.browser_connect_widget as widget_mod
         from gui.browser_connect_widget import BrowserConnectWidget
         from voice_assistant.core.browser import (
@@ -154,13 +154,17 @@ class BrowserConnectTests(unittest.TestCase):
                 return_value=(False, "not connected yet")),
             mock.patch.object(
                 live_route, "detect_browser",
-                return_value="chrome"),
+                return_value=browser),
             mock.patch.object(
                 live_route, "store_listing_ready",
                 return_value=ready),
             mock.patch.object(
                 live_route, "bundled_extension_dir",
                 return_value="/tmp/vyuk/browser_extension"),
+            mock.patch.object(
+                live_route, "bundled_extension_manifest",
+                return_value=("/tmp/vyuk/browser_extension/"
+                              "manifest.json")),
             mock.patch.object(
                 live_route, "store_url",
                 return_value="https://example.test/store"),
@@ -187,6 +191,19 @@ class BrowserConnectTests(unittest.TestCase):
                       result["message"])
         self.assertIn("Connect Chrome directly instead",
                       result["message"])
+
+    def test_firefox_pre_store_names_the_manifest_file(self):
+        result, opened = self._run_flow(ready=False,
+                                        browser="firefox")
+        self.assertEqual(result["state"], "extension-awaiting")
+        self.assertEqual(opened, [])
+        self.assertIn("about:debugging", result["message"])
+        self.assertIn("Load Temporary Add-on", result["message"])
+        self.assertIn("/tmp/vyuk/browser_extension/manifest.json",
+                      result["message"])
+        self.assertIn("Firefox restart", result["message"])
+        self.assertNotIn("Install Add-on From File",
+                         result["message"])
 
     def test_published_listing_opens_the_store_page(self):
         result, opened = self._run_flow(ready=True)

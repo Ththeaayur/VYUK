@@ -162,12 +162,14 @@ class TestPreflightA03(unittest.TestCase):
             "gemini", gemini_key_present=False,
             gemini_oauth_signed_in=True)["ok"])
 
-    def test_gemini_serves_on_key_alone(self):
+    def test_gemini_key_alone_does_not_serve(self):
         from core.brain import engine_health as eh
 
-        self.assertTrue(eh.can_serve(
+        out = eh.can_serve(
             "gemini", gemini_key_present=True,
-            gemini_oauth_signed_in=False)["ok"])
+            gemini_oauth_signed_in=False)
+        self.assertFalse(out["ok"])
+        self.assertIn("Google sign-in", out["reason"])
 
     def test_gemini_refuses_with_neither(self):
         from core.brain import engine_health as eh

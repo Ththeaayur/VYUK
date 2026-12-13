@@ -433,12 +433,25 @@ class BrowserConnectWidget(QWidget):
             folder = ""
         pages = {"chrome": "chrome://extensions",
                  "edge": "edge://extensions",
-                 "firefox": "about:addons"}
+                 "firefox": "about:debugging"}
         page = pages.get(browser, "chrome://extensions")
         if browser == "firefox":
+            manifest = ""
+            try:
+                manifest = str(
+                    _route.bundled_extension_manifest() or "")
+            except Exception:
+                manifest = ""
             step = (
-                f"open {page}, choose Install Add-on From File, "
-                "and pick the add-on file VYUK ships")
+                f"open {page}, choose This Firefox, choose "
+                "Load Temporary Add-on, and pick this file: "
+                + (manifest or "manifest.json inside the "
+                               "browser_extension folder inside "
+                               "VYUK")
+                + " (Firefox removes a temporary add-on when "
+                  "it closes, so this step repeats after a "
+                  "Firefox restart until the store listing "
+                  "exists)")
         else:
             step = (
                 f"open {page}, turn on Developer mode, choose "

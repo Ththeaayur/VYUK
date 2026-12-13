@@ -238,6 +238,10 @@ class _Base(unittest.TestCase):
         self.assertIsInstance(out, dict)
         self.assertEqual(out.get("status"), "success", str(out))
 
+    def assert_failure(self, out):
+        self.assertIsInstance(out, dict)
+        self.assertEqual(out.get("status"), "failure", str(out))
+
 
 class _FocusBase(_Base):
     """Adds a temp DATA_DIR: focus_session resolves its record path
@@ -444,14 +448,14 @@ class DesktopSeamTests(_Base):
 
     def test_browser_read_no_session(self):
         out = self.call("browser_read", {"action": "title_url"})
-        self.assert_success(out)
+        self.assert_failure(out)
         self.assertIn("No controllable browser session is active.",
                       _body(out))
 
     def test_browser_click_no_session(self):
         out = self.call("browser_click",
                         {"target": "definitely_not_present_xyz"})
-        self.assert_success(out)
+        self.assert_failure(out)
         self.assertIn("No controllable browser session is active.",
                       _body(out))
 
@@ -459,7 +463,7 @@ class DesktopSeamTests(_Base):
         out = self.call("browser_type",
                         {"target": "definitely_not_present_xyz",
                          "text": "hi"})
-        self.assert_success(out)
+        self.assert_failure(out)
         self.assertIn("No controllable browser session is active.",
                       _body(out))
 
@@ -500,7 +504,7 @@ class DesktopSeamTests(_Base):
 
     def test_lock_screen_headless(self):
         out = self.call("lock_screen", {})
-        self.assert_success(out)
+        self.assert_failure(out)
         self.assertIn("I tried to lock this PC with xdg-screensaver, "
                       "but it failed", _body(out))
 
@@ -789,7 +793,8 @@ class LiveNetworkTests(_Base):
     def test_web_search(self):
         out = self.call("web_search",
                         {"query": "probe_xyz_unlikely_query"})
-        self.assert_success(out)
+        self.assertIn(out.get("status"), ("success", "failure"),
+                      str(out))
         body = _body(out)
         self.assertTrue("no instant answer" in body
                         or "http" in body

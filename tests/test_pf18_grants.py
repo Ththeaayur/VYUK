@@ -1589,8 +1589,10 @@ class WebSearchFallbackGateTests(unittest.TestCase):
                         lambda url: calls.append(url) or True):
             with mock.patch("urllib.request.urlopen",
                             side_effect=RuntimeError("net down")):
-                result = tools.execute(
-                    "web_search", {"query": "test query"})["result"]
+                out = tools.execute(
+                    "web_search", {"query": "test query"})
+        result = out.get("result") or out.get("message", "")
+        self.assertEqual(out.get("status"), "failure", out)
         self.assertEqual(calls, [])
         self.assertIn("Web search failed", result)
         self.assertNotIn("opened your browser", result)
@@ -1609,8 +1611,9 @@ class WebSearchFallbackGateTests(unittest.TestCase):
                         lambda url: calls.append(url) or True):
             with mock.patch("urllib.request.urlopen",
                             side_effect=RuntimeError("net down")):
-                result = tools.execute(
-                    "web_search", {"query": "test query"})["result"]
+                out = tools.execute(
+                    "web_search", {"query": "test query"})
+        result = out.get("result") or out.get("message", "")
         self.assertEqual(
             calls, ["https://duckduckgo.com/?q=test+query"])
         self.assertIn("I opened your browser", result)

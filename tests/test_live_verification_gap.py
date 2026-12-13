@@ -201,6 +201,8 @@ class LiveGapAbsenceTests(unittest.TestCase):
         old_raw = vm._backend_raw_full_frame
         vm._routed_backend = lambda: object()
         vm._backend_raw_full_frame = lambda backend: (frame.copy(), None)
+        from core import capture_guard
+        capture_guard.set_windows_probe(lambda: [])
         try:
             mgr.capture_screen(marks=False)
             slot = mgr.last_sent_frame()
@@ -209,6 +211,7 @@ class LiveGapAbsenceTests(unittest.TestCase):
             self.assertNotIn("delivery", slot)
             self.assertNotIn("delivered", slot.get("record") or {})
         finally:
+            capture_guard.clear_windows_probe()
             vm._routed_backend = old_routed
             vm._backend_raw_full_frame = old_raw
 

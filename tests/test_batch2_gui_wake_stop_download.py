@@ -189,6 +189,121 @@ class StopReachTests(unittest.TestCase):
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")
+class SpeakingStopTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_alias()
+        cls.app = _QA.instance() or _QA([])
+
+    def _stub(self):
+        import gui.window_chat_stream as wcs
+
+        self._wcs = wcs
+        fake = _FakeSession("local")
+        orig_session = wcs.live_session
+        wcs.live_session = fake
+        self.addCleanup(setattr, wcs, "live_session", orig_session)
+        cuts = []
+        orig_audio = wcs.audio_manager
+        wcs.audio_manager = SimpleNamespace(
+            interrupt_playback=lambda: cuts.append("cut"))
+        self.addCleanup(setattr, wcs, "audio_manager", orig_audio)
+        stub = SimpleNamespace(
+            _live_reply=None,
+            _typed_send_future=None,
+            _thinking_row=None,
+            _dictation_mode=False,
+            _voice_state_lbl=None,
+        )
+        stub._sync_send_button = lambda: None
+        from gui.window_chat_stream import ChatStreamMixin
+
+        stub._stop_active_session_turn = (
+            lambda s=stub: ChatStreamMixin
+            ._stop_active_session_turn(s))
+        return stub, fake, cuts
+
+    def test_speaking_keeps_stop_after_text_lands(self):
+        from gui.window_chat_stream import ChatStreamMixin
+
+        stub, _fake, _cuts = self._stub()
+        ChatStreamMixin._chat_voice_state_update(stub, "SPEAKING")
+        self.assertEqual(
+            ChatStreamMixin._chat_send_mode(stub), "stop")
+        ChatStreamMixin._chat_voice_state_update(stub, "LISTENING")
+        self.assertEqual(
+            ChatStreamMixin._chat_send_mode(stub), "send")
+
+    def test_stop_click_cuts_speaking_block_reply(self):
+        from gui.window_chat_stream import ChatStreamMixin
+
+        stub, fake, cuts = self._stub()
+        ChatStreamMixin._chat_voice_state_update(stub, "SPEAKING")
+        self.assertTrue(ChatStreamMixin._stop_live_reply(stub))
+        self.assertEqual(cuts, ["cut"])
+        self.assertEqual(
+            fake.calls, ["stop_reply", "interrupt_in_flight"])
+        self.assertEqual(
+            ChatStreamMixin._chat_send_mode(stub), "send")
+
+
+@unittest.skipUnless(_QT, "Qt unavailable")
+class DisconnectEndsBrowserGoalTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_alias()
+        cls.app = _QA.instance() or _QA([])
+
+    def _stub(self, connected):
+        import gui.window_session_connection as wsc
+        import voice_assistant.core.browser.extension_route as route
+
+        self._wsc = wsc
+        ended = []
+        orig_end = route.end_browser_goal
+        route.end_browser_goal = lambda: ended.append(True)
+        self.addCleanup(setattr, route, "end_browser_goal", orig_end)
+        orig_session = wsc.live_session
+        wsc.live_session = SimpleNamespace(is_connected=connected)
+        self.addCleanup(setattr, wsc, "live_session", orig_session)
+        stub = SimpleNamespace(
+            worker=SimpleNamespace(
+                is_alive=lambda: True, stop=lambda: None),
+            _connected=connected,
+            _intentional_disconnect=False,
+        )
+        stub._cancel_reconnect = lambda: None
+        stub._on_status = lambda status: None
+        from gui.window_session_connection import (
+            SessionConnectionMixin)
+
+        stub._mark_session_provenance = (
+            SessionConnectionMixin._mark_session_provenance)
+        stub._end_browser_goal = (
+            SessionConnectionMixin._end_browser_goal)
+        stub._connection_in_flight = (
+            lambda s=stub: SessionConnectionMixin
+            ._connection_in_flight(s))
+        return stub, ended
+
+    def test_disconnect_ends_browser_goal(self):
+        from gui.window_session_connection import (
+            SessionConnectionMixin)
+
+        stub, ended = self._stub(connected=True)
+        SessionConnectionMixin._toggle_connection(stub)
+        self.assertEqual(ended, [True])
+
+    def test_cancelled_start_ends_browser_goal(self):
+        from gui.window_session_connection import (
+            SessionConnectionMixin)
+
+        stub, ended = self._stub(connected=False)
+        SessionConnectionMixin._toggle_connection(stub)
+        self.assertEqual(ended, [True])
+
+
+@unittest.skipUnless(_QT, "Qt unavailable")
 class FirstRunDownloadConsentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -244,6 +359,94 @@ class FirstRunDownloadConsentTests(unittest.TestCase):
         self.assertTrue(dlg._download_metered_deferred)
         self.assertIn("metered", dlg._step_time.text())
         self.assertIn("GB", dlg._step_time.text())
+
+
+class LiteDownloadGateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_alias()
+
+    def _session(self, wanted, metered=False, paused=False):
+        import voice_assistant.core.config_spec as config_spec
+        import voice_assistant.core.power_policy as power_policy
+        import voice_assistant.core.voice.lite_client_session as lcs
+
+        self._lcs = lcs
+        started = []
+        orig_assets = lcs.local_assets
+        lcs.local_assets = SimpleNamespace(
+            brain_ready=lambda: False,
+            whisper_ready=lambda: False,
+            voice_ready=lambda: False,
+            downloads=SimpleNamespace(
+                is_running=lambda: False,
+                start=lambda cb: started.append(cb)),
+            pack_progress=lambda: {
+                "state": "paused" if paused else "idle"},
+            auto_start_allowed=lambda: True,
+        )
+        self.addCleanup(setattr, lcs, "local_assets", orig_assets)
+        store = {"setup/local_pack_wanted": wanted, "onboarded": True}
+        orig_contains = config_spec.qsettings_contains
+        orig_get = config_spec.qsettings_get
+        config_spec.qsettings_contains = (
+            lambda key, settings=None: key in store)
+        config_spec.qsettings_get = (
+            lambda key, settings=None: store.get(key, False))
+        self.addCleanup(
+            setattr, config_spec, "qsettings_contains", orig_contains)
+        self.addCleanup(setattr, config_spec, "qsettings_get", orig_get)
+        orig_metered = power_policy.detect_metered
+        power_policy.detect_metered = lambda reader=None: metered
+        self.addCleanup(
+            setattr, power_policy, "detect_metered", orig_metered)
+        return lcs.LiteLiveSession(), started
+
+    def test_deferred_pack_is_not_downloaded_by_lite(self):
+        session, started = self._session(wanted=False)
+        session._kick_downloads()
+        self.assertEqual(started, [])
+
+    def test_metered_connection_holds_lite_download(self):
+        session, started = self._session(wanted=True, metered=True)
+        session._kick_downloads()
+        self.assertEqual(started, [])
+
+    def test_paused_download_is_not_resumed_by_lite(self):
+        session, started = self._session(wanted=True, paused=True)
+        session._kick_downloads()
+        self.assertEqual(started, [])
+
+    def test_wanted_pack_still_downloads_via_lite(self):
+        session, started = self._session(wanted=True)
+        session._kick_downloads()
+        self.assertEqual(len(started), 1)
+
+
+@unittest.skipUnless(_QT, "Qt unavailable")
+class MeteredDeferralPersistTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_alias()
+        cls.app = _QA.instance() or _QA([])
+
+    def test_metered_deferral_persists_pack_not_wanted(self):
+        from gui.onboarding import OnboardingDialog
+        import gui.onboarding_flow as flow
+
+        dlg = OnboardingDialog()
+        self.addCleanup(dlg.deleteLater)
+        dlg.brain_choice = "both"
+        dlg._download_deferred = False
+        dlg._download_metered_deferred = True
+        written = {}
+        orig = flow.qsettings_set_noted
+        flow.qsettings_set_noted = (
+            lambda key, value, settings=None: written.__setitem__(
+                key, value))
+        self.addCleanup(setattr, flow, "qsettings_set_noted", orig)
+        dlg._persist_brain_choice()
+        self.assertIs(written.get("setup/local_pack_wanted"), False)
 
 
 if __name__ == "__main__":

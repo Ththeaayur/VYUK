@@ -176,7 +176,7 @@ class TestProofChainFrozenGuard(unittest.TestCase):
 
 
 class TestBundledPythonStaging(unittest.TestCase):
-    def test_manifest_lists_bundled_python_pending_staging(self):
+    def test_manifest_lists_bundled_python_verified(self):
         manifest = json.loads(
             (TREE / "installer" / "runtime_manifest.json").read_text(
                 encoding="utf-8"))
@@ -186,7 +186,7 @@ class TestBundledPythonStaging(unittest.TestCase):
                      "_internal/python/python312.zip",
                      "_internal/python/LICENSE.txt"):
             self.assertIn(path, by_path)
-            self.assertEqual(by_path[path]["status"], "pending-staging")
+            self.assertEqual(by_path[path]["status"], "verified")
             self.assertEqual(by_path[path]["verify"], "exists")
 
     def test_spec_stages_bundled_python_under_internal(self):

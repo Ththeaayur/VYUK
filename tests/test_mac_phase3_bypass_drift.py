@@ -8,9 +8,9 @@ census so it can only change deliberately:
    import a win32-family module or use ctypes.windll/WinDLL
    (AST-verified — grep alone inflates the count with comments,
    docstrings and "win32" string literals: grep says 105 files,
-   AST says 78). Any file added to or removed from this set fails
+   AST says 79). Any file added to or removed from this set fails
    the test until the census below is updated on purpose.
-   M1 reconciliation (2026-12-06): grep's 105 = the 78 AST files
+   M1 reconciliation (2026-12-06): grep's 105 = the 79 AST files
    + 27 grep-only phantoms (comments/docstrings/string literals,
    e.g. core/skills_games_classic.py and
    core/funnel/tools_handlers_pack_core1.py mention pywinauto /
@@ -18,7 +18,7 @@ census so it can only change deliberately:
    no windll use — so the scan correctly does NOT catch them and
    needs NO pattern change: a real win32 import added to either
    file later lands in the live set at once). The denominator
-   for the disposition table is the AST 78, not grep's 105.
+   for the disposition table is the AST 79, not grep's 105.
 2. IMPORT SAFETY: no win32-family import and no windll/WinDLL use
    may execute at import time anywhere in the tree (module-level
    statements, recursing into module-level if/try — function and
@@ -57,7 +57,7 @@ def _is_win32_module(name: str) -> bool:
     return first in WIN32_FAMILY or first.startswith("win32")
 
 
-# The 78-file census (Mac Phase 3, base de7e6c0; +5 from the build branches merged to main 2026-12-04; +4 in Mac catch-up M1:
+# The 79-file census (Mac Phase 3, base de7e6c0; +5 from the build branches merged to main 2026-12-04; +4 in Mac catch-up M1:
 # core/backup.py, core/desktop/perception_adapter.py, core/screen_qa.py, gui/theme.py). Paths are relative
 # to the repo root, forward slashes, sorted.
 CENSUS = frozenset({
@@ -67,6 +67,7 @@ CENSUS = frozenset({
     "core/browser/extension_route.py",
     "core/browser/install_register.py",
     "core/browser/viewport_convert.py",
+    "core/capture_guard.py",
     "core/daily_presence.py",
     "core/desktop/clipboard_monitor.py",
     "core/desktop/control_gesture.py",
@@ -182,6 +183,7 @@ DISPOSITIONS = {
     "core/skills_media_audio.py": ("mac-impl", 6, "CoreAudio master via _app_volume_darwin (Phase 6 Group A; D-MAC-9 master-only)"),
     # (c) honest refusal / per-tool mapping in the phase.
     "core/backup.py": ("refusal", 6, "M1: the Recycle Bin is Windows-only — _default_recycle_shell refuses honestly off win32 (explicit platform guard, lazy win32com import never fires on darwin); the rest of backup is portable"),
+    "core/capture_guard.py": ("mac-impl", 3, "window enumeration for the capture denylist runs through desktop control; the only windll use is the win32-guarded process-name lookup, and unavailable enumeration fails closed until the Mac enumeration leg lands"),
     "core/screen_qa.py": ("mac-impl", 3, "M1: evidence providers are injectable and run through the platform capture backend in M3; the only windll use is COM init, now explicitly win32-guarded — never a crash at import on darwin"),
     "core/desktop/control_plus.py": ("refusal", 3, "plan §3 route-or-refuse; win32 code is function-level, import-safe"),
     "core/desktop/control_plus_desktop.py": ("refusal", 3, "plan §3 route-or-refuse; function-level, import-safe"),
@@ -333,7 +335,7 @@ def test_census_matches_live_tree():
         "Files left the win32 census — if the removal is deliberate, "
         "update CENSUS and drop their DISPOSITIONS entry: "
         + ", ".join(removed))
-    assert len(CENSUS) == 78, f"census drifted to {len(CENSUS)} files"
+    assert len(CENSUS) == 79, f"census drifted to {len(CENSUS)} files"
 
 
 def test_no_import_time_win32():

@@ -297,7 +297,10 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "lock_screen": ("lock my pc", "secure the computer"),
     "power_control": ("shutdown", "restart the computer", "turn off the pc", "reboot"),
     "wifi_info": ("which wifi", "network details", "internet connection"),
-    "get_todays_schedule": ("my day today", "meetings today", "agenda"),
+    "get_todays_schedule": ("my day today", "meetings today", "agenda",
+                            "what's my schedule today",
+                            "my schedule today",
+                            "show me my calendar"),
     # Round-3 fix Q6: the briefing tool owns the morning-briefing
     # ask ("give me my morning briefing", "what's on today") — the
     # bare schedule ask ("my day today") stays with
@@ -347,7 +350,7 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "search_email": ("find an email", "look through my mail"),
     "find_files": ("locate a file", "search my documents"),
     "file_control": ("delete a file", "move a file", "rename",
-                     "create a file"),
+                     "create a file", "make an app"),
     "quick_math": ("calculate", "what is the sum", "arithmetic"),
     # v5.52 (item 5): "search youtube for …" is a browser-driving
     # request (open the site, use its search) — web_search kept
@@ -441,13 +444,19 @@ TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
                    "email reply"),
     "write_file": ("write a python script", "write code",
                    "create a script", "write a program",
-                   "write a script", "python script file"),
+                   "write a script", "python script file",
+                   "make an app", "build an app", "create an app",
+                   "make a game", "build a game", "create a game",
+                   "make a program", "build a program",
+                   "make a small game"),
     "create_calendar_event": ("schedule a meeting",
                               "book a meeting",
                               "set up a meeting",
                               "create a calendar event",
                               "add an event to my calendar",
-                              "schedule an appointment"),
+                              "schedule an appointment",
+                              "make an appointment",
+                              "book an appointment"),
     "write_spreadsheet": ("create a spreadsheet",
                           "make a spreadsheet",
                           "excel spreadsheet",
@@ -594,10 +603,12 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                         "composition: write a Python script using "
                         "python-pptx or openpyxl with write_file, "
                         "then run it with run_command. That run "
-                        "step depends on the bundled Python "
-                        "runtime, which is staged but not yet in "
-                        "a shipped build, so on an installed copy "
-                        "today it may not run - say that plainly "
+                        "step uses the bundled Python runtime "
+                        "that ships in the installer. Third-party "
+                        "libraries such as python-pptx and "
+                        "openpyxl may not be importable by that "
+                        "interpreter on an installed copy, so if "
+                        "the import fails, say that plainly "
                         "instead of promising the file. There is "
                         "no python-docx in the bundle, so Word "
                         "conversion has no such path today. "
@@ -668,10 +679,11 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
                         "composition: write a Python script that "
                         "uses python-pptx with write_file, then "
                         "run it with run_command to produce the "
-                        ".pptx file. That run step depends on the "
-                        "bundled Python runtime, which is staged "
-                        "but not yet in a shipped build, so on an "
-                        "installed copy today it may not run - "
+                        ".pptx file. That run step uses the "
+                        "bundled Python runtime that ships in "
+                        "the installer. python-pptx may not be "
+                        "importable by that interpreter on an "
+                        "installed copy, so if the import fails, "
                         "say that plainly instead of promising "
                         "the file, and offer the script either "
                         "way."),
@@ -744,7 +756,7 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "id": "game-vs-music",
         "groups": (("play",), ("minesweep", "2048", "solitaire",
                                "dino")),
-        "forbidden": ("play_music", "media_control"),
+        "forbidden": ("play_music", "media_control", "compose_song"),
         "reason": "playing a game on screen is not playing music",
         "unsupported": None,
     },
@@ -779,6 +791,18 @@ NEGATIVE_PAIRS: tuple[dict[str, Any], ...] = (
         "groups": (("play",), ("dino",)),
         "forbidden": ("play_game",),
         "reason": "play_game has no Dino game; the reflex loop plays Dino",
+        "unsupported": None,
+    },
+    {
+        "id": "build-app-game-vs-launch-play",
+        "groups": (("make", "build", "create"),
+                   ("app", "game", "application", "program")),
+        "forbidden": ("launch_application", "close_application",
+                      "play_music", "play_game", "reflex_game",
+                      "media_control", "compose_song"),
+        "reason": ("making an app or game is building one with "
+                   "the file and run tools, not launching or "
+                   "playing one"),
         "unsupported": None,
     },
 )

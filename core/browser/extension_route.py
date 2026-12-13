@@ -313,9 +313,10 @@ def end_browser_goal():
     via a goal-end command (it clears its wake alarm and
     disconnects) and clear the channel goal — which also drains
     any commands the ended goal queued (C-L7). Called on
-    session end by :func:`end_browser_session`, which is
-    registered with ``atexit`` when the channel first starts,
-    so a goal never outlives the app session that began it."""
+    in-app session disconnect by the window, and on app exit by
+    :func:`end_browser_session` (registered with ``atexit`` when
+    the channel first starts), so a goal never outlives the
+    session that began it."""
     channel = _CHANNEL
     if channel is None or channel.server is None:
         return False
@@ -508,6 +509,21 @@ def bundled_extension_dir():
 
         folder = _manifest_path().parent
         return str(folder) if folder.is_dir() else ""
+    except Exception:
+        return ""
+
+
+def bundled_extension_manifest():
+    """The shipped extension manifest.json as a string, for
+    the Firefox pre-store path: no signed .xpi ships, so
+    Firefox loads the unpacked copy as a temporary add-on
+    from this exact file. Empty string when it cannot be
+    found. Never raises."""
+    try:
+        from .extension_ids import _manifest_path
+
+        manifest = _manifest_path()
+        return str(manifest) if manifest.is_file() else ""
     except Exception:
         return ""
 

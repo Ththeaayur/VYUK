@@ -814,11 +814,12 @@ class CanServeTests(unittest.TestCase):
         self.assertEqual(["gemini OAuth sign-in"], result["checked"])
         self.assertIn("signed in with Google", result["reason"])
 
-    def test_gemini_serves_on_key_alone(self):
+    def test_gemini_key_alone_does_not_serve(self):
         result = eh.can_serve("gemini", gemini_key_present=True,
                               gemini_oauth_signed_in=False)
-        self.assertTrue(result["ok"])
-        self.assertEqual(["gemini key present"], result["checked"])
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["serves"])
+        self.assertIn("Google sign-in", result["reason"])
 
     def test_gemini_unservable_with_neither(self):
         result = eh.can_serve("gemini", gemini_key_present=False,

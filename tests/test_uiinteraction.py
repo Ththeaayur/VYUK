@@ -657,28 +657,31 @@ class TestProviderClarityQt(unittest.TestCase):
             "deepseek", host.combo_cloud_provider.currentData())
 
     # -- Gemini saves ------------------------------------------------
-    def test_gemini_save_on_cloud_with_other_selected_offers(self):
+    def test_gemini_save_never_claims_readiness(self):
         host = self._host("gemini", "deepseek")
         self._row(host, "gemini")
         from voice_assistant.core.gui_facade import config
         with mock.patch.object(config, "save_api_key"):
             host._save_provider_key("gemini")
+        self.assertEqual([], host.offer_calls)
         self.assertEqual(
-            [("gemini", "Gemini", False)], host.offer_calls)
-        self.assertEqual(
-            "gemini", host.combo_cloud_provider.currentData())
-        self.assertTrue(any("ready to Connect" in n
+            "deepseek", host.combo_cloud_provider.currentData())
+        self.assertTrue(any("does not connect Gemini" in n
                             for n in host.notices))
+        self.assertFalse(any("ready to Connect" in n
+                             for n in host.notices))
 
-    def test_gemini_save_on_cloud_with_gemini_selected_is_ready(self):
+    def test_gemini_save_on_cloud_names_sign_in(self):
         host = self._host("gemini", "gemini")
         self._row(host, "gemini")
         from voice_assistant.core.gui_facade import config
         with mock.patch.object(config, "save_api_key"):
             host._save_provider_key("gemini")
         self.assertEqual([], host.offer_calls)
-        self.assertTrue(any("ready to Connect" in n
+        self.assertTrue(any("Google sign-in" in n
                             for n in host.notices))
+        self.assertFalse(any("ready to Connect" in n
+                             for n in host.notices))
 
     # -- the active brain path label ---------------------------------
     def test_active_brain_path_names(self):

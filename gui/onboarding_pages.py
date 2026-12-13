@@ -286,14 +286,14 @@ class PagesMixin:
         # pushes the "Meet VYUK" title below the scroll viewport's
         # fold at the default 780x560 dialog (sliced mid-glyph),
         # and entirely off-screen at 760 wide, where the nav hint
-        # wraps taller and the viewport shrinks to 319. Cap this
-        # instance at 240: 240 + spacing + title block (68) = 314
-        # fits the 336 viewport at 780 and the 319 viewport at
+        # wraps taller and the viewport shrinks to 304. Cap this
+        # instance at 224: 224 + spacing + title block (68) = 298
+        # fits the 336 viewport at 780 and the 304 viewport at
         # 760, title and body both above the fold. A maximum, not
         # a fixed size, so the orb can still shrink on a smaller
         # resized dialog. The Home hero orb is a separate instance,
         # untouched.
-        orb.setMaximumSize(240, 240)
+        orb.setMaximumSize(224, 224)
         orb.set_state("IDLE")
         layout.addWidget(orb, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._title_block(
@@ -892,8 +892,9 @@ class PagesMixin:
             "50 cloud turns a day on this device, limited and "
             "best-effort, not unlimited. When it is used up for "
             "the day, the on-device brain takes over until it "
-            "resets at midnight Pacific. Your own provider key "
-            "is not counted against this limit.")
+            "resets at midnight Pacific. Your own key for "
+            "another provider is not counted against this "
+            "limit.")
         allowance_hint.setObjectName("muted")
         allowance_hint.setWordWrap(True)
         layout.addWidget(allowance_hint)

@@ -387,6 +387,17 @@ class TrunkPasswordTests(unittest.TestCase):
         self.assertIn("do not put the trunk password", err)
         self.assertNotIn("secret", err)
 
+    def test_password_alias_keys_are_refused(self):
+        for key in ("password", "passwd", "secret", "Password",
+                    "PASS", " Secret "):
+            with self.subTest(key=key):
+                trunk, err = va.parse_trunk(json.dumps({
+                    "host": "sip.example.com", "user": "alice",
+                    key: "hunter2"}), _prompt=lambda h, u: "hunter2")
+                self.assertIsNone(trunk)
+                self.assertIn("do not put the trunk password", err)
+                self.assertNotIn("hunter2", err)
+
     def test_password_comes_from_operator_dialog(self):
         seen = []
 

@@ -34,10 +34,13 @@ honest, "nothing connected yet", until first device):
   token storage in this module. The Settings surface stores it via
   core/home_assistant_config.py and the protected secrets store.
 - HTTPS uses normal certificate verification, never silently
-  disabled. Plain HTTP is allowed only to a private/LAN address,
-  with a plain warning at setup that the hub token then travels
+  disabled, and is allowed to a hub outside the home network.
+  Plain HTTP is allowed only to a private/LAN address, with a
+  plain warning at setup that the hub token then travels
   unencrypted on that network. The token is never sent over HTTP
-  to a non-private address, and non-LAN hubs are refused outright.
+  to a non-private address. Service calls still pass the HM-1
+  gate, which is LAN-only, so an off-LAN hub reads but does not
+  take commands.
 - Areas, devices and entities come from the WebSocket registries
   (config/area_registry/list, config/device_registry/list,
   config/entity_registry/list). Home Assistant has no REST
@@ -101,11 +104,6 @@ def _certificate_error(host: str) -> "HomeAssistantError":
 def _assert_token_transport_allowed(config) -> None:
     scheme = str(getattr(config, "scheme", "") or "").lower()
     if scheme == "https":
-        if not reach.is_lan_target(config.host).ok:
-            raise HomeAssistantError(
-                "config",
-                "host refused by the LAN gate: non-LAN Home "
-                "Assistant target refused; LAN-only")
         return
     if scheme == "http":
         if reach.is_lan_target(config.host).ok:
@@ -114,8 +112,7 @@ def _assert_token_transport_allowed(config) -> None:
             "config",
             "plain HTTP is refused outside your home network: the "
             "hub token would travel unencrypted, so HTTPS is "
-            "required there - and VYUK only connects to hubs on "
-            "your home network.")
+            "required there.")
     raise HomeAssistantError(
         "config", "Home Assistant address must start with http:// "
         "or https://")
@@ -157,15 +154,17 @@ def _parse_json(body: bytes, what: str) -> object:
 class HomeAssistantConfig:
     """Connection settings for one Home Assistant instance.
 
-    ``host`` must be a strict LAN target (HM-1: RFC1918 + loopback +
-    link-local; unresolvable or public hosts refuse fail-closed),
-    given either bare or as an http:// or https:// endpoint with an
-    optional port. ``token`` is a long-lived access token, supplied
+    ``host`` is given either bare or as an http:// or https://
+    endpoint with an optional port. Plain HTTP requires a strict
+    LAN target (HM-1: RFC1918 + loopback + link-local;
+    unresolvable or public hosts refuse fail-closed); HTTPS is
+    allowed off-LAN with normal certificate and hostname
+    verification. ``token`` is a long-lived access token, supplied
     explicitly by the owner - never read from the environment,
     never logged, never stored by this module. Plain HTTP is
     allowed only because the host is on the home network, and
     ``warning`` then carries the plain-words warning setup must
-    show. HTTPS keeps normal certificate and hostname verification.
+    show.
     """
 
     host: str
@@ -219,17 +218,12 @@ class HomeAssistantConfig:
             raise HomeAssistantError("config", "a long-lived access token is required (empty token refused)")
         if not isinstance(self.timeout, (int, float)) or self.timeout <= 0:
             raise HomeAssistantError("config", f"timeout must be positive, got {self.timeout!r}")
-        lan = reach.is_lan_target(self.host)
-        if not lan.ok:
-            if self.scheme == "http":
-                raise HomeAssistantError(
-                    "config",
-                    "plain HTTP is refused outside your home "
-                    "network: the hub token would travel "
-                    "unencrypted, so HTTPS is required there - "
-                    "and VYUK only connects to hubs on your home "
-                    "network.")
-            raise HomeAssistantError("config", f"host refused by the LAN gate: {lan.detail}")
+        if self.scheme == "http" and not reach.is_lan_target(self.host).ok:
+            raise HomeAssistantError(
+                "config",
+                "plain HTTP is refused outside your home "
+                "network: the hub token would travel "
+                "unencrypted, so HTTPS is required there.")
 
     @property
     def warning(self) -> str:

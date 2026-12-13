@@ -100,21 +100,46 @@ class ShellSidebarMixin:
             layout.addStretch()
         return page
 
+    def _build_chrome_safely(self, name, builder):
+        """Build one piece of shell chrome (titlebar, sidebar,
+        banner, status strip); a builder failure degrades to a
+        plain placeholder in the same slot instead of taking the
+        whole window down at boot."""
+        try:
+            widget = builder()
+        except Exception as exc:
+            print(f"[Shell] {name} failed to build: {exc!r}")
+            widget = None
+        if widget is None:
+            widget = QWidget()
+            layout = QVBoxLayout(widget)
+            label = QLabel(
+                f"The {name} could not load. "
+                "The rest of VYUK still works.")
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        return widget
+
     def _build_ui(self):
         self.shell = AppShell()
         self.setCentralWidget(self.shell)
         # v5.24 (E32): the saved translucent-shell preference
         # applies from the first frame.
-        self._apply_saved_glass()
+        try:
+            self._apply_saved_glass()
+        except Exception:
+            pass
         root = QVBoxLayout(self.shell)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._build_titlebar())
+        root.addWidget(self._build_chrome_safely(
+            "titlebar", self._build_titlebar))
 
         content = QHBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
-        content.addWidget(self._build_sidebar())
+        content.addWidget(self._build_chrome_safely(
+            "sidebar", self._build_sidebar))
         # v3.2: the page column carries the setup banner above the
         # page stack — a slim strip, visible on every page while the
         # offline pack is still landing, narrating it with real
@@ -122,7 +147,8 @@ class ShellSidebarMixin:
         page_col = QVBoxLayout()
         page_col.setContentsMargins(0, 0, 0, 0)
         page_col.setSpacing(0)
-        page_col.addWidget(self._build_setup_banner())
+        page_col.addWidget(self._build_chrome_safely(
+            "setup banner", self._build_setup_banner))
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_page_safely("Home", self._build_assistant_page))
         self.pages.addWidget(self._build_page_safely("Activity", self._build_activity_page))
@@ -160,12 +186,16 @@ class ShellSidebarMixin:
         # word, below all pages. The strip is built here, once, as a
         # child of the shell (see _build_docked_status_strip);
         # hiding it collapses the row, never the pages.
-        root.addWidget(self._build_docked_status_strip())
+        root.addWidget(self._build_chrome_safely(
+            "status strip", self._build_docked_status_strip))
 
         self._grip = QSizeGrip(self.shell)
         self._grip.setFixedSize(16, 16)
         self._grip.setStyleSheet("background: transparent;")
-        self._apply_main_tab_order()
+        try:
+            self._apply_main_tab_order()
+        except Exception:
+            pass
 
 
     def _apply_main_tab_order(self):

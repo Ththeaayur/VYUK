@@ -228,8 +228,10 @@ class HealthTests(unittest.TestCase):
             "model")
         self.assertFalse(
             eh.can_serve("gemini", gemini_key_present=False)["ok"])
-        self.assertTrue(
+        self.assertFalse(
             eh.can_serve("gemini", gemini_key_present=True)["ok"])
+        self.assertTrue(
+            eh.can_serve("gemini", gemini_oauth_signed_in=True)["ok"])
         self.assertFalse(eh.can_serve("bogus")["ok"])
 
     def test_unservable_cloud_goes_straight_to_local(self):
@@ -239,7 +241,10 @@ class HealthTests(unittest.TestCase):
                     "engine": Engine.GEMINI, "serves": None,
                     "checked": ["gemini key present"]})
         self.assertIs(mixin._engine, Engine.LOCAL)
-        self.assertEqual(mixin._fallback_reason, "TEST: no API key")
+        self.assertEqual(mixin._fallback_reason,
+                         "You are not signed in with Google yet, so "
+                         "the on-device brain is serving. Sign in "
+                         "in Settings to use the cloud brain.")
         self.assertFalse(mixin._frozen_override)
 
 

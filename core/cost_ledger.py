@@ -801,7 +801,12 @@ class CostLedger:
         the cap counts only recorded turns. Returns 0 (no row).
         The preflight before the turn still runs (the cap is
         checked against recorded spend, not against the private
-        turn)."""
+        turn). A private shared-pool turn (Live, or cloud-text
+        on a Gemini model) still notes the aggregate pool_calls
+        count, mirroring the row predicate cloud_requests_day
+        uses, so private use counts against the daily cap
+        without recording the turn; BYOK cloud-text models
+        never count, private or not."""
         if brain not in ("live", "cloud_text", "local"):
             raise ValueError(f"unknown brain: {brain!r}")
         if measurement not in _MEASUREMENTS:
@@ -813,6 +818,10 @@ class CostLedger:
         if private_mode_on is not None and private_mode_on():
             if brain == "live":
                 self._note_pool_call("live", "gemini")
+            elif brain == "cloud_text" and str(
+                    model or "").strip().lower().startswith(
+                        "gemini"):
+                self._note_pool_call("cloud_text", "gemini")
             return 0
         stamp = time.time() if ts is None else float(ts)
         local = time.localtime(stamp)
@@ -1129,7 +1138,8 @@ class CostLedger:
         — naive datetimes read as UTC). A turn counts only once
         its row lands: a Live turn counts at turn end, a
         cloud-text turn when its call returns. A private-mode
-        Live turn writes no turn row, only the aggregate
+        shared-pool turn (Live, or cloud-text on a Gemini
+        model) writes no turn row, only the aggregate
         pool_calls count, so private use still counts against
         the shared pool without recording the turn.
         Local turns never count. Never raises on a missing table

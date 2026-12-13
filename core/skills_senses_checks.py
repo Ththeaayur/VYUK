@@ -299,12 +299,12 @@ def _transcribe(samples, rate: int) -> str | None:
 
         if not local_assets.whisper_ready():
             return None
+        snapshot = local_assets.whisper_snapshot_path()
+        if snapshot is None:
+            return None
         from faster_whisper import WhisperModel
 
-        bundled = local_assets.bundled_whisper_path()
-        model_arg = (str(bundled) if bundled is not None
-                     else config.whisper_model)
-        model = WhisperModel(model_arg, device="cpu",
+        model = WhisperModel(str(snapshot), device="cpu",
                              compute_type="int8")
         audio = samples.astype("float32") / 32768.0
         segments, _info = model.transcribe(audio)

@@ -626,7 +626,13 @@ def _stt_transcribe(audio_16k, language, _stt=None):
                       "dependency (faster-whisper>=1.0) — install it and "
                       "retry. Nothing was transcribed.")
     try:
-        model = WhisperModel(_STT_MODEL, device="cpu",
+        from .voice import local_assets
+
+        model_arg = local_assets.whisper_model_arg(_STT_MODEL)
+    except Exception:
+        model_arg = _STT_MODEL
+    try:
+        model = WhisperModel(model_arg, device="cpu",
                              compute_type="int8")
         segments_iter, _info = model.transcribe(
             audio_16k, language=language, word_timestamps=False)

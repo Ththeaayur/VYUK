@@ -121,11 +121,18 @@ class _OwnerGuard(unittest.TestCase):
     test — a leaked loop or a left-behind fake would poison the
     next test in this process."""
 
+    def setUp(self):
+        super().setUp()
+        from core import capture_guard
+        capture_guard.set_windows_probe(lambda: [])
+
     def tearDown(self):
+        from core import capture_guard
         try:
             sc.stop_capture()
         finally:
             sc._imagegrab_module = _ORIG_LOADER
+            capture_guard.clear_windows_probe()
         super().tearDown()
 
 

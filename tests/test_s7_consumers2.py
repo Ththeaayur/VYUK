@@ -631,7 +631,8 @@ class JournalBase(unittest.TestCase):
             confirm_gate.clear_handler()
 
     def _journal(self, action, **kw):
-        return self._journal_raw(action, **kw)["result"]
+        raw = self._journal_raw(action, **kw)
+        return raw.get("result") or raw.get("message", "")
 
 
 class TestJournalAction(JournalBase):

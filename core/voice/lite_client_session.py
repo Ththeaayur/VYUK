@@ -74,6 +74,27 @@ def _lite_abilities_line(*, online: bool | None = None,
             "and open apps.")
 
 
+def _pack_download_wanted() -> bool:
+    """Whether an unprompted offline-pack download may start: the
+    recorded choice (setup/local_pack_wanted) decides when it
+    exists; installs onboarded before the choice existed count as
+    wanted only on the local engine, mirroring the GUI launch
+    gate. No choice, a Download-later deferral, a metered deferral
+    or a removed pack all read False, and any settings hiccup
+    fails closed. The manual Download button never comes through
+    here, so it always works."""
+    try:
+        from ..config_spec import qsettings_contains, qsettings_get
+
+        if qsettings_contains("setup/local_pack_wanted"):
+            return bool(qsettings_get("setup/local_pack_wanted"))
+        if bool(qsettings_get("onboarded")):
+            return str(getattr(config, "brain_engine", "")) == "local"
+        return False
+    except Exception:
+        return False
+
+
 class LiteLiveSession:
     """First-run session with the full session surface (see module docstring)."""
 
@@ -304,12 +325,27 @@ class LiteLiveSession:
         """Starts the offline-pack download in the background via the
         DownloadManager singleton (which refuses a double start), so
         the pack keeps downloading across the upgrade and even if the
-        user disconnects and reconnects into the real session."""
+        user disconnects and reconnects into the real session. The
+        kick is auto-provisioning, never stronger than the GUI
+        launch gate: a Download-later or metered deferral, a paused
+        download, the failure backoff and a metered connection all
+        hold it, so connecting into lite never downloads the voice
+        pack behind a deferral."""
         try:
             if (local_assets.brain_ready() and local_assets.whisper_ready()
                     and local_assets.voice_ready()):
                 return
             if local_assets.downloads.is_running():
+                return
+            if not _pack_download_wanted():
+                return
+            if local_assets.pack_progress().get("state") == "paused":
+                return
+            if not local_assets.auto_start_allowed():
+                return
+            from ..power_policy import detect_metered
+
+            if detect_metered() is True:
                 return
             local_assets.downloads.start(self._forward_setup_line)
         except Exception as e:  # noqa: BLE001 — downloads are best-effort here

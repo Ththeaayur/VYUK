@@ -324,5 +324,63 @@ class TestLiteStop(unittest.TestCase):
         self.assertTrue(session._stop_event.is_set())
 
 
+class TestWhisperSnapshotLoadSites(unittest.TestCase):
+    def _fake_faster_whisper(self, seen):
+        fake = _types_mod.ModuleType("faster_whisper")
+
+        class _Model:
+            def __init__(self, arg, device=None, compute_type=None):
+                seen.append(arg)
+
+            def transcribe(self, audio, **kwargs):
+                seg = SimpleNamespace(start=0.0, end=1.0, text="hi")
+                return [seg], None
+
+        fake.WhisperModel = _Model
+        return fake
+
+    def test_audio_localise_loads_snapshot_not_bare_name(self):
+        import core.audio_localise as localise
+        from core.voice import local_assets
+
+        seen = []
+        fake = self._fake_faster_whisper(seen)
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake}), \
+                mock.patch.object(
+                    local_assets, "whisper_model_arg",
+                    return_value="/assets/whisper") as resolve:
+            segments, err = localise._stt_transcribe(
+                np.zeros(16000, dtype=np.float32), "en")
+        self.assertIsNone(err)
+        self.assertEqual(seen, ["/assets/whisper"])
+        resolve.assert_called_once_with("small")
+        self.assertEqual(segments[0]["text"], "hi")
+
+    def test_senses_check_never_downloads(self):
+        import core.skills_senses_checks as checks
+        from core.voice import local_assets
+
+        seen = []
+        fake = self._fake_faster_whisper(seen)
+        samples = np.zeros(16000, dtype=np.int16)
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake}), \
+                mock.patch.object(local_assets, "whisper_ready",
+                                  return_value=True), \
+                mock.patch.object(local_assets,
+                                  "whisper_snapshot_path",
+                                  return_value=None):
+            self.assertIsNone(checks._transcribe(samples, 16000))
+        self.assertEqual(seen, [])
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake}), \
+                mock.patch.object(local_assets, "whisper_ready",
+                                  return_value=True), \
+                mock.patch.object(local_assets,
+                                  "whisper_snapshot_path",
+                                  return_value=Path("/assets/whisper")):
+            self.assertEqual(
+                checks._transcribe(samples, 16000), "hi")
+        self.assertEqual(seen, ["/assets/whisper"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -206,6 +206,12 @@ class VerifierConsumesCropTests(unittest.TestCase):
 
 
 class SlotTests(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from core import capture_guard
+        capture_guard.set_windows_probe(lambda: [])
+        self.addCleanup(capture_guard.clear_windows_probe)
+
     def _patched_manager(self):
         from PIL import Image
         from core.desktop import vision_manager as vm

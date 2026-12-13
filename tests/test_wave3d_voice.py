@@ -452,7 +452,8 @@ class EnableYoutubeUploadTests(_TmpData):
         result = _result(_call("enable_youtube_upload", {},
                                approve=True))
         self.assertTrue(result, result)
-        self.assertIn("sign-in", result)
+        self.assertIn("not enabled yet", result)
+        self.assertIn("verified Google scope set", result)
 
     def test_w81_preflight_names_the_voice_command(self):
         from core import youtube_upload as _yu
@@ -464,7 +465,9 @@ class EnableYoutubeUploadTests(_TmpData):
             scope_check=lambda: (True, False, ""))
         self.assertFalse(outcome["ok"])
         self.assertEqual(outcome["code"], "scope-missing")
-        self.assertIn("enable YouTube upload", outcome["reason"])
+        self.assertIn("not enabled yet", outcome["reason"])
+        self.assertIn("verified Google scope set",
+                      outcome["reason"])
 
 
 # ---------------------------------------------------------------------------
@@ -641,7 +644,8 @@ class YoutubeStudioTests(_TmpData):
         result = _result(_call("enable_youtube_studio", {},
                                approve=True))
         self.assertTrue(result, result)
-        self.assertIn("sign-in", result)
+        self.assertIn("not enabled yet", result)
+        self.assertIn("verified Google scope set", result)
 
 
 # ---------------------------------------------------------------------------

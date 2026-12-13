@@ -206,8 +206,9 @@ class ConnectDialog(HudDialog):
         layout.addWidget(self.btn_signout)
 
         signpost = QLabel(
-            "Use your own key instead? Add one in Settings → "
-            "Advanced → Your own model keys.")
+            "Use your own key for another provider instead? "
+            "Add one in Settings → Advanced → Your own model "
+            "keys.")
         signpost.setObjectName("cardHint")
         signpost.setWordWrap(True)
         layout.addWidget(signpost)

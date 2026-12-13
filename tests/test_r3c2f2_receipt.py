@@ -285,7 +285,7 @@ class TestFunnelOutcomeRows(_ReceiptBase):
         self._register(approve=True)
         out = tools.execute("browser_click", {
             "by": "role_button", "target": "Press me"})
-        self.assertEqual(out.get("status"), "success", out)
+        self.assertEqual(out.get("status"), "failure", out)
         row = self._outcome_row("browser_click")
         self.assertIsNotNone(row, "no outcome row recorded")
         self.assertEqual(row["status"], "failed", row)

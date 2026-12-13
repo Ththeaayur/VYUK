@@ -340,14 +340,21 @@ class _FakeRestMixin:
 
 
 class TestConfig(unittest.TestCase):
-    def test_non_lan_host_refused_before_any_network(self):
-        with self.assertRaises(ha.HomeAssistantError) as cm:
-            ha.HomeAssistantConfig(host="8.8.8.8", token=TOKEN)
-        self.assertEqual(cm.exception.kind, "config")
+    def test_https_off_lan_allowed(self):
+        cfg = ha.HomeAssistantConfig(host="8.8.8.8", token=TOKEN)
+        self.assertEqual(cfg.scheme, "https")
+        self.assertEqual(cfg.warning, "")
+        cfg = ha.HomeAssistantConfig(
+            host="https://hub.example.com:8123", token=TOKEN)
+        self.assertEqual(cfg.host, "hub.example.com")
+        self.assertEqual(cfg.effective_port, 8123)
 
-    def test_public_hostname_refused(self):
+    def test_public_hostname_https_allowed_http_refused(self):
+        cfg = ha.HomeAssistantConfig(host="example.com", token=TOKEN)
+        self.assertEqual(cfg.scheme, "https")
         with self.assertRaises(ha.HomeAssistantError) as cm:
-            ha.HomeAssistantConfig(host="example.com", token=TOKEN)
+            ha.HomeAssistantConfig(host="http://example.com:8123",
+                                   token=TOKEN)
         self.assertEqual(cm.exception.kind, "config")
 
     def test_empty_token_refused(self):

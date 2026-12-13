@@ -45,6 +45,11 @@ class TestRanking(unittest.TestCase):
             "transcribe my voice memo": "transcribe_audio",
             "create a spreadsheet": "write_spreadsheet",
             "create a spreadsheet for my budget": "write_spreadsheet",
+            "make an app": "write_file",
+            "build an app": "write_file",
+            "make a game": "write_file",
+            "make a small and simple game and play it in front "
+            "of me": "write_file",
         }
         for query, expected in cases.items():
             with self.subTest(query=query):
@@ -60,6 +65,9 @@ class TestRanking(unittest.TestCase):
             "what needs a reply": "get_email_triage",
             "play my voice memo": "voice_memos",
             "make a plan": "create_plan",
+            "make an appointment": "create_calendar_event",
+            "open chrome": "launch_application",
+            "play minesweeper": "play_game",
         }
         for query, expected in cases.items():
             with self.subTest(query=query):
@@ -97,7 +105,8 @@ class TestCompositionWording(unittest.TestCase):
         self.assertIn("python-pptx", message)
         self.assertIn("write_file", message)
         self.assertIn("run_command", message)
-        self.assertIn("not yet in a shipped build", message)
+        self.assertIn("ships in the installer", message)
+        self.assertNotIn("not yet in a shipped build", message)
         self.assertNotIn("No tool in the catalogue creates", message)
 
     def test_docx_conversion_stays_honest(self):

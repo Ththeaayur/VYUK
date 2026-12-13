@@ -305,8 +305,9 @@ class BrainCloudMixin:
                 pass
 
     def _save_provider_key(self, provider, field=None, label=None):
-        """Save one typed key. Gemini keeps its legacy path
-        (config.save_api_key + the cloud-switch offer); a BYOK
+        """Save one typed key. Gemini keeps its legacy storage
+        (config.save_api_key) with an honest notice: the key does
+        not serve, Gemini runs on the Google sign-in. A BYOK
         provider goes through save_provider_key (vault-first,
         the result names the backend). The field is cleared on
         a successful save — a key never sits in a widget after
@@ -343,9 +344,6 @@ class BrainCloudMixin:
         except Exception:  # noqa: BLE001
             engine = "local"
         if provider == "gemini":
-            # Legacy path, unchanged: remember the attempt (the
-            # truth line can say the save didn't land), save, and
-            # offer the cloud switch when she's on the local brain.
             self._api_key_save_attempt = key
             try:
                 config.save_api_key(key)
@@ -355,44 +353,12 @@ class BrainCloudMixin:
                 return
             if field is not None:
                 field.clear()
-            if engine == "local":
-                if self._offer_cloud_switch():
-                    self._switch_engine_to("gemini")
-                    self._byok_notify(
-                        "Key saved, and she's now set to think "
-                        "with Gemini in the cloud. You're ready to "
-                        "Connect.")
-                else:
-                    self._byok_notify(
-                        "Key saved. Right now she's set to think on "
-                        "this PC, so Connect will use the on-PC brain "
-                        "— the cloud key works once she's set to think "
-                        "in the Cloud (Settings → “How VYUK thinks”).")
-            else:
-                # Session-design Fix E: on the cloud brain, the key
-                # only drives Connect when Gemini is the SELECTED
-                # cloud service — a DeepSeek pick leaves it sitting
-                # unused, exactly the flaw the owner hit. Offer the
-                # switch on the spot instead of going quiet.
-                try:
-                    selected = self._cloud_provider()
-                except Exception:  # noqa: BLE001
-                    selected = "gemini"
-                if selected != "gemini":
-                    if self._offer_provider_switch(
-                            "gemini", "Gemini", to_cloud=False):
-                        self._switch_cloud_provider_to("gemini")
-                        self._byok_notify(
-                            "Key saved, and she's now set to use "
-                            "Gemini. You're ready to Connect.")
-                    else:
-                        self._byok_notify(
-                            "Key saved. Another cloud service is "
-                            "selected right now, so Connect won't use "
-                            "this key until Gemini is picked in "
-                            "Settings → Advanced.")
-                else:
-                    self._byok_notify("Key saved. You're ready to Connect.")
+            self._byok_notify(
+                "Key saved. Gemini thinks through your Google "
+                "sign-in, not this key, so the key does not "
+                "connect Gemini and does not lift the shared "
+                "free limit (50 cloud turns a day). Sign in "
+                "with Google in Settings to use Gemini.")
             self._sync_test_key_button()
             self._byok_refresh_truth()
             self._refresh_byok_row("gemini")

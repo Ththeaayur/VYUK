@@ -276,16 +276,18 @@ class ToolboxCallMalformedTests(unittest.TestCase):
             if isinstance(bad, dict):
                 continue  # a dict is a valid bundle, not malformed
             out = toolbox_mod._call(self.reg, "probe_tool", bad)
-            self.assertNotIn("ran probe_tool", out, bad)
-            # Outer dispatcher and inner tool kept separate,
-            # and the received bundle preserved.
-            self.assertIn("use_toolbox", out, bad)
-            self.assertIn("probe_tool", out, bad)
-            self.assertIn("did not run", out, bad)
+            self.assertEqual(out.get("status"), "error", bad)
+            self.assertEqual(out.get("kind"), "validation", bad)
+            message = out.get("message", "")
+            self.assertNotIn("ran probe_tool", message, bad)
+            self.assertIn("use_toolbox", message, bad)
+            self.assertIn("probe_tool", message, bad)
+            self.assertIn("did not run", message, bad)
+            self.assertIn("received:", message, bad)
 
     def test_malformed_json_string_preserves_input(self):
         out = toolbox_mod._call(self.reg, "probe_tool", '{"x":')
-        self.assertIn('{"x":', out)
+        self.assertIn('{"x":', out.get("message", ""))
 
 
 class DispatchRouteMalformedTests(unittest.TestCase):

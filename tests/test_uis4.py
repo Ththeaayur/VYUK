@@ -193,8 +193,10 @@ class TestS4Groups(unittest.TestCase):
         self.assertNotIn('QPushButton("Advanced ▸")', src)
         self.assertNotIn("def _on_more_toggled", src)
         self.assertIn('"Advanced"', src)
-        self.assertIn("self._build_adv_brain_cards(_g_advanced)", src)
-        self.assertIn("self._build_byok_card(_g_advanced)", src)
+        self.assertIn("self._build_cards_safely(\"Advanced brain\", "
+                      "self._build_adv_brain_cards, _g_advanced)", src)
+        self.assertIn("self._build_cards_safely(\"Own keys\", "
+                      "self._build_byok_card, _g_advanced)", src)
 
     def test_local_brain_renamed(self):
         titles = [t for t, _l, _h in settings_card_calls(WS)]
@@ -298,7 +300,7 @@ class TestS4Search(unittest.TestCase):
         # into pf_settings_help.py; the facade no longer carries them.
         pf = (TREE / "gui" / "pf_settings_help.py").read_text(encoding="utf-8")
         self.assertNotIn("More settings →", pf)
-        self.assertIn('"Settings → Privacy & security",', pf)
+        self.assertIn('"Settings → Privacy & permissions",', pf)
         self.assertIn('"Settings → Voice & language → Keyboard shortcuts",',
                       pf)
         self.assertIn('"Settings → Advanced → Doctor",', pf)

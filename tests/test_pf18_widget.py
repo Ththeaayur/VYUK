@@ -215,7 +215,7 @@ class WidgetApplyTests(unittest.TestCase):
         # devices connected, the home-devices row says so
         # instead of implying an ask-per-use flow.
         entries = {e.permission_id: e for e in permissions_model()}
-        self.assertIn("Nothing connected yet",
+        self.assertIn("nothing is connected until you add it",
                       entries["home_devices"].state_line())
         pg.set_permission_state("home_devices", "denied",
                                 via="settings")

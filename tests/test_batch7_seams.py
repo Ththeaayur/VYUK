@@ -59,8 +59,9 @@ class ManifestAndInstallerTests(unittest.TestCase):
             by_path["_internal/plugins/crypto_price.py"], "verified")
         pending = [p for p, s in by_path.items()
                    if s == "pending-staging"]
-        self.assertTrue(pending)
-        self.assertTrue(all("python" in p for p in pending))
+        self.assertEqual(pending, [])
+        self.assertEqual(
+            by_path["_internal/python/python.exe"], "verified")
         self.assertNotIn(
             "convention", {e["status"] for e in manifest["entries"]})
 

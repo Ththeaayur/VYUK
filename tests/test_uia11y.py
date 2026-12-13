@@ -515,7 +515,7 @@ class TestShellNamesPresent(unittest.TestCase):
         for pin in (
                 'setAccessibleName("Minimize window")',
                 'setAccessibleName("Maximize window")',
-                'setAccessibleName("Close window")',
+                'setAccessibleName("Close window and quit VYUK")',
                 'setAccessibleName(\n            "More conversation actions")',
                 'setAccessibleName("Jump to new messages")',
                 'setAccessibleName("Find previous match")',
