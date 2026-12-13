@@ -372,8 +372,6 @@ class BrainLocalMixin:
         try:
             if not self._local_pack_wanted():
                 return
-            if self._brain_engine() != "local":
-                return
             from voice_assistant.core.gui_facade import local_assets
 
             if (local_assets.brain_ready() and local_assets.voice_ready()

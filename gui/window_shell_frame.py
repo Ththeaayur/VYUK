@@ -66,6 +66,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtCore import (
+    QByteArray,
     QEvent,
     QRectF,
     QSize,
@@ -581,9 +582,13 @@ class ShellFrameMixin(ShellBootMixin):
         self._maybe_auto_provision()
         self._refresh_setup_banner()
 
-        geo = qsettings_get("geometry", settings=self.settings)
-        if geo is not None:
-            self.restoreGeometry(geo)
+        try:
+            geo = qsettings_get("geometry", settings=self.settings)
+            if isinstance(geo, (QByteArray, bytes, bytearray)):
+                self.restoreGeometry(geo)
+                self._clamp_to_visible_screen()
+        except Exception:
+            pass
 
         try:
             _set_active = getattr(
@@ -666,6 +671,27 @@ class ShellFrameMixin(ShellBootMixin):
         QTimer.singleShot(1000, self._check_send_to_inbox)
 
     # -- Phase 19 item 11: file intake (drag-drop + Send-to inbox) --
+
+    def _clamp_to_visible_screen(self):
+        try:
+            frame = self.frameGeometry()
+            visible = 0
+            for screen in QGuiApplication.screens():
+                inter = screen.availableGeometry().intersected(frame)
+                visible = max(visible, inter.width() * inter.height())
+            if visible >= 200 * 120:
+                return
+            screen = QGuiApplication.primaryScreen()
+            if screen is None:
+                return
+            avail = screen.availableGeometry()
+            width = min(self.width(), avail.width())
+            height = min(self.height(), avail.height())
+            self.resize(width, height)
+            self.move(avail.x() + max(0, (avail.width() - width) // 2),
+                      avail.y() + max(0, (avail.height() - height) // 2))
+        except Exception:
+            pass
 
     def dragEnterEvent(self, event):  # noqa: N802 - Qt naming
         if event.mimeData().hasUrls():

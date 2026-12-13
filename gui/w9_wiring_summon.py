@@ -58,6 +58,23 @@ def handle_summon_dispatch(window, item) -> bool:
     if not gate["allowed"]:
         return False
     window._w9_last_summon_dispatch = item
+    try:
+        summon = getattr(window, "_w9_summon_window", None)
+        if summon is not None:
+            summon.hide()
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        composer = getattr(window, "input_cmd", None)
+        title = str(getattr(item, "title", "") or "").strip()
+        if composer is not None and title:
+            composer.setText(f"Use {title} to ")
+            cursor = composer.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            composer.setTextCursor(cursor)
+            composer.setFocus()
+    except Exception:
+        pass
     return True
 
 

@@ -1827,6 +1827,21 @@ class ShellAssistantMixin:
                 snoozed_until=_sp.read_snoozed_until(_store))
         except Exception:  # noqa: BLE001 — the pieces read is
             pieces_state = None  # best-effort; the legacy gate stands
+        _pack_needed = False
+        try:
+            from voice_assistant.core.gui_facade import (
+                local_assets as _la2)
+            _prog2 = _la2.pack_progress()
+            _google_done = bool(
+                pieces_state
+                and (pieces_state.get("states") or {}).get(
+                    "google") == "done")
+            _pack_needed = bool(
+                not _prog2.get("complete")
+                and not (_prog2.get("ready") or {}).get("brain")
+                and not _google_done)
+        except Exception:
+            _pack_needed = False
         card = getattr(self, "setup_card", None)
         if card is not None:
             if pieces_state is not None:
@@ -1841,7 +1856,8 @@ class ShellAssistantMixin:
                 # must not raise out of _build_assistant_page.
                 show = bool(
                     _onboarded
-                    and (incomplete or pieces_state.get("unfinished"))
+                    and (incomplete or pieces_state.get("unfinished")
+                         or _pack_needed)
                     and not _snoozed)
                 card.setVisible(show)
                 self._setup_unfinished = list(
@@ -1853,7 +1869,8 @@ class ShellAssistantMixin:
                         and _pid in self._setup_unfinished)
                 body = getattr(self, "_setup_card_body", None)
                 if body is not None and show:
-                    if pieces_state.get("unfinished_labels"):
+                    if pieces_state.get("unfinished_labels") \
+                            or _pack_needed:
                         # Home's only setup surface: the download is a
                         # setup step too, and the top banner is hidden
                         # on Home, so the pack status leads the list
@@ -1861,7 +1878,8 @@ class ShellAssistantMixin:
                         # in plain words ("her ears", "her voice",
                         # "her brain"); a failed/paused pack says so.
                         _labels = list(
-                            pieces_state["unfinished_labels"])
+                            pieces_state.get("unfinished_labels")
+                            or [])
                         try:
                             from voice_assistant.core.gui_facade import (
                                 local_assets as _la)
@@ -1882,8 +1900,12 @@ class ShellAssistantMixin:
                                        "check your connection")
                             elif _prog.get("state") == "paused":
                                 _dl = f"Downloading {_what} — paused"
-                            else:
+                            elif _prog.get("state") == "downloading":
                                 _dl = f"Downloading {_what}"
+                            else:
+                                _dl = (f"{_what} not downloaded yet — "
+                                       "start it from Settings, on "
+                                       "the brain card")
                             _labels.insert(0, _dl)
                         body.setText(
                             "Still to finish: "

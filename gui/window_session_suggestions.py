@@ -466,6 +466,22 @@ class SessionSuggestionsMixin:
 
     def _toggle_wake_word(self):
         enabled = self.btn_wake.isChecked()
+        if enabled:
+            try:
+                audio_manager.start()
+            except Exception:
+                pass
+            if not getattr(audio_manager, "is_recording", False):
+                wake_word_detector.enabled = False
+                self.btn_wake.setChecked(False)
+                self.btn_wake.setText("Off — click to enable")
+                self._wake_full_text = "Off — click to enable"
+                self._add_system(
+                    "Wake word could not start — the microphone "
+                    "is not open. Switch the microphone on in "
+                    "Settings, then try again.")
+                self._apply_idle_listening_text()
+                return
         wake_word_detector.enabled = enabled
         if enabled:
             self.btn_wake.setText("On — say “Hey VYUK”")

@@ -486,7 +486,8 @@ def update_line_for(offer, pending, whats_new=None, allowance=None):
     warning). A comfortable count ("ok") has nothing to say
     and the line hides.
     """
-    if isinstance(pending, dict) and pending.get("version"):
+    if isinstance(pending, dict) and str(
+            pending.get("version") or "").strip():
         version = str(pending.get("version") or "").strip()
         if pending.get("manual_install"):
             message = str(pending.get("message") or "").strip()

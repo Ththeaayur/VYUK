@@ -35,6 +35,8 @@ from voice_assistant.core.gui_facade import permission_grants
 from voice_assistant.core.gui_facade import (
     qsettings_contains,
     qsettings_get,
+    qsettings_remove_noted,
+    qsettings_set_noted,
 )
 from voice_assistant.core.gui_facade import LANGUAGES, set_preferred_language
 from voice_assistant.core.gui_facade import google_release as _google_release
@@ -999,8 +1001,10 @@ class PagesMixin:
             self.ob_mic_combo.addItem("Default microphone", None)
             for d in devs.get("inputs", []):
                 self.ob_mic_combo.addItem(f"{d['name']}", d["index"])
-        except Exception:  # noqa: BLE001, S110
+        except Exception:
             pass
+        self.ob_mic_combo.currentIndexChanged.connect(
+            self._on_ob_mic_device_changed)
         layout.addWidget(self.ob_mic_combo)
         self._mic_off_note = QLabel("")
         self._mic_off_note.setObjectName("muted")
@@ -1052,6 +1056,29 @@ class PagesMixin:
         self.mic_state = "unknown"
         self._refresh_mic_page()
         return page
+
+    def _on_ob_mic_device_changed(self, _index: int) -> None:
+        try:
+            data = self.ob_mic_combo.currentData()
+            if data is None:
+                audio_manager.input_mode = "auto"
+                qsettings_set_noted("audio/input_mode", "auto")
+                qsettings_remove_noted("audio/input_device")
+                qsettings_remove_noted("audio/input_device_name")
+                index, name, _note = audio_manager.resolve_saved_input(
+                    None, None)
+                audio_manager.input_device = index
+                audio_manager.input_device_name = name
+            else:
+                audio_manager.input_mode = "manual"
+                audio_manager.input_device = int(data)
+                name = self.ob_mic_combo.currentText()
+                audio_manager.input_device_name = name
+                qsettings_set_noted("audio/input_mode", "manual")
+                qsettings_set_noted("audio/input_device", int(data))
+                qsettings_set_noted("audio/input_device_name", name)
+        except Exception:
+            pass
 
     def _refresh_mic_page(self) -> None:
         """Re-read the live mic state into the mic page.
@@ -1467,15 +1494,19 @@ class PagesMixin:
             from voice_assistant.core.gui_facade import local_assets
 
             progress = local_assets.pack_progress()
-        except Exception:  # noqa: BLE001 — the plain line stands
-            return ("Voice is still downloading — VYUK answers in "
-                    "text until it lands.")
+        except Exception:
+            return ("Voice is not ready yet — VYUK answers in "
+                    "text until setup finishes.")
+        if progress.get("state") != "downloading":
+            return ("Voice is not ready yet — its download has not "
+                    "finished. VYUK answers in text until setup "
+                    "finishes.")
         by_stage = {s.get("stage"): s for s in progress.get("stages", [])}
         for stage, plain in (("ears", "ears (speech recognition)"),
                              ("voice", "voice"),
                              ("brain", "brain")):
             info = by_stage.get(stage) or {}
-            if info.get("state") in ("downloading", "partial"):
+            if info.get("state") == "downloading":
                 try:
                     from voice_assistant.core.gui_facade import format_bytes
 
@@ -1495,8 +1526,8 @@ class PagesMixin:
                 return (f"Voice is still downloading — the {plain} is "
                         "still landing. VYUK answers in text until it "
                         "lands.")
-        return ("Voice is still downloading — VYUK answers in text "
-                "until it lands.")
+        return ("Voice is not ready yet — VYUK answers in text "
+                "until setup finishes.")
 
     def _voice_ready_for_test(self) -> bool:
         """True when a spoken reply can actually be spoken: the
@@ -1600,34 +1631,57 @@ class PagesMixin:
                 "Nothing heard yet — press Test microphone, speak, "
                 "then try again.",
                 "nothing-heard")
-        try:
-            from voice_assistant.core.voice import asr as _asr
+        btn = getattr(self, "_spoken_test_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+        outcome = {}
 
-            heard = _asr.transcribe_text(pcm).strip()
-        except Exception:  # noqa: BLE001 — an unheard turn says so
-            heard = ""
-        if not heard:
-            return _say(
-                "Couldn't make out what was said — speak a little "
-                "louder, then try again.",
-                "unheard")
-        reply = self._spoken_test_reply(heard)
-        try:
-            from voice_assistant.core.gui_facade import speak_text as _speak
+        def _work():
+            try:
+                from voice_assistant.core.voice import asr as _asr
 
-            result = _speak(reply)
-        except Exception:  # noqa: BLE001 — the text reply stands
-            result = ""
-        low = str(result or "").lower()
-        spoken = not any(w in low for w in (
-            "isn't available", "not available", "failed",
-            "couldn't confirm"))
-        if spoken:
-            return _say(f"Heard: \u201c{heard}\u201d — {reply}", "heard")
-        return _say(
-            f"Heard: \u201c{heard}\u201d — {reply} (Spoken aloud isn't "
-            "available right now, so the reply is in text.)",
-            "heard")
+                heard = _asr.transcribe_text(pcm).strip()
+            except Exception:
+                heard = ""
+            if not heard:
+                outcome["text"] = (
+                    "Couldn't make out what was said — speak a "
+                    "little louder, then try again.")
+                return
+            reply = self._spoken_test_reply(heard)
+            try:
+                from voice_assistant.core.gui_facade import (
+                    speak_text as _speak)
+                result = _speak(reply)
+            except Exception:
+                result = ""
+            low = str(result or "").lower()
+            spoken = not any(w in low for w in (
+                "isn't available", "not available", "failed",
+                "couldn't confirm"))
+            if spoken:
+                outcome["text"] = f"Heard: \u201c{heard}\u201d — {reply}"
+            else:
+                outcome["text"] = (
+                    f"Heard: \u201c{heard}\u201d — {reply} (Spoken "
+                    "aloud isn't available right now, so the reply "
+                    "is in text.)")
+
+        def _poll():
+            if "text" not in outcome:
+                QTimer.singleShot(200, _poll)
+                return
+            try:
+                if btn is not None:
+                    btn.setEnabled(True)
+                if status is not None:
+                    status.setText(outcome["text"])
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+        QTimer.singleShot(200, _poll)
+        return "listening"
 
     def _refresh_download_status(self) -> None:
         """D-INST-05: the one-line background-download status on
@@ -1666,7 +1720,7 @@ class PagesMixin:
         for stage, plain in (("ears", "ears"), ("voice", "voice"),
                              ("brain", "brain")):
             info = by_stage.get(stage) or {}
-            if info.get("state") in ("downloading", "partial"):
+            if info.get("state") == "downloading":
                 try:
                     from voice_assistant.core.gui_facade import format_bytes
 
@@ -1690,8 +1744,20 @@ class PagesMixin:
                 label.setText(text)
                 label.setVisible(True)
                 return
-        label.setText("Downloading in the background — the one-time "
-                      "setup is still landing."
+        _state = progress.get("state")
+        if _state == "downloading":
+            _fallback = ("Downloading in the background — the "
+                         "one-time setup is still landing.")
+        elif _state == "paused":
+            _fallback = ("Setup download paused — resume it in "
+                         "Settings, on the brain card.")
+        elif _state in ("failed", "error"):
+            _fallback = ("Setup download failed — retry it in "
+                         "Settings, on the brain card.")
+        else:
+            _fallback = ("Setup download has not started yet — "
+                         "start it in Settings, on the brain card.")
+        label.setText(_fallback
                       + (f" {wake_note}" if wake_note else ""))
         label.setVisible(True)
 

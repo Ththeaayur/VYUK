@@ -212,10 +212,19 @@ class ShellOnboardingMixin:
                             or not _accepted:
                         return
                     _terms.record_acceptance(str(DATA_DIR))
-            except Exception:  # noqa: BLE001 — a terms failure blocks
-                # first-run progress rather than waving it through:
-                # the gate is fail-closed, so return without
-                # onboarding and let the next launch retry.
+            except Exception as exc:
+                print(f"[terms] gate failed: {exc}")
+                try:
+                    from .design_system.dialogs import (
+                        HudDialog as _HudDialog2)
+                    _HudDialog2.information(
+                        self, "VYUK",
+                        "Setup could not start because the Terms "
+                        "check failed. Close VYUK and open it "
+                        "again; if it keeps happening, reinstall "
+                        "VYUK.")
+                except Exception:
+                    pass
                 return
         initial = None
         if choice_only:

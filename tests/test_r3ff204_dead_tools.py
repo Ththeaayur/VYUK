@@ -80,6 +80,7 @@ from voice_assistant.core.funnel import tools_gate as va_tools_gate  # noqa: E40
 from voice_assistant.core.funnel import tools_registry_core as va_core  # noqa: E402
 from voice_assistant.core.voice.live_client import GeminiLiveSession  # noqa: E402
 import core.confirm_gate as bare_gate  # noqa: E402
+from core import tool_receipts as bare_receipts  # noqa: E402
 import core.funnel.tools_gate as bare_tools_gate  # noqa: E402
 import core.funnel.tools_registry as bare_reg  # noqa: E402
 import core.funnel.tools_registry_core as bare_core  # noqa: E402
@@ -162,6 +163,8 @@ class _FF204Base(unittest.TestCase):
         self._receipts = pathlib.Path(self._rtmp.name) / "tool_receipts.jsonl"
         va_receipts.install_store(self._receipts)
         va_receipts.reset_receipt_degraded()
+        bare_receipts.install_store(self._receipts)
+        bare_receipts.reset_receipt_degraded()
         type(self).decision = True
         type(self).asked.clear()
         # Tier 8 (P1): the VA session is a live-origin voice
@@ -186,6 +189,8 @@ class _FF204Base(unittest.TestCase):
     def tearDown(self):
         va_receipts.reset_default()
         va_receipts.reset_receipt_degraded()
+        bare_receipts.reset_default()
+        bare_receipts.reset_receipt_degraded()
         self._rtmp.cleanup()
         _fresh_state()
 

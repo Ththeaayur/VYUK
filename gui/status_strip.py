@@ -324,12 +324,12 @@ class StatusStrip(QWidget):
         self.dot_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dot_button.setStyleSheet(
             f"QPushButton#statusStripDot {{ border: none;"
-            f" background: {OK}; border-radius: 6px; padding: 0; }}"
+            f" background: {AMBER}; border-radius: 6px; padding: 0; }}"
         )
         self.dot_button.setAccessibleName("System status")
         self.dot_button.clicked.connect(self._toggle_popover)
         layout.addWidget(self.dot_button)
-        self.word_button = QPushButton("Ready")
+        self.word_button = QPushButton("Offline")
         self.word_button.setObjectName("statusStripWord")
         self.word_button.setFlat(True)
         self.word_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -409,8 +409,7 @@ class StatusStrip(QWidget):
             sample = {}
         if isinstance(sample, dict):
             for key in self._latest:
-                if key in sample:
-                    self._latest[key] = sample[key]
+                self._latest[key] = sample.get(key)
         self._render()
 
     def _render(self) -> None:

@@ -330,9 +330,11 @@ class EmbedderLatchTests(unittest.TestCase):
         fake = _FakeEmbedder()
         orig_failed = te._embedder_failed
         orig_singleton = te._embedder_singleton
+        orig_sig = te._failed_probe_sig
         try:
             te._embedder_singleton = None
             te._embedder_failed = True
+            te._failed_probe_sig = None
             with mock.patch.object(te, "embedding_model_ready",
                                    return_value=True), \
                     mock.patch.object(te, "OnnxEmbedder",
@@ -342,6 +344,7 @@ class EmbedderLatchTests(unittest.TestCase):
         finally:
             te._embedder_failed = orig_failed
             te._embedder_singleton = orig_singleton
+            te._failed_probe_sig = orig_sig
 
     def test_latch_holds_when_model_still_absent(self):
         from core.funnel import toolbox_embeddings as te

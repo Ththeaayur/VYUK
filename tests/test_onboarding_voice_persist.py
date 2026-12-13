@@ -292,12 +292,12 @@ class SpokenTestTests(unittest.TestCase):
         result = host._run_spoken_test()
         self.assertEqual(result, "downloading")
         text = host._spoken_test_status.text()
-        self.assertIn("Voice is still downloading", text)
+        self.assertIn("Voice is not ready yet", text)
         self.assertIn("I can open apps", text)
 
     def test_downloading_line_names_real_pack_state(self):
         line = _host_cls()._voice_downloading_line()
-        self.assertIn("Voice is still downloading", line)
+        self.assertIn("Voice is not ready yet", line)
         self.assertNotIn("%", line)
 
     def test_spoken_reply_answers_what_can_you_do(self):
@@ -309,7 +309,7 @@ class SpokenTestTests(unittest.TestCase):
         # The pack is incomplete in this cell, so the one-line
         # background status shows real numbers, not a spinner.
         self.assertFalse(host._download_status.isHidden())
-        self.assertIn("Downloading in the background",
+        self.assertIn("Setup download",
                       host._download_status.text())
 
 

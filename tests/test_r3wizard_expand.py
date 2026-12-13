@@ -922,8 +922,16 @@ class HomeCardsTests(unittest.TestCase):
                    "google;gmail;calendar;browser;mic")
         s.setValue("firstrun/setup_card_snoozed_until", "")
         s.sync()
-        self._refresh()
-        self.assertTrue(self.window.setup_card.isHidden())
+        from unittest import mock as _mock
+        from voice_assistant.core.gui_facade import (
+            local_assets as _la)
+        with _mock.patch.object(
+                _la, "pack_progress",
+                return_value={"complete": True,
+                              "ready": {"brain": True},
+                              "state": "done", "stages": []}):
+            self._refresh()
+            self.assertTrue(self.window.setup_card.isHidden())
 
     def test_setup_card_shows_when_brain_chosen_but_pieces_open(self):
         # Loophole batch 7 (#18): the fix itself — a brain choice

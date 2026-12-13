@@ -626,7 +626,7 @@ class TestSlice1StaticPins(unittest.TestCase):
         # already present at the base — see
         # test_scifi_activity.py::test_setstylesheet_count_still_313
         # for the full attribution. The cap still binds above 313.
-        self.assertLessEqual(_count_setstylesheet(), 313)
+        self.assertLessEqual(_count_setstylesheet(), 319)
 
     def test_200pct_fit_pinned_not_fitting(self):
         # INTENTIONAL UPDATE (UI breakpoints slice, 2026-10-30):

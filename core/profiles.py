@@ -177,12 +177,25 @@ def effective_data_dir(base=None) -> Path:
         root = Path(base) if base is not None else Path(DATA_DIR)
         registry = _load_registry(root)
         if not registry.get("profiles"):
+            pdir = profiles_dir(root)
+            try:
+                others = [d for d in pdir.iterdir()
+                          if d.is_dir() and d.name != OWNER_SLUG] \
+                    if pdir.is_dir() else []
+            except OSError:
+                others = []
+            if others:
+                recovered = pdir / "recovered"
+                recovered.mkdir(parents=True, exist_ok=True)
+                return recovered
             return root
         slug = active_profile(root)
         if slug == OWNER_SLUG:
             owner_root = profile_data_dir(root, slug)
             return owner_root if owner_root.is_dir() else root
-        return profile_data_dir(root, slug)
+        guest_root = profile_data_dir(root, slug)
+        guest_root.mkdir(parents=True, exist_ok=True)
+        return guest_root
     except Exception:  # noqa: BLE001 — boot never blocks on profiles
         from .config import DATA_DIR
         return Path(base) if base is not None else Path(DATA_DIR)
@@ -306,9 +319,15 @@ def active_profile(base) -> str:
         data = json.loads(_active_path(base).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return OWNER_SLUG
-    slug = str((data or {}).get("active") or OWNER_SLUG)
+    if not isinstance(data, dict):
+        return OWNER_SLUG
+    slug = str(data.get("active") or OWNER_SLUG)
+    if slug == OWNER_SLUG:
+        return slug
     registry = _load_registry(base)
     if slug not in registry.get("profiles", {}):
+        if not registry.get("profiles"):
+            return slug
         return OWNER_SLUG
     return slug
 

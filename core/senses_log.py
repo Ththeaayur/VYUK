@@ -300,8 +300,10 @@ def set_timeline_opt_in(value: bool, *, data_dir=None) -> dict:
     try:
         path = _timeline_settings_path(data_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(settings, indent=2),
-                        encoding="utf-8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(settings, indent=2),
+                       encoding="utf-8")
+        tmp.replace(path)
     except Exception:  # noqa: BLE001 — settings unwritable: report
         return {"opt_in": False, "asked": False,
                 "error": "could not save the timeline setting"}

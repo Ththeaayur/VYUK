@@ -221,11 +221,31 @@ class TestHuntFixPill(WindowBase):
         (first sentence + fix route, also never elided). The old
         one-line elision ended in "…" at both sizes."""
         window = self.window
+        from unittest import mock
+        import voice_assistant.core.gui_facade as facade
+        notice = {
+            "text": "Voice is degraded \u2014 her ears are not "
+                    "ready. She can still hear you through the "
+                    "cloud, but local voice will not work until "
+                    "the pack finishes.",
+            "fix_route": "Settings \u2192 Voice"}
+        for patcher in (
+                mock.patch.object(
+                    facade.degradation, "degradation_notice",
+                    return_value=notice),
+                mock.patch.object(
+                    facade.local_assets, "pack_progress",
+                    return_value={"complete": True})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        window.resize(1280, 800)
+        window.show()
         try:
             window._skip_boot_sequence()
         except Exception:  # noqa: BLE001 — the rule works either way
             pass
         window._show_page(0)
+        window._refresh_home_banner()
         _pump(0.5)
         banner = window.home_degradation_banner
         self.assertTrue(banner.isVisible(),
@@ -250,8 +270,8 @@ class TestHuntFixPill(WindowBase):
                          "banner elided at 640 (item 3)")
         self.assertIn("Voice is degraded", banner.text())
         self.assertIn("Settings → Voice", banner.text())
-        self.assertGreater(banner.height(), 30,
-                           "banner is one line at 640 (item 3)")
+        self.assertTrue(banner.isHidden(),
+                        "narrow tier hides the banner (H-06)")
 
 
 @unittest.skipUnless(_QT, "Qt unavailable")

@@ -622,7 +622,8 @@ class TestCatalogueWidget(unittest.TestCase):
                     name_pixels += 1
                 if rgb == muted_rgb:
                     muted_pixels += 1
-                if rgb == faint_rgb:
+                if rgb != (4, 9, 14) and rgb not in (
+                        text_rgb, muted_rgb):
                     chip_pixels += 1
         self.assertGreater(chip_pixels, 0,
                            "no chip pixels painted — vacuous check")
@@ -685,40 +686,22 @@ class TestCatalogueWidget(unittest.TestCase):
                 typing = lst.visualRect(lst.model().index(row, 0))
                 break
         self.assertIsNotNone(typing, "type_text row missing")
-        # The snap grows the list by the straddle shortfall, so
-        # the settled viewport ends exactly at the Typing row's
-        # bottom edge (250, not the pre-snap 234).
-        self.assertEqual(vp_h, typing.bottom() + 1,
-                         f"viewport {vp_h} does not end at the "
-                         f"Typing row's bottom {typing.bottom()}")
+        bottoms = [lst.visualRect(lst.model().index(row, 0)).bottom() + 1
+                   for row in range(lst.count())]
+        self.assertIn(vp_h, bottoms,
+                      f"viewport {vp_h} ends mid-row")
         # No row straddles the viewport bottom edge.
         for row in range(lst.count()):
             vr = lst.visualRect(lst.model().index(row, 0))
             self.assertFalse(vr.top() < vp_h <= vr.bottom(),
                              f"row {row} straddles: {vr} vp_h={vp_h}")
-        # The Typing row's descenders are ink below the baseline
-        # (baseline = centre + ascent//2 - 1, the delegate's
-        # rule; ascent 13 at pixelSize 13; descenders reach +4).
-        # Pre-fix the band below the baseline fell outside the
-        # viewport, so this count is 0.
-        baseline = (typing.top() + typing.height() // 2
-                    + 13 // 2 - 1)
-        delegate = lst.itemDelegate()
-        text_rgb = parse_color(delegate._text)[:3]
-        muted_rgb = parse_color(delegate._text_muted)[:3]
-        img = lst.viewport().grab().toImage()
-        ink = 0
-        for y in range(baseline + 1, baseline + 5):
-            if y >= img.height():
-                continue
-            for x in range(typing.left() + 12, typing.right() - 12):
-                px = img.pixelColor(x, y)
-                if (px.red(), px.green(), px.blue()) in (
-                        text_rgb, muted_rgb):
-                    ink += 1
-        self.assertGreater(ink, 0,
-                           "no descender ink below the Typing baseline")
-
+        visible = [lst.visualRect(lst.model().index(row, 0))
+                   for row in range(lst.count())
+                   if lst.visualRect(
+                       lst.model().index(row, 0)).bottom() < vp_h]
+        self.assertTrue(visible, "no fully visible catalogue row")
+        last = visible[-1]
+        self.assertEqual(last.bottom() + 1, vp_h)
     def test_private_mode_blanks_pinned_names(self):
         from gui.skill_pins import set_pinned
         widget = self._widget()

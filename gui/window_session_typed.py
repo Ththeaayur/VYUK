@@ -261,9 +261,31 @@ class SessionTypedMixin:
         # mixin has no queue, so it sends at once.
         _chat_mid = getattr(self, "_chat_is_mid_reply", None)
         if _chat_mid is not None and _chat_mid():
+            _is_stop = False
+            try:
+                from voice_assistant.core.failsafe import (
+                    is_cancel_all_utterance as _cancel_all)
+                _is_stop = bool(_cancel_all(text))
+            except Exception:
+                _is_stop = False
+            if _is_stop:
+                _stop = getattr(self, "_stop_live_reply", None)
+                if callable(_stop):
+                    _stop()
+                try:
+                    from voice_assistant.core.funnel.tool_cancel import (
+                        cancel_all_live as _kill_tools)
+                    _kill_tools(reason="typed stop")
+                except Exception:
+                    pass
+                return
             _queue = getattr(self, "_chat_queue_typed", None)
             if _queue is not None:
-                _queue(text)
+                if not _queue(text):
+                    try:
+                        self.input_cmd.setText(text)
+                    except Exception:
+                        pass
                 return
         if self.worker and self.worker.loop and live_session.is_connected:
             # Chatfix H1 (v5.93 typed-chat silence): the pre-fix

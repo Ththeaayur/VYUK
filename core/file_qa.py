@@ -197,8 +197,10 @@ def deliver_to_running_instance(paths) -> dict:
         if not isinstance(existing, list):
             existing = []
         merged = existing + [str(p) for p in paths or [] if p]
-        with open(inbox, "w", encoding="utf-8") as fh:
+        tmp_inbox = inbox + ".tmp"
+        with open(tmp_inbox, "w", encoding="utf-8") as fh:
             json.dump(merged, fh)
+        os.replace(tmp_inbox, inbox)
         return {"delivered": True, "reason": ""}
     except Exception as exc:  # noqa: BLE001 — delivery never raises
         return {"delivered": False, "reason": str(exc)}

@@ -932,13 +932,17 @@ class WindowStreamTests(WindowBase):
         self.assertNotEqual((you.x(), you.y()), (vyuk.x(), vyuk.y()))
 
     def test_partial_word_is_held_while_streaming(self):
+        import time as _time
         self.window._on_transcript_chunk("assistant", "hel")
         self.app.processEvents()
         bubble = self._bubbles()[-1]
-        # Nothing revealed yet: "hel" is a partial word.
         self.assertEqual(bubble._plain_text, "")
         self.window._on_transcript_chunk("assistant", "lo ")
-        self.app.processEvents()
+        deadline = _time.monotonic() + 2.0
+        while (bubble._plain_text != "hello"
+               and _time.monotonic() < deadline):
+            self.app.processEvents()
+            _time.sleep(0.02)
         self.assertEqual(bubble._plain_text, "hello")
         self.window._on_transcript("assistant", "hello")
         self.app.processEvents()
@@ -979,14 +983,19 @@ class WindowStreamTests(WindowBase):
         self.assertEqual(node.text, "hello world")
 
     def test_planner_lines_never_append_to_a_live_bubble(self):
+        import time as _time
         self.window._on_transcript_chunk("assistant", "hel")
         self.window._on_transcript_chunk("assistant", "lo ")
-        self.app.processEvents()
+        deadline = _time.monotonic() + 2.0
+        while _time.monotonic() < deadline:
+            self.app.processEvents()
+            if (self._bubbles()
+                    and self._bubbles()[0]._plain_text == "hello"):
+                break
+            _time.sleep(0.02)
         self.window._on_transcript(
             "assistant", "Running goal: tidy files (budget: 5 steps)")
         self.app.processEvents()
-        # The planner line gets its OWN bubble; the live bubble
-        # still holds only the streamed words.
         bubbles = self._bubbles()
         self.assertEqual(len(bubbles), 2)
         self.assertEqual(bubbles[0]._plain_text, "hello")
@@ -1242,7 +1251,7 @@ class WindowVoiceTests(WindowBase):
         self._connect_fake_live()
         self.window._chat_toggle_dictation()
         self.assertTrue(self.window._dictation_mode)
-        self.assertEqual(self.window._btn_dictate.text(), "Dictating…")
+        self.assertTrue(self.window._btn_dictate.isChecked())
         self.assertEqual(
             self.window._voice_state_lbl.text(), "Dictating")
         self.window._on_transcript("user", "take a note")
@@ -1285,7 +1294,7 @@ class WindowVoiceTests(WindowBase):
         self._connect_fake_live()
         self.window._chat_toggle_dictation()
         self.assertTrue(self.window._dictation_mode)
-        self.assertEqual(self.window._btn_dictate.text(), "Dictating…")
+        self.assertTrue(self.window._btn_dictate.isChecked())
         self.assertEqual(
             self.window._voice_state_lbl.text(), "Dictating")
 

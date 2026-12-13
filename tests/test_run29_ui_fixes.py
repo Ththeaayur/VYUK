@@ -295,6 +295,12 @@ class TestRun29SettingsCards(WindowBase):
         self._show()
         self.window._show_home_page()
         self.app.processEvents()
+        for _ in range(100):
+            w = getattr(self.window, "_home_greeting_worker", None)
+            if w is None or not w.isRunning():
+                break
+            time.sleep(0.1)
+            self.app.processEvents()
         # A slow Calendar read proves the GUI thread is not waiting.
         def _slow_events(*args, **kwargs):
             time.sleep(0.5)

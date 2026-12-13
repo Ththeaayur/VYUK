@@ -1018,7 +1018,9 @@ class GeminiLiveSessionReceiveMixin:
                         if model_turn:
                             for part in model_turn.parts:
                                 # Audio playback
-                                if part.inline_data:
+                                if part.inline_data and not getattr(
+                                        self, "_reply_stop_requested",
+                                        False):
                                     pcm_data = part.inline_data.data
                                     # Voice-control batch (2026-11-16,
                                     # O3): a UI audio sink must never
@@ -1141,6 +1143,7 @@ class GeminiLiveSessionReceiveMixin:
                         # same finalize, and only the first
                         # emits).
                         if getattr(server_content, "turn_complete", False):
+                            self._reply_stop_requested = False
                             self._finalize_turn_latency()
 
                         # Interruption detection: user started speaking while model was outputting

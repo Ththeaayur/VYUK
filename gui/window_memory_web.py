@@ -189,6 +189,13 @@ class MemoryWebMixin:
         _empty = getattr(self, "mem_empty", None)
         if _empty is not None:
             _empty.setVisible(not shown)
+            try:
+                _empty.set_headline(
+                    "No memories match this view."
+                    if total else
+                    "VYUK hasn't learned anything yet.")
+            except Exception:
+                pass
         if hasattr(self, "mem_art"):
             self.mem_art.setVisible(not shown)
         # S12 (M1): the count, always visible in list view.

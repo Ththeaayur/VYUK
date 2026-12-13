@@ -199,7 +199,7 @@ def dispatch_allowed(failsafe_tripped: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 try:
-    from PySide6.QtCore import QSize, Qt, Signal
+    from PySide6.QtCore import QEvent, QSize, Qt, Signal
     from PySide6.QtGui import QColor, QKeySequence, QShortcut
     from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit,
                                    QListWidget, QListWidgetItem,
@@ -275,8 +275,9 @@ if _QT_AVAILABLE:
             self.search.setObjectName("summonSearch")
             self.search.setFixedHeight(36)
             self.search.setPlaceholderText(
-                "Ask VYUK…  ↑↓ to choose · Enter to run · Esc to close")
+                "Ask VYUK…  ↑↓ to choose · Enter to ask · Esc to close")
             self.search.textChanged.connect(self._refresh)
+            self.search.installEventFilter(self)
             search_row.addWidget(self.search, stretch=1)
             layout.addLayout(search_row)
             self.list_widget = QListWidget(self)
@@ -285,7 +286,7 @@ if _QT_AVAILABLE:
             self.list_widget.setSpacing(2)
             self.list_widget.itemActivated.connect(self._on_activated)
             layout.addWidget(self.list_widget, stretch=1)
-            hint = QLabel("↑↓ to choose · Enter to run · Esc to close")
+            hint = QLabel("↑↓ to choose · Enter to ask · Esc to close")
             hint.setObjectName("summonHint")
             layout.addWidget(hint)
             self._apply_theme()
@@ -387,16 +388,55 @@ if _QT_AVAILABLE:
                     except Exception:  # noqa: BLE001 - text still works
                         pass
                     self.list_widget.addItem(row)
+            if not matches:
+                empty = QListWidgetItem(
+                    "No matches — try another word.")
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.list_widget.addItem(empty)
             if self.list_widget.count():
                 first = self.list_widget.item(0)
                 self.list_widget.setCurrentRow(
-                    1 if first is not None and not first.flags() else 0)
+                    1 if first is not None and not first.flags()
+                    and self.list_widget.count() > 1 else 0)
 
         def _on_activated(self, row) -> None:
             item = row.data(Qt.ItemDataRole.UserRole)
             if item is None:  # section headers carry no item
                 return
             self.request_dispatch(item)
+
+        def _move_selection(self, delta):
+            count = self.list_widget.count()
+            if not count:
+                return
+            row = self.list_widget.currentRow()
+            for _step in range(count):
+                row = (row + delta) % count
+                item = self.list_widget.item(row)
+                if item is not None and item.data(
+                        Qt.ItemDataRole.UserRole) is not None:
+                    self.list_widget.setCurrentRow(row)
+                    return
+
+        def eventFilter(self, watched, event):
+            if watched is self.search and event.type() == \
+                    QEvent.Type.KeyPress:
+                if event.key() == Qt.Key.Key_Down:
+                    self._move_selection(1)
+                    return True
+                if event.key() == Qt.Key.Key_Up:
+                    self._move_selection(-1)
+                    return True
+                if event.key() in (Qt.Key.Key_Return,
+                                   Qt.Key.Key_Enter):
+                    row = self.list_widget.currentItem()
+                    if row is not None:
+                        self._on_activated(row)
+                    return True
+                if event.key() == Qt.Key.Key_Escape:
+                    self.hide()
+                    return True
+            return super().eventFilter(watched, event)
 
         def keyPressEvent(self, event):  # noqa: N802 (Qt naming)
             if event.key() == Qt.Key.Key_Escape:
@@ -436,6 +476,8 @@ if _QT_AVAILABLE:
             self._apply_theme()
             self.show()
             self.raise_()
+            self.search.setFocus()
+            self.search.selectAll()
             return result
 else:  # pragma: no cover - Qt absent
     class SummonWindow:  # type: ignore[no-redef]

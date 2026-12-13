@@ -619,6 +619,11 @@ class MemoryStore:
                 conn.close()
 
     def _init_db(self):
+        try:
+            Path(self.db_path).parent.mkdir(
+                parents=True, exist_ok=True)
+        except Exception:
+            pass
         with self._lock:
             # Tier 6 A-4: a fresh _init_db retries the migration,
             # so a previous failure clears unless it fails again.

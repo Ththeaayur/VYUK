@@ -75,10 +75,7 @@ def _cap_activity_list(lst, rows):
         _heights = [lst.sizeHintForRow(i) for i in range(count)]
         _shown = min(count, rows)
         lst.setMinimumHeight(sum(_heights[:_shown]) + 2)
-        lst.setMaximumHeight(
-            sum(_heights[:_shown])
-            + (max(_heights) * (rows - _shown) if rows > _shown else 0)
-            + 2)
+        lst.setMaximumHeight(sum(_heights[:_shown]) + 2)
     except Exception:  # noqa: BLE001 — cap is cosmetic
         pass
 

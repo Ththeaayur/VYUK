@@ -1028,8 +1028,17 @@ class LiteLiveSession:
 
         if progress.get("state") == "paused":
             return ("I'm still setting up — my setup download is paused; "
-                    f"you can resume it from the strip at the top of the "
-                    f"window or in Settings. {abilities}")
+                    f"you can resume it in Settings, on the brain "
+                    f"card. {abilities}")
+        if progress.get("state") in ("failed", "error"):
+            return ("I'm still setting up — my setup download failed; "
+                    f"you can retry it in Settings, on the brain "
+                    f"card. {abilities}")
+        if progress.get("state") != "downloading":
+            return ("I'm still setting up — my on-PC brain has not "
+                    "downloaded yet, and I am not signed in to the "
+                    "cloud brain. Start the download in Settings, "
+                    f"on the brain card, or sign in. {abilities}")
 
         stage_names = {
             "ears": "my ears are downloading",

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import time
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QPushButton as _PB
 from PySide6.QtWidgets import QWidget as _QW
 
@@ -142,18 +143,37 @@ class ChatStreamMixin:
             last_push = live.get("last_push_at")
             if (last_push is not None
                     and now - last_push < _STREAM_PUSH_MIN_INTERVAL_S):
+                if not live.get("flush_scheduled"):
+                    live["flush_scheduled"] = True
+                    remaining_ms = max(1, int(
+                        (_STREAM_PUSH_MIN_INTERVAL_S
+                         - (now - last_push)) * 1000))
+                    QTimer.singleShot(
+                        remaining_ms,
+                        lambda live=live: self._flush_live_reveal(live))
                 return
-            live["last_push_at"] = now
-            revealed = live["reveal"].revealed
-            # The current word — the last whole word — is lit
-            # with a soft accent; the rest stays plain. No
-            # highlight wash, nothing pulses.
-            html = _ct.lit_word_html(revealed, ACCENT)
-            live["bubble"].update_stream(html, revealed)
-            self._fit_chat_item(live["bubble"])
-            self._scroll_chat_to_bottom()
+            self._push_live_reveal(live)
         except Exception:  # noqa: BLE001 — a chunk never breaks chat
             pass
+
+    def _flush_live_reveal(self, live):
+        try:
+            live["flush_scheduled"] = False
+            if getattr(self, "_live_reply", None) is not live:
+                return
+            if live.get("finalized") or live.get("stopped"):
+                return
+            self._push_live_reveal(live)
+        except Exception:  # noqa: BLE001 — a flush never breaks chat
+            pass
+
+    def _push_live_reveal(self, live):
+        live["last_push_at"] = time.monotonic()
+        revealed = live["reveal"].revealed
+        html = _ct.lit_word_html(revealed, ACCENT)
+        live["bubble"].update_stream(html, revealed)
+        self._fit_chat_item(live["bubble"])
+        self._scroll_chat_to_bottom()
 
     def _start_live_bubble(self):
         """The bubble a live reply streams into. A regenerate /
@@ -331,8 +351,12 @@ class ChatStreamMixin:
         the thinking bubble. Returns True when something was
         stopped."""
         try:
-            # The turn ends here, from the user's side — the
-            # in-flight flag clears whatever path follows.
+            try:
+                from voice_assistant.core.funnel.tool_cancel import (
+                    cancel_all_live as _kill_tools)
+                _kill_tools(reason="gui stop")
+            except Exception:
+                pass
             self._chat_turn_in_flight = False
             live = getattr(self, "_live_reply", None)
             if live is not None and not live.get("finalized"):

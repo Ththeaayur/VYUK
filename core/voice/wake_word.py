@@ -625,7 +625,11 @@ class WakeWordDetector:
                 # only audio from this moment on may wake her, so a
                 # phrase spoken while she was disabled or cooling
                 # down can't fire late.
-                chunks = self._audio_manager.get_recent_mic_audio(seconds=2.5)
+                try:
+                    chunks = self._audio_manager.get_recent_mic_audio(seconds=2.5)
+                except Exception:
+                    time.sleep(0.2)
+                    continue
                 fresh: list = []
                 if fed_last is not None and chunks:
                     idx = next(
@@ -635,7 +639,10 @@ class WakeWordDetector:
                     if idx is not None:
                         fresh = chunks[idx + 1:]
                     else:
-                        spotter.reset()
+                        try:
+                            spotter.reset()
+                        except Exception:
+                            pass
                 if chunks:
                     fed_last = chunks[-1]
                 phrase = None
@@ -679,7 +686,10 @@ class WakeWordDetector:
                 if phrase:
                     print(f"[WakeWord] Keyword detected (vosk): '{phrase}'")
                     self._cooldown_until = time.time() + _WAKE_REFRACTORY_S
-                    spotter.reset()
+                    try:
+                        spotter.reset()
+                    except Exception:
+                        pass
                     fed_last = None
                     # Voice-control batch (2026-11-16, W8): the
                     # custom branch reset the scorer on fire but
@@ -691,20 +701,36 @@ class WakeWordDetector:
                         except Exception:  # noqa: BLE001
                             pass
                     if self.on_wake:
-                        self.on_wake()
+                        try:
+                            self.on_wake()
+                        except Exception:
+                            pass
                 elif model_fired:
                     print("[WakeWord] Keyword detected (custom model): "
                           f"'{self._custom_model_slug}'")
                     self._cooldown_until = time.time() + _WAKE_REFRACTORY_S
-                    spotter.reset()
+                    try:
+                        spotter.reset()
+                    except Exception:
+                        pass
                     fed_last = None
-                    self._custom_scorer.reset()
+                    try:
+                        self._custom_scorer.reset()
+                    except Exception:
+                        pass
                     if self.on_wake:
-                        self.on_wake()
+                        try:
+                            self.on_wake()
+                        except Exception:
+                            pass
                 time.sleep(0.06)
                 continue
 
-            level = self._audio_manager.mic_level
+            try:
+                level = self._audio_manager.mic_level
+            except Exception:
+                time.sleep(0.2)
+                continue
             energy_history.append(level)
             if len(energy_history) > 30:
                 energy_history.pop(0)
@@ -714,7 +740,10 @@ class WakeWordDetector:
                 # If speech recognition is available, run keyword recognizer in background
                 if recognizer and sr and not is_recognizing:
                     is_recognizing = True
-                    chunks = self._audio_manager.get_recent_mic_audio(seconds=2.0)
+                    try:
+                        chunks = self._audio_manager.get_recent_mic_audio(seconds=2.0)
+                    except Exception:
+                        chunks = []
                     t = threading.Thread(target=_recognize_async, args=(chunks,), daemon=True)
                     t.start()
                 elif not (recognizer and sr):
@@ -727,7 +756,10 @@ class WakeWordDetector:
                             print(f"[WakeWord] Vocal cadence trigger detected (prior: {prior_avg:.2f}, burst: {recent_avg:.2f})")
                             self._cooldown_until = time.time() + 4.0
                             if self.on_wake:
-                                self.on_wake()
+                                try:
+                                    self.on_wake()
+                                except Exception:
+                                    pass
 
             time.sleep(0.06)
 

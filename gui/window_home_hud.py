@@ -50,6 +50,7 @@ _stage_scroll (None — the stage never scrolls, leg 15).
 from __future__ import annotations
 
 import datetime
+import html as _html
 import re
 import tempfile
 import time
@@ -819,6 +820,10 @@ class HomeHudMixin:
                     f"Setup paused — {what} still to download")
                 if refusal:
                     stage_text += f" — {refusal}"
+            elif progress.get("state") != "downloading":
+                stage_text = (
+                    f"Setup not finished — {what} has not "
+                    "downloaded yet. Tap Retry to start it.")
             else:
                 stage_text = (
                     f"Setting VYUK up — downloading {what}")
@@ -883,7 +888,7 @@ class HomeHudMixin:
                         detail_parts.append("almost done")
                 else:
                     detail_parts.append("calculating…")
-            else:
+            elif progress.get("state") == "downloading":
                 detail_parts.append("calculating…")
             # Metered honesty (Phase 3, D-INST-13 (a)): when the
             # stop was the metered gate, say what the detector
@@ -2358,9 +2363,11 @@ class HomeHudMixin:
             return
         _running = getattr(self, "_home_greeting_worker", None)
         try:
-            if _running is not None and _running.isRunning():
+            if _running is not None and _running.isRunning() and \
+                    time.monotonic() - getattr(
+                        self, "_home_greeting_started", 0.0) < 30:
                 return
-        except Exception:  # noqa: BLE001 — unreadable: start one
+        except Exception:
             pass
         try:
             from PySide6.QtCore import QThread as _QT
@@ -2403,6 +2410,7 @@ class HomeHudMixin:
             Qt.QueuedConnection)
         _worker.start()
         self._home_greeting_worker = _worker
+        self._home_greeting_started = time.monotonic()
 
     def _on_home_greeting_done(self, worker):
         """Compose the headline from the worker's counts.
@@ -2412,6 +2420,9 @@ class HomeHudMixin:
         unread → approvals, omit zeros, max three clauses — only the
         reads moved off the GUI thread.
         """
+        if worker is not getattr(
+                self, "_home_greeting_worker", None):
+            return
         greeting = getattr(self, "home_greeting", None)
         if greeting is None:
             return
@@ -2750,6 +2761,7 @@ class HomeHudMixin:
         if block is not None:
             block.setVisible(True)
         if not result.get("ok"):
+            self._home_weather_city = None
             temp.setText("—")
             cond.setText("Weather unavailable")
             glyph.setText("○")
@@ -2848,6 +2860,10 @@ class HomeHudMixin:
             self._home_news_block = block
         if getattr(self, "_home_news_done", False):
             return
+        _last_try = getattr(self, "_home_news_last_try", 0.0)
+        if _last_try and time.monotonic() - _last_try < 300:
+            return
+        self._home_news_last_try = time.monotonic()
         self._home_news_done = True
         # Clear any rows from a previous refresh (the alerts
         # section's pattern: take + deleteLater).
@@ -2919,6 +2935,8 @@ class HomeHudMixin:
                 _item.widget().deleteLater()
         self._home_news_loading = None
         items = getattr(worker, "result", None)
+        if not items:
+            self._home_news_done = False
         if items is None:
             _line = _QLabel("News unavailable.")
             _line.setObjectName("muted")
@@ -3456,7 +3474,7 @@ class HomeHudMixin:
             brain = _brain_state.brain_source()
             wake = _brain_state.wake_word_state()
         except Exception:  # noqa: BLE001
-            brain, wake = "cloud", "off"
+            brain, wake = "—", "off"
         strip = getattr(self, "home_vitals_line", None)
         if strip is not None:
             try:
@@ -3744,6 +3762,7 @@ class HomeHudMixin:
         except Exception:  # noqa: BLE001 — fallback accent
             pass
         line.setToolTip(text)
+        text = _html.escape(text)
         if shown.get("action") == "whats_new":
             # Two links: the headline opens Settings → Advanced
             # "What's new" (and marks seen); "dismiss" marks

@@ -36,6 +36,40 @@ def _register_source_package(package_root: Path) -> None:
 _register_source_package(Path(__file__).resolve().parent)
 
 
+def _show_fatal_startup_error(exc_type, exc, tb) -> None:
+    import traceback
+
+    traceback.print_exception(exc_type, exc, tb)
+    message = (
+        "VYUK could not start.\n\n"
+        f"{exc_type.__name__}: {exc}\n\n"
+        "Try opening VYUK again. If it keeps happening, reinstall "
+        "VYUK or contact vyuk.support@gmail.com with this message.")
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        QMessageBox.critical(None, "VYUK", message)
+        return
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                None, message, "VYUK", 0x10)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__" and "-m" not in sys.argv[1:2] \
+        and not (len(sys.argv) >= 2
+                 and sys.argv[1].replace("\\", "/").endswith(
+                     "kokoro_child.py")):
+    sys.excepthook = _show_fatal_startup_error
+
+
 def _set_process_dpi_awareness() -> None:
     """Process DPI awareness (v5.54, Wave 0 — UI-48(c), the
     source-side half of the DPI stack; the frozen exe's manifest
@@ -247,6 +281,72 @@ def main():
         except Exception as exc:  # noqa: BLE001 — report, exit 1
             print(f"[browser] register failed: {exc}")
             return 1
+    # High DPI screen support. The rounding policy is pinned
+    # DELIBERATELY (v5.54, Wave 0 — wave 8 UI-49): PassThrough,
+    # never Round — Round is a DIAGNOSTIC for isolating a
+    # scaling defect on a misbehaving machine, not a shipped
+    # setting. The layout side of the DPI stack (font-metric
+    # fitting, one coordinate system, per-window DPR) is pinned
+    # by the v5.54 scaling rig (test_v554_dpi_rig).
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("VYUK AI Assistant")
+    app.setOrganizationName("NovaAI")
+
+    # Bundled Sora: register the packaged faces, then make Sora
+    # the application font (10 pt ≈ the stylesheet's 13 px body) so
+    # text drawn outside the QSS — menus, dialogs, tooltips — matches
+    # the window. Silent no-op if the font files are missing.
+    load_bundled_fonts()
+    app.setFont(QFont("Sora", 10))
+
+    # Single instance (v2.1): a second copy would fight the first over
+    # the microphone and the local-brain port — point at the running
+    # one and exit quietly instead. The lock object must stay
+    # referenced for the life of the process, hence storing it on app.
+    # Phase 19 item 11 (D2): "Send to VYUK" — a file path on the
+    # command line is a handover, not a second launch. When VYUK is
+    # already running, the paths go to the send-to inbox and this
+    # launch exits; the running instance polls the inbox and picks
+    # them up as current-file context.
+    sent_files = [a for a in sys.argv[1:] if os.path.isfile(a)]
+    # Guarded: a lock failure (temp-dir / QLockFile error) must never
+    # kill startup — fail open and proceed without the lock, using
+    # the same fail-open dummy acquire_single_instance itself
+    # returns when Qt is absent. Only the None return means another
+    # instance is already running.
+    try:
+        instance_lock = presence.acquire_single_instance()
+    except Exception as exc:  # noqa: BLE001 — fail open, proceed without the lock
+        print(f"[presence] single-instance lock failed, "
+              f"continuing without it: {exc}")
+        instance_lock = presence._FailOpenLock()
+    if instance_lock is None:
+        if sent_files:
+            try:
+                from voice_assistant.core.file_qa import (
+                    deliver_to_running_instance)
+                deliver_to_running_instance(sent_files)
+            except Exception:  # noqa: BLE001 — handoff never raises
+                pass
+            HudDialog.information(
+                None,
+                "VYUK",
+                "VYUK is already running — your file was handed to "
+                "it. Ask it about the file by voice.",
+            )
+        else:
+            HudDialog.information(
+                None,
+                "VYUK",
+                "VYUK is already running — check your tray/mini orb.",
+            )
+        return
+    app.nova_instance_lock = instance_lock
+
     # Auto-update (v5.2): apply an update staged by a previous run
     # BEFORE anything else constructs. Guarded end to end — the
     # updater reports outcomes as state dicts and logs them to
@@ -541,71 +641,6 @@ def main():
         print(f"[probes] could not schedule the capability "
               f"probes, starting normally: {exc}")
 
-    # High DPI screen support. The rounding policy is pinned
-    # DELIBERATELY (v5.54, Wave 0 — wave 8 UI-49): PassThrough,
-    # never Round — Round is a DIAGNOSTIC for isolating a
-    # scaling defect on a misbehaving machine, not a shipped
-    # setting. The layout side of the DPI stack (font-metric
-    # fitting, one coordinate system, per-window DPR) is pinned
-    # by the v5.54 scaling rig (test_v554_dpi_rig).
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-
-    app = QApplication(sys.argv)
-    app.setApplicationName("VYUK AI Assistant")
-    app.setOrganizationName("NovaAI")
-
-    # Bundled Sora: register the packaged faces, then make Sora
-    # the application font (10 pt ≈ the stylesheet's 13 px body) so
-    # text drawn outside the QSS — menus, dialogs, tooltips — matches
-    # the window. Silent no-op if the font files are missing.
-    load_bundled_fonts()
-    app.setFont(QFont("Sora", 10))
-
-    # Single instance (v2.1): a second copy would fight the first over
-    # the microphone and the local-brain port — point at the running
-    # one and exit quietly instead. The lock object must stay
-    # referenced for the life of the process, hence storing it on app.
-    # Phase 19 item 11 (D2): "Send to VYUK" — a file path on the
-    # command line is a handover, not a second launch. When VYUK is
-    # already running, the paths go to the send-to inbox and this
-    # launch exits; the running instance polls the inbox and picks
-    # them up as current-file context.
-    sent_files = [a for a in sys.argv[1:] if os.path.isfile(a)]
-    # Guarded: a lock failure (temp-dir / QLockFile error) must never
-    # kill startup — fail open and proceed without the lock, using
-    # the same fail-open dummy acquire_single_instance itself
-    # returns when Qt is absent. Only the None return means another
-    # instance is already running.
-    try:
-        instance_lock = presence.acquire_single_instance()
-    except Exception as exc:  # noqa: BLE001 — fail open, proceed without the lock
-        print(f"[presence] single-instance lock failed, "
-              f"continuing without it: {exc}")
-        instance_lock = presence._FailOpenLock()
-    if instance_lock is None:
-        if sent_files:
-            try:
-                from voice_assistant.core.file_qa import (
-                    deliver_to_running_instance)
-                deliver_to_running_instance(sent_files)
-            except Exception:  # noqa: BLE001 — handoff never raises
-                pass
-            HudDialog.information(
-                None,
-                "VYUK",
-                "VYUK is already running — your file was handed to "
-                "it. Ask it about the file by voice.",
-            )
-        else:
-            HudDialog.information(
-                None,
-                "VYUK",
-                "VYUK is already running — check your tray/mini orb.",
-            )
-        return
-    app.nova_instance_lock = instance_lock
 
     if sent_files:
         try:

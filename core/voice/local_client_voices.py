@@ -170,9 +170,11 @@ class LocalLiveSessionVoicesMixin:
         # never imports kokoro_onnx, not even for a check.
         from ..desktop import kokoro_isolate as _isolate
 
-        if not _isolate.probe_engine()["available"]:
-            return None
         loop = asyncio.get_running_loop()
+        probe = await loop.run_in_executor(
+            None, _isolate.probe_engine)
+        if not probe["available"]:
+            return None
         return await loop.run_in_executor(
             None, self._kokoro_synthesize, text, speed_mult)
 

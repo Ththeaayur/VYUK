@@ -988,14 +988,18 @@ class TestCalendarWorkspace(P3WindowBase):
             table.rowHeight(11),
             table.verticalHeader().defaultSectionSize())
         tomorrow = today + datetime.timedelta(days=1)
+        allday = table.item(0, col)
+        self.assertIsNotNone(allday)
+        self.assertIn("All-day planning", allday.text())
+        if tomorrow.weekday() == 0:
+            self.window._on_views_cal_next()
+            _pump()
+            table = self.window._views_week_table
         col_t = tomorrow.weekday() + 1
         q3 = table.item(10, col_t)
         self.assertIsNotNone(q3)
         self.assertEqual(q3.text(), "9:00 AM Tomorrow sync")
         self.assertNotIn("…", q3.text())
-        allday = table.item(0, col)
-        self.assertIsNotNone(allday)
-        self.assertIn("All-day planning", allday.text())
 
     def test_week_events_render_as_filled_chips(self):
         # Look-fix (2026-11-25): Week events were bare text in

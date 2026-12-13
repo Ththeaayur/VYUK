@@ -120,7 +120,9 @@ class ServicesSpeechMixin:
             import json as _json
             path = self._activity_days_path()
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(_json.dumps(self._activity_days), encoding="utf-8")
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(_json.dumps(self._activity_days), encoding="utf-8")
+            tmp.replace(path)
             self._activity_days_saved_at = now
             self._activity_days_dirty = False
         except Exception:  # noqa: BLE001

@@ -691,7 +691,10 @@ def discover_plugins(existing_names=None, refresh=False) -> list[dict[str, Any]]
     (the Rescan button, tests) forces a fresh scan; a changed
     file, manifest, signature or trust pin changes the
     fingerprint, so the next call re-scans on its own."""
-    PLUGINS_DIR.mkdir(exist_ok=True)
+    try:
+        PLUGINS_DIR.mkdir(exist_ok=True)
+    except OSError:
+        return []
     key = (str(PLUGINS_DIR), str(DATA_DIR),
            _discover_fingerprint(),
            frozenset(existing_names or ()))
@@ -715,7 +718,10 @@ def _discover_plugins_uncached(existing_names=None) -> list[dict[str, Any]]:
     exec_module per plugin. See discover_plugins() for the
     contract; this is the uncached half, called once per
     (fingerprint, snapshot) pair."""
-    PLUGINS_DIR.mkdir(exist_ok=True)
+    try:
+        PLUGINS_DIR.mkdir(exist_ok=True)
+    except OSError:
+        return []
     discovered = []
     taken = set(existing_names or ())
     manifest = load_hash_manifest()

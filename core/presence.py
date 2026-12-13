@@ -292,6 +292,6 @@ def acquire_single_instance():
         return _FailOpenLock()
     lock = QLockFile(str(Path(tempfile.gettempdir()) / _LOCK_NAME))
     lock.setStaleLockTime(0)
-    if lock.tryLock(100):
+    if lock.tryLock(3000):
         return lock
     return None

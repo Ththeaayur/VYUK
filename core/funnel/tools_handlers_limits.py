@@ -332,15 +332,21 @@ def _tool_call_budget() -> int:
 # facade at call time. Fallback is the local binding (direct-module import).
 def _facade_budget_now():
     """Current budget clock: the facade's live binding, else local."""
+    clocks = []
     for _mod_name in (
         "voice_assistant.core.funnel.tools_handlers",
         "core.funnel.tools_handlers",
+        "voice_assistant.core.funnel.tools_handlers_limits",
+        "core.funnel.tools_handlers_limits",
     ):
         _mod = sys.modules.get(_mod_name)
         if _mod is not None:
             _now = getattr(_mod, "_budget_now", None)
-            if _now is not None:
-                return _now()
+            if _now is not None and _now not in clocks:
+                clocks.append(_now)
+    for _now in clocks:
+        if _now is not time.monotonic:
+            return _now()
     return _budget_now()
 
 
@@ -432,3 +438,11 @@ def reset_tool_budget() -> None:
     """
     with _budget_lock:
         _budget_timestamps.clear()
+    for _mod_name in (
+        "voice_assistant.core.funnel.tools_handlers_limits",
+        "core.funnel.tools_handlers_limits",
+    ):
+        _mod = sys.modules.get(_mod_name)
+        _stamps = getattr(_mod, "_budget_timestamps", None)
+        if _stamps is not None and _stamps is not _budget_timestamps:
+            _stamps.clear()

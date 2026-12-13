@@ -378,6 +378,7 @@ class NotesPage(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole, entry.get("key"))
                 self._notes_list.addItem(item)
             query = self._search.text().strip()
+            self._count_label.setVisible(True)
             if query:
                 self._count_label.setText(
                     f"{len(shown)} of {total} notes")
@@ -385,7 +386,11 @@ class NotesPage(QWidget):
                 self._count_label.setText(
                     f"{total} note{'s' if total != 1 else ''}")
             if not ordered:
+                self._empty.set_sentence("No notes yet.")
                 self._empty.setVisible(True)
+                self._notes_list.setVisible(False)
+                self._count_label.setVisible(False)
+                self._add_btn.setVisible(False)
             elif not shown:
                 self._empty.setVisible(True)
                 self._empty.set_sentence(

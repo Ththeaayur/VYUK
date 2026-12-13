@@ -341,7 +341,7 @@ class TestActivityGuards(unittest.TestCase):
         self.assertNotIn("activityHeadlineLabel", src)
         self.assertNotIn("activityHeadlineCompare", src)
 
-    def test_setstylesheet_count_still_313(self):
+    def test_setstylesheet_count_still_319(self):
         # UI rethink Build 3 (2026-11-16): 144 -> 150. The docked
         # status strip adds 4 call sites (row sheet, dot, word,
         # popover + its line labels) and the Settings search
@@ -558,7 +558,7 @@ class TestActivityGuards(unittest.TestCase):
         count = 0
         for path in (ROOT / "gui").glob("*.py"):
             count += path.read_text().count("setStyleSheet")
-        self.assertEqual(count, 313)
+        self.assertEqual(count, 319)
 
     def test_error_paths_never_touch_the_orb(self):
         for path in ("gui/window_memory_activity.py",
@@ -1139,6 +1139,8 @@ class ActivityWindowTests(WindowBase):
         self._seed_dense()
         from PySide6.QtCore import Qt
         import voice_assistant.core.gui_facade as facade
+        (ROOT / "data" / "tool_receipts.jsonl").write_text(
+            "", encoding="utf-8")
         store = facade.tool_receipts.ReceiptStore()
         attempt = store.record_attempt(
             tool="menu_action", args={"x": "menu_action"},

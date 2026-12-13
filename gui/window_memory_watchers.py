@@ -385,11 +385,9 @@ class MemoryWatchersMixin:
         # start. flush_session never raises; closing must never
         # break on it.
         try:
-            facade = getattr(self, "gui_facade", None)
-            sl = getattr(facade, "senses_log", None) if facade else None
-            if sl is not None:
-                sl.flush_session()
-        except Exception:  # noqa: BLE001 — closing must never break
+            from voice_assistant.core.gui_facade import senses_log
+            senses_log.flush_session()
+        except Exception:
             pass
         # Field-check fix #3 (U7): the Doctor checks worker is a
         # QThread that outlives the window — closing while it runs
@@ -535,11 +533,17 @@ class MemoryWatchersMixin:
                 except Exception as e:  # noqa: BLE001
                     print(f"[Session Summary Error]: {e}")
 
-            threading.Thread(target=_summarize_and_save, daemon=True).start()
+            _summary_thread = threading.Thread(
+                target=_summarize_and_save, daemon=True)
+            _summary_thread.start()
+            _summary_thread.join(timeout=3.0)
 
         try:
             if self.worker:
                 self.worker.stop()
-        except Exception:  # noqa: BLE001 — closing must never break
+                _wait = getattr(self.worker, "wait", None)
+                if callable(_wait):
+                    _wait(2000)
+        except Exception:
             pass
         event.accept()

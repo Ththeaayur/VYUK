@@ -249,7 +249,15 @@ def load_env_file():
     _ENV_FILE_DIAGNOSTICS.clear()
     if not env_path.exists():
         return
-    with open(env_path, "r", encoding="utf-8") as f:
+    try:
+        handle = open(env_path, "r", encoding="utf-8-sig",
+                      errors="replace")
+    except OSError as exc:
+        _ENV_FILE_DIAGNOSTICS.append({
+            "kind": "unreadable", "env_key": "",
+            "reason": f".env could not be read: {exc}"})
+        return
+    with handle as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#"):
@@ -359,7 +367,7 @@ def _write_env(updates: dict[str, str]):
     env_path = _project_root() / ".env"
     lines: list[str] = []
     if env_path.exists():
-        with open(env_path, "r", encoding="utf-8") as f:
+        with open(env_path, "r", encoding="utf-8-sig", errors="replace") as f:
             lines = f.readlines()
 
     new_lines: list[str] = []
@@ -436,7 +444,7 @@ def _remove_env_keys(keys) -> list[str]:
     env_path = _project_root() / ".env"
     lines: list[str] = []
     if env_path.exists():
-        with open(env_path, "r", encoding="utf-8") as f:
+        with open(env_path, "r", encoding="utf-8-sig", errors="replace") as f:
             lines = f.readlines()
     removed: list[str] = []
     new_lines: list[str] = []
@@ -488,7 +496,7 @@ def _stored_env_file_value(key: str) -> str | None:
     values with real process-environment overrides.)"""
     env_path = _project_root() / ".env"
     try:
-        lines = env_path.read_text(encoding="utf-8").splitlines()
+        lines = env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
         return None
     for line in lines:
@@ -507,7 +515,7 @@ def _read_env_file_dict() -> dict[str, str]:
     absent."""
     env_path = _project_root() / ".env"
     try:
-        lines = env_path.read_text(encoding="utf-8").splitlines()
+        lines = env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
         return {}
     out: dict[str, str] = {}

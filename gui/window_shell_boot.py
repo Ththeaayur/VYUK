@@ -295,7 +295,10 @@ class ShellBootMixin:
             print(f"[boot] could not start: {exc}")
             return None
         self._boot_sequence = sequence
-        self.boot_report = sequence.report()
+        try:
+            self.boot_report = sequence.report()
+        except Exception:
+            self.boot_report = {}
         try:
             timer = QTimer(self)
             timer.setInterval(self._BOOT_TICK_MS)
@@ -430,7 +433,10 @@ class ShellBootMixin:
             _senses.append_event("boot", line)
         except Exception:  # noqa: BLE001 — logging never breaks boot
             pass
-        self.boot_report = sequence.report()
+        try:
+            self.boot_report = sequence.report()
+        except Exception:
+            self.boot_report = {}
         if sequence.complete:
             self._finish_boot_sequence()
         else:
@@ -469,11 +475,13 @@ class ShellBootMixin:
             self._hide_boot_screen()
         except Exception:  # noqa: BLE001
             pass
-        print(f"[boot] skipped — {report.get('greeting', '')}")
+        greeting = report.get("greeting", "") \
+            if isinstance(report, dict) else ""
+        print(f"[boot] skipped — {greeting}")
         try:
             from voice_assistant.core.gui_facade import senses_log as _senses
             _senses.append_event(
-                "boot", f"skipped — {report.get('greeting', '')}")
+                "boot", f"skipped — {greeting}")
         except Exception:  # noqa: BLE001 — logging never breaks boot
             pass
         return report
@@ -487,14 +495,18 @@ class ShellBootMixin:
         sequence = getattr(self, "_boot_sequence", None)
         if sequence is None:
             return
-        self.boot_report = sequence.report()
+        try:
+            self.boot_report = sequence.report()
+        except Exception:
+            self.boot_report = {}
         # Phase 2: the splash dismisses itself; _hide is a no-op
         # (guarded — a partial shell must still finish).
         try:
             self._hide_boot_screen()
         except Exception:  # noqa: BLE001
             pass
-        greeting = self.boot_report.get("greeting", "")
+        greeting = self.boot_report.get("greeting", "") \
+            if isinstance(self.boot_report, dict) else ""
         print(f"[boot] {greeting}")
         try:
             from voice_assistant.core.gui_facade import senses_log as _senses

@@ -474,11 +474,19 @@ class ProactiveScheduler:
             with open(self._store_path, encoding="utf-8") as f:
                 data = json.load(f)
             if not isinstance(data, dict):
-                return {}
+                raise ValueError("store is not an object")
             return data
-        except Exception as e:  # noqa: BLE001 — missing/corrupt store: empty
+        except Exception as e:
             if not isinstance(e, FileNotFoundError):
                 print(f"[Scheduler] store unreadable, starting empty: {e}")
+                try:
+                    import time as _time
+                    aside = self._store_path.with_name(
+                        self._store_path.name
+                        + f".corrupt-{int(_time.time())}")
+                    os.replace(self._store_path, aside)
+                except OSError:
+                    pass
             return {}
 
     def _load_and_apply_policy(self, now_utc: datetime.datetime) -> None:

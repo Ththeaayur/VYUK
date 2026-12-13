@@ -63,6 +63,13 @@ class _Base(unittest.TestCase):
     def setUp(self):
         self._tmp = pathlib.Path(tempfile.mkdtemp(prefix="b2_open_url_"))
         tool_receipts.install_store(self._tmp / "tool_receipts.jsonl")
+        try:
+            from voice_assistant.core import (
+                tool_receipts as _va_receipts)
+            _va_receipts.install_store(
+                self._tmp / "tool_receipts.jsonl")
+        except Exception:  # noqa: BLE001
+            pass
         self._saved = {}
         for path in sorted(_DATA_DIR.rglob("*")):
             if path.is_file():
@@ -121,6 +128,12 @@ class _Base(unittest.TestCase):
             except OSError:
                 pass
         tool_receipts.reset_default()
+        try:
+            from voice_assistant.core import (
+                tool_receipts as _va_receipts)
+            _va_receipts.reset_default()
+        except Exception:  # noqa: BLE001
+            pass
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def call(self, name, args):
